@@ -67,6 +67,16 @@ func indexPathCandidates(path string) []string {
 	return paths
 }
 
+// IndexSourceRoot selects the short alias used by Xcode for a physical Git worktree.
+func IndexSourceRoot(root string) string {
+	for _, candidate := range indexPathCandidates(root) {
+		if len(candidate) < len(root) {
+			root = candidate
+		}
+	}
+	return root
+}
+
 func (c *IndexStoreCache) fileDataLocked(path string) *pb.IndexFileData {
 	for _, candidate := range indexPathCandidates(path) {
 		if fd := c.files[candidate]; fd != nil {

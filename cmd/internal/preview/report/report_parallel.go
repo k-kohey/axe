@@ -200,7 +200,7 @@ func runParallelCapture(ctx context.Context, opts ReportOptions, blocks []fileBl
 				for i, pb := range job.fb.previews {
 					fmt.Fprintf(os.Stderr, "[worker %d] Capturing %s (preview %d)\n",
 						workerIdx, filepath.Base(job.fb.file), i)
-					png, err := captureWithSession(ctx, sess, job.fb.file, i, opts.RenderDelay)
+					png, err := captureWithSession(ctx, sess, job.fb.file, i, opts)
 					if err != nil {
 						fileErr = err
 						break // retry the whole file
@@ -382,7 +382,7 @@ func runReportDocumentParallel(
 	}
 	slog.Info("parallel report written", "destination", reportPath, "bytes", len(content))
 
-	if opener, lookErr := exec.LookPath("open"); lookErr == nil {
+	if opener, lookErr := exec.LookPath("open"); lookErr == nil && reportFileName != manifestFile {
 		if err := exec.Command(opener, reportPath).Start(); err != nil {
 			slog.Warn("failed to open report", "err", err)
 		}

@@ -10,17 +10,21 @@ import (
 )
 
 var (
-	reportOutput      string
-	reportWait        time.Duration
-	reportFormat      string
-	reportConcurrency int
-	reportReuseBuild  bool
+	reportAffected, reportBaseline string
+	reportOutput                   string
+	reportWait                     time.Duration
+	reportFormat                   string
+	reportConcurrency              int
+	reportReuseBuild               bool
 )
 
 var previewReportCmd = &cobra.Command{
-	Use:   "report <file.swift> [file.swift...]",
+	Use:   "report [file.swift...]",
 	Short: "Capture screenshots of all #Preview blocks in the given Swift files",
 	Long: `Capture screenshots for each #Preview block found in the specified Swift source files.
+
+	Use --affected-by REV without files to select previews via the Index Store.
+	Use --format json to write previews.json and PNG assets for CI.
 
 	When --output is a directory, each screenshot is saved as <basename>--preview-<index>.png.
 	When --output is a file path (has extension), exactly one preview across all files is required.
@@ -34,7 +38,12 @@ var previewReportCmd = &cobra.Command{
 	  axe preview report Sources/FooView.swift Sources/BarView.swift --output ./screenshots/
 	  axe preview report Sources/FooView.swift Sources/BarView.swift --format md --output ./preview-report
 	  axe preview report Sources/FooView.swift Sources/BarView.swift --format html --output ./preview-report`,
-	Args: cobra.MinimumNArgs(1),
+	Args: func(cmd *cobra.Command, args []string) error {
+		if reportAffected == "" {
+			return cobra.MinimumNArgs(1)(cmd, args)
+		}
+		return cobra.NoArgs(cmd, args)
+	},
 	RunE: func(cmd *cobra.Command, args []string) error {
 		pc, err := resolveProjectConfig()
 		if err != nil {
@@ -51,6 +60,8 @@ var previewReportCmd = &cobra.Command{
 
 		return report.RunReport(report.ReportOptions{
 			Files:       args,
+			AffectedBy:  reportAffected,
+			Baseline:    reportBaseline,
 			Output:      reportOutput,
 			RenderDelay: reportWait,
 			Format:      reportFormat,
@@ -65,10 +76,12 @@ var previewReportCmd = &cobra.Command{
 func init() {
 	previewReportCmd.Flags().StringVarP(&reportOutput, "output", "o", "", "output path (png: directory or file, md: directory)")
 	previewReportCmd.Flags().DurationVar(&reportWait, "wait", 10*time.Second, "rendering delay before screenshot capture")
-	previewReportCmd.Flags().StringVar(&reportFormat, "format", "png", "output format: png, md, or html")
+	previewReportCmd.Flags().StringVar(&reportFormat, "format", "png", "output format: png, md, html, or json")
 	previewReportCmd.Flags().IntVarP(&reportConcurrency, "concurrency", "j", 0,
 		"max parallel simulators (0 = auto)")
 	previewReportCmd.Flags().BoolVar(&reportReuseBuild, "reuse-build", false,
 		"skip xcodebuild and reuse artifacts from a previous build")
+	previewReportCmd.Flags().StringVar(&reportAffected, "affected-by", "", "capture previews affected by changes since a Git revision (instead of file arguments)")
+	previewReportCmd.Flags().StringVar(&reportBaseline, "baseline", "", "compare against a JSON report directory; list only changed or new previews (json only)")
 	previewCmd.AddCommand(previewReportCmd)
 }

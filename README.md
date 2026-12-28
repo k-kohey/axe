@@ -52,6 +52,8 @@ Batch-capture screenshots of every `#Preview` block and generate a Storybook-sty
 
 `axe preview report` captures screenshots of all `#Preview` blocks in the specified Swift files and outputs them as PNG, Markdown, or HTML. Useful for visual review in PRs or automated UI catalog generation. Host the generated HTML to use it as a living storybook.
 
+[Post preview screenshots on pull request diffs with GitHub Actions](#github-actions).
+
 <img src="docs/report_demo.png" alt="Preview Report demo">
 
 ### 🔍 View Hierarchy Inspection
@@ -182,7 +184,20 @@ All flags fall back to `.axerc` values when not specified.
 
 #### `axe preview report`
 
-Capture all `#Preview` blocks in one or more Swift files as screenshots (`png`), a Markdown report (`md`), or an HTML report (`html`).
+Capture `#Preview` blocks as screenshots (`png`), Markdown (`md`), HTML (`html`) or a JSON manifest with PNG assets (`json`).
+
+Use `--affected-by` instead of file arguments to follow transitive Swift type
+dependencies in the scheme's Index Store. This compares the current working
+tree against the given revision and considers tracked Swift files.
+
+```bash
+axe preview report --affected-by origin/main --format json -o ./report
+```
+
+JSON reports write `previews.json` with source lines, image paths and changed
+dependencies. Add `--baseline ./previous-report` to list only new or visually
+changed previews. Run both reports from corresponding directories in each
+checkout. See the [PR workflow](#github-actions) for pairing rules and limitations.
 
 ```bash
 # Single file → single file
@@ -286,6 +301,70 @@ axe view -i
 |---|---|
 | `--app` | Target app process name (overrides `.axerc`) |
 | `-v`, `--verbose` | Verbose output |
+
+## GitHub Actions
+
+Axe compares the PR head with its merge base and posts Before/After images
+on changed lines, including changes to dependencies of a preview. It matches
+previews by file, title and occurrence. Identical images are skipped. Dynamic
+content can cause false positives, and asset-only changes are not detected.
+
+Both revisions must build with the same scheme and relative project path.
+The example skips forks and isolates the write token from the build. PNGs
+remain in Git history on a new `axe-previews/pr-<number>-<run>-<attempt>`
+branch per publication. Only capture content suitable for the repository’s audience.
+
+<details>
+<summary>Example pull request workflow</summary>
+
+Add this workflow to the app repository. Replace both `@main` references with
+the same audited commit SHA before production use. Set the scheme and project
+for your app, or omit them if configured in `.axerc`. Use `workspace` in place
+of `project` for an Xcode workspace.
+
+```yaml
+name: SwiftUI previews
+on:
+  pull_request:
+    paths: ['**/*.swift']
+concurrency:
+  group: axe-previews-${{ github.event.number }}
+  cancel-in-progress: true
+jobs:
+  capture:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: macos-latest
+    permissions:
+      contents: read
+    outputs:
+      captured: ${{ steps.axe.outputs.captured }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: k-kohey/axe@main
+        id: axe
+        with:
+          mode: capture
+          project: App.xcodeproj
+          scheme: App
+  comment:
+    needs: capture
+    if: needs.capture.outputs.captured == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: read
+    steps:
+      - uses: k-kohey/axe@main
+        with:
+          mode: comment
+```
+
+</details>
 
 ## VS Code Extension
 

@@ -27,17 +27,19 @@ import (
 
 // ReportOptions holds parameters for the preview report command.
 type ReportOptions struct {
-	Files       []string
-	Output      string        // directory or file path
-	RenderDelay time.Duration // wait time before screenshot
-	Format      string        // png, md, or html
-	PC          build.ProjectConfig
-	Device      string
-	Concurrency int  // 0 = auto, 1 = sequential (existing path)
-	ReuseBuild  bool // skip xcodebuild and reuse artifacts from a previous build
+	AffectedBy, Baseline string
+	Files                []string
+	Output               string        // directory or file path
+	RenderDelay          time.Duration // wait time before screenshot
+	Format               string        // png, md, html, or json
+	PC                   build.ProjectConfig
+	Device               string
+	Concurrency          int  // 0 = auto, 1 = sequential (existing path)
+	ReuseBuild           bool // skip xcodebuild and reuse artifacts from a previous build
 }
 
 const (
+	reportFormatJSON = "json"
 	reportFormatPNG  = "png"
 	reportFormatMD   = "md"
 	reportFormatHTML = "html"
@@ -102,12 +104,26 @@ func RunReport(opts ReportOptions) error {
 	}
 	slog.Info("preview report start", "format", format, "fileCount", len(opts.Files), "output", opts.Output)
 
-	// Validate all files upfront before doing any work.
-	blocks, err := validateReportFiles(opts.Files)
-	if err != nil {
-		return err
+	if opts.Baseline != "" && format != reportFormatJSON {
+		return fmt.Errorf("--baseline requires --format json")
 	}
-
+	if opts.Baseline != "" {
+		base, err := os.Stat(opts.Baseline)
+		if err != nil {
+			return fmt.Errorf("opening baseline: %w", err)
+		}
+		if output, err := os.Stat(opts.Output); err == nil && os.SameFile(base, output) {
+			return fmt.Errorf("--baseline and --output must be different directories")
+		}
+	}
+	opts.Format = format
+	var blocks []fileBlocks
+	if opts.AffectedBy == "" {
+		blocks, err = validateReportFiles(opts.Files)
+		if err != nil {
+			return err
+		}
+	}
 	dirs, err := build.NewProjectDirs(opts.PC.PrimaryPath())
 	if err != nil {
 		return fmt.Errorf("resolving build directories: %w", err)
@@ -115,6 +131,17 @@ func RunReport(opts ReportOptions) error {
 	br := build.NewRunner()
 	preparer := build.NewPreparer(opts.PC, dirs, opts.ReuseBuild, br)
 
+	var causes map[string][]string
+	if opts.AffectedBy != "" {
+		blocks, causes, err = affectedFiles(context.Background(), opts.AffectedBy, dirs, preparer)
+		if err != nil {
+			return err
+		}
+		if len(blocks) == 0 && format != reportFormatJSON {
+			slog.Info("No affected previews")
+			return nil
+		}
+	}
 	useParallel := len(blocks) > 1 && opts.Concurrency != 1
 	if useParallel && opts.Device != "" {
 		slog.Warn("--device is ignored in parallel mode")
@@ -122,6 +149,19 @@ func RunReport(opts ReportOptions) error {
 	}
 
 	switch format {
+	case reportFormatJSON:
+		render := jsonRenderer(causes, opts.Baseline)
+		if len(blocks) == 0 {
+			path, _, err := prepareReportOutputPaths(opts.Output, manifestFile)
+			if err != nil {
+				return err
+			}
+			return os.WriteFile(path, []byte("[]\n"), 0644)
+		}
+		if useParallel {
+			return runReportDocumentParallel(opts, blocks, manifestFile, render, preparer)
+		}
+		return runReportDocument(opts, blocks, manifestFile, render, preparer)
 	case reportFormatPNG:
 		if useParallel {
 			return runReportPNGParallel(opts, blocks, preparer)
@@ -211,7 +251,7 @@ func runReportDocument(
 	}
 	slog.Info("preview report written", "destination", reportPath, "bytes", len(content))
 
-	if opener, err := exec.LookPath("open"); err == nil {
+	if opener, err := exec.LookPath("open"); err == nil && reportFileName != manifestFile {
 		if err := exec.Command(opener, reportPath).Start(); err != nil {
 			slog.Warn("failed to open report", "err", err)
 		}
@@ -251,12 +291,31 @@ func createReportSession(ctx context.Context, opts ReportOptions, preparer *buil
 // captureWithSession captures a single preview within an existing session
 // and returns the PNG data.
 func captureWithSession(ctx context.Context, sess *preview.PreviewSession,
-	file string, previewIndex int, renderDelay time.Duration) ([]byte, error) {
+	file string, previewIndex int, opts ReportOptions) ([]byte, error) {
 	var png []byte
 	err := sess.CapturePreview(ctx, preview.CaptureRequest{
 		SourceFile:      file,
 		PreviewSelector: strconv.Itoa(previewIndex),
-		OnReady: func(ctx context.Context, _, _ string) error {
+		OnReady: func(ctx context.Context, device, setPath string) error {
+			// Keep the status clock from producing spurious visual changes on managed devices.
+			if opts.Format == reportFormatJSON && setPath != "" {
+				status := func(ctx context.Context, action ...string) error {
+					args := append([]string{"simctl", "--set", setPath, "status_bar", device}, action...)
+					return exec.CommandContext(ctx, "xcrun", args...).Run()
+				}
+				if err := status(ctx, "override", "--time", "9:41"); err == nil {
+					defer func() {
+						cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+						defer cancel()
+						if err := status(cleanup, "clear"); err != nil {
+							slog.Warn("Cannot clear simulator clock", "err", err)
+						}
+					}()
+				} else {
+					slog.Warn("Cannot freeze simulator clock", "err", err)
+				}
+			}
+			renderDelay := opts.RenderDelay
 			if renderDelay > 0 {
 				select {
 				case <-ctx.Done():
@@ -297,7 +356,7 @@ func captureLoop(opts ReportOptions, blocks []fileBlocks, preparer *build.Prepar
 		for i, pb := range fb.previews {
 			fmt.Fprintf(os.Stderr, "Capturing %s (preview %d)\n", filepath.Base(fb.file), i)
 			slog.Info("preview report capture", "file", fb.file, "previewIndex", i)
-			png, err := captureWithSession(ctx, sess, fb.file, i, opts.RenderDelay)
+			png, err := captureWithSession(ctx, sess, fb.file, i, opts)
 			if err != nil {
 				return fmt.Errorf("capturing %s preview %d: %w", filepath.Base(fb.file), i, err)
 			}
@@ -338,7 +397,7 @@ func captureLoopPartial(opts ReportOptions, blocks []fileBlocks, preparer *build
 			for attempt := range captureMaxRetries {
 				fmt.Fprintf(os.Stderr, "Capturing %s (preview %d)\n", filepath.Base(fb.file), i)
 				slog.Info("preview report capture", "file", fb.file, "previewIndex", i, "attempt", attempt+1)
-				png, lastErr = captureWithSession(ctx, sess, fb.file, i, opts.RenderDelay)
+				png, lastErr = captureWithSession(ctx, sess, fb.file, i, opts)
 				if lastErr == nil {
 					break
 				}
@@ -493,10 +552,10 @@ func normalizeReportFormat(format string) (string, error) {
 		f = reportFormatPNG
 	}
 	switch f {
-	case reportFormatPNG, reportFormatMD, reportFormatHTML:
+	case reportFormatPNG, reportFormatMD, reportFormatHTML, reportFormatJSON:
 		return f, nil
 	default:
-		return "", fmt.Errorf("unsupported --format %q (supported: png, md, html)", format)
+		return "", fmt.Errorf("unsupported --format %q (supported: png, md, html, json)", format)
 	}
 }
 
