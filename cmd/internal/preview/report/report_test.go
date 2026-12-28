@@ -261,7 +261,7 @@ func TestNormalizeReportFormat(t *testing.T) {
 		{in: "MD", want: "md"},
 		{in: "html", want: "html"},
 		{in: "HTML", want: "html"},
-		{in: "json", wantErr: true},
+		{in: "json", want: "json"},
 	}
 
 	for _, tt := range tests {

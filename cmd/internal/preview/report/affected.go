@@ -1,0 +1,129 @@
+package report
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/k-kohey/axe/internal/preview/analysis"
+	"github.com/k-kohey/axe/internal/preview/build"
+)
+
+func gitOutput(ctx context.Context, args ...string) (string, error) {
+	out, err := exec.CommandContext(ctx, "git", args...).Output()
+	if err != nil {
+		return "", fmt.Errorf("git %s: %w", args[0], err)
+	}
+	return strings.TrimSuffix(string(out), "\n"), nil
+}
+
+func affectedFiles(ctx context.Context, ref string, dirs build.ProjectDirs, preparer *build.Preparer) ([]fileBlocks, map[string][]string, error) {
+	root, err := gitOutput(ctx, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return nil, nil, err
+	}
+	rev, err := gitOutput(ctx, "rev-parse", "--verify", "--end-of-options", ref+"^{commit}")
+	if err != nil {
+		return nil, nil, fmt.Errorf("invalid revision %q: %w", ref, err)
+	}
+	diff, err := gitOutput(ctx, "-C", root, "diff", "--no-renames", "--name-only", "-z", rev, "--", "*.swift")
+	if err != nil || diff == "" {
+		return nil, nil, err
+	}
+	paths, err := gitOutput(ctx, "-C", root, "ls-files", "-z", "--", "*.swift")
+	if err != nil {
+		return nil, nil, err
+	}
+	result, err := preparer.Prepare(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	indexRoot := analysis.IndexSourceRoot(root)
+	cache, err := analysis.LoadIndexStore(ctx, dirs.IndexStorePath(), indexRoot)
+	if err != nil {
+		return nil, nil, err
+	}
+	return selectAffected(ctx, root, strings.Split(strings.TrimSuffix(paths, "\x00"), "\x00"), strings.Split(strings.TrimSuffix(diff, "\x00"), "\x00"), cache, result.Settings.ModuleName)
+}
+
+// The reader's typeFileMap keeps only one path per name. Include every
+// indexed declaration and extension so that collisions cost extra captures
+// rather than hiding a changed dependency.
+func reportTypes(root string, paths []string, cache *analysis.IndexStoreCache) map[string][]string {
+	types := make(map[string][]string)
+	for name, files := range cache.TypeFileMultiMap() {
+		types[name] = slices.Clone(files)
+	}
+	for _, name := range paths {
+		path := filepath.Join(root, name)
+		data := cache.FileData(path)
+		add := func(typ string) {
+			if typ != "" && !slices.Contains(types[typ], path) {
+				types[typ] = append(types[typ], path)
+			}
+		}
+		for _, typ := range data.GetDefinedTypeNames() {
+			add(typ)
+		}
+		for _, typ := range data.GetTypes() {
+			add(typ.GetName())
+		}
+	}
+	return types
+}
+
+func selectAffected(ctx context.Context, root string, paths, changed []string, cache *analysis.IndexStoreCache, module string) ([]fileBlocks, map[string][]string, error) {
+	var blocks []fileBlocks
+	causes := map[string][]string{}
+	indexRoot := analysis.IndexSourceRoot(root)
+	types := reportTypes(root, paths, cache)
+	indexed := false
+	for _, name := range paths {
+		path := filepath.Join(root, name)
+		if cache.FileModuleName(path) != module {
+			continue
+		}
+		indexed = true
+		data, err := os.ReadFile(path)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		if !bytes.Contains(data, []byte("#Preview")) {
+			continue
+		}
+		graph, err := analysis.BuildTransitiveDeps(ctx, path, types, cache)
+		if err != nil {
+			return nil, nil, err
+		}
+		var hits []string
+		for _, change := range changed {
+			changedPath := filepath.Join(root, change)
+			if graph.Contains(changedPath) || (indexRoot != root && graph.Contains(filepath.Join(indexRoot, change))) {
+				hits = append(hits, change)
+			}
+		}
+		if len(hits) == 0 {
+			continue
+		}
+		previews, err := analysis.PreviewBlocks(path)
+		if err != nil {
+			return nil, nil, err
+		}
+		if len(previews) > 0 {
+			blocks = append(blocks, fileBlocks{file: path, previews: previews})
+			causes[path] = hits
+		}
+	}
+	if !indexed {
+		return nil, nil, fmt.Errorf("no indexed Swift sources for module %q; check the scheme and Index Store", module)
+	}
+	return blocks, causes, nil
+}
