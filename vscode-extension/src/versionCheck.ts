@@ -2,8 +2,8 @@ import { execFile } from "node:child_process";
 import * as vscode from "vscode";
 import { runInstallScript } from "./installScript";
 
-/** Minimum CLI version this extension supports. Replaced by CI at release time. */
-export const MIN_CLI_VERSION: string = "0.0.0";
+/** The CLI and extension ship together. Development builds use 0.0.0. */
+export const MIN_CLI_VERSION: string = require("../package.json").version;
 
 const VERSION_QUERY_TIMEOUT_MS = 5_000;
 

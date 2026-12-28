@@ -7,10 +7,12 @@ on:
     paths:
       - "vscode-extension/**"
       - ".github/workflows/test-vscode.yml"
+      - ".github/scripts/verify-vsix.sh"
   pull_request:
     paths:
       - "vscode-extension/**"
       - ".github/workflows/test-vscode.yml"
+      - ".github/scripts/verify-vsix.sh"
 
 jobs:
   test:
@@ -29,3 +31,9 @@ jobs:
 
       - name: Run VSCode Extension tests
         run: cd vscode-extension && pnpm install --frozen-lockfile && pnpm run compile && pnpm test
+      - name: Test a versioned extension package
+        working-directory: vscode-extension
+        run: |
+          pnpm version --no-git-tag-version 1.2.3
+          pnpm exec vsce package -o "$RUNNER_TEMP/test.vsix"
+          bash ../.github/scripts/verify-vsix.sh 1.2.3 "$RUNNER_TEMP/test.vsix"
