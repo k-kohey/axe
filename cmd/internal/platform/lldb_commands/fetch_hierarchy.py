@@ -48,7 +48,7 @@ def fetch_hierarchy_command(debugger, command, result, internal_dict):
     # Call fetchViewHierarchy and write to file
     write_result = _run_expression(
         debugger,
-        f'(BOOL)[(NSData *)[DBGViewDebuggerSupport_iOS fetchViewHierarchy] '
+        f'(BOOL)[(NSData *)[(id)NSClassFromString(@"DBGViewDebuggerSupport_iOS") performSelector:@selector(fetchViewHierarchy)] '
         f'writeToFile:@"{output_path}" atomically:YES]',
     )
     if write_result is None:
