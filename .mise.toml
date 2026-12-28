@@ -2,16 +2,16 @@
 
 [tools]
 # Define the Go version for the project
-go = "1.25.0"
+go = "1.26.12"
 # Define node and cobra-cli for the project, as cobra-cli is an npm package
-nodejs = "25.6.1"
-pnpm = "10.11.0"
+nodejs = "24.24.0"
+pnpm = "10.34.10"
 # idb_companion is required for preview (install via: brew install facebook/fb/idb-companion)
 # Protocol Buffers compiler and Go plugins
 protoc = "33.4"
 "go:google.golang.org/protobuf/cmd/protoc-gen-go" = "v1.36.11"
 "go:google.golang.org/grpc/cmd/protoc-gen-go-grpc" = "v1.6.1"
-"go:golang.org/x/tools/cmd/deadcode" = "v0.45.0"
+"go:golang.org/x/tools/cmd/deadcode" = "v0.54.0"
 golangci-lint = "2.10"
 
 [env]

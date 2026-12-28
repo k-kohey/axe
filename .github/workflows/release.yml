@@ -8,8 +8,8 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: jdx/mise-action@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: jdx/mise-action@a5ec3d509d64a7ab52a24d42140b1d69468bb72d # v5.7.1
       - name: Set extension version from tag
         run: cd vscode-extension && pnpm version --no-git-tag-version "${GITHUB_REF_NAME#v}"
       - name: Inject minimum CLI version into extension
