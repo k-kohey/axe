@@ -82,6 +82,7 @@ func setupSessionTest(t *testing.T) SessionConfig {
 
 	bs := &build.Settings{
 		ModuleName:       "TestModule",
+		AppBundleName:    "TestModule.app",
 		BundleID:         "axe.com.example.TestModule",
 		BuiltProductsDir: builtProducts,
 		DeploymentTarget: "17.0",
@@ -146,13 +147,17 @@ func sessionPreparer(t *testing.T, pc build.ProjectConfig, buildDir string, bs *
 	// to return parseable output. Build can no-op if HasPreviousBuild returns true.
 	fetchOutput := fmt.Sprintf(
 		"BUILD_DIR = %s\n"+
+			"TARGET_NAME = %s\n"+
 			"PRODUCT_MODULE_NAME = %s\n"+
+			"FULL_PRODUCT_NAME = %s\n"+
 			"PRODUCT_BUNDLE_IDENTIFIER = %s\n"+
 			"BUILT_PRODUCTS_DIR = %s\n"+
 			"IPHONEOS_DEPLOYMENT_TARGET = %s\n"+
 			"SWIFT_VERSION = %s\n",
 		filepath.Join(buildDir, "Build", "Products"),
 		bs.ModuleName,
+		bs.ModuleName,
+		bs.AppBundleName,
 		bs.BundleID,
 		bs.BuiltProductsDir,
 		bs.DeploymentTarget,
@@ -190,6 +195,7 @@ func TestNewPreviewSession_Success(t *testing.T) {
 
 	bs := &build.Settings{
 		ModuleName:       "TestModule",
+		AppBundleName:    "TestModule.app",
 		BundleID:         "axe.com.example.TestModule",
 		BuiltProductsDir: builtProducts,
 		DeploymentTarget: "17.0",
@@ -257,6 +263,7 @@ func TestNewPreviewSession_CreateSessionFailure(t *testing.T) {
 	}
 	bs := &build.Settings{
 		ModuleName:       "TestModule",
+		AppBundleName:    "TestModule.app",
 		BundleID:         "axe.com.example.TestModule",
 		BuiltProductsDir: builtProducts,
 		DeploymentTarget: "17.0",
@@ -293,6 +300,7 @@ func TestCapturePreview_SingleCapture(t *testing.T) {
 
 	bs := &build.Settings{
 		ModuleName:       "TestModule",
+		AppBundleName:    "TestModule.app",
 		BundleID:         "axe.com.example.TestModule",
 		BuiltProductsDir: builtProducts,
 		DeploymentTarget: "17.0",
@@ -365,6 +373,7 @@ func TestCapturePreview_MultipleCaptures_UsesHotReload(t *testing.T) {
 
 	bs := &build.Settings{
 		ModuleName:       "TestModule",
+		AppBundleName:    "TestModule.app",
 		BundleID:         "axe.com.example.TestModule",
 		BuiltProductsDir: builtProducts,
 		DeploymentTarget: "17.0",
@@ -460,6 +469,7 @@ func TestCapturePreview_HotReloadFailure_FallsBackToColdStart(t *testing.T) {
 
 	bs := &build.Settings{
 		ModuleName:       "TestModule",
+		AppBundleName:    "TestModule.app",
 		BundleID:         "axe.com.example.TestModule",
 		BuiltProductsDir: builtProducts,
 		DeploymentTarget: "17.0",
@@ -565,6 +575,7 @@ func TestCapturePreview_ContextCanceled_NoFallback(t *testing.T) {
 
 	bs := &build.Settings{
 		ModuleName:       "TestModule",
+		AppBundleName:    "TestModule.app",
 		BundleID:         "axe.com.example.TestModule",
 		BuiltProductsDir: builtProducts,
 		DeploymentTarget: "17.0",
@@ -653,6 +664,7 @@ func TestClose_StopsRuntimeSession(t *testing.T) {
 
 	bs := &build.Settings{
 		ModuleName:       "TestModule",
+		AppBundleName:    "TestModule.app",
 		BundleID:         "axe.com.example.TestModule",
 		BuiltProductsDir: builtProducts,
 		DeploymentTarget: "17.0",

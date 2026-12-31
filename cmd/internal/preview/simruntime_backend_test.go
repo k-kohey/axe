@@ -610,6 +610,7 @@ func setupSimRuntimeStreamTestProject(t *testing.T, tmpDir string) (ProjectConfi
 	}
 	bs := &build.Settings{
 		ModuleName:       "TestModule",
+		AppBundleName:    "TestModule.app",
 		BundleID:         "com.example.TestModule",
 		OriginalBundleID: "com.example.TestModule",
 		BuiltProductsDir: builtProducts,

@@ -63,7 +63,9 @@ func FetchSettings(ctx context.Context, pc ProjectConfig, dirs ProjectDirs, r Ru
 	}
 
 	keys := map[string]string{
+		"TARGET_NAME":                "",
 		"PRODUCT_MODULE_NAME":        "",
+		"FULL_PRODUCT_NAME":          "",
 		"PRODUCT_BUNDLE_IDENTIFIER":  "",
 		"IPHONEOS_DEPLOYMENT_TARGET": "",
 		"SWIFT_VERSION":              "",
@@ -88,7 +90,9 @@ func FetchSettings(ctx context.Context, pc ProjectConfig, dirs ProjectDirs, r Ru
 	builtProductsDir := filepath.Join(dirs.Build, "Build", "Products", config+"-iphonesimulator")
 
 	s := &Settings{
+		TargetName:       keys["TARGET_NAME"],
 		ModuleName:       keys["PRODUCT_MODULE_NAME"],
+		AppBundleName:    keys["FULL_PRODUCT_NAME"],
 		BundleID:         "axe." + keys["PRODUCT_BUNDLE_IDENTIFIER"],
 		OriginalBundleID: keys["PRODUCT_BUNDLE_IDENTIFIER"],
 		BuiltProductsDir: builtProductsDir,
@@ -96,8 +100,14 @@ func FetchSettings(ctx context.Context, pc ProjectConfig, dirs ProjectDirs, r Ru
 		SwiftVersion:     keys["SWIFT_VERSION"],
 	}
 
+	if s.TargetName == "" {
+		return nil, fmt.Errorf("TARGET_NAME not found in build settings")
+	}
 	if s.ModuleName == "" {
 		return nil, fmt.Errorf("PRODUCT_MODULE_NAME not found in build settings")
+	}
+	if s.AppBundleName == "" {
+		return nil, fmt.Errorf("FULL_PRODUCT_NAME not found in build settings")
 	}
 	if s.OriginalBundleID == "" {
 		return nil, fmt.Errorf("PRODUCT_BUNDLE_IDENTIFIER not found in build settings")
@@ -107,7 +117,9 @@ func FetchSettings(ctx context.Context, pc ProjectConfig, dirs ProjectDirs, r Ru
 	}
 
 	slog.Debug("Build settings",
+		"targetName", s.TargetName,
 		"module", s.ModuleName,
+		"app", s.AppBundleName,
 		"bundle", s.BundleID,
 		"products", s.BuiltProductsDir,
 		"target", s.DeploymentTarget,
@@ -189,7 +201,7 @@ func ExtractCompilerPaths(ctx context.Context, s *Settings, dirs ProjectDirs) {
 	// The intermediates use the same <config>-iphonesimulator name as the products.
 	objectsDir := filepath.Join(
 		dirs.Build, "Build", "Intermediates.noindex",
-		"*", filepath.Base(s.BuiltProductsDir), s.ModuleName+".build", "Objects-normal", "arm64",
+		"*", filepath.Base(s.BuiltProductsDir), escapeGlob(s.TargetName)+".build", "Objects-normal", "arm64",
 	)
 	c := newPathCollector(s)
 
@@ -205,6 +217,12 @@ func ExtractCompilerPaths(ctx context.Context, s *Settings, dirs ProjectDirs) {
 	} else if err := collectFromResp(c, path); err != nil {
 		slog.Warn("Failed to read swiftc response file", "path", path, "err", err)
 	}
+}
+
+// escapeGlob makes filepath.Glob match name literally. Unlike a module name, the name
+// of a target or product can contain special characters, e.g. "Hoge [Dev]".
+func escapeGlob(name string) string {
+	return strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`).Replace(name)
 }
 
 // newestFile returns the most recently modified file of paths, or "" if none exists.
@@ -456,12 +474,25 @@ func collectModuleMapSearchPaths(c *pathCollector, moduleMapPath string) {
 // HasPreviousBuild checks whether a .app bundle exists in the build products
 // directory, indicating that a previous build can be reused.
 func HasPreviousBuild(s *Settings, dirs ProjectDirs) bool {
-	appName := s.ModuleName + ".app"
-	primaryPath := filepath.Join(s.BuiltProductsDir, appName)
-	if _, err := os.Stat(primaryPath); err == nil {
-		return true
+	return FindAppBundle(s, dirs) != ""
+}
+
+// FindAppBundle returns the path of the built .app bundle, or "" if there is none.
+// It first checks BuiltProductsDir (configuration-specific), then falls back
+// to a glob across all configuration directories.
+func FindAppBundle(s *Settings, dirs ProjectDirs) string {
+	// A scheme can also build a framework or a library, which cannot host a preview.
+	if filepath.Ext(s.AppBundleName) != ".app" {
+		return ""
 	}
-	pattern := filepath.Join(dirs.Build, "Build", "Products", "*", appName)
-	matches, _ := filepath.Glob(pattern)
-	return len(matches) > 0
+	path := filepath.Join(s.BuiltProductsDir, s.AppBundleName)
+	if _, err := os.Stat(path); err == nil {
+		return path
+	}
+	matches, _ := filepath.Glob(filepath.Join(dirs.Build, "Build", "Products", "*", escapeGlob(s.AppBundleName)))
+	if len(matches) == 0 {
+		return ""
+	}
+	slog.Debug("Found app bundle via glob", "path", matches[0])
+	return matches[0]
 }

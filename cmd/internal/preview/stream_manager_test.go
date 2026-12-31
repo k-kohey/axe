@@ -1064,9 +1064,11 @@ func TestStreamManager_CleanupStreamResources_Idempotent(t *testing.T) {
 
 	// Create a preparer with a fake runner that returns valid settings,
 	// then call Prepare() to populate the cache so that Cached() returns non-nil.
-	output := []byte(`    PRODUCT_MODULE_NAME = TestModule
-    PRODUCT_BUNDLE_IDENTIFIER = com.example.TestModule
+	output := []byte(`    FULL_PRODUCT_NAME = TestModule.app
     IPHONEOS_DEPLOYMENT_TARGET = 17.0
+    PRODUCT_BUNDLE_IDENTIFIER = com.example.TestModule
+    PRODUCT_MODULE_NAME = TestModule
+    TARGET_NAME = TestModule
 `)
 	br := &fakeBuildRunner{fetchOutput: output}
 	pc := ProjectConfig{Project: "/tmp/TestProject.xcodeproj", Scheme: "TestScheme"}

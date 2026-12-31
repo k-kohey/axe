@@ -8,7 +8,9 @@ import (
 // Settings holds values extracted from xcodebuild -showBuildSettings,
 // plus additional compiler paths extracted from the files that the build leaves.
 type Settings struct {
-	ModuleName       string
+	TargetName       string // names the intermediates directory of the target; empty with build info
+	ModuleName       string // valid Swift identifier, so it can differ from the target and app names
+	AppBundleName    string // file name of the product, e.g. "Hoge.app"
 	BundleID         string // axe-prefixed bundle ID (used for terminate/launch)
 	OriginalBundleID string // original bundle ID from xcodebuild
 	BuiltProductsDir string
