@@ -230,11 +230,12 @@ func (s *PreviewSession) coldStart(ctx context.Context, dylibPath string) error 
 	appRunner := newSimRuntimeAppRunner(s.runtime, s.sessionID)
 	terminateApp(ctx, s.bs, s.cfg.DeviceUDID, s.cfg.DeviceSetPath, appRunner)
 
-	if err := launchWithHotReload(ctx, s.bs, s.injection, dylibPath, s.dirs.Socket, s.cfg.DeviceUDID, s.cfg.DeviceSetPath, appRunner); err != nil {
+	pid, err := launchWithHotReload(ctx, s.bs, s.injection, dylibPath, s.dirs.Socket, s.cfg.DeviceUDID, s.cfg.DeviceSetPath, appRunner)
+	if err != nil {
 		return fmt.Errorf("launch: %w", err)
 	}
 
-	err := waitForPreview(ctx, s.dirs.Socket, dylibPath)
+	err = codegen.ShowAtLaunch(ctx, s.dirs.Socket, dylibPath, pid)
 	var previewErr *codegen.PreviewError
 	s.appLaunched = err == nil || errors.As(err, &previewErr)
 	return err

@@ -1053,8 +1053,8 @@ func (a *cleanupCountingAppRunner) Terminate(context.Context, string, string, st
 func (a *cleanupCountingAppRunner) Install(context.Context, string, string, string) error {
 	return nil
 }
-func (a *cleanupCountingAppRunner) Launch(context.Context, string, string, string, map[string]string, []string) error {
-	return nil
+func (a *cleanupCountingAppRunner) Launch(context.Context, string, string, string, map[string]string, []string) (int, error) {
+	return 0, nil
 }
 
 func TestStreamManager_CleanupStreamResources_Idempotent(t *testing.T) {
