@@ -131,7 +131,8 @@ func (b *baseline) differsOnlyIn(members map[int]bool, path string, content []by
 const generatedAfter = 3
 
 // buildLog tells the files that builds generate from those that the user edits. Reacting to the
-// former with a rebuild would write them again, forever.
+// former with a rebuild would write them again, forever. An edit that is undone while the same
+// build is still running goes unnoticed.
 //
 // Streams that share a build directory have to share its log, because each of them also sees what
 // the builds of the others write.
@@ -166,6 +167,11 @@ func (b *loggedBuild) Build(ctx context.Context, args []string) ([]byte, error) 
 func (l *buildLog) begin(code *baseline) *baseline {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	for path := range l.changes {
+		if modTime(path).After(l.end) {
+			l.changes[path] = buildChange{} // who saves a file between builds also does so during them
+		}
+	}
 	l.running = true
 	return readBaseline(slices.AppendSeq(slices.Collect(maps.Keys(code.files)), maps.Keys(l.changes)))
 }
@@ -189,10 +195,6 @@ func (l *buildLog) finish(code *baseline) {
 			l.changes = make(map[string]buildChange)
 		}
 		l.changes[path] = buildChange{builds: builds, last: l.count}
-		if builds == generatedAfter {
-			fmt.Fprintf(os.Stderr, "\n%s changed during %d builds in a row, so it seems to be generated. "+
-				"What builds write to it no longer triggers rebuilds.\n", path, builds)
-		}
 	}
 }
 
@@ -218,17 +220,22 @@ func appBuildTime(bs *build.Settings, dirs previewDirs) time.Time {
 	if err != nil {
 		return time.Time{}
 	}
-	entries, err := os.ReadDir(app)
+	return newestEntry(app)
+}
+
+// newestEntry returns when the last modified entry of a directory was modified.
+func newestEntry(dir string) time.Time {
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return time.Time{}
 	}
-	var latest time.Time
+	var newest time.Time
 	for _, entry := range entries {
-		if modified := modTime(filepath.Join(app, entry.Name())); modified.After(latest) {
-			latest = modified
+		if modified := modTime(filepath.Join(dir, entry.Name())); modified.After(newest) {
+			newest = modified
 		}
 	}
-	return latest
+	return newest
 }
 
 // projectFiles returns the Swift files below root.

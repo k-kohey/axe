@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"slices"
 
 	"github.com/k-kohey/axe/internal/preview/build"
 	pb "github.com/k-kohey/axe/internal/preview/previewproto"
@@ -46,6 +47,24 @@ type eventLoopConfig struct {
 	onFatal func(reason, message string)
 }
 
+// fileChangeBuffer is the size of eventLoopConfig.fileChangeCh. The watcher drops events when it is
+// full, and the loop does not receive any while it builds.
+const fileChangeBuffer = 1000
+
+// receiveAll returns first and what is waiting in ch.
+func receiveAll(first string, ch <-chan string) []string {
+	paths := []string{filepath.Clean(first)}
+	for {
+		select {
+		case path := <-ch:
+			paths = append(paths, filepath.Clean(path))
+		default:
+			slices.Sort(paths)
+			return slices.Compact(paths)
+		}
+	}
+}
+
 // runEventLoop is the unified event loop shared by single-stream and multi-stream modes.
 // It blocks until the context is cancelled or a fatal event occurs (boot crash, idb error).
 func runEventLoop(ctx context.Context, cfg *eventLoopConfig) error {
@@ -54,8 +73,7 @@ func runEventLoop(ctx context.Context, cfg *eventLoopConfig) error {
 	db := watch.NewDebouncer()
 	defer db.Stop()
 
-	// The watcher drops events while nothing receives them, which is before the loop starts and
-	// while it reacts to an event.
+	// Finds changes from before the watcher was started, and those of dropped events.
 	catchUp := func() {
 		for _, path := range cfg.ws.missedChanges() {
 			db.HandleFileChange(path, cfg.ws.trackedSet())
@@ -78,8 +96,7 @@ func runEventLoop(ctx context.Context, cfg *eventLoopConfig) error {
 			return nil
 
 		case path := <-cfg.fileChangeCh:
-			path = filepath.Clean(path)
-			if cfg.ws.relevantChange(path) {
+			for _, path := range cfg.ws.relevantChanges(receiveAll(path, cfg.fileChangeCh)) {
 				db.HandleFileChange(path, cfg.ws.trackedSet())
 			}
 
@@ -99,7 +116,7 @@ func runEventLoop(ctx context.Context, cfg *eventLoopConfig) error {
 			catchUp()
 
 		case <-cfg.nextPreviewCh:
-			handleNextPreviewCmd(ctx, sourceFile, cfg.bs, cfg.dirs, cfg.wctx, cfg.ws)
+			handleNextPreviewCmd(ctx, sourceFile, cfg.pc, cfg.bs, cfg.dirs, cfg.wctx, cfg.ws)
 			catchUp()
 
 		case <-cfg.forceRebuildCh:

@@ -107,7 +107,7 @@ func TestHotReload_KeepsBodiesInTheirMembers(t *testing.T) {
 			ws := newWatchState(&launchThunk{target: target, code: readBaseline([]string{path})}, "0", nil, &buildLog{}, 0, 0)
 			writeFixtureFile(t, filepath.Dir(path), filepath.Base(path), "import SwiftUI\n"+tt.edited+fixturePreview)
 			analysis.ResetCache()
-			plan := ws.plan(job, target, ws.readCode(target))
+			plan := ws.plan(job, target, ws.readCode(target), false)
 			if plan.missing != nil {
 				t.Fatalf("the edit is not hot-reloaded: %v", plan.missing)
 			}

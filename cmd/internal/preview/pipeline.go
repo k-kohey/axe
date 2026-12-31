@@ -180,6 +180,37 @@ func (j thunkJob) compileExcludingFailures(ctx context.Context, files []analysis
 	return dylibPath, kept, nil
 }
 
+// compileForNewApp compiles the thunk to launch an app with that has just been built from code. It
+// removes the members from target that cannot be hot-reloaded.
+//
+// Files that have been edited since are left out, because the user can have made a mistake in
+// them. The next reload brings them in or reports it.
+func (j thunkJob) compileForNewApp(ctx context.Context, target *previewTarget, code *baseline) (string, error) {
+	var files, edited []analysis.FileThunkData
+	for _, f := range target.files {
+		path := filepath.Clean(f.AbsPath)
+		if code.matches(path, target.code.content(path)) {
+			files = append(files, f)
+			continue
+		}
+		edited = append(edited, f)
+		if f.AbsPath == j.sourceFile {
+			files = append(files, f.Restrict(nil)) // for its #Preview
+		}
+	}
+	dylibPath, kept, err := j.compileExcludingFailures(ctx, files)
+	if err != nil {
+		return "", err
+	}
+	target.files = edited
+	for _, f := range kept {
+		if !slices.ContainsFunc(edited, func(e analysis.FileThunkData) bool { return e.AbsPath == f.AbsPath }) {
+			target.files = append(target.files, f)
+		}
+	}
+	return dylibPath, nil
+}
+
 // excludeMembers returns files without ambiguous members and without the failing ones
 // (Replacement.Member values by AbsPath). Dependencies that have no members left are dropped.
 func excludeMembers(files []analysis.FileThunkData, failing map[string]map[int]bool, sourceFile string) []analysis.FileThunkData {

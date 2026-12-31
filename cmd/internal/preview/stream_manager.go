@@ -188,7 +188,7 @@ func (sm *StreamManager) handleAddStream(ctx context.Context, streamID string, a
 		nextPreviewCh:  make(chan struct{}, 1),
 		forceRebuildCh: make(chan struct{}, 1),
 		inputCh:        make(chan *pb.Input, 1),
-		fileChangeCh:   make(chan string, 1),
+		fileChangeCh:   make(chan string, fileChangeBuffer),
 	}
 	sm.streams[streamID] = s
 	sm.mu.Unlock()

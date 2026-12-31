@@ -3,7 +3,6 @@ package preview
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -49,7 +48,7 @@ func runWatcher(ctx context.Context, sourceFile string, pc ProjectConfig,
 	fmt.Fprintf(os.Stderr, "Watching %s for changes (Enter to cycle previews, Ctrl+C to stop)...\n", watchRoot)
 
 	// Create typed channels for the event loop.
-	fileChangeCh := make(chan string, 1)
+	fileChangeCh := make(chan string, fileChangeBuffer)
 	switchFileCh := make(chan string, 1)
 	nextPreviewCh := make(chan struct{}, 1)
 	forceRebuildCh := make(chan struct{}, 1)
@@ -104,8 +103,18 @@ func showCurrentCode(ctx context.Context, sourceFile string, pc ProjectConfig, b
 	// Created AFTER updatePreviewCount so that a selector reset (e.g. preview
 	// removed) is reflected in this compile cycle.
 	job := newWatchJob(sourceFile, bs, dirs, wctx, ws)
-	plan := ws.plan(job, ws.target, ws.seen)
-	if plan.added > 0 && ws.incrementalCount >= defaultStaleThreshold {
+	plan := ws.plan(job, ws.target, ws.seen, pc.UsesBuildInfo())
+	if pc.UsesBuildInfo() && len(plan.rejected) > 0 {
+		// These changes stay out of the preview until the app is built elsewhere. Accept them as
+		// the new baseline, or later body edits would not be hot-reloaded anymore.
+		slog.Warn("Rebuild error", "err", errNeedsRebuild)
+		ws.acceptUnbuiltCode(plan.rejected, ws.seen, bs.SwiftFlagsModule)
+		if ws.upToDate() {
+			return
+		}
+		plan = ws.plan(job, ws.target, ws.seen, true)
+	}
+	if plan.added > 0 && ws.incrementalCount >= defaultStaleThreshold && !pc.UsesBuildInfo() {
 		plan.missing = fmt.Errorf("the dependencies may be outdated after %d incremental reloads", ws.incrementalCount)
 	}
 	if plan.missing != nil {
@@ -133,10 +142,11 @@ func showCurrentCode(ctx context.Context, sourceFile string, pc ProjectConfig, b
 		return
 	}
 	slog.Warn("Hot-reload error", "err", err)
-	// Usually a mistake in the edit, which a rebuild would only report more slowly.
-	// But the edit may also use code from other files that the app does not have yet.
-	if ws.otherFilesChanged(ctx, wctx.sources, pc.ProjectRoot()) {
-		slog.Info("Other files have changed too, performing full rebuild")
+	// Usually a mistake in the edit, which a rebuild would only report more slowly. But the edit
+	// may also use code from other files that the app does not have yet, or be compiled against
+	// modules that do not fit the app.
+	if ws.failed != nil || ws.otherFilesChanged(ctx, wctx.sources, pc.ProjectRoot()) {
+		slog.Info("The error may have another cause, performing full rebuild")
 		rebuildAndRelaunch(ctx, sourceFile, pc, bs, dirs, wctx, ws)
 	}
 }
@@ -147,7 +157,7 @@ func reload(ctx context.Context, job thunkJob, plan *reloadPlan, wctx watchConte
 	// The previous version keeps running when anything below fails.
 	defer sendWatchStatus(wctx, "running")
 
-	dylibPath, err := job.compile(ctx, plan.target.files)
+	dylibPath, err := job.compile(ctx, plan.files)
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -197,19 +207,17 @@ func switchFile(ctx context.Context, newSourceFile string, pc ProjectConfig, bs 
 		return err
 	}
 	code := ws.readCode(target)
-	plan := ws.plan(job, target, code)
+	plan := ws.plan(job, target, code, true)
 
 	// Compiled before a build is tried, because a failed one can leave behind a module that is
 	// newer than the running app.
 	var dylibPath string
 	if pc.UsesBuildInfo() {
-		// There is no rebuild to fall back to, so show what compiles.
-		if plan.missing != nil {
-			plan.target = target
-		}
-		dylibPath, plan.target.files, err = job.compileExcludingFailures(ctx, plan.target.files)
+		// There is no rebuild to fall back to, so show what compiles, even of the missing changes.
+		dylibPath, plan.files, err = job.compileExcludingFailures(ctx, plan.target.files)
+		plan.target.files = plan.files
 	} else {
-		dylibPath, err = job.compile(ctx, plan.target.files)
+		dylibPath, err = job.compile(ctx, plan.files)
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -219,7 +227,7 @@ func switchFile(ctx context.Context, newSourceFile string, pc ProjectConfig, bs 
 	}
 
 	var buildErr error
-	if reason := cmp.Or(plan.missing, err); reason != nil {
+	if reason := cmp.Or(plan.missing, err); reason != nil && !pc.UsesBuildInfo() {
 		slog.Info("The running app cannot show the current code of the file, rebuilding", "reason", reason)
 		var rebuilt *rebuiltPreview
 		rebuilt, code, buildErr = rebuildPreview(ctx, newSourceFile, selector, target, pc, bs, dirs, wctx, ws)
@@ -239,9 +247,9 @@ func switchFile(ctx context.Context, newSourceFile string, pc ProjectConfig, bs 
 	ws.seen = code
 	cleanOldDylibs(dirs.Thunk, job.counter-1)
 	switch {
-	case errors.Is(buildErr, build.ErrRebuildUnsupported):
-		slog.Warn("Rebuild error", "err", buildErr)
-		ws.acceptUnbuiltCode(bs.SwiftFlagsModule)
+	case plan.missing != nil && pc.UsesBuildInfo():
+		slog.Warn("Rebuild error", "err", errNeedsRebuild)
+		ws.acceptUnbuiltCode(plan.rejected, code, bs.SwiftFlagsModule)
 	case buildErr != nil:
 		reportLastBuildShown(buildErr)
 	}
@@ -249,9 +257,12 @@ func switchFile(ctx context.Context, newSourceFile string, pc ProjectConfig, bs 
 }
 
 // reportLastBuildShown tells the user why the preview does not contain the current code.
-func reportLastBuildShown(buildErr error) {
-	fmt.Fprintf(os.Stderr, "\n%v\nShowing the last successful build. Fix the error and save to rebuild.\n", buildErr)
+func reportLastBuildShown(reason error) {
+	fmt.Fprintf(os.Stderr, "\n%v\nShowing the last successful build. Fix the error and save to rebuild.\n", reason)
 }
+
+// errNeedsRebuild is reported for changes that axe cannot bring into an app that it cannot build.
+var errNeedsRebuild = fmt.Errorf("this change needs a rebuild: %w", build.ErrRebuildUnsupported)
 
 // rebuildAndRelaunch rebuilds the app for changes that hot reload cannot bring in, and
 // restarts it with the current preview. After an error, the previous app keeps running.
@@ -260,11 +271,6 @@ func rebuildAndRelaunch(ctx context.Context, sourceFile string, pc ProjectConfig
 	selector := ws.previewSelector
 	rebuilt, code, err := rebuildPreview(ctx, sourceFile, selector, ws.target, pc, bs, dirs, wctx, ws)
 	ws.seen = code
-	if errors.Is(err, build.ErrRebuildUnsupported) {
-		// The change stays out of the preview until the app is built elsewhere. Accept it as
-		// the new baseline, or later body edits would not be hot-reloaded anymore.
-		ws.acceptUnbuiltCode(bs.SwiftFlagsModule)
-	}
 	if err == nil {
 		err = relaunch(ctx, rebuilt, code, selector, bs, dirs, wctx, ws)
 	}
@@ -287,17 +293,19 @@ func rebuildPreview(ctx context.Context, sourceFile, selector string, target *pr
 	// Checked up front, not left to build.Run: the "building" status below would otherwise
 	// reach serve clients although nothing is built.
 	if pc.UsesBuildInfo() {
-		return nil, ws.readCode(target), fmt.Errorf("this change needs a rebuild: %w", build.ErrRebuildUnsupported)
+		return nil, ws.readCode(target), errNeedsRebuild
 	}
 	fmt.Fprintln(os.Stderr, "\nRebuilding...")
 	sendWatchStatus(wctx, "building")
 	defer func() {
 		if err != nil {
+			ws.failed = code
 			sendWatchStatus(wctx, "running")
 		}
 	}()
 
 	code, err = rebuildApp(ctx, pc, bs, dirs, ws.indexCache, ws.builds, ws.knownFiles(target), wctx.build)
+	ws.reportGenerated(target, code)
 	if err != nil {
 		return nil, code, err
 	}
@@ -308,8 +316,7 @@ func rebuildPreview(ctx context.Context, sourceFile, selector string, target *pr
 	if rebuilt.target, err = job.resolveTarget(ctx, ws.preThunkDepth); err != nil {
 		return nil, code, err
 	}
-	rebuilt.dylibPath, rebuilt.target.files, err = job.compileExcludingFailures(ctx, rebuilt.target.files)
-	if err != nil {
+	if rebuilt.dylibPath, err = job.compileForNewApp(ctx, rebuilt.target, code); err != nil {
 		return nil, code, cmp.Or(ctx.Err(), err)
 	}
 	return rebuilt, code, nil
@@ -407,7 +414,7 @@ func handleSwitchFileCmd(
 // handleNextPreviewCmd cycles to the next preview index and hot-reloads.
 func handleNextPreviewCmd(
 	ctx context.Context, sourceFile string,
-	bs *build.Settings, dirs previewDirs, wctx watchContext, ws *watchState,
+	pc ProjectConfig, bs *build.Settings, dirs previewDirs, wctx watchContext, ws *watchState,
 ) {
 	count := ws.previewCount
 	if count <= 1 {
@@ -417,8 +424,18 @@ func handleNextPreviewCmd(
 	ws.previewSelector = strconv.Itoa(ws.previewIndex)
 	fmt.Fprintf(os.Stderr, "\nSwitching to preview %d/%d...\n", ws.previewIndex+1, count)
 	job := newWatchJob(sourceFile, bs, dirs, wctx, ws)
-	if err := reload(ctx, job, ws.plan(job, ws.target, ws.readCode(ws.target)), wctx, ws); err != nil {
+	plan := ws.plan(job, ws.target, ws.readCode(ws.target), true)
+	err := reload(ctx, job, plan, wctx, ws)
+	switch {
+	case ctx.Err() != nil:
+	case err != nil:
 		fmt.Fprintf(os.Stderr, "Reload error: %v\n", err)
+		if ws.failed != nil {
+			slog.Info("The modules may be from a failed build, performing full rebuild")
+			rebuildAndRelaunch(ctx, sourceFile, pc, bs, dirs, wctx, ws)
+		}
+	case plan.missing != nil:
+		reportLastBuildShown(plan.missing)
 	}
 }
 

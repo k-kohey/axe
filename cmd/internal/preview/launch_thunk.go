@@ -74,11 +74,10 @@ func compileLaunchThunk(ctx context.Context, cfg launchThunkConfig) (*launchThun
 	if err != nil {
 		return nil, err
 	}
-	dylibPath, files, err := job.compileExcludingFailures(ctx, target.files)
+	dylibPath, err := job.compileForNewApp(ctx, target, cfg.code)
 	if err != nil {
 		return nil, err
 	}
-	target.files = files
 	return &launchThunk{dylibPath: dylibPath, target: target, code: cfg.code}, nil
 }
 
