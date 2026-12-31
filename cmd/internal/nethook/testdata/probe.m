@@ -1,7 +1,7 @@
 // probe sends the requests described on stdin, all at once, and prints what the
 // app side of URLSession saw. It knows nothing about nethook.
 //
-// stdin:  [{"session":"shared","url":"https://...","method":"GET","headers":{},"body":"...","upload":false,"stream":false,"decideAfterMs":0,"cancelAfterMs":10}]
+// stdin:  [{"session":"shared","url":"https://...","method":"GET","headers":{},"body":"...","upload":false,"stream":false,"streamAfterMs":0,"decideAfterMs":0,"cancelAfterMs":10}]
 // stdout: [{"completions":1,"status":200,"url":"...","headers":{},"body":"...","error":"NSURLErrorDomain -1001","message":"..."}]
 
 #import <Foundation/Foundation.h>
@@ -42,6 +42,7 @@ static void Record(Outcome *outcome, NSData *data, NSURLResponse *response, NSEr
 @property (nonatomic) NSMapTable<NSURLSessionTask *, Outcome *> *outcomes; // complete before the first task resumes
 @property (nonatomic) NSMapTable<NSURLSessionTask *, NSMutableData *> *data;
 @property (nonatomic) NSMapTable<NSURLSessionTask *, NSData *> *streams; // bodies of streamed uploads
+@property (nonatomic) NSMapTable<NSURLSessionTask *, NSNumber *> *streamAfterMs; // time until the app has the body
 @property (nonatomic) NSMapTable<NSURLSessionTask *, NSNumber *> *decideAfterMs; // time to think about a redirect
 @property (nonatomic) BOOL refusesRedirects;
 @end
@@ -51,6 +52,7 @@ static void Record(Outcome *outcome, NSData *data, NSURLResponse *response, NSEr
     _outcomes = [NSMapTable strongToStrongObjectsMapTable];
     _data = [NSMapTable strongToStrongObjectsMapTable];
     _streams = [NSMapTable strongToStrongObjectsMapTable];
+    _streamAfterMs = [NSMapTable strongToStrongObjectsMapTable];
     _decideAfterMs = [NSMapTable strongToStrongObjectsMapTable];
     return self;
 }
@@ -63,7 +65,17 @@ static void Record(Outcome *outcome, NSData *data, NSURLResponse *response, NSEr
                    dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{ completion(decision); });
 }
 - (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task needNewBodyStream:(void (^)(NSInputStream *))completion {
-    completion([NSInputStream inputStreamWithData:[self.streams objectForKey:task]]);
+    NSData *body = [self.streams objectForKey:task];
+    NSInputStream *input;
+    NSOutputStream *output;
+    [NSStream getBoundStreamsWithBufferSize:body.length inputStream:&input outputStream:&output];
+    completion(input);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, [self.streamAfterMs objectForKey:task].longLongValue * NSEC_PER_MSEC),
+                   dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
+        [output open];
+        [output write:body.bytes maxLength:body.length];
+        [output close];
+    });
 }
 - (void)URLSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)task didReceiveData:(NSData *)chunk {
     NSMutableData *data = [self.data objectForKey:task];
@@ -84,16 +96,18 @@ int main(void) {
         Receiver *refuser = [Receiver new];
         refuser.refusesRedirects = YES;
         NSDictionary<NSString *, Receiver *> *receivers = @{@"delegate": follower, @"refusesRedirects": refuser};
+        NSURLSession *plain = [NSURLSession sessionWithConfiguration:NSURLSessionConfiguration.defaultSessionConfiguration];
         NSURLSessionConfiguration *appProtocols = NSURLSessionConfiguration.defaultSessionConfiguration;
         appProtocols.protocolClasses = @[];
         NSDictionary<NSString *, NSURLSession *> *sessions = @{
             @"shared": NSURLSession.sharedSession,
-            @"default": [NSURLSession sessionWithConfiguration:NSURLSessionConfiguration.defaultSessionConfiguration],
+            @"default": plain,
+            @"taskRefusesRedirects": plain, // through a delegate of the task
             @"ephemeral": [NSURLSession sessionWithConfiguration:NSURLSessionConfiguration.ephemeralSessionConfiguration],
             @"delegate": [NSURLSession sessionWithConfiguration:NSURLSessionConfiguration.defaultSessionConfiguration
                                                        delegate:follower
                                                   delegateQueue:nil],
-            @"refusesRedirects": [NSURLSession sessionWithConfiguration:NSURLSessionConfiguration.defaultSessionConfiguration
+            @"refusesRedirects": [NSURLSession sessionWithConfiguration:plain.configuration
                                                                delegate:refuser
                                                           delegateQueue:nil],
             @"appProtocols": [NSURLSession sessionWithConfiguration:appProtocols],
@@ -131,6 +145,7 @@ int main(void) {
                 else task = [session dataTaskWithRequest:request];
                 [receivers[name].outcomes setObject:outcome forKey:task];
                 [receivers[name].streams setObject:body forKey:task];
+                [receivers[name].streamAfterMs setObject:spec[@"streamAfterMs"] forKey:task];
                 [receivers[name].decideAfterMs setObject:spec[@"decideAfterMs"] forKey:task];
             } else {
                 void (^done)(NSData *, NSURLResponse *, NSError *) = ^(NSData *data, NSURLResponse *response, NSError *error) {
@@ -138,6 +153,7 @@ int main(void) {
                 };
                 task = upload ? [session uploadTaskWithRequest:request fromData:body completionHandler:done]
                               : [session dataTaskWithRequest:request completionHandler:done];
+                if ([name isEqual:@"taskRefusesRedirects"]) task.delegate = refuser;
             }
             [tasks addObject:task];
         }

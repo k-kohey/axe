@@ -315,8 +315,6 @@ func TestProxy(t *testing.T) {
 	}
 }
 
-// caFile lifts App Transport Security for the forwarded request. The app's own
-// requests must keep it, or a preview would hide a failure of the real app.
 // Many at once, because a message to the app at the wrong moment turns a followed
 // redirect into the redirect response, and that depends on timing.
 func TestConcurrentProxiedRedirects(t *testing.T) {
@@ -333,6 +331,7 @@ func TestConcurrentProxiedRedirects(t *testing.T) {
 		{request{Session: "delegate", DecideAfterMs: 100}, followed},
 		{request{Session: "refusesRedirects"}, refused},
 		{request{Session: "refusesRedirects", DecideAfterMs: 100}, refused},
+		{request{Session: "taskRefusesRedirects"}, refused},
 	}
 	for _, session := range sessionKinds {
 		variants = append(variants, variant{request{Session: session}, followed})
@@ -371,6 +370,31 @@ func TestProxyStreamsAnUpload(t *testing.T) {
 	}
 }
 
+// The app can stream a body slowly and still state its length. Reading it must
+// not hold up the thread that serves the other requests.
+func TestASlowUploadDoesNotDelayOtherRequests(t *testing.T) {
+	ca := newCertificateAuthority(t)
+	rules := writeRules(t, fmt.Sprintf(`{"rules": [
+		{"url": "https://stub.invalid/*", "stub": {"body": "stubbed", "delayMs": 500}},
+		{"url": "*", "proxy": {"url": %q, "caFile": "ca.pem"}}
+	]}`, startProxy(t, ca)), map[string]string{"ca.pem": string(ca.pem)})
+
+	beforeTheUploadEnds := 2500
+	outcomes, _ := send(t, rules,
+		request{Session: "delegate", URL: "https://api.invalid/up", Method: "PUT", Body: "hello", Stream: true,
+			Headers: map[string]string{"Content-Length": "5"}, StreamAfterMs: 3000},
+		request{URL: "https://stub.invalid/a", CancelAfterMs: &beforeTheUploadEnds})
+
+	if got := outcomes[0]; got.Body != "PUT api.invalid/up length=5 hello" || got.Error != "" {
+		t.Errorf("upload: got %q %q", got.Body, got.Error)
+	}
+	if got := outcomes[1]; got.Body != "stubbed" || got.Error != "" {
+		t.Errorf("stub: got %q %q, want it before the upload ends", got.Body, got.Error)
+	}
+}
+
+// caFile lifts App Transport Security for the forwarded request. The app's own
+// requests must keep it, or a preview would hide a failure of the real app.
 func TestProxyKeepsTransportSecurityForTheApp(t *testing.T) {
 	const blocked = "NSURLErrorDomain -1022"
 	ca := newCertificateAuthority(t)

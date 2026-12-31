@@ -93,7 +93,7 @@ Other limits:
 - A proxied request uses the shared cookie storage, not the storage of the app's session.
 - Authentication challenges of a proxied request do not reach the app's session delegate.
 - A proxied upload does not report progress. If the app streams the body and the server asks for it again, the request ends with -1021.
-- An app that refuses a redirect of a proxied request gets the redirect response after one second.
+- An app that refuses a redirect of a proxied request gets the redirect response after one second. An app that takes about one second to decide and then follows the redirect can get that response too.
 - Each proxied request opens its own connection, and there is no limit per host.
 - `Set-Cookie` in a stub reaches the app as a header but is not stored.
 

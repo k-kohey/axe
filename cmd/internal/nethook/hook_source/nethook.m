@@ -234,27 +234,42 @@ static void NHAllowPrivateAuthority(NSURLSessionConfiguration *configuration) {
     [configuration setValue:context forKey:@"_atsContext"];
 }
 
-// URLSession hands every body to a protocol as a stream, which can be read once.
-// A login challenge or a 307 makes the forwarding session send the body again,
-// and with a stream the request would then never end. A body with a known length
-// is complete in memory or in a file, so reading it does not wait for the app.
-// A body that the app streams stays a stream, see needNewBodyStream below.
-static void NHMakeBodyRepeatable(NSMutableURLRequest *request) {
-    NSInputStream *stream = request.HTTPBodyStream;
-    if (!stream || ![request valueForHTTPHeaderField:@"Content-Length"]) return;
+// Returns nil if the stream fails.
+static NSData *NHReadAll(NSInputStream *stream) {
     NSMutableData *body = [NSMutableData data];
     uint8_t buffer[64 * 1024];
     NSInteger count;
     [stream open];
     while ((count = [stream read:buffer maxLength:sizeof buffer]) > 0) [body appendBytes:buffer length:(NSUInteger)count];
     [stream close];
-    request.HTTPBody = body;
+    return count < 0 ? nil : body;
+}
+
+// URLSession hands every body to a protocol as a stream, which can be read once.
+// A login challenge or a 307 makes the forwarding session send the body again,
+// so a body of known length is read first. An app can also stream such a body
+// and take its time. The thread that calls startLoading serves every request in
+// the process, so the wait happens on another one.
+// A body of unknown length stays a stream, see needNewBodyStream below.
+- (void)forward {
+    NSInputStream *stream = self.request.HTTPBodyStream;
+    if (!stream || ![self.request valueForHTTPHeaderField:@"Content-Length"]) {
+        [self forwardWithBody:nil];
+        return;
+    }
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSData *body = NHReadAll(stream);
+        [self deliver:^{
+            if (body) [self forwardWithBody:body];
+            else [self.client URLProtocol:self didFailWithError:stream.streamError ?: NHError(NSURLErrorRequestBodyStreamExhausted, self.request.URL)];
+        }];
+    });
 }
 
 // Each request gets its own session. A shared one would reuse connections, but
 // it would need a table from task to protocol instance that every request
 // reads and writes. Isolation is worth the extra handshake here.
-- (void)forward {
+- (void)forwardWithBody:(NSData *)body {
     NSURLSessionConfiguration *configuration = NSURLSessionConfiguration.defaultSessionConfiguration;
     configuration.connectionProxyDictionary = _rule.proxySettings;
     configuration.URLCache = nil;
@@ -266,7 +281,7 @@ static void NHMakeBodyRepeatable(NSMutableURLRequest *request) {
     // The timeout configured on that session is not visible here, so the forwarded request must not end first.
     NSMutableURLRequest *request = [self.request mutableCopy];
     request.timeoutInterval = configuration.timeoutIntervalForResource;
-    NHMakeBodyRepeatable(request);
+    if (body) request.HTTPBody = body; // replaces the stream
     _task = [session dataTaskWithRequest:request];
     [_task resume];
     [session finishTasksAndInvalidate]; // the session retains self until then
@@ -380,13 +395,10 @@ static void NHMakeBodyRepeatable(NSMutableURLRequest *request) {
 static NSURLSessionConfiguration *NHHook(NSURLSessionConfiguration *configuration, id<NSURLSessionDelegate> delegate) {
     // A background session runs in another process, where protocol classes do not exist.
     if (configuration.identifier) return configuration;
-    NSMutableArray<Class> *classes = [NSMutableArray arrayWithObject:NHDecidesRedirects(delegate) ? NHRedirectDecidingProtocol.class : NHProtocol.class];
-    for (Class other in configuration.protocolClasses) {
-        // The configuration of an existing session already has one of the two.
-        if (![other isSubclassOfClass:NHProtocol.class]) [classes addObject:other];
-    }
+    // First, because the configuration of an existing session may already have the other class.
+    Class protocol = NHDecidesRedirects(delegate) ? NHRedirectDecidingProtocol.class : NHProtocol.class;
     NSURLSessionConfiguration *hooked = [configuration copy];
-    hooked.protocolClasses = classes;
+    hooked.protocolClasses = [@[protocol] arrayByAddingObjectsFromArray:configuration.protocolClasses ?: @[]];
     return hooked;
 }
 
