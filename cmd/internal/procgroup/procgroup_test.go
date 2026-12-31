@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"os/signal"
 	"strconv"
 	"strings"
 	"syscall"
@@ -163,4 +164,27 @@ func waitForProcessDead(t *testing.T, pid int, label string, timeout time.Durati
 		time.Sleep(50 * time.Millisecond)
 	}
 	t.Errorf("%s (pid %d) is still alive after group kill", label, pid)
+}
+
+func TestNotifyContext_Hangup(t *testing.T) {
+	if signal.Ignored(syscall.SIGHUP) {
+		t.Skip("the tests run under nohup")
+	}
+	for _, ignored := range []bool{false, true} { // in this order, because Ignore cannot be undone
+		if ignored {
+			signal.Ignore(syscall.SIGHUP) // as nohup does
+		}
+		ctx, stop := procgroup.NotifyContext(t.Context())
+		if err := syscall.Kill(os.Getpid(), syscall.SIGHUP); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(200 * time.Millisecond):
+		}
+		if ended := ctx.Err() != nil; ended == ignored {
+			t.Errorf("SIGHUP ignored: %v, context ended: %v", ignored, ended)
+		}
+		stop()
+	}
 }

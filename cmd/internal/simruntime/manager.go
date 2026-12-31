@@ -623,7 +623,8 @@ func isSameApp(path, installed string) bool {
 // to ten seconds between two writes, and installing an app again only keeps what is on disk.
 // So without this, a rebuild could undo what the app or the user has just stored.
 func (m *RuntimeManager) writeDefaults(ctx context.Context, s *Session) {
-	if !s.reusesDevice() && s.info().BundleID == "" {
+	// Only of axe's own simulators is it known when they were booted.
+	if m.deviceSetPath != "" && !s.reusesDevice() && s.info().BundleID == "" {
 		return // no app has run since the boot
 	}
 	ctx, cancel := context.WithTimeout(ctx, writeDefaultsTimeout)

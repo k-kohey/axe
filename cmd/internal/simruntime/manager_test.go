@@ -506,4 +506,8 @@ func TestSession_XcodeDeviceSet(t *testing.T) {
 	}
 	// The simulator may be in use elsewhere, but the app belongs to the session.
 	mac.expectCalls("stop", "terminate")
+
+	// It has kept running, so the app of the last session may have stored something.
+	mac.start(m, mac.app("v2"))
+	mac.expectCalls("next session", "boot", "idb--udid", "launchctl-print", "install", "launch")
 }
