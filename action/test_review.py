@@ -55,3 +55,57 @@ class ReviewTest(unittest.TestCase):
             images, groups = review.screenshots(directory, {"Test.swift": "@@ -2 +4 @@\n+#Preview"})
             self.assertEqual(len(images), 1)
             self.assertEqual(groups[("Test.swift", 4)], [("Test.swift", 4, [0])])
+
+    def run_main(self, tmp, command, entries=(), repo="demo/app"):
+        """Run a command of the action with a fake axe that reports entries. Return its outputs."""
+        event, output = tmp / "event.json", tmp / "output"
+        event.write_text(json.dumps({"pull_request": {
+            "number": 5, "base": {"sha": "base"},
+            "head": {"sha": "head", "repo": {"full_name": repo}}}}))
+        output.write_text("")
+
+        def run(args, **_):
+            if "report" in args:
+                report = Path(args[args.index("-o") + 1])
+                assets = report / "axe_swiftui_preview_report_assets"
+                assets.mkdir(parents=True)
+                (assets / "Test.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+                (report / "previews.json").write_text(json.dumps(entries))
+
+        with patch.dict(review.env, GITHUB_EVENT_NAME="pull_request", GITHUB_EVENT_PATH=str(event),
+                        GITHUB_OUTPUT=str(output), GITHUB_REPOSITORY="demo/app", RUNNER_TEMP=str(tmp)), \
+                patch("review.subprocess.check_output", side_effect=["merge-base", "head"]), \
+                patch("review.subprocess.run", side_effect=run):
+            review.main(command)
+        return output.read_text()
+
+    def test_capture_then_comment(self):
+        image = "axe_swiftui_preview_report_assets/Test.png"
+        entry = dict(source="Test.swift", line=4, image=image, before=image, causes=["Test.swift"])
+        with tempfile.TemporaryDirectory() as name:
+            tmp = Path(name).resolve()
+            self.assertEqual(self.run_main(tmp, "capture", [entry]), "captured=true\n")
+            files = [dict(filename="Test.swift", status="modified", patch="@@ -4 +4 @@\n+#Preview"),
+                     dict(filename="Old.swift", status="removed"),
+                     dict(filename="README.md", status="modified")]
+            with patch("review.api", return_value=files), patch("review.comment") as comment:
+                self.run_main(tmp, "comment")
+            _, changed, directory = comment.call_args.args
+            self.assertEqual(changed, {"Test.swift": files[0]["patch"]})
+            images, groups = review.screenshots(directory, changed)
+            self.assertEqual(len(images), 2)
+            self.assertEqual(groups, {("Test.swift", 4): [("Test.swift", 4, [0, 1])]})
+
+    def test_capture_without_changes(self):
+        with tempfile.TemporaryDirectory() as name:
+            tmp = Path(name).resolve()
+            self.assertEqual(self.run_main(tmp, "capture"), "")
+            self.assertFalse((tmp / "axe-report").exists())
+
+    def test_main_rejects(self):
+        with tempfile.TemporaryDirectory() as name:
+            tmp = Path(name).resolve()
+            with self.assertRaisesRegex(ValueError, "Fork"):
+                self.run_main(tmp, "capture", repo="fork/app")
+            with self.assertRaisesRegex(ValueError, "Unknown command"):
+                self.run_main(tmp, "both")
