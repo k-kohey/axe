@@ -1,3 +1,5 @@
+import HogeC
+import HogeUI
 import SwiftUI
 
 #if canImport(MapKit)
@@ -7,8 +9,12 @@ import MapKit
 // watch_test.go replaces the color and inserts stored properties before body.
 struct HogeView: View {
     var body: some View {
-        Color(red: 1, green: 0, blue: 0)
-            .ignoresSafeArea()
+        VStack(spacing: 0) {
+            Color(red: 1, green: 0, blue: 0)
+                .opacity(hoge_opacity())
+            FugaView()
+        }
+        .ignoresSafeArea()
     }
 
     @ViewBuilder

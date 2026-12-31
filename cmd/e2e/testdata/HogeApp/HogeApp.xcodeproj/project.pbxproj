@@ -5,6 +5,14 @@
 	};
 	objectVersion = 77;
 	objects = {
+		A0000000000000000000000C /* HogeUI in Frameworks */ = {
+			isa = PBXBuildFile;
+			productRef = A00000000000000000000010 /* HogeUI */;
+		};
+		A0000000000000000000000D /* HogeC in Frameworks */ = {
+			isa = PBXBuildFile;
+			productRef = A00000000000000000000011 /* HogeC */;
+		};
 		A00000000000000000000001 /* Project object */ = {
 			isa = PBXProject;
 			buildConfigurationList = A00000000000000000000007;
@@ -15,6 +23,10 @@
 				Base,
 			);
 			mainGroup = A00000000000000000000002;
+			packageReferences = (
+				A0000000000000000000000E /* XCLocalSwiftPackageReference "Packages/HogeUI" */,
+				A0000000000000000000000F /* XCLocalSwiftPackageReference "Packages/HogeC" */,
+			);
 			productRefGroup = A00000000000000000000004 /* Products */;
 			targets = (
 				A00000000000000000000006 /* HogeApp */,
@@ -53,6 +65,7 @@
 			buildConfigurationList = A00000000000000000000009;
 			buildPhases = (
 				A0000000000000000000000B /* Sources */,
+				A00000000000000000000012 /* Frameworks */,
 			);
 			buildRules = (
 			);
@@ -62,6 +75,10 @@
 				A00000000000000000000003 /* HogeApp */,
 			);
 			name = HogeApp;
+			packageProductDependencies = (
+				A00000000000000000000010 /* HogeUI */,
+				A00000000000000000000011 /* HogeC */,
+			);
 			productName = HogeApp;
 			productReference = A00000000000000000000005 /* HogeApp.app */;
 			productType = "com.apple.product-type.application";
@@ -105,6 +122,29 @@
 		};
 		A0000000000000000000000B /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
+		};
+		A0000000000000000000000E /* XCLocalSwiftPackageReference "Packages/HogeUI" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/HogeUI;
+		};
+		A0000000000000000000000F /* XCLocalSwiftPackageReference "Packages/HogeC" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/HogeC;
+		};
+		A00000000000000000000010 /* HogeUI */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = HogeUI;
+		};
+		A00000000000000000000011 /* HogeC */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = HogeC;
+		};
+		A00000000000000000000012 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			files = (
+				A0000000000000000000000C /* HogeUI in Frameworks */,
+				A0000000000000000000000D /* HogeC in Frameworks */,
+			);
 		};
 	};
 	rootObject = A00000000000000000000001 /* Project object */;

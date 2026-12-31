@@ -38,16 +38,18 @@ type outcome string
 const (
 	launched     outcome = " for changes (Enter to cycle previews"
 	hotReloaded  outcome = "Preview hot-reloaded."
+	depReloaded  outcome = "Preview incrementally reloaded." // first edit of a dependency
 	rebuilt      outcome = "Preview rebuilt and relaunched."
 	buildFailed  outcome = `msg="Rebuild error"`
 	reloadFailed outcome = `msg="Hot-reload error"`
 )
 
-// color fills the screen. It is written as Swift code, each channel is 0 or 1.
+// color fills the part of the screen that a view occupies. It is written as Swift code, each channel is 0 or 1.
 type color struct{ red, green, blue int }
 
 var (
 	red     = color{1, 0, 0}
+	green   = color{0, 1, 0}
 	yellow  = color{1, 1, 0}
 	blue    = color{0, 0, 1}
 	magenta = color{1, 0, 1}
@@ -71,10 +73,33 @@ func (c color) matches(p pixel) bool {
 
 type pixel struct{ r, g, b uint32 } // 0 to 255
 
-// source is a version of HogeView.swift.
-type source struct {
+// screen is what the preview shows: HogeView above, and FugaView of a local package below.
+type screen struct{ hoge, fuga color }
+
+// view is a source file that the test edits.
+type view struct {
+	path   string // in the project
+	source string
+	color  color  // in source
+	body   string // first line of the body in source
+}
+
+//go:embed testdata/HogeApp/HogeApp/HogeView.swift
+var hogeSource string
+
+//go:embed testdata/HogeApp/Packages/HogeUI/Sources/HogeUI/FugaView.swift
+var fugaSource string
+
+var (
+	hogeView = view{"HogeApp/HogeView.swift", hogeSource, red, "    var body: some View {\n"}
+	fugaView = view{"Packages/HogeUI/Sources/HogeUI/FugaView.swift", fugaSource, green, "    public var body: some View {\n"}
+)
+
+// version is the content of a view's source file.
+type version struct {
+	view     view
 	color    color
-	property string // added to HogeView, which hot reload cannot do
+	property string // added to the view, which hot reload cannot do
 }
 
 const (
@@ -82,15 +107,11 @@ const (
 	brokenProperty = "@State private var fuga: MissingType = 0"
 )
 
-//go:embed testdata/HogeApp/HogeApp/HogeView.swift
-var hogeView string
-
-func (s source) render(t *testing.T) string {
+func (v version) render(t *testing.T) string {
 	t.Helper()
-	const body = "    var body: some View {\n"
-	text := replaceOnce(t, hogeView, red.String(), s.color.String())
-	if s.property != "" {
-		text = replaceOnce(t, text, body, "    "+s.property+"\n"+body)
+	text := replaceOnce(t, v.view.source, v.view.color.String(), v.color.String())
+	if v.property != "" {
+		text = replaceOnce(t, text, v.view.body, "    "+v.property+"\n"+v.view.body)
 	}
 	return text
 }
@@ -98,48 +119,51 @@ func (s source) render(t *testing.T) string {
 func replaceOnce(t *testing.T, text, old, replacement string) string {
 	t.Helper()
 	if n := strings.Count(text, old); n != 1 {
-		t.Fatalf("HogeView.swift contains %q %d times, want once", old, n)
+		t.Fatalf("the source contains %q %d times, want once", old, n)
 	}
 	return strings.Replace(text, old, replacement, 1)
 }
 
-// session is one run of `axe preview watch`.
+// session is one run of `axe preview watch` for HogeView.
 type session struct {
 	name   string
 	flags  []string
-	launch source
-	screen color // after the launch
+	launch version
+	screen screen // after the launch
 	steps  []step
 }
 
 type step struct {
 	name   string
-	write  source
+	write  version
 	want   outcome
-	screen color
+	screen screen
 }
 
 // sessions run in this order. Each one starts from the build that the previous one left behind.
 var sessions = []session{
 	{
 		name:   "recover while watching",
-		launch: source{color: red},
-		screen: red,
+		launch: version{view: hogeView, color: red},
+		screen: screen{red, green},
 		steps: []step{
-			{"edit body", source{color: yellow}, hotReloaded, yellow},
-			{"break structure", source{magenta, brokenProperty}, buildFailed, yellow},
-			{"fix structure", source{blue, validProperty}, rebuilt, blue},
-			{"edit body again", source{magenta, validProperty}, hotReloaded, magenta},
+			{"edit body", version{view: hogeView, color: yellow}, hotReloaded, screen{yellow, green}},
+			{"edit package", version{view: fugaView, color: blue}, depReloaded, screen{yellow, blue}},
+			{"edit package again", version{view: fugaView, color: magenta}, hotReloaded, screen{yellow, magenta}},
+			{"break structure", version{hogeView, green, brokenProperty}, buildFailed, screen{yellow, magenta}},
+			{"fix structure", version{hogeView, blue, validProperty}, rebuilt, screen{blue, magenta}},
+			{"change structure of package", version{fugaView, red, validProperty}, rebuilt, screen{blue, red}},
+			{"edit body again", version{hogeView, yellow, validProperty}, hotReloaded, screen{yellow, red}},
 		},
 	},
 	{
 		name:   "recover from a broken launch",
 		flags:  []string{"--reuse-build"},
-		launch: source{yellow, brokenProperty},
-		screen: blue, // of the last build, which does not contain later hot reloads
+		launch: version{hogeView, green, brokenProperty},
+		screen: screen{blue, red}, // of the last build, which does not contain later hot reloads
 		steps: []step{
-			{"fix structure", source{red, validProperty}, rebuilt, red},
-			{"edit body", source{yellow, validProperty}, hotReloaded, yellow},
+			{"fix structure", version{hogeView, magenta, validProperty}, rebuilt, screen{magenta, red}},
+			{"edit body", version{hogeView, yellow, validProperty}, hotReloaded, screen{yellow, red}},
 		},
 	},
 }
@@ -179,18 +203,16 @@ type environment struct {
 	udid    string
 }
 
-func (e environment) sourceFile() string {
-	return filepath.Join(e.project, "HogeApp", "HogeView.swift")
-}
+func (e environment) path(v view) string { return filepath.Join(e.project, v.path) }
 
 // write replaces the source file atomically, like editors do, so that axe never reads half of it.
-func (e environment) write(t *testing.T, s source) {
+func (e environment) write(t *testing.T, v version) {
 	t.Helper()
-	tmp := filepath.Join(t.TempDir(), "HogeView.swift")
-	if err := os.WriteFile(tmp, []byte(s.render(t)), 0o644); err != nil {
+	tmp := filepath.Join(t.TempDir(), "View.swift")
+	if err := os.WriteFile(tmp, []byte(v.render(t)), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Rename(tmp, e.sourceFile()); err != nil {
+	if err := os.Rename(tmp, e.path(v.view)); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -223,7 +245,7 @@ type watch struct {
 func startWatch(t *testing.T, env environment, flags []string) *watch {
 	t.Helper()
 	args := append([]string{
-		"preview", "watch", env.sourceFile(),
+		"preview", "watch", env.path(hogeView),
 		"--project", filepath.Join(env.project, "HogeApp.xcodeproj"), "--scheme", "HogeApp",
 		"--device", env.udid, "--headless", "-v",
 	}, flags...)
@@ -256,8 +278,8 @@ func (w *watch) read(stderr io.Reader, log io.WriteCloser) {
 	lines := bufio.NewReader(stderr) // not a Scanner: a build error is one very long line
 	for {
 		line, err := lines.ReadString('\n')
-		_, _ = io.WriteString(log, line)
-		for _, o := range []outcome{launched, hotReloaded, rebuilt, buildFailed, reloadFailed} {
+		_, _ = io.WriteString(log, line) //nolint:gosec // G705 false positive: a log file, not HTML
+		for _, o := range []outcome{launched, hotReloaded, depReloaded, rebuilt, buildFailed, reloadFailed} {
 			if strings.Contains(line, string(o)) {
 				w.outcomes <- o
 			}
@@ -308,13 +330,13 @@ func (w *watch) expect(t *testing.T, want outcome, timeout time.Duration) {
 }
 
 // expectScreen waits until the simulator shows want, and keeps the last screenshot as an artifact.
-func (w *watch) expectScreen(t *testing.T, name string, want color) {
+func (w *watch) expectScreen(t *testing.T, name string, want screen) {
 	t.Helper()
 	path := filepath.Join(t.ArtifactDir(), strings.ReplaceAll(name, " ", "-")+".png")
 	timeout := time.After(screenTimeout)
 	for {
 		got, err := w.env.screenshot(path)
-		if err == nil && want.matches(got) {
+		if err == nil && want.hoge.matches(got.hoge) && want.fuga.matches(got.fuga) {
 			t.Logf("%s: screen shows %v for %v", name, got, want)
 			return
 		}
@@ -326,27 +348,34 @@ func (w *watch) expectScreen(t *testing.T, name string, want color) {
 	}
 }
 
-// screenshot saves the screen to path and returns the pixel in its center.
-func (e environment) screenshot(path string) (pixel, error) {
+// screenPixels holds a pixel from the middle of each view.
+type screenPixels struct{ hoge, fuga pixel }
+
+// screenshot saves the screen to path and returns the pixels to compare.
+func (e environment) screenshot(path string) (screenPixels, error) {
 	deviceSet, err := platform.AxeDeviceSetPath()
 	if err != nil {
-		return pixel{}, err
+		return screenPixels{}, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), screenTimeout/2)
 	defer cancel()
 	data, err := platform.Screenshot(ctx, e.udid, deviceSet)
 	if err != nil {
-		return pixel{}, err
+		return screenPixels{}, err
 	}
 	if err := os.WriteFile(path, data, 0o644); err != nil {
-		return pixel{}, err
+		return screenPixels{}, err
 	}
 	img, err := png.Decode(bytes.NewReader(data))
 	if err != nil {
-		return pixel{}, err
+		return screenPixels{}, err
 	}
-	r, g, b, _ := img.At(img.Bounds().Dx()/2, img.Bounds().Dy()/2).RGBA()
-	return pixel{r >> 8, g >> 8, b >> 8}, nil
+	width, height := img.Bounds().Dx(), img.Bounds().Dy()
+	at := func(y int) pixel {
+		r, g, b, _ := img.At(width/2, y).RGBA()
+		return pixel{r >> 8, g >> 8, b >> 8}
+	}
+	return screenPixels{hoge: at(height / 4), fuga: at(height * 3 / 4)}, nil
 }
 
 func (w *watch) fatalf(t *testing.T, format string, args ...any) {
@@ -418,7 +447,7 @@ func runJSON(t *testing.T, result any, name string, args ...string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), commandTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, name, args...)
+	cmd := exec.CommandContext(ctx, name, args...) //nolint:gosec // G702: running AXE_E2E_BIN is the point
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
