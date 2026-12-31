@@ -9,6 +9,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/k-kohey/axe/internal/nethook"
 	"github.com/k-kohey/axe/internal/preview/build"
 	"github.com/k-kohey/axe/internal/preview/codegen"
 	"github.com/k-kohey/axe/internal/preview/runner"
@@ -27,6 +28,7 @@ type SessionConfig struct {
 	NoHeadless       bool
 	Preparer         *build.Preparer
 	ReuseBuild       bool
+	NetworkRules     *nethook.Rules // nil leaves the app's network traffic alone
 
 	BuildRunner    BuildRunner
 	Toolchain      ToolchainRunner
@@ -53,7 +55,7 @@ type PreviewSession struct {
 	cfg         SessionConfig
 	dirs        previewDirs
 	bs          *build.Settings
-	loaderPath  string
+	injection   injection
 	runtime     simruntime.Manager
 	sessionID   string
 	ownsRuntime bool
@@ -64,7 +66,7 @@ type PreviewSession struct {
 }
 
 // NewPreviewSession creates a PreviewSession by running Build and Boot in parallel,
-// then installing the app and compiling the loader.
+// then installing the app and preparing the injected libraries.
 func NewPreviewSession(ctx context.Context, cfg SessionConfig) (*PreviewSession, error) {
 	runtime := cfg.RuntimeManager
 	ownsRuntime := false
@@ -139,7 +141,7 @@ func NewPreviewSession(ctx context.Context, cfg SessionConfig) (*PreviewSession,
 		return nil, fmt.Errorf("preview dirs: %w", err)
 	}
 
-	// Sequential: Install + Loader (requires both Build result and Boot completion)
+	// Sequential: Install + injected libraries (requires both Build result and Boot completion)
 	appRunner := newSimRuntimeAppRunner(runtime, info.ID)
 	terminateApp(ctx, bs, info.DeviceUDID, cfg.DeviceSetPath, appRunner)
 
@@ -151,13 +153,13 @@ func NewPreviewSession(ctx context.Context, cfg SessionConfig) (*PreviewSession,
 		return nil, fmt.Errorf("install: %w", err)
 	}
 
-	loaderPath, err := codegen.CompileLoader(ctx, dirs.Loader, bs.DeploymentTarget, cfg.Toolchain)
+	inj, err := prepareInjection(ctx, dirs, bs.DeploymentTarget, cfg.NetworkRules, cfg.Toolchain)
 	if err != nil {
 		_ = runtime.StopSession(context.Background(), info.ID)
 		if ownsRuntime {
 			runtime.Shutdown(context.Background())
 		}
-		return nil, fmt.Errorf("compile loader: %w", err)
+		return nil, fmt.Errorf("prepare injection: %w", err)
 	}
 
 	cfg.DeviceUDID = info.DeviceUDID
@@ -165,7 +167,7 @@ func NewPreviewSession(ctx context.Context, cfg SessionConfig) (*PreviewSession,
 		cfg:         cfg,
 		dirs:        dirs,
 		bs:          bs,
-		loaderPath:  loaderPath,
+		injection:   inj,
 		runtime:     runtime,
 		sessionID:   info.ID,
 		ownsRuntime: ownsRuntime,
@@ -233,7 +235,7 @@ func (s *PreviewSession) coldStart(ctx context.Context, dylibPath string) error 
 	appRunner := newSimRuntimeAppRunner(s.runtime, s.sessionID)
 	terminateApp(ctx, s.bs, s.cfg.DeviceUDID, s.cfg.DeviceSetPath, appRunner)
 
-	if err := launchWithHotReload(ctx, s.bs, s.loaderPath, dylibPath, s.dirs.Socket, s.cfg.DeviceUDID, s.cfg.DeviceSetPath, appRunner); err != nil {
+	if err := launchWithHotReload(ctx, s.bs, s.injection, dylibPath, s.dirs.Socket, s.cfg.DeviceUDID, s.cfg.DeviceSetPath, appRunner); err != nil {
 		return fmt.Errorf("launch: %w", err)
 	}
 
@@ -260,6 +262,9 @@ func (s *PreviewSession) pictureOfApp(ctx context.Context, capture func(context.
 		return nil, err
 	}
 	if err := codegen.Ping(ctx, s.dirs.Socket); err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		s.appLaunched = false
 		return nil, fmt.Errorf("the app did not survive the preview: %w", err)
 	}

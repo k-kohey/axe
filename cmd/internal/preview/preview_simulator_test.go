@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"github.com/k-kohey/axe/internal/preview/build"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -315,7 +316,7 @@ func TestLaunchWithHotReload_Success(t *testing.T) {
 
 	err := launchWithHotReload(
 		context.Background(), bs,
-		"/path/to/loader.dylib", "/path/to/thunk.dylib", "/path/to/socket.sock",
+		injection{libraries: []string{"/path/to/loader.dylib"}}, "/path/to/thunk.dylib", "/path/to/socket.sock",
 		"device-uuid", "/device/set",
 		ar,
 	)
@@ -364,7 +365,7 @@ func TestLaunchWithHotReload_Error(t *testing.T) {
 
 	err := launchWithHotReload(
 		context.Background(), bs,
-		"/path/to/loader.dylib", "/path/to/thunk.dylib", "/path/to/socket.sock",
+		injection{libraries: []string{"/path/to/loader.dylib"}}, "/path/to/thunk.dylib", "/path/to/socket.sock",
 		"device-uuid", "",
 		ar,
 	)
@@ -373,26 +374,47 @@ func TestLaunchWithHotReload_Error(t *testing.T) {
 	}
 }
 
-func TestLaunchWithHotReload_InsertLibsFormat(t *testing.T) {
+func TestLaunchWithHotReload_Environment(t *testing.T) {
 	t.Parallel()
 
-	ar := &fakeAppRunner{}
-	bs := &build.Settings{BundleID: "axe.com.example.TestModule"}
-
-	err := launchWithHotReload(
-		context.Background(), bs,
-		"/loader.dylib", "/thunk.dylib", "/socket.sock",
-		"device-uuid", "",
-		ar,
-	)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+	tests := []struct {
+		name string
+		inj  injection
+		want map[string]string
+	}{
+		{
+			name: "loader only",
+			inj:  injection{libraries: []string{"/loader.dylib"}},
+			want: map[string]string{
+				"SIMCTL_CHILD_DYLD_INSERT_LIBRARIES":   "/loader.dylib:/thunk.dylib",
+				"SIMCTL_CHILD_AXE_PREVIEW_SOCKET_PATH": "/socket.sock",
+				"SIMCTL_CHILD_SWIFTUI_VIEW_DEBUG":      "287",
+			},
+		},
+		{
+			name: "a second library with a variable",
+			inj:  injection{libraries: []string{"/loader.dylib", "/hoge.dylib"}, env: map[string]string{"HOGE": "1"}},
+			want: map[string]string{
+				"SIMCTL_CHILD_DYLD_INSERT_LIBRARIES":   "/loader.dylib:/hoge.dylib:/thunk.dylib",
+				"SIMCTL_CHILD_AXE_PREVIEW_SOCKET_PATH": "/socket.sock",
+				"SIMCTL_CHILD_SWIFTUI_VIEW_DEBUG":      "287",
+				"SIMCTL_CHILD_HOGE":                    "1",
+			},
+		},
 	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	// DYLD_INSERT_LIBRARIES should be "loader:thunk" format.
-	insertLibs := ar.launchEnv["SIMCTL_CHILD_DYLD_INSERT_LIBRARIES"]
-	if insertLibs != "/loader.dylib:/thunk.dylib" {
-		t.Errorf("DYLD_INSERT_LIBRARIES = %q, want %q", insertLibs, "/loader.dylib:/thunk.dylib")
+			ar := &fakeAppRunner{}
+			bs := &build.Settings{BundleID: "axe.com.example.TestModule"}
+			if err := launchWithHotReload(context.Background(), bs, tt.inj, "/thunk.dylib", "/socket.sock", "device-uuid", "", ar); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !maps.Equal(ar.launchEnv, tt.want) {
+				t.Errorf("launch env = %v, want %v", ar.launchEnv, tt.want)
+			}
+		})
 	}
 }
 

@@ -57,18 +57,23 @@ var previewReportCmd = &cobra.Command{
 		if err := platform.CheckIDBCompanion(); err != nil {
 			return err
 		}
+		rules, err := loadNetworkRules()
+		if err != nil {
+			return err
+		}
 
 		return report.RunReport(report.ReportOptions{
-			Files:       args,
-			AffectedBy:  reportAffected,
-			Baseline:    reportBaseline,
-			Output:      reportOutput,
-			RenderDelay: reportWait,
-			Format:      reportFormat,
-			PC:          pc,
-			Device:      previewDevice,
-			Concurrency: reportConcurrency,
-			ReuseBuild:  reportReuseBuild,
+			Files:        args,
+			AffectedBy:   reportAffected,
+			Baseline:     reportBaseline,
+			Output:       reportOutput,
+			RenderDelay:  reportWait,
+			Format:       reportFormat,
+			PC:           pc,
+			Device:       previewDevice,
+			Concurrency:  reportConcurrency,
+			ReuseBuild:   reportReuseBuild,
+			NetworkRules: rules,
 		})
 	},
 }

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sync"
 
+	"github.com/k-kohey/axe/internal/nethook"
 	"github.com/k-kohey/axe/internal/preview/analysis"
 	"github.com/k-kohey/axe/internal/preview/build"
 	"github.com/k-kohey/axe/internal/preview/codegen"
@@ -36,8 +37,9 @@ type RunOptions struct {
 	FullThunk       bool
 	Strict          bool
 	NoHeadless      bool
-	MaxThunkFiles   int // max tracked files for incremental thunk (0 = unlimited)
-	PreThunkDepth   int // initial thunk generation depth (0 = target only, 1 = direct deps)
+	MaxThunkFiles   int            // max tracked files for incremental thunk (0 = unlimited)
+	PreThunkDepth   int            // initial thunk generation depth (0 = target only, 1 = direct deps)
+	NetworkRules    *nethook.Rules // nil leaves the app's network traffic alone
 
 	// Preparer caches FetchSettings results across multiple Run invocations.
 	// When set, Run() delegates to Preparer.Prepare() instead of calling
@@ -113,7 +115,7 @@ func (s *sharedIndexCache) Set(c *analysis.IndexStoreCache) {
 const defaultStaleThreshold = 5
 
 // watchState holds mutable state for the watch loop, protected by a mutex.
-// Immutable configuration (device, loaderPath, etc.) lives in watchContext.
+// Immutable configuration (device, injection, etc.) lives in watchContext.
 type watchState struct {
 	mu              sync.Mutex
 	reloadCounter   int
@@ -141,7 +143,7 @@ type watchState struct {
 type watchContext struct {
 	device        string // simulator device identifier for simctl
 	deviceSetPath string // custom device set path for simctl --set
-	loaderPath    string // path to the compiled loader binary
+	injection     injection
 	streamID      string // protocol stream id in serve mode
 	serve         bool   // true when running in serve mode (IDE integration)
 	ew            *protocol.EventWriter
@@ -162,6 +164,7 @@ type previewDirs struct {
 	Session string // Root/devices/<device-udid>
 	Thunk   string // Session/thunk
 	Loader  string // Session/loader
+	Nethook string // Session/nethook
 	Staging string // Session/staging
 	Socket  string // Session/loader.sock
 }
@@ -202,6 +205,7 @@ func newPreviewDirs(projectPath string, deviceUDID string) (previewDirs, error) 
 		Session:     session,
 		Thunk:       filepath.Join(session, "thunk"),
 		Loader:      filepath.Join(session, "loader"),
+		Nethook:     filepath.Join(session, "nethook"),
 		Staging:     filepath.Join(session, "staging"),
 		Socket:      socketPath,
 	}, nil

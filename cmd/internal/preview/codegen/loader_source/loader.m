@@ -4,6 +4,7 @@
 #import <pthread.h>
 #import <sys/socket.h>
 #import <sys/un.h>
+#import <time.h>
 #import <unistd.h>
 
 #define LOG(fmt, ...) NSLog(@"[axe-loader] " fmt, ##__VA_ARGS__)
@@ -33,17 +34,20 @@ static BOOL appHasWindow(void) {
 }
 
 static const useconds_t pollMicros = 50 * 1000;
-// The app may never become active, e.g. while it asks for a permission. After 3 seconds the
+// The app may never become active, e.g. while it asks for a permission. After this time the
 // preview is mounted into whatever window exists.
-static const int readyPollCount = 60;
-// Without any window there is nowhere to mount it. Give up after 12 seconds, which is before
-// axe stops waiting for the reply.
-static const int windowPollCount = 240;
+static const uint64_t readyWaitNanos = 3 * NSEC_PER_SEC;
+// Without any window there is nowhere to mount it. Give up before axe stops waiting for the
+// reply (reloadTimeout in loader.go).
+static const uint64_t windowWaitNanos = 12 * NSEC_PER_SEC;
 
-// Main thread only. Whether to mount the preview at the given poll, counted from 0.
-static BOOL shouldMount(int poll) {
-    if (didMount || appIsReady() || poll >= windowPollCount) return YES;
-    return poll >= readyPollCount && appHasWindow();
+static uint64_t nowNanos(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
+
+// Main thread only. Whether to mount the preview now, after waiting since start.
+static BOOL shouldMount(uint64_t start) {
+    if (didMount || appIsReady()) return YES;
+    uint64_t waited = nowNanos() - start;
+    return waited >= windowWaitNanos || (waited >= readyWaitNanos && appHasWindow());
 }
 
 static char *mount(RefreshFunc refresh) {
@@ -61,7 +65,8 @@ static void reply(int client, const char *prefix, const char *message) {
     for (int i = 0; i < length - 1; i++) {
         if (line[i] == '\n') line[i] = ' ';
     }
-    write(client, line, length);
+    // axe may have stopped waiting. The reply must not kill the app with SIGPIPE then.
+    send(client, line, length, MSG_NOSIGNAL);
     free(line);
 }
 
@@ -80,10 +85,12 @@ static void load(int client, const char *path) {
         return;
     }
 
+    uint64_t start = nowNanos();
     __block BOOL ready = NO;
-    for (int poll = 0; !ready; poll++) {
-        if (poll > 0) usleep(pollMicros);
-        dispatch_sync(dispatch_get_main_queue(), ^{ ready = shouldMount(poll); });
+    while (YES) {
+        dispatch_sync(dispatch_get_main_queue(), ^{ ready = shouldMount(start); });
+        if (ready) break;
+        usleep(pollMicros);
     }
     __block char *result = NULL;
     dispatch_sync(dispatch_get_main_queue(), ^{ result = mount(refresh); });
@@ -141,11 +148,11 @@ static void *listener_thread(void *arg) {
 }
 
 // Mounts the preview injected at launch, unless a reload command does so first.
-static void mountAtLaunch(int poll) {
+static void mountAtLaunch(uint64_t start) {
     if (didMount) return;
-    if (!shouldMount(poll)) {
+    if (!shouldMount(start)) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, pollMicros * NSEC_PER_USEC),
-                       dispatch_get_main_queue(), ^{ mountAtLaunch(poll + 1); });
+                       dispatch_get_main_queue(), ^{ mountAtLaunch(start); });
         return;
     }
     RefreshFunc refresh = (RefreshFunc)dlsym(RTLD_DEFAULT, "axe_preview_refresh");
@@ -171,5 +178,5 @@ static void axe_loader_init(void) {
     pthread_detach(tid);
     LOG("Loader initialized, socket: %s", sock_path);
 
-    dispatch_async(dispatch_get_main_queue(), ^{ mountAtLaunch(0); });
+    dispatch_async(dispatch_get_main_queue(), ^{ mountAtLaunch(nowNanos()); });
 }
