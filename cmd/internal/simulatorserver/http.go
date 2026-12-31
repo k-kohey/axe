@@ -194,7 +194,7 @@ func (s *HTTPServer) handleLaunch(w http.ResponseWriter, r *http.Request, sessio
 	if req.SessionId == "" {
 		req.SessionId = sessionID
 	}
-	if err := s.runtime.LaunchApp(r.Context(), req.GetSessionId(), req.GetBundleId(), req.GetEnv(), req.GetArgs()); err != nil {
+	if _, err := s.runtime.LaunchApp(r.Context(), req.GetSessionId(), req.GetBundleId(), req.GetEnv(), req.GetArgs()); err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}

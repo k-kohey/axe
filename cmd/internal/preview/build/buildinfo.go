@@ -76,6 +76,7 @@ func (b *BuildInfo) Settings() (*Settings, error) {
 	appName := strings.TrimSuffix(filepath.Base(b.AppBundlePath), ".app")
 	s := &Settings{
 		ModuleName:       appName,
+		AppBundleName:    filepath.Base(b.AppBundlePath),
 		BundleID:         "axe." + b.AppBundleID,
 		OriginalBundleID: b.AppBundleID,
 		BuiltProductsDir: filepath.Dir(b.AppBundlePath),

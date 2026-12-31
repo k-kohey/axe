@@ -12,8 +12,8 @@ import (
 
 	"github.com/k-kohey/axe/internal/nethook"
 	"github.com/k-kohey/axe/internal/platform"
-	"github.com/k-kohey/axe/internal/preview/analysis"
 	"github.com/k-kohey/axe/internal/preview/build"
+	"github.com/k-kohey/axe/internal/preview/codegen"
 	pb "github.com/k-kohey/axe/internal/preview/previewproto"
 	"github.com/k-kohey/axe/internal/preview/protocol"
 	"github.com/k-kohey/axe/internal/preview/runner"
@@ -91,7 +91,7 @@ func Run(opts RunOptions) error {
 	br, tc, ar, fc, sl := defaultRunners()
 
 	// Fail before the slow build and boot if there is nothing to preview.
-	if _, err := analysis.FindPreview(opts.SourceFile, opts.PreviewSelector); err != nil {
+	if _, err := resolvePreview(opts.SourceFile, opts.PreviewSelector, opts.Expr); err != nil {
 		return err
 	}
 
@@ -251,13 +251,13 @@ func Run(opts RunOptions) error {
 
 	sendStatus("running")
 	done = step.begin("Launching app...")
-	err = launchWithHotReload(ctx, bs, inj, thunk.dylibPath, dirs.Socket, device, deviceSetPath, runtimeApp)
+	pid, err := launchWithHotReload(ctx, bs, inj, thunk.dylibPath, dirs.Socket, device, deviceSetPath, runtimeApp)
 	done()
 	if err != nil {
 		sendStopped("runtime_error", err.Error(), "")
 		return err
 	}
-	previewErr := waitForPreview(ctx, dirs.Socket, thunk.dylibPath)
+	previewErr := codegen.ShowAtLaunch(ctx, dirs.Socket, thunk.dylibPath, pid)
 	reportPreviewFailure(ctx, previewErr)
 
 	ws := newWatchState(thunk, opts.PreviewSelector, indexCache, builds, opts.MaxThunkFiles, opts.PreThunkDepth)
@@ -347,6 +347,7 @@ func runOneshot(ctx context.Context, opts RunOptions, br BuildRunner, tc Toolcha
 	err = sess.CapturePreview(ctx, CaptureRequest{
 		SourceFile:      opts.SourceFile,
 		PreviewSelector: opts.PreviewSelector,
+		Expr:            opts.Expr,
 		OnReady:         opts.OnReady,
 	})
 	if err == nil && opts.OnScreenshot != nil {

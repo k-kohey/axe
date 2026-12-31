@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/k-kohey/axe/internal/platform"
 	"github.com/k-kohey/axe/internal/procgroup"
 )
 
@@ -84,21 +85,17 @@ func (r *App) Install(ctx context.Context, device, appPath, deviceSetPath string
 	return nil
 }
 
-func (r *App) Launch(ctx context.Context, device, bundleID, deviceSetPath string, env map[string]string, args []string) error {
-	launchCmd := simctlCmd(ctx, deviceSetPath, append([]string{"launch", device, bundleID}, args...)...)
+func (r *App) Launch(ctx context.Context, device, bundleID, deviceSetPath string, env map[string]string, args []string) (int, error) {
+	launchCmd := simctlCmd(ctx, deviceSetPath, append(platform.LaunchArgs(device, bundleID), args...)...)
 	launchCmd.Env = os.Environ()
 	for k, v := range env {
 		launchCmd.Env = append(launchCmd.Env, k+"="+v)
 	}
-	// simctl launch prints "<bundle-id>: <pid>" to stdout. Route it to stderr
-	// so it doesn't pollute stdout, which may carry binary screenshot data
-	// (oneshot mode) or JSON Lines protocol messages (serve mode).
-	launchCmd.Stdout = os.Stderr
-	launchCmd.Stderr = os.Stderr
-	if err := launchCmd.Run(); err != nil {
-		return fmt.Errorf("simctl launch failed: %w", err)
+	out, err := launchCmd.CombinedOutput()
+	if err != nil {
+		return 0, fmt.Errorf("simctl launch failed: %w\n%s", err, out)
 	}
-	return nil
+	return platform.LaunchedPID(out, bundleID), nil
 }
 
 // --- FileCopy ---

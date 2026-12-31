@@ -6,6 +6,21 @@ import (
 	"strconv"
 )
 
+// ExpressionPreview returns the #Preview block whose body is expr: a Swift expression or
+// several statements. Compiler errors in it are reported at --expr:<line>.
+//
+// The directive has no closing one because it cannot be nested: the thunk template closes it.
+// It precedes the macro because @Previewable must come first in the macro's body.
+//
+// @available lets an app with an older deployment target use @Previewable and UIKit views,
+// because #Preview accepts them only from iOS 17.
+func ExpressionPreview(expr string) PreviewBlock {
+	return PreviewBlock{
+		StartLine: 1,
+		Source:    "#sourceLocation(file: \"--expr\", line: 1)\n@available(iOS 17.0, *) #Preview { " + expr + "\n}",
+	}
+}
+
 // SelectPreview selects a preview block by name or 0-based index string.
 // If selector is empty, returns the first block.
 func SelectPreview(blocks []PreviewBlock, selector string) (PreviewBlock, error) {

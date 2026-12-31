@@ -308,8 +308,8 @@ func (l *buildLog) savedSinceBuild(path string) bool {
 
 // appBuildTime returns when the app in the build directory was last changed by a build.
 func appBuildTime(bs *build.Settings, dirs previewDirs) time.Time {
-	app, err := resolveAppBundle(bs, dirs)
-	if err != nil {
+	app := build.FindAppBundle(bs, dirs.ProjectDirs)
+	if app == "" {
 		return time.Time{}
 	}
 	return newestEntry(app)

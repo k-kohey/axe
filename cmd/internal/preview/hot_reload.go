@@ -12,6 +12,7 @@ import (
 
 	"github.com/k-kohey/axe/internal/preview/analysis"
 	"github.com/k-kohey/axe/internal/preview/build"
+	"github.com/k-kohey/axe/internal/preview/codegen"
 	pb "github.com/k-kohey/axe/internal/preview/previewproto"
 	"github.com/k-kohey/axe/internal/preview/watch"
 )
@@ -345,10 +346,11 @@ func relaunch(ctx context.Context, rebuilt *rebuiltPreview, code *baseline, sele
 	if _, err := installApp(ctx, bs, dirs, wctx.device, wctx.deviceSetPath, wctx.app, wctx.copier); err != nil {
 		return fmt.Errorf("install: %w", err)
 	}
-	if err := launchWithHotReload(ctx, bs, wctx.injection, rebuilt.dylibPath, dirs.Socket, wctx.device, wctx.deviceSetPath, wctx.app); err != nil {
+	pid, err := launchWithHotReload(ctx, bs, wctx.injection, rebuilt.dylibPath, dirs.Socket, wctx.device, wctx.deviceSetPath, wctx.app)
+	if err != nil {
 		return fmt.Errorf("launch: %w", err)
 	}
-	previewErr := waitForPreview(ctx, dirs.Socket, rebuilt.dylibPath)
+	previewErr := codegen.ShowAtLaunch(ctx, dirs.Socket, rebuilt.dylibPath, pid)
 	reportPreviewFailure(ctx, previewErr)
 
 	ws.replaceApp(code)

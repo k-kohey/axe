@@ -39,7 +39,7 @@ func TestDeploy(t *testing.T) {
 			startFakeSocketCustom(t, dirs.Socket, func(conn net.Conn) {
 				scanner := bufio.NewScanner(conn)
 				if !scanner.Scan() {
-					return // WaitForReady
+					return
 				}
 				reloads <- scanner.Text()
 				response := "OK\n"

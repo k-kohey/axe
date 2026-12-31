@@ -11,7 +11,6 @@ import (
 
 	"github.com/k-kohey/axe/internal/preview/build"
 	"github.com/k-kohey/axe/internal/preview/buildlock"
-	"github.com/k-kohey/axe/internal/preview/codegen"
 	"howett.net/plist"
 )
 
@@ -19,25 +18,6 @@ func terminateApp(ctx context.Context, bs *build.Settings, device, deviceSetPath
 	if err := ar.Terminate(ctx, device, bs.BundleID, deviceSetPath); err != nil {
 		slog.Debug("terminate app (may not be running)", "err", err)
 	}
-}
-
-// resolveAppBundle locates the .app bundle in the build products directory.
-// It first checks BuiltProductsDir (configuration-specific), then falls back
-// to a glob across all configuration directories.
-func resolveAppBundle(bs *build.Settings, dirs previewDirs) (string, error) {
-	appName := bs.ModuleName + ".app"
-	srcAppPath := filepath.Join(bs.BuiltProductsDir, appName)
-
-	if _, err := os.Stat(srcAppPath); err != nil {
-		pattern := filepath.Join(dirs.Build, "Build", "Products", "*", appName)
-		matches, _ := filepath.Glob(pattern)
-		if len(matches) == 0 {
-			return "", fmt.Errorf("app bundle not found: %s", srcAppPath)
-		}
-		srcAppPath = matches[0]
-		slog.Debug("Found app bundle via glob", "path", srcAppPath)
-	}
-	return srcAppPath, nil
 }
 
 // stageAppBundle copies the .app bundle from dirs.Build to dirs.Staging
@@ -49,9 +29,9 @@ func stageAppBundle(ctx context.Context, bs *build.Settings, dirs previewDirs, f
 	}
 	defer lock.RUnlock()
 
-	srcAppPath, err := resolveAppBundle(bs, dirs)
-	if err != nil {
-		return "", err
+	srcAppPath := build.FindAppBundle(bs, dirs.ProjectDirs)
+	if srcAppPath == "" {
+		return "", fmt.Errorf("app bundle not found: %s", filepath.Join(bs.BuiltProductsDir, bs.AppBundleName))
 	}
 
 	// Copy the app bundle to the session-specific staging directory so we
@@ -179,7 +159,8 @@ func rewriteEmbeddedAppExtensionBundleID(plistPath, originalBundleID, bundleID s
 
 // launchWithHotReload launches the app with the injected libraries and the
 // initial thunk dylib, plus the socket path for hot-reload communication.
-func launchWithHotReload(ctx context.Context, bs *build.Settings, inj injection, thunkPath, socketPath string, device, deviceSetPath string, ar AppRunner) error {
+// It returns the process for codegen.ShowAtLaunch.
+func launchWithHotReload(ctx context.Context, bs *build.Settings, inj injection, thunkPath, socketPath string, device, deviceSetPath string, ar AppRunner) (pid int, err error) {
 	libraries := slices.Concat(inj.libraries, []string{thunkPath})
 
 	env := map[string]string{
@@ -192,19 +173,6 @@ func launchWithHotReload(ctx context.Context, bs *build.Settings, inj injection,
 	}
 
 	return ar.Launch(ctx, device, bs.BundleID, deviceSetPath, env, nil)
-}
-
-// waitForPreview waits until the launched app shows the preview of the thunk at thunkPath.
-// The explicit request makes the first mount deterministic, and its answer is the only
-// way to learn that the app crashed or that the preview cannot be shown.
-func waitForPreview(ctx context.Context, socketPath, thunkPath string) error {
-	if err := codegen.WaitForReady(ctx, socketPath); err != nil {
-		return fmt.Errorf("wait for ready: %w", err)
-	}
-	if err := codegen.SendReloadCommand(ctx, socketPath, thunkPath); err != nil {
-		return fmt.Errorf("initial reload: %w", err)
-	}
-	return nil
 }
 
 // reportPreviewFailure tells the user of watch and serve that the preview is not shown.

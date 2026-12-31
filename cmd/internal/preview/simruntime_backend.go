@@ -8,6 +8,7 @@ import (
 
 	"github.com/k-kohey/axe/internal/preview/analysis"
 	"github.com/k-kohey/axe/internal/preview/build"
+	"github.com/k-kohey/axe/internal/preview/codegen"
 	pb "github.com/k-kohey/axe/internal/preview/previewproto"
 	"github.com/k-kohey/axe/internal/simruntime"
 )
@@ -29,7 +30,7 @@ func (r *simRuntimeAppRunner) Install(ctx context.Context, _ string, appPath, _ 
 	return r.manager.InstallApp(ctx, r.sessionID, appPath)
 }
 
-func (r *simRuntimeAppRunner) Launch(ctx context.Context, _ string, bundleID, _ string, env map[string]string, args []string) error {
+func (r *simRuntimeAppRunner) Launch(ctx context.Context, _ string, bundleID, _ string, env map[string]string, args []string) (int, error) {
 	return r.manager.LaunchApp(ctx, r.sessionID, bundleID, env, args)
 }
 
@@ -159,11 +160,12 @@ func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream
 	}
 
 	sendStatus("running")
-	if err := launchWithHotReload(ctx, bs, s.injection, thunk.dylibPath, s.dirs.Socket, info.DeviceUDID, sm.deviceSetPath, s.appRunner); err != nil {
+	pid, err := launchWithHotReload(ctx, bs, s.injection, thunk.dylibPath, s.dirs.Socket, info.DeviceUDID, sm.deviceSetPath, s.appRunner)
+	if err != nil {
 		s.sendStopped(sm.ew, "runtime_error", err.Error(), "")
 		return
 	}
-	previewErr := waitForPreview(ctx, s.dirs.Socket, thunk.dylibPath)
+	previewErr := codegen.ShowAtLaunch(ctx, s.dirs.Socket, thunk.dylibPath, pid)
 	reportPreviewFailure(ctx, previewErr)
 
 	s.ws = newWatchState(thunk, initialSelector, sm.indexCache, sm.builds, sm.maxThunkFiles, sm.preThunkDepth)

@@ -13,7 +13,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-kohey/axe/internal/preview/analysis"
+	"github.com/k-kohey/axe/internal/preview/build"
 	"github.com/k-kohey/axe/internal/preview/codegen"
+	"github.com/k-kohey/axe/internal/preview/runner"
 )
 
 func TestPreviewForms(t *testing.T) {
@@ -118,7 +121,11 @@ import UIKit
 // user's module here, so its import is dropped and moduleSrc is compiled along instead.
 func compilePreviewForm(t *testing.T, src, moduleSrc, dir, sdk, target, swiftVersion string, flags ...string) ([]byte, error) {
 	t.Helper()
-	paths, err := codegen.GenerateMainOnlyThunk("Unused", filepath.Join(dir, "thunk"+swiftVersion), src, "", []string{"import UIKit"}, 0)
+	preview, err := analysis.FindPreview(src, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths, err := codegen.GenerateMainOnlyThunk("Unused", filepath.Join(dir, "thunk"+swiftVersion), src, preview, []string{"import UIKit"}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,4 +146,84 @@ func compilePreviewForm(t *testing.T, src, moduleSrc, dir, sdk, target, swiftVer
 		moduleSrc,
 	}, slices.Concat(flags, paths)...)
 	return exec.CommandContext(ctx, "xcrun", args...).CombinedOutput()
+}
+
+// TestExpressionPreview compiles expressions the way the CLI does, against a source file
+// that has no #Preview. Its private types and its imports must be in reach.
+func TestExpressionPreview(t *testing.T) {
+	sdk := simulatorSDKPath(t)
+	src := writeFixtureFile(t, t.TempDir(), "HogeView.swift", `import SwiftUI
+import MapKit
+
+private struct HogeView: View {
+    let title: String
+    @Binding var isOn: Bool
+    var body: some View { Toggle(title, isOn: $isOn) }
+}
+
+private final class HogeViewController: UIViewController {}
+
+struct HogeModel {}
+`)
+	// The thunk keeps the deployment target of the app, which may be older than #Preview.
+	moduleDirs := map[string]string{}
+	for _, v := range []string{"15.0", "17.0"} {
+		moduleDirs[v], _ = buildFixtureModuleFor(t, []string{src}, compileTestModuleName, sdk, "arm64-apple-ios"+v+"-simulator")
+	}
+
+	tests := []struct {
+		name, expr string
+		wantErr    string // empty if the expression is valid
+	}{
+		{"view", `HogeView(title: "a", isOn: .constant(true))`, ""},
+		{"statements that return a UIView", "let label = UILabel()\nlabel.text = \"a\"\nreturn label", ""},
+		{"UIViewController", `HogeViewController()`, ""},
+		{"import of the source file", `MKMapView()`, ""},
+		{"trailing comment", `HogeView(title: "a", isOn: .constant(true)) // } the end`, ""},
+		{"several lines", "VStack {\n    HogeView(title: \"a\", isOn: .constant(true))\n    Divider()\n}", ""},
+		{"previewable", `@Previewable @State var on = true; HogeView(title: "a", isOn: $on)`, ""},
+		{"previewable on its own line", "@Previewable @State var on = true\nHogeView(title: \"a\", isOn: $on)", ""},
+		{"wrong argument", `HogeView(titel: "a", isOn: .constant(true))`, "--expr:1:"},
+		{"wrong argument on a later line", "VStack {\n    HogeView(titel: \"a\", isOn: .constant(true))\n}", "--expr:2:"},
+		{"not a view", `HogeModel()`, "--expr:1:"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			for target, moduleDir := range moduleDirs {
+				for _, v := range []string{"5.0", "6.0"} {
+					err := compileExpression(t, src, tt.expr, moduleDir, target, v)
+					if tt.wantErr == "" && err != nil {
+						t.Errorf("iOS %s, Swift %s: %v", target, v, err)
+					}
+					if tt.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErr) || strings.Contains(err.Error(), src+":")) {
+						t.Errorf("iOS %s, Swift %s: err = %v, want one reported at %s and not in the source file", target, v, err, tt.wantErr)
+					}
+				}
+			}
+		})
+	}
+}
+
+func compileExpression(t *testing.T, src, expr, moduleDir, target, swiftVersion string) error {
+	t.Helper()
+	preview, err := resolvePreview(src, "", expr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	bs := &build.Settings{
+		SourceModules:    map[string]string{src: compileTestModuleName},
+		BuiltProductsDir: moduleDir,
+		DeploymentTarget: target,
+		SwiftVersion:     swiftVersion,
+	}
+	dirs := previewDirs{
+		ProjectDirs: build.ProjectDirs{Build: filepath.Join(dir, "build")},
+		Thunk:       filepath.Join(dir, "thunk"),
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	_, err = compileMainOnlyPipeline(ctx, src, bs, dirs, preview, 0, &runner.Toolchain{})
+	return err
 }

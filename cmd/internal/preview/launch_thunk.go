@@ -105,7 +105,11 @@ func (cfg launchThunkConfig) compileForReusedApp(ctx context.Context) (*launchTh
 func (cfg launchThunkConfig) compileForStaleApp(ctx context.Context, buildErr error) (*launchThunk, error) {
 	cfg.onStatus("compiling_thunk")
 	// Replacements would mix the broken source into the old app, so only show its #Preview.
-	dylibPath, err := compileMainOnlyPipeline(ctx, cfg.sourceFile, cfg.bs, cfg.dirs, cfg.selector, 0, cfg.toolchain)
+	preview, err := analysis.FindPreview(cfg.sourceFile, cfg.selector)
+	if err != nil {
+		return nil, buildErr
+	}
+	dylibPath, err := compileMainOnlyPipeline(ctx, cfg.sourceFile, cfg.bs, cfg.dirs, preview, 0, cfg.toolchain)
 	if err != nil {
 		slog.Debug("Preview does not compile against the last successful build", "err", err)
 		return nil, buildErr

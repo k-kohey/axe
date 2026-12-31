@@ -30,12 +30,14 @@ type fakeSimRuntimeManager struct {
 	stopped    []string
 	shutdown   bool
 	screenshot []byte
+	screen     fakeScreen // drawn by Screenshot unless screenshot is set
 
 	frames        chan simruntime.VideoFrame
 	events        chan simruntime.Event
 	watchVideoErr error
 	createErr     error
 	installErr    error
+	launchPID     int // 0: unknown, so only the socket tells that the app launched
 }
 
 type runtimeLaunchCall struct {
@@ -96,7 +98,7 @@ func (m *fakeSimRuntimeManager) InstallApp(_ context.Context, _ string, appPath 
 	return m.installErr
 }
 
-func (m *fakeSimRuntimeManager) LaunchApp(_ context.Context, id, bundleID string, env map[string]string, args []string) error {
+func (m *fakeSimRuntimeManager) LaunchApp(_ context.Context, id, bundleID string, env map[string]string, args []string) (int, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.launches = append(m.launches, runtimeLaunchCall{
@@ -105,7 +107,7 @@ func (m *fakeSimRuntimeManager) LaunchApp(_ context.Context, id, bundleID string
 		env:       env,
 		args:      args,
 	})
-	return nil
+	return m.launchPID, nil
 }
 
 func (m *fakeSimRuntimeManager) TerminateApp(context.Context, string, string) error {
@@ -123,7 +125,7 @@ func (m *fakeSimRuntimeManager) Screenshot(context.Context, string) ([]byte, err
 	if m.screenshot != nil {
 		return m.screenshot, nil
 	}
-	return []byte("fake-png"), nil
+	return m.screen.png(), nil
 }
 
 func (m *fakeSimRuntimeManager) SubscribeEvents(context.Context, string) (<-chan simruntime.Event, error) {
@@ -559,7 +561,7 @@ func useFastSimRuntimeLauncher(t *testing.T, sm *StreamManager, bs *build.Settin
 			return
 		}
 		env := map[string]string{"SIMCTL_CHILD_AXE_PREVIEW_SOCKET_PATH": dirs.Socket}
-		if err := sm.runtime.LaunchApp(ctx, info.ID, "axe."+bs.BundleID, env, nil); err != nil {
+		if _, err := sm.runtime.LaunchApp(ctx, info.ID, "axe."+bs.BundleID, env, nil); err != nil {
 			s.sendStopped(sm.ew, "runtime_error", err.Error(), "")
 			return
 		}
@@ -649,6 +651,7 @@ func setupSimRuntimeStreamTestProject(t *testing.T, tmpDir string) (ProjectConfi
 	}
 	bs := &build.Settings{
 		ModuleName:       "TestModule",
+		AppBundleName:    "TestModule.app",
 		BundleID:         "com.example.TestModule",
 		OriginalBundleID: "com.example.TestModule",
 		BuiltProductsDir: builtProducts,
