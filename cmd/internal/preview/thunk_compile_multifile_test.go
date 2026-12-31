@@ -141,7 +141,7 @@ func TestMultiFile_CrossFileExtension(t *testing.T) {
 	// Check that subtitle appears in one of the thunks
 	foundSubtitle := false
 	for _, p := range thunkPaths {
-		if strings.Contains(filepath.Base(p), "_main") {
+		if !isPerFileThunk(p) {
 			continue
 		}
 		data, _ := os.ReadFile(p)
@@ -292,8 +292,8 @@ struct ManyDepsHost: View {
 	thunkPaths, _ := runThunkCompileTestWithPaths(t, sdk, sources, "ManyDepsHost.swift")
 
 	// Should have 8 per-file thunks + 1 main thunk = 9 total
-	if len(thunkPaths) != 9 {
-		t.Errorf("expected 9 thunk files (8 per-file + 1 main), got %d", len(thunkPaths))
+	if len(thunkPaths) != 10 {
+		t.Errorf("expected 10 thunk files (8 per-file + main + support), got %d", len(thunkPaths))
 	}
 }
 
@@ -590,7 +590,7 @@ func TestMultiFile_DependencyChain(t *testing.T) {
 	)
 
 	// Verify all three files got thunks and they compile
-	if len(thunkPaths) != 4 { // 3 per-file + 1 main
-		t.Errorf("expected 4 thunk files, got %d", len(thunkPaths))
+	if len(thunkPaths) != 5 { // 3 per-file + main + support
+		t.Errorf("expected 5 thunk files, got %d", len(thunkPaths))
 	}
 }

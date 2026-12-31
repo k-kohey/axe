@@ -51,6 +51,7 @@ func TestFailingMembers(t *testing.T) {
 		},
 		{"generated code of a file", hogeThunk + ":3:8: error: no such module", map[string][]int{"/src/HogeView.swift": {0, 1, 3, 4}}},
 		{"warning", "/src/HogeView.swift:4:5: warning: x", map[string][]int{}},
+		{"#Preview", "/src/HogeView.swift:30:5: error: x", map[string][]int{}},
 		{"main thunk", mainThunk + ":3:8: error: x", map[string][]int{}},
 		{"no location", "error: link command failed", map[string][]int{}},
 	}

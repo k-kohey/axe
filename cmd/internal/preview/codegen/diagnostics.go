@@ -23,7 +23,8 @@ var compilerErrorRe = regexp.MustCompile(`(?m)^(/.+?):(\d+):\d+: error: `)
 // FailingMembers traces compiler errors back to the members whose replacement caused them.
 // It returns Replacement.Member values keyed by FileThunkData.AbsPath. When an error is in a
 // per-file thunk but outside of any member (e.g. an import), all members of that file are
-// returned. Errors in the main thunk belong to no member and are ignored.
+// returned. Errors in the main thunk belong to no member and are ignored. That includes those in
+// the #Preview, which have a line of the original file.
 //
 // thunkDir and reloadCounter must be the ones the thunks were generated with.
 func (e *CompileError) FailingMembers(files []analysis.FileThunkData, thunkDir string, reloadCounter int) map[string]map[int]bool {
@@ -46,12 +47,12 @@ func (e *CompileError) FailingMembers(files []analysis.FileThunkData, thunkDir s
 		if err != nil {
 			continue
 		}
-		members := make(map[int]bool)
+		members := file.Members()
 		if path == file.AbsPath {
 			members = membersAt(file, line)
 		}
 		if len(members) == 0 {
-			members = file.Members()
+			continue
 		}
 		if failing[file.AbsPath] == nil {
 			failing[file.AbsPath] = make(map[int]bool)

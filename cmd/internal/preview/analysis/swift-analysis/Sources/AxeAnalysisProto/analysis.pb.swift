@@ -223,6 +223,7 @@ public struct Axe_Analysis_PreviewBlock: Sendable {
 
   public var title: String = String()
 
+  /// The whole macro as written, with its attributes and arguments.
   public var source: String = String()
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()

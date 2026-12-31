@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 
+	"github.com/k-kohey/axe/internal/preview/analysis"
 	"github.com/k-kohey/axe/internal/preview/build"
 	pb "github.com/k-kohey/axe/internal/preview/previewproto"
 	"github.com/k-kohey/axe/internal/preview/watch"
@@ -52,7 +53,7 @@ func runWatcher(ctx context.Context, sourceFile string, pc ProjectConfig,
 	switchFileCh := make(chan string, 1)
 	nextPreviewCh := make(chan struct{}, 1)
 	forceRebuildCh := make(chan struct{}, 1)
-	inputCh := make(chan *pb.Input, 1)
+	inputCh := make(chan *pb.Input, inputQueueSize)
 
 	// Register as a listener on the shared watcher.
 	const singleStreamID = "single"
@@ -168,10 +169,12 @@ func reload(ctx context.Context, job thunkJob, plan *reloadPlan, wctx watchConte
 	if plan.added > 0 {
 		message = "Preview incrementally reloaded."
 	}
-	if err := deploy(ctx, dylibPath, message, job.dirs, job.bs, wctx); err != nil {
+	shown, err := deploy(ctx, dylibPath, message, job.dirs, job.bs, wctx)
+	if err != nil {
 		return err
 	}
 	ws.reloaded(plan)
+	ws.previewFailed = !shown
 	cleanOldDylibs(job.dirs.Thunk, job.counter-1)
 	return nil
 }
@@ -197,6 +200,11 @@ func newWatchJob(sourceFile string, bs *build.Settings, dirs previewDirs, wctx w
 func switchFile(ctx context.Context, newSourceFile string, pc ProjectConfig, bs *build.Settings, dirs previewDirs, wctx watchContext, ws *watchState) error {
 	if _, err := os.Stat(newSourceFile); err != nil {
 		return fmt.Errorf("source file not found: %s", newSourceFile)
+	}
+
+	// A file without a #Preview is not worth the rebuilds below.
+	if _, err := analysis.FindPreview(newSourceFile, "0"); err != nil {
+		return err
 	}
 
 	const selector = "0"
@@ -239,11 +247,13 @@ func switchFile(ctx context.Context, newSourceFile string, pc ProjectConfig, bs 
 		}
 	}
 
-	if err := deploy(ctx, dylibPath, hotReloadedMessage, dirs, bs, wctx); err != nil {
+	shown, err := deploy(ctx, dylibPath, hotReloadedMessage, dirs, bs, wctx)
+	if err != nil {
 		return err
 	}
 	ws.adopt(plan.target, selector)
 	ws.reloaded(plan)
+	ws.previewFailed = !shown
 	ws.seen = code
 	cleanOldDylibs(dirs.Thunk, job.counter-1)
 	switch {
@@ -337,12 +347,17 @@ func relaunch(ctx context.Context, rebuilt *rebuiltPreview, code *baseline, sele
 	if err := launchWithHotReload(ctx, bs, wctx.injection, rebuilt.dylibPath, dirs.Socket, wctx.device, wctx.deviceSetPath, wctx.app); err != nil {
 		return fmt.Errorf("launch: %w", err)
 	}
+	previewErr := waitForPreview(ctx, dirs.Socket, rebuilt.dylibPath)
+	reportPreviewFailure(ctx, previewErr)
 
 	ws.replaceApp(code)
 	ws.adopt(rebuilt.target, selector)
+	ws.previewFailed = previewErr != nil
 	cleanOldDylibs(dirs.Thunk, rebuilt.counter-1)
 
-	fmt.Fprintln(os.Stderr, "Preview rebuilt and relaunched.")
+	if previewErr == nil {
+		fmt.Fprintln(os.Stderr, "Preview rebuilt and relaunched.")
+	}
 	return nil
 }
 

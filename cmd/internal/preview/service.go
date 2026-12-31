@@ -12,6 +12,7 @@ import (
 
 	"github.com/k-kohey/axe/internal/nethook"
 	"github.com/k-kohey/axe/internal/platform"
+	"github.com/k-kohey/axe/internal/preview/analysis"
 	"github.com/k-kohey/axe/internal/preview/build"
 	pb "github.com/k-kohey/axe/internal/preview/previewproto"
 	"github.com/k-kohey/axe/internal/preview/protocol"
@@ -88,6 +89,11 @@ func Run(opts RunOptions) error {
 	}
 
 	br, tc, ar, fc, sl := defaultRunners()
+
+	// Fail before the slow build and boot if there is nothing to preview.
+	if _, err := analysis.FindPreview(opts.SourceFile, opts.PreviewSelector); err != nil {
+		return err
+	}
 
 	// Oneshot mode: delegate to PreviewSession for a single Build+Boot cycle.
 	if !opts.Watch && !opts.Serve {
@@ -251,8 +257,11 @@ func Run(opts RunOptions) error {
 		sendStopped("runtime_error", err.Error(), "")
 		return err
 	}
+	previewErr := waitForPreview(ctx, dirs.Socket, thunk.dylibPath)
+	reportPreviewFailure(ctx, previewErr)
 
 	ws := newWatchState(thunk, opts.PreviewSelector, indexCache, builds, opts.MaxThunkFiles, opts.PreThunkDepth)
+	ws.previewFailed = previewErr != nil
 
 	// Send StreamStarted event in serve mode.
 	if ew != nil {
@@ -285,7 +294,7 @@ func Run(opts RunOptions) error {
 		sources:       sl,
 	}
 
-	if !thunk.appStale {
+	if !thunk.appStale && previewErr == nil {
 		fmt.Fprintln(os.Stderr, "Preview launched with hot-reload support.")
 	}
 	return runWatcher(ctx, opts.SourceFile, opts.PC, bs, dirs, wctx, ws, runtimeHID, idbErrCh, nil)
@@ -342,7 +351,7 @@ func runOneshot(ctx context.Context, opts RunOptions, br BuildRunner, tc Toolcha
 	})
 	if err == nil && opts.OnScreenshot != nil {
 		var data []byte
-		data, err = sess.Screenshot(ctx)
+		data, err = sess.StillScreenshot(ctx)
 		if err == nil {
 			err = opts.OnScreenshot(ctx, data)
 		}

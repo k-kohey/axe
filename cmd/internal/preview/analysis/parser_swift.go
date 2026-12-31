@@ -173,6 +173,19 @@ func DependencyFile(path string, cache *IndexStoreCache, flagsModule string) (Fi
 	return file, nil
 }
 
+// FindPreview returns the #Preview block of the source file that selector names.
+func FindPreview(path, selector string) (PreviewBlock, error) {
+	blocks, err := PreviewBlocks(path)
+	if err != nil {
+		return PreviewBlock{}, err
+	}
+	block, err := SelectPreview(blocks, selector)
+	if err != nil {
+		return PreviewBlock{}, fmt.Errorf("%s: %w", filepath.Base(path), err)
+	}
+	return block, nil
+}
+
 // PreviewBlocks extracts all #Preview { ... } blocks from the source file.
 func PreviewBlocks(path string) ([]PreviewBlock, error) {
 	result, err := swiftParse(path)

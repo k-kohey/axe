@@ -36,6 +36,9 @@ type watchState struct {
 	// failed is the code of the last failed build since then, or nil. That build can have replaced
 	// modules that thunks are compiled against.
 	failed *baseline
+	// previewFailed is true when the app contains the current thunk but does not show its preview,
+	// for example because it crashed. The cause may be outside of the source, so saving retries.
+	previewFailed bool
 	// shown holds the code of the files that hot reload has changed in the app, by clean path. It
 	// is nil when the app has some of the current code of a file, but not all.
 	shown map[string][]byte
@@ -170,7 +173,7 @@ func (ws *watchState) reportGenerated(target *previewTarget, code *baseline) {
 }
 
 func (ws *watchState) upToDate() bool {
-	return !slices.ContainsFunc(ws.sources(ws.target), ws.outdated)
+	return !ws.previewFailed && !slices.ContainsFunc(ws.sources(ws.target), ws.outdated)
 }
 
 // relevantChanges returns those of the changed files that the loop has to react to.

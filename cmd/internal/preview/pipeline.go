@@ -316,19 +316,33 @@ func compileMainOnlyPipeline(
 }
 
 // deploy attempts hot-reload via socket, falling back to full app relaunch. message tells the user
-// that the hot reload worked.
-func deploy(ctx context.Context, dylibPath, message string, dirs previewDirs, bs *build.Settings, wctx watchContext) error {
-	if err := codegen.SendReloadCommand(ctx, dirs.Socket, dylibPath); err != nil {
+// that the hot reload worked. It returns no error once the thunk is in the app. shown is false if
+// the app cannot show its preview, for example because it crashed.
+func deploy(ctx context.Context, dylibPath, message string, dirs previewDirs, bs *build.Settings, wctx watchContext) (shown bool, err error) {
+	err = codegen.SendReloadCommand(ctx, dirs.Socket, dylibPath)
+	var previewErr *codegen.PreviewError
+	if errors.As(err, &previewErr) {
+		reportPreviewFailure(ctx, err)
+		return false, nil
+	}
+	if ctx.Err() != nil {
+		return false, ctx.Err()
+	}
+	if err != nil {
 		slog.Warn("Hot-reload failed, falling back to full relaunch", "err", err)
 		terminateApp(ctx, bs, wctx.device, wctx.deviceSetPath, wctx.app)
 		if err := launchWithHotReload(ctx, bs, wctx.injection, dylibPath, dirs.Socket, wctx.device, wctx.deviceSetPath, wctx.app); err != nil {
-			return fmt.Errorf("launch: %w", err)
+			return false, fmt.Errorf("launch: %w", err)
+		}
+		if err := waitForPreview(ctx, dirs.Socket, dylibPath); err != nil {
+			reportPreviewFailure(ctx, err)
+			return false, nil
 		}
 		fmt.Fprintln(os.Stderr, "Preview relaunched (full restart).")
-		return nil
+		return true, nil
 	}
 	fmt.Fprintln(os.Stderr, message)
-	return nil
+	return true, nil
 }
 
 // updatePreviewCount re-parses #Preview blocks from sourceFile and updates

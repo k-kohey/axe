@@ -2,6 +2,7 @@ package codegen
 
 import (
 	"context"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -61,32 +62,124 @@ func TestSendReloadCommand_OK(t *testing.T) {
 }
 
 func TestSendReloadCommand_Error(t *testing.T) {
-	dir := t.TempDir()
-	sockPath := filepath.Join(dir, "test.sock")
+	tests := []struct {
+		name, response, want string
+		isPreviewError       bool
+	}{
+		{"dylib not loaded", "ERR:dlopen failed: symbol not found\n", "loader error: dlopen failed: symbol not found", false},
+		{"preview not shown", "PREVIEW_ERR:not available\n", "cannot show the preview: not available", true},
+		{"app crashed", "", "no response from loader: the app may have crashed while showing the preview", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// A Unix socket path must be short, so t.TempDir() is not usable.
+			dir, err := os.MkdirTemp("", "axe")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = os.RemoveAll(dir) }()
+			sockPath := filepath.Join(dir, "test.sock")
+			ln, err := net.Listen("unix", sockPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = ln.Close() }()
 
-	ln, err := net.Listen("unix", sockPath)
+			go func() {
+				conn, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				defer func() { _ = conn.Close() }()
+				buf := make([]byte, 4096)
+				_, _ = conn.Read(buf)
+				_, _ = conn.Write([]byte(tt.response))
+			}()
+
+			err = SendReloadCommand(context.Background(), sockPath, "/tmp/thunk_0.dylib")
+			if err == nil {
+				t.Fatal("expected an error")
+			}
+			if got := err.Error(); got != tt.want {
+				t.Errorf("error = %q, want %q", got, tt.want)
+			}
+			var previewErr *PreviewError
+			if got := errors.As(err, &previewErr); got != tt.isPreviewError {
+				t.Errorf("is a PreviewError = %v, want %v", got, tt.isPreviewError)
+			}
+		})
+	}
+}
+
+// startLoader listens like the loader and gives each connection to handler.
+func startLoader(t *testing.T, handler func(net.Conn)) (socketPath string) {
+	t.Helper()
+	// A Unix socket path must be short, so t.TempDir() is not usable.
+	dir, err := os.MkdirTemp("", "axe")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = ln.Close() }()
-
-	go func() {
-		conn, err := ln.Accept()
-		if err != nil {
-			return
-		}
-		defer func() { _ = conn.Close() }()
-		buf := make([]byte, 4096)
-		_, _ = conn.Read(buf)
-		_, _ = conn.Write([]byte("ERR:dlopen failed: symbol not found\n"))
-	}()
-
-	err = SendReloadCommand(context.Background(), sockPath, "/tmp/thunk_0.dylib")
-	if err == nil {
-		t.Fatal("expected error for ERR response")
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	socketPath = filepath.Join(dir, "s.sock")
+	ln, err := net.Listen("unix", socketPath)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if got := err.Error(); got != "loader error: dlopen failed: symbol not found" {
-		t.Errorf("error = %q", got)
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			handler(conn)
+			_ = conn.Close()
+		}
+	}()
+	return socketPath
+}
+
+func TestSendReloadCommand_StopsWhenCanceled(t *testing.T) {
+	received, release := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	socketPath := startLoader(t, func(conn net.Conn) {
+		_, _ = conn.Read(make([]byte, 64))
+		close(received)
+		<-release // a preview that blocks the main thread never answers
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		<-received
+		cancel()
+	}()
+	start := time.Now()
+	err := SendReloadCommand(ctx, socketPath, "/tmp/thunk_0.dylib")
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("error = %v, want context.Canceled", err)
+	}
+	if elapsed := time.Since(start); elapsed > reloadTimeout/2 {
+		t.Errorf("returned after %v, want at once", elapsed)
+	}
+}
+
+func TestPing(t *testing.T) {
+	alive := startLoader(t, func(conn net.Conn) {
+		buf := make([]byte, 64)
+		if n, _ := conn.Read(buf); string(buf[:n]) == "PING\n" {
+			_, _ = conn.Write([]byte("OK\n"))
+		}
+	})
+	if err := Ping(t.Context(), alive); err != nil {
+		t.Errorf("running app: %v", err)
+	}
+
+	crashing := startLoader(t, func(conn net.Conn) { _, _ = conn.Read(make([]byte, 64)) })
+	if err := Ping(t.Context(), crashing); err == nil {
+		t.Error("an app that does not answer passes for a running one")
+	}
+	if err := Ping(t.Context(), alive+".gone"); err == nil {
+		t.Error("a missing socket passes for a running app")
 	}
 }
 

@@ -187,7 +187,7 @@ func (sm *StreamManager) handleAddStream(ctx context.Context, streamID string, a
 		switchFileCh:   make(chan string, 1),
 		nextPreviewCh:  make(chan struct{}, 1),
 		forceRebuildCh: make(chan struct{}, 1),
-		inputCh:        make(chan *pb.Input, 1),
+		inputCh:        make(chan *pb.Input, inputQueueSize),
 		fileChangeCh:   make(chan string, fileChangeBuffer),
 	}
 	sm.streams[streamID] = s
@@ -274,11 +274,7 @@ func (sm *StreamManager) handleInput(streamID string, input *pb.Input) {
 		slog.Warn("Input for unknown streamId", "streamId", streamID)
 		return
 	}
-	select {
-	case s.inputCh <- input:
-	default:
-		slog.Debug("Input command dropped (stream busy)", "streamId", streamID)
-	}
+	queueInput(s.inputCh, input)
 }
 
 // runStream executes the stream lifecycle in a goroutine with panic recovery

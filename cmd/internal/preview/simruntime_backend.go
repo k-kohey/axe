@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 
+	"github.com/k-kohey/axe/internal/preview/analysis"
 	"github.com/k-kohey/axe/internal/preview/build"
 	pb "github.com/k-kohey/axe/internal/preview/previewproto"
 	"github.com/k-kohey/axe/internal/simruntime"
@@ -98,6 +99,12 @@ func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream
 		}
 	}
 
+	// Fail before the slow boot and build if there is nothing to preview.
+	if _, err := analysis.FindPreview(s.file, initialSelector); err != nil {
+		s.sendStopped(sm.ew, "build_error", err.Error(), "")
+		return
+	}
+
 	sendStatus("booting")
 	info, err := sm.runtime.CreateSession(ctx, simruntime.CreateSessionRequest{
 		DeviceType: s.deviceType,
@@ -156,8 +163,11 @@ func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream
 		s.sendStopped(sm.ew, "runtime_error", err.Error(), "")
 		return
 	}
+	previewErr := waitForPreview(ctx, s.dirs.Socket, thunk.dylibPath)
+	reportPreviewFailure(ctx, previewErr)
 
 	s.ws = newWatchState(thunk, initialSelector, sm.indexCache, sm.builds, sm.maxThunkFiles, sm.preThunkDepth)
+	s.ws.previewFailed = previewErr != nil
 	if err := sm.ew.Send(&pb.Event{
 		StreamId: s.id,
 		Payload:  &pb.Event_StreamStarted{StreamStarted: &pb.StreamStarted{PreviewCount: int32(s.ws.previewCount)}},

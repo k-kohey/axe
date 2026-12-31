@@ -798,6 +798,33 @@ func TestWatch_IncrementalReloadIsLimited(t *testing.T) {
 	})
 }
 
+// The cause can be outside of the source, like a server that does not run, so saving any file has to
+// try again.
+func TestWatch_FailedPreviewIsRetried(t *testing.T) {
+	t.Parallel()
+	for _, reply := range []string{"PREVIEW_ERR:not available\n", ""} {
+		t.Run(fmt.Sprintf("reply %q", reply), func(t *testing.T) {
+			t.Parallel()
+			f := newWatchFixture(t)
+			edit, _ := f.watch(true)
+			withProperty := addProperty(t, hogeSource, "n")
+
+			f.setMountReply(reply)
+			edit(f.hogePath, withProperty, "build", "launch")
+			f.setMountReply("OK\n")
+			edit(f.fugaPath, fugaSource, "reload")
+			edit(f.hogePath, withProperty)
+
+			f.setMountReply("PREVIEW_ERR:not available\n")
+			edited := change(t, withProperty, `"a"`, `"b"`)
+			edit(f.hogePath, edited, "reload")
+			f.setMountReply("OK\n")
+			edit(f.hogePath, edited, "reload")
+			edit(f.hogePath, edited)
+		})
+	}
+}
+
 // No app runs after a failed launch, so saving any file has to try again.
 func TestWatch_FailedLaunchIsRetried(t *testing.T) {
 	t.Parallel()

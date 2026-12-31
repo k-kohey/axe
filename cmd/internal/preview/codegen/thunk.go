@@ -1,6 +1,7 @@
 package codegen
 
 import (
+	_ "embed"
 	"fmt"
 	"log/slog"
 	"os"
@@ -60,40 +61,27 @@ import SwiftUI
 {{ end }}}
 {{ end }}`))
 
-// MainThunkTmpl generates the main thunk containing the preview wrapper and
-// refresh entry point. It uses @_private(sourceFile:) import for the target file
-// so that #Preview blocks can reference private/fileprivate types defined in
-// that file.
+// MainThunkTmpl generates the main thunk, which holds the selected #Preview as the user
+// wrote it. The compiler expands it, so everything the macro accepts works here too.
+// previewSupportSource is compiled next to it and shows the result.
+//
+// It uses @_private(sourceFile:) import for the target file so that the #Preview can
+// reference private/fileprivate types defined in that file.
 var MainThunkTmpl = template.Must(template.New("mainThunk").Funcs(thunkFuncMap).Parse(
 	`import SwiftUI
 {{ range .ExtraImports }}{{ . }}
-{{ end }}{{ if .HasPreview }}
-@_private(sourceFile: "{{ .TargetFileName | escapeSwiftString }}") import {{ .ModuleName }}
+{{ end }}@_private(sourceFile: "{{ .TargetFileName | escapeSwiftString }}") import {{ .ModuleName }}
 
-struct _AxePreviewWrapper: View {
-{{ range .PreviewProps }}    {{ .Source }}
-{{ end }}
-    var body: some View {
-{{ .PreviewBody }}
-    }
-}
-{{ end }}
-import UIKit
-
-@_cdecl("axe_preview_refresh")
-public func _axePreviewRefresh() {
-{{ if .HasPreview }}
-    let hc = UIHostingController(rootView: AnyView(_AxePreviewWrapper()))
-    for scene in UIApplication.shared.connectedScenes {
-        guard let ws = scene as? UIWindowScene else { continue }
-        guard let window = ws.windows.first else { continue }
-        window.rootViewController = hc
-        window.makeKeyAndVisible()
-        break
-    }
-{{ end }}
-}
+#sourceLocation(file: "{{ .TargetFilePath | escapeSwiftString }}", line: {{ .Preview.StartLine }})
+{{ .Preview.Source }}
+#sourceLocation()
 `))
+
+// previewSupportSource finds the compiled #Preview of the main thunk and shows it when
+// the loader calls axe_preview_refresh.
+//
+//go:embed thunk_source/preview_support.swift
+var previewSupportSource string
 
 // PerFileThunkData holds the data used to render a per-file thunk template.
 type PerFileThunkData struct {
@@ -142,19 +130,17 @@ func extensionsFor(types []analysis.TypeInfo) []ThunkExtension {
 // MainThunkData holds the data used to render the main thunk template.
 type MainThunkData struct {
 	ModuleName     string
-	TargetFileName string   // base name of the target source file (e.g. "ContentView.swift")
+	TargetFilePath string   // path of the source file that contains the #Preview
+	TargetFileName string   // its base name (e.g. "ContentView.swift")
 	ExtraImports   []string // imports from the target source file (e.g. "import DSTheme")
-	HasPreview     bool
-	PreviewProps   []analysis.PreviewableProperty
-	PreviewBody    string
+	Preview        analysis.PreviewBlock
 }
 
 // GenerateThunks generates per-file thunks and a main thunk.
 // Each per-file thunk has its own @_private(sourceFile:) import, so private types
-// from different files never collide. The main thunk contains the preview wrapper
-// and refresh entry point.
+// from different files never collide. The main thunk contains the #Preview.
 //
-// Returns the list of all generated thunk paths (per-file + main).
+// Returns the list of all generated thunk paths (per-file + main + preview support).
 func GenerateThunks(
 	files []analysis.FileThunkData,
 	moduleName string,
@@ -220,22 +206,11 @@ func GenerateThunks(
 		}
 	}
 
-	// Build main thunk data.
-	mtd := MainThunkData{
-		ModuleName:     moduleName,
-		TargetFileName: filepath.Base(targetSourceFile),
-		ExtraImports:   mergedImports,
-	}
-
-	if err := resolvePreview(&mtd, targetSourceFile, previewSelector); err != nil {
+	mainPaths, err := writeMainThunk(thunkDir, moduleName, targetSourceFile, previewSelector, mergedImports, reloadCounter)
+	if err != nil {
 		return nil, err
 	}
-
-	mainThunkPath := filepath.Join(thunkDir, fmt.Sprintf("thunk_%d__main.swift", reloadCounter))
-	if err := writeTemplate(mainThunkPath, MainThunkTmpl, mtd); err != nil {
-		return nil, fmt.Errorf("generating main thunk: %w", err)
-	}
-	thunkPaths = append(thunkPaths, mainThunkPath)
+	thunkPaths = append(thunkPaths, mainPaths...)
 
 	slog.Debug("Generated thunks", "count", len(thunkPaths), "files", len(files))
 	return thunkPaths, nil
@@ -247,7 +222,7 @@ func PerFileThunkPaths(files []analysis.FileThunkData, thunkDir string, reloadCo
 	paths := make([]string, len(files))
 	// Compare case-insensitively: the default macOS file system would otherwise write
 	// ItemView.swift and itemView.swift to the same thunk file.
-	used := make(map[string]bool)
+	used := map[string]bool{"_main": true, "_support": true} // see writeMainThunk
 	for i, f := range files {
 		if len(f.Types) == 0 {
 			continue
@@ -263,11 +238,11 @@ func PerFileThunkPaths(files []analysis.FileThunkData, thunkDir string, reloadCo
 	return paths
 }
 
-// GenerateMainOnlyThunk generates a single main thunk file without per-file
-// dynamic replacements. It only contains the preview wrapper and refresh entry
-// point, and is used when a preview is captured once.
+// GenerateMainOnlyThunk generates the main thunk without per-file dynamic
+// replacements. It only shows the #Preview, and is used when a preview is captured
+// once or when the source does not build.
 //
-// Returns the list of generated thunk paths (always a single main thunk).
+// Returns the list of generated thunk paths (main + preview support).
 func GenerateMainOnlyThunk(
 	moduleName string,
 	thunkDir string,
@@ -282,43 +257,37 @@ func GenerateMainOnlyThunk(
 
 	cleanOldThunkFiles(thunkDir, reloadCounter)
 
-	mtd := MainThunkData{
-		ModuleName:     moduleName,
-		TargetFileName: filepath.Base(targetSourceFile),
-		ExtraImports:   imports,
-	}
+	return writeMainThunk(thunkDir, moduleName, targetSourceFile, previewSelector, imports, reloadCounter)
+}
 
-	if err := resolvePreview(&mtd, targetSourceFile, previewSelector); err != nil {
+// writeMainThunk writes the main thunk for the #Preview selected from sourceFile,
+// and the support code that shows it.
+func writeMainThunk(
+	thunkDir, moduleName, sourceFile, previewSelector string,
+	imports []string,
+	reloadCounter int,
+) ([]string, error) {
+	preview, err := analysis.FindPreview(sourceFile, previewSelector)
+	if err != nil {
 		return nil, err
 	}
 
-	mainThunkPath := filepath.Join(thunkDir, fmt.Sprintf("thunk_%d__main.swift", reloadCounter))
-	if err := writeTemplate(mainThunkPath, MainThunkTmpl, mtd); err != nil {
-		return nil, fmt.Errorf("generating main-only thunk: %w", err)
+	mainPath := filepath.Join(thunkDir, fmt.Sprintf("thunk_%d__main.swift", reloadCounter))
+	if err := writeTemplate(mainPath, MainThunkTmpl, MainThunkData{
+		ModuleName:     moduleName,
+		TargetFilePath: sourceFile,
+		TargetFileName: filepath.Base(sourceFile),
+		ExtraImports:   imports,
+		Preview:        preview,
+	}); err != nil {
+		return nil, fmt.Errorf("generating main thunk: %w", err)
 	}
 
-	slog.Debug("Generated main-only thunk", "path", mainThunkPath)
-	return []string{mainThunkPath}, nil
-}
-
-// resolvePreview parses #Preview blocks from targetSourceFile and populates
-// the preview-related fields on mtd. If no previews are found, mtd is unchanged.
-func resolvePreview(mtd *MainThunkData, targetSourceFile, previewSelector string) error {
-	previews, err := analysis.PreviewBlocks(targetSourceFile)
-	if err != nil {
-		slog.Warn("Failed to parse #Preview blocks", "err", err)
+	supportPath := filepath.Join(thunkDir, fmt.Sprintf("thunk_%d__support.swift", reloadCounter))
+	if err := os.WriteFile(supportPath, []byte(previewSupportSource), 0o600); err != nil {
+		return nil, fmt.Errorf("writing preview support: %w", err)
 	}
-	if len(previews) > 0 {
-		selected, err := analysis.SelectPreview(previews, previewSelector)
-		if err != nil {
-			return err
-		}
-		tp := analysis.TransformPreviewBlock(selected)
-		mtd.HasPreview = true
-		mtd.PreviewProps = tp.Properties
-		mtd.PreviewBody = tp.BodySource
-	}
-	return nil
+	return []string{mainPath, supportPath}, nil
 }
 
 // HasBaseNameCollision reports whether newFile's basename (without extension,

@@ -39,6 +39,7 @@ message TypeInfo {
 message PreviewBlock {
   int32 start_line = 1;
   string title = 2;
+  // The whole macro as written, with its attributes and arguments.
   string source = 3;
 }
 

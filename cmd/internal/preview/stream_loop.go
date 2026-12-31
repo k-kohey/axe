@@ -70,6 +70,10 @@ func receiveAll(first string, ch <-chan string) []string {
 func runEventLoop(ctx context.Context, cfg *eventLoopConfig) error {
 	sourceFile := cfg.sourceFile
 
+	inputCtx, stopInput := context.WithCancel(ctx)
+	defer stopInput()
+	go forwardInput(inputCtx, cfg.inputCh, cfg.hid)
+
 	db := watch.NewDebouncer()
 	defer db.Stop()
 
@@ -122,11 +126,6 @@ func runEventLoop(ctx context.Context, cfg *eventLoopConfig) error {
 		case <-cfg.forceRebuildCh:
 			rebuildAndRelaunch(ctx, sourceFile, cfg.pc, cfg.bs, cfg.dirs, cfg.wctx, cfg.ws)
 			catchUp()
-
-		case input := <-cfg.inputCh:
-			if cfg.hid != nil {
-				cfg.hid.HandleInput(ctx, input)
-			}
 
 		case <-cfg.bootDiedCh:
 			msg := "simulator crashed unexpectedly"
