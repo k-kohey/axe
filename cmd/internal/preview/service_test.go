@@ -37,7 +37,7 @@ func TestRunServeWithDepsUsesRuntimeManagerAndShutsItDown(t *testing.T) {
 	var gotDeviceSetPath string
 	var out syncBuffer
 
-	err = runServeWithDeps(context.Background(), pc, false, 32, 0, serveDeps{
+	err = runServeWithDeps(context.Background(), pc, nil, false, 32, 0, serveDeps{
 		in:  bytes.NewReader(nil),
 		out: &out,
 		runners: func() (BuildRunner, ToolchainRunner, AppRunner, FileCopier, SourceLister) {

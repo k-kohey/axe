@@ -79,6 +79,8 @@ func (b *BuildInfo) Settings() (*Settings, error) {
 		BundleID:         "axe." + b.AppBundleID,
 		OriginalBundleID: b.AppBundleID,
 		BuiltProductsDir: filepath.Dir(b.AppBundlePath),
+		SwiftFlags:       flagsFromArguments(b.SwiftcArguments),
+		SwiftFlagsModule: b.Module,
 	}
 	// dedup drops repeats and the built products dir (already searched), keeping order.
 	dedup := func(paths []string) (out []string) {

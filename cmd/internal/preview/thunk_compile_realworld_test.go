@@ -621,18 +621,12 @@ func TestRealWorld_VeryLongFilePath(t *testing.T) {
 	}
 	remappedCache := analysis.NewIndexStoreCache(remappedFiles, map[string][]string{})
 
-	types, imports, err := analysis.SourceFile(parsePath, remappedCache)
+	file, err := analysis.SourceFile(parsePath, remappedCache, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	files := []analysis.FileThunkData{{
-		FileName:   "LongPathView.swift",
-		AbsPath:    parsePath,
-		Types:      types,
-		Imports:    imports,
-		ModuleName: remappedCache.FileModuleName(parsePath),
-	}}
+	files := []analysis.FileThunkData{file}
 
 	thunkDir := filepath.Join(t.TempDir(), "thunk")
 	thunkPaths, err := codegen.GenerateThunks(files, compileTestModuleName, thunkDir, "", parsePath, 0)

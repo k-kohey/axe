@@ -116,7 +116,7 @@ export interface StreamStopped {
 
 /** StreamStatus reports progress during stream initialization. */
 export interface StreamStatus {
-  /** "booting", "building", "installing", "running", "degraded" */
+  /** "booting", "building", "compiling_thunk", "installing", "running" */
   phase: string;
 }
 

@@ -3,7 +3,9 @@ package analysis
 import (
 	"context"
 	"log/slog"
+	"maps"
 	"path/filepath"
+	"slices"
 )
 
 // DependencyGraph holds the set of all files transitively depended upon by a target.
@@ -16,6 +18,11 @@ type DependencyGraph struct {
 // Contains reports whether path (after filepath.Clean) is in the dependency graph.
 func (g *DependencyGraph) Contains(path string) bool {
 	return g.all[filepath.Clean(path)]
+}
+
+// Files returns the clean paths of all files in the graph, the target included, in a fixed order.
+func (g *DependencyGraph) Files() []string {
+	return slices.Sorted(maps.Keys(g.all))
 }
 
 // Len returns the number of files in the dependency graph.
@@ -58,6 +65,11 @@ func BuildTransitiveDeps(ctx context.Context, targetFile string, typeMap map[str
 	cleanTarget := filepath.Clean(targetFile)
 	graph.all[cleanTarget] = true
 	graph.depth[cleanTarget] = 0
+	// The Index Store can spell the path of the target in another way, but it is the same file.
+	var indexedTarget string
+	if cache != nil {
+		indexedTarget = cache.FileData(cleanTarget).GetFilePath()
+	}
 
 	// BFS queue of files to process.
 	queue := []bfsEntry{{path: cleanTarget, depth: 0}}
@@ -80,7 +92,7 @@ func BuildTransitiveDeps(ctx context.Context, targetFile string, typeMap map[str
 			}
 			for _, filePath := range filePaths {
 				cleanPath := filepath.Clean(filePath)
-				if graph.all[cleanPath] {
+				if graph.all[cleanPath] || cleanPath == indexedTarget {
 					continue
 				}
 				graph.all[cleanPath] = true

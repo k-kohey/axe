@@ -162,7 +162,7 @@ func TestMultiFile_CrossFileExtension(t *testing.T) {
 // Target: struct Host { struct Row: View { ... } }
 // Dep:    struct Data { struct Row { var text: String { ... } } }
 //
-// Since combineWithIndexStore is per-file, this should be fine.
+// Since members are mapped per file, this should be fine.
 // But verify no cross-file name confusion happens.
 // ============================================================
 

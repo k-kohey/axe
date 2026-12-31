@@ -31,7 +31,7 @@ func TestSelectAffected(t *testing.T) {
 	types["Card"] = []string{card}
 	// A same-named declaration in another file won the single-path lookup.
 	types["Child"] = []string{filepath.Join(root, paths[3])}
-	files[child].Types = []*pb.IndexTypeInfo{{Name: "Child"}}
+	files[child].Types = []*pb.IndexTypeInfo{{Name: "Parent.Child"}}
 	files[parent].ReferencedTypeNames = []string{"Card"}
 	files[card].ReferencedTypeNames = []string{"Child"}
 	files[child].ModuleName = "Library"

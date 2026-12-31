@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/k-kohey/axe/internal/nethook"
 	"github.com/k-kohey/axe/internal/preview/build"
 	pb "github.com/k-kohey/axe/internal/preview/previewproto"
 	"github.com/k-kohey/axe/internal/preview/protocol"
@@ -26,10 +27,6 @@ type stream struct {
 	cancel           context.CancelFunc
 	done             chan struct{} // closed when stream goroutine exits
 
-	// degraded is true when the stream launched using main-only thunk fallback.
-	// Hot-reload is not available in this mode.
-	degraded bool
-
 	// Per-stream command channels (buffered size 1).
 	switchFileCh   chan string
 	nextPreviewCh  chan struct{}
@@ -38,11 +35,11 @@ type stream struct {
 	fileChangeCh   chan string // from shared watcher
 
 	// Runtime state (set during stream initialization in the launcher).
-	dirs       previewDirs
-	hid        inputHandler
-	appRunner  AppRunner
-	ws         *watchState
-	loaderPath string
+	dirs      previewDirs
+	hid       inputHandler
+	appRunner AppRunner
+	ws        *watchState
+	injection injection
 
 	// Prevents duplicate StreamStopped events.
 	stoppedOnce sync.Once
@@ -76,7 +73,7 @@ type StreamManager struct {
 	runtime simruntime.Manager
 	ew      *protocol.EventWriter
 
-	// strict mode disables degraded fallback.
+	// strict makes members that fail in the thunk an error instead of excluding them.
 	strict bool
 
 	// Shared project configuration.
@@ -92,8 +89,14 @@ type StreamManager struct {
 	// see fresh type/reference data without a stale in-memory snapshot.
 	indexCache *sharedIndexCache
 
+	// builds is shared like indexCache, because all streams use the same build directory.
+	builds *buildLog
+
 	// Shared file watcher (set by RunServe before starting command loop).
 	watcher *watch.SharedWatcher
+
+	// Network rules for every stream (set by RunServe before starting command loop, nil = none).
+	networkRules *nethook.Rules
 
 	// Incremental thunk configuration.
 	maxThunkFiles int // max tracked files for incremental thunk
@@ -132,6 +135,7 @@ func newStreamManager(runtime simruntime.Manager, ew *protocol.EventWriter, pc P
 		deviceSetPath: deviceSetPath,
 		preparer:      preparer,
 		indexCache:    newSharedIndexCache(nil),
+		builds:        &buildLog{},
 		maxThunkFiles: maxThunkFiles,
 		preThunkDepth: preThunkDepth,
 		build:         br,

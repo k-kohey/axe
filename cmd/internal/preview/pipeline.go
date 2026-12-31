@@ -2,164 +2,220 @@ package preview
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 
 	"github.com/k-kohey/axe/internal/preview/analysis"
 	"github.com/k-kohey/axe/internal/preview/build"
 	"github.com/k-kohey/axe/internal/preview/codegen"
 )
 
-// parseTrackedFiles parses all tracked files and builds fileThunkData slices.
-// sourceFile is treated specially: parseSourceFile is used instead of parseDependencyFile.
-// All parse errors (including sourceFile) are skipped with a debug log (lenient mode).
-// This is intentional: hot-reload triggers while the user is editing, so syntax errors
-// in the source file are expected and should not be fatal.
-// Callers that need stricter behavior (Run, switchFile) should check the result
-// for sourceFile presence after calling this function.
-func parseTrackedFiles(sourceFile string, trackedFiles []string, cache *analysis.IndexStoreCache) []analysis.FileThunkData {
-	var files []analysis.FileThunkData
-	for _, tf := range trackedFiles {
-		var types []analysis.TypeInfo
-		var imports []string
-		var err error
-		if tf == sourceFile {
-			types, imports, err = analysis.SourceFile(tf, cache)
-		} else {
-			types, imports, err = analysis.DependencyFile(tf, cache)
-		}
-		if err != nil {
-			slog.Debug("Skipping tracked file", "path", tf, "err", err)
-			continue
-		}
-		if len(types) == 0 {
-			continue
-		}
-		var moduleName string
-		if cache != nil {
-			moduleName = cache.FileModuleName(tf)
-		}
-		files = append(files, analysis.FileThunkData{
-			FileName:   filepath.Base(tf),
-			AbsPath:    tf,
-			Types:      types,
-			Imports:    imports,
-			ModuleName: moduleName,
-		})
-	}
+// previewTarget is a source file with everything a thunk for its preview replaces.
+type previewTarget struct {
+	sourceFile string
+	depGraph   *analysis.DependencyGraph // nil = dependencies are unknown
+	files      []analysis.FileThunkData  // sourceFile and the dependencies with members to replace
+	code       *baseline                 // of files when they were resolved
+}
 
+// paths returns the clean paths of the files.
+func (t *previewTarget) paths() []string {
+	paths := make([]string, len(t.files))
+	for i, f := range t.files {
+		paths[i] = filepath.Clean(f.AbsPath)
+	}
+	return paths
+}
+
+// thunkJob holds what it takes to compile thunks for a preview, apart from the replaced files.
+type thunkJob struct {
+	sourceFile string
+	selector   string
+	counter    int
+	cache      *analysis.IndexStoreCache
+	bs         *build.Settings
+	dirs       previewDirs
+	toolchain  ToolchainRunner
+	strict     bool // fail instead of excluding members
+
+	reportAllErrors bool
+}
+
+// resolveTarget collects the source file and its dependencies up to depth.
+func (j thunkJob) resolveTarget(ctx context.Context, depth int) (*previewTarget, error) {
+	graph, _, err := analysis.ResolveTransitiveDependencies(ctx, j.sourceFile, j.cache)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		slog.Warn("Failed to resolve dependencies, proceeding with target only", "err", err)
+	}
+	var dependencies []string
+	if graph != nil {
+		dependencies = graph.DepsUpTo(depth)
+	}
+	code := readBaseline(append([]string{j.sourceFile}, dependencies...))
+	source, err := analysis.SourceFile(j.sourceFile, j.cache, j.bs.SwiftFlagsModule)
+	if err != nil {
+		return nil, fmt.Errorf("parsing %s: %w", j.sourceFile, err)
+	}
+	if j.cache != nil && j.cache.FileData(j.sourceFile) == nil {
+		slog.Warn("Source file is not in the Index Store, so every edit will rebuild the app", "path", j.sourceFile)
+	}
+	files := append([]analysis.FileThunkData{source}, j.mapDependencies(dependencies)...)
+	slog.Debug("Resolved preview target", "source", j.sourceFile, "files", len(files))
+	return &previewTarget{sourceFile: j.sourceFile, depGraph: graph, files: files, code: code}, nil
+}
+
+// mapDependencies finds the members to replace in the files at paths. Files without any are left
+// out, so that changes to them trigger a rebuild.
+func (j thunkJob) mapDependencies(paths []string) []analysis.FileThunkData {
+	var files []analysis.FileThunkData
+	for _, path := range paths {
+		file, err := analysis.DependencyFile(path, j.cache, j.bs.SwiftFlagsModule)
+		if err != nil {
+			slog.Debug("Skipping dependency", "path", path, "err", err)
+			continue
+		}
+		if len(file.Types) > 0 || len(file.Ambiguous) > 0 {
+			files = append(files, file)
+		}
+	}
 	return files
 }
 
-// hasFile reports whether files contains an entry for the given absolute path.
-func hasFile(files []analysis.FileThunkData, absPath string) bool {
-	for _, f := range files {
-		if f.AbsPath == absPath {
-			return true
-		}
-	}
-	return false
-}
-
-// parseAndFilterTrackedFiles parses tracked files and syncs the trackedFiles
-// list to match. Files that were excluded (e.g. no types found) are removed
-// from trackedFiles so that changes to them trigger a full rebuild via the
-// untracked dependency path.
-//
-// Returns the filtered files, the synced trackedFiles list, and an error if
-// the sourceFile could not be parsed.
-func parseAndFilterTrackedFiles(sourceFile string, trackedFiles []string, cache *analysis.IndexStoreCache) (
-	[]analysis.FileThunkData, []string, error,
-) {
-	files := parseTrackedFiles(sourceFile, trackedFiles, cache)
-	if !hasFile(files, sourceFile) {
-		return nil, nil, fmt.Errorf("no types found in %s", sourceFile)
-	}
-
-	// Sync trackedFiles with the files that survived parsing.
-	keptPaths := make(map[string]bool, len(files))
-	for _, f := range files {
-		keptPaths[f.AbsPath] = true
-	}
-	var filtered []string
-	for _, tf := range trackedFiles {
-		if keptPaths[tf] {
-			filtered = append(filtered, tf)
-		}
-	}
-	return files, filtered, nil
-}
-
-// compilePipeline runs the parse → thunk → compile pipeline and returns the
-// resulting dylib path.
-//
-// Contract:
-//   - parseTrackedFiles may return empty results (nil). compilePipeline
-//     treats this as an error because thunk generation requires at least one type.
-//   - Callers that need different empty-result handling (e.g. rebuildAndRelaunch's
-//     sourceFile-only fallback) should call parseTrackedFiles directly.
-func compilePipeline(
-	ctx context.Context,
-	sourceFile string,
-	trackedFiles []string,
-	cache *analysis.IndexStoreCache,
-	bs *build.Settings,
-	dirs previewDirs,
-	previewSelector string,
-	counter int,
-	tc ToolchainRunner,
-) (string, error) {
-	files := parseTrackedFiles(sourceFile, trackedFiles, cache)
+// compile generates a thunk that replaces the members in files and returns its dylib path. It
+// fails for ambiguous members, because the app may have to be rebuilt to replace them.
+func (j thunkJob) compile(ctx context.Context, files []analysis.FileThunkData) (string, error) {
 	if len(files) == 0 {
 		return "", fmt.Errorf("no types found in tracked files")
 	}
+	for _, f := range files {
+		for _, t := range f.Ambiguous {
+			for name := range t.Members() {
+				return "", fmt.Errorf("%s was edited since the last build, which may contain another declaration of %s.%s",
+					f.AbsPath, t.Name, name)
+			}
+		}
+	}
 
-	moduleName := moduleNameForSettings(sourceFile, bs, cache)
-	thunkPaths, err := codegen.GenerateThunks(files, moduleName, dirs.Thunk, previewSelector, sourceFile, counter)
+	moduleName := moduleNameForSettings(j.sourceFile, j.bs, j.cache)
+	thunkPaths, err := codegen.GenerateThunks(files, moduleName, j.dirs.Thunk, j.selector, j.sourceFile, j.counter)
 	if err != nil {
 		return "", fmt.Errorf("thunk: %w", err)
 	}
 
-	compileCfg := compileConfigFromSettings(bs)
-	compileCfg.ModuleName = moduleName
-	dylibPath, err := codegen.CompileThunk(ctx, thunkPaths, compileCfg, dirs.Thunk, dirs.Build, counter, sourceFile, tc)
+	cfg := compileConfigFromSettings(j.bs)
+	cfg.ModuleName = moduleName
+	cfg.ReportAllErrors = j.reportAllErrors
+	dylibPath, err := codegen.CompileThunk(ctx, thunkPaths, cfg, j.dirs.Thunk, j.dirs.Build, j.counter, j.sourceFile, j.toolchain)
 	if err != nil {
 		return "", fmt.Errorf("compile: %w", err)
 	}
-
 	return dylibPath, nil
 }
 
-func compileFullThunkFiles(
-	ctx context.Context,
-	sourceFile string,
-	files []analysis.FileThunkData,
-	cache *analysis.IndexStoreCache,
-	bs *build.Settings,
-	dirs previewDirs,
-	previewSelector string,
-	counter int,
-	tc ToolchainRunner,
-) (string, error) {
-	if len(files) == 0 {
-		return "", fmt.Errorf("no types found in tracked files")
+// maxExclusionRounds limits how often compileExcludingFailures retries. One round is not
+// enough because swiftc only runs its later checks once a file type-checks.
+const maxExclusionRounds = 3
+
+// compileExcludingFailures compiles like compile, but leaves out ambiguous members and those the
+// compiler rejects. It returns the files with the members that were kept.
+//
+// A thunk cannot express every valid declaration, and swiftc compiles all members together, so
+// without this a single one of them would take hot reload away from the whole preview. Only use
+// it when the app was built from the same source: otherwise the errors are more likely the
+// user's, and should be reported instead.
+func (j thunkJob) compileExcludingFailures(ctx context.Context, files []analysis.FileThunkData) (string, []analysis.FileThunkData, error) {
+	if j.strict {
+		dylibPath, err := j.compile(ctx, files)
+		return dylibPath, files, err
 	}
 
-	moduleName := moduleNameForSettings(sourceFile, bs, cache)
-	thunkPaths, err := codegen.GenerateThunks(files, moduleName, dirs.Thunk, previewSelector, sourceFile, counter)
-	if err != nil {
-		return "", fmt.Errorf("thunk: %w", err)
+	j.reportAllErrors = true
+	kept := excludeMembers(files, nil, j.sourceFile)
+	dylibPath, err := j.compile(ctx, kept)
+	if err == nil {
+		reportExcluded(files, kept)
+		return dylibPath, kept, nil
 	}
 
-	compileCfg := compileConfigFromSettings(bs)
-	compileCfg.ModuleName = moduleName
-	dylibPath, err := codegen.CompileThunk(ctx, thunkPaths, compileCfg, dirs.Thunk, dirs.Build, counter, sourceFile, tc)
-	if err != nil {
-		return "", fmt.Errorf("compile: %w", err)
+	firstErr := err
+	for range maxExclusionRounds {
+		var compileErr *codegen.CompileError
+		if ctx.Err() != nil || !errors.As(err, &compileErr) {
+			return "", nil, err
+		}
+		slog.Debug("Thunk does not compile, excluding the failing members", "err", err)
+		failing := compileErr.FailingMembers(kept, j.dirs.Thunk, j.counter)
+		if len(failing) == 0 {
+			break
+		}
+		kept = excludeMembers(kept, failing, j.sourceFile)
+		if dylibPath, err = j.compile(ctx, kept); err == nil {
+			reportExcluded(files, kept)
+			return dylibPath, kept, nil
+		}
 	}
-	return dylibPath, nil
+
+	// The errors cannot be pinned on members. Replace nothing: the preview still shows, and
+	// edits outside of #Preview are picked up by rebuilding.
+	kept = nil
+	for _, f := range files {
+		if f.AbsPath == j.sourceFile {
+			kept = append(kept, f.Restrict(nil))
+		}
+	}
+	if dylibPath, err = j.compile(ctx, kept); err != nil {
+		slog.Debug("Thunk does not compile without replacements either", "err", err)
+		return "", nil, firstErr
+	}
+	reportExcluded(files, kept)
+	return dylibPath, kept, nil
+}
+
+// excludeMembers returns files without ambiguous members and without the failing ones
+// (Replacement.Member values by AbsPath). Dependencies that have no members left are dropped.
+func excludeMembers(files []analysis.FileThunkData, failing map[string]map[int]bool, sourceFile string) []analysis.FileThunkData {
+	var kept []analysis.FileThunkData
+	for _, f := range files {
+		members := f.Members()
+		maps.DeleteFunc(members, func(m int, _ bool) bool { return failing[f.AbsPath][m] })
+		f = f.Restrict(members)
+		if len(f.Types) > 0 || f.AbsPath == sourceFile {
+			kept = append(kept, f)
+		}
+	}
+	return kept
+}
+
+// reportExcluded tells the user which members of files are missing in kept.
+func reportExcluded(files, kept []analysis.FileThunkData) {
+	keptMembers := make(map[string]map[int]bool, len(kept))
+	for _, f := range kept {
+		keptMembers[f.AbsPath] = f.Members()
+	}
+	var excluded []string
+	for _, f := range files {
+		for _, t := range slices.Concat(f.Types, f.Ambiguous) {
+			for name, r := range t.Members() {
+				if !keptMembers[f.AbsPath][r.Member] {
+					excluded = append(excluded, fmt.Sprintf("  %s.%s (%s:%d)", t.Name, name, f.FileName, r.Line))
+				}
+			}
+		}
+	}
+	if len(excluded) == 0 {
+		return
+	}
+	fmt.Fprintf(os.Stderr, "\nThese members cannot be hot-reloaded; editing them rebuilds the app instead (-v shows why):\n%s\n",
+		strings.Join(excluded, "\n"))
 }
 
 // moduleNameForSettings prefers the module recorded in build info, then the index store;
@@ -228,18 +284,19 @@ func compileMainOnlyPipeline(
 	return dylibPath, nil
 }
 
-// deploy attempts hot-reload via socket, falling back to full app relaunch.
-func deploy(ctx context.Context, dylibPath string, dirs previewDirs, bs *build.Settings, wctx watchContext) error {
+// deploy attempts hot-reload via socket, falling back to full app relaunch. message tells the user
+// that the hot reload worked.
+func deploy(ctx context.Context, dylibPath, message string, dirs previewDirs, bs *build.Settings, wctx watchContext) error {
 	if err := codegen.SendReloadCommand(ctx, dirs.Socket, dylibPath); err != nil {
 		slog.Warn("Hot-reload failed, falling back to full relaunch", "err", err)
 		terminateApp(ctx, bs, wctx.device, wctx.deviceSetPath, wctx.app)
-		if err := launchWithHotReload(ctx, bs, wctx.loaderPath, dylibPath, dirs.Socket, wctx.device, wctx.deviceSetPath, wctx.app); err != nil {
+		if err := launchWithHotReload(ctx, bs, wctx.injection, dylibPath, dirs.Socket, wctx.device, wctx.deviceSetPath, wctx.app); err != nil {
 			return fmt.Errorf("launch: %w", err)
 		}
 		fmt.Fprintln(os.Stderr, "Preview relaunched (full restart).")
 		return nil
 	}
-	fmt.Fprintln(os.Stderr, "Preview hot-reloaded.")
+	fmt.Fprintln(os.Stderr, message)
 	return nil
 }
 
@@ -251,11 +308,9 @@ func updatePreviewCount(sourceFile string, ws *watchState) {
 	if err != nil || len(blocks) == 0 {
 		return
 	}
-	ws.mu.Lock()
 	ws.previewCount = len(blocks)
 	if ws.previewIndex >= len(blocks) {
 		ws.previewIndex = 0
 		ws.previewSelector = "0"
 	}
-	ws.mu.Unlock()
 }

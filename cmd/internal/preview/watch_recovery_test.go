@@ -1,0 +1,714 @@
+package preview
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/k-kohey/axe/internal/preview/analysis"
+	pb "github.com/k-kohey/axe/internal/preview/analysisproto"
+	"github.com/k-kohey/axe/internal/preview/build"
+	"github.com/k-kohey/axe/internal/preview/previewproto"
+	"github.com/k-kohey/axe/internal/preview/protocol"
+)
+
+const (
+	hogeSource = `import SwiftUI
+
+struct HogeView: View {
+    var body: some View {
+        Text(title)
+    }
+    var title: String {
+        "a"
+    }
+}
+
+#Preview {
+    HogeView()
+}
+`
+	fugaSource = `import SwiftUI
+
+struct FugaView: View {
+    var body: some View {
+        Text("fuga")
+    }
+}
+
+#Preview {
+    FugaView()
+}
+
+#Preview("Second") {
+    FugaView()
+}
+`
+)
+
+// watchFixture is a project with fake tools. It records what the watch loop makes them do.
+type watchFixture struct {
+	t        *testing.T
+	pc       ProjectConfig
+	bs       *build.Settings
+	dirs     previewDirs
+	copier   FileCopier
+	app      *fakeAppRunner
+	cache    *sharedIndexCache
+	log      *buildLog
+	hogePath string
+	fugaPath string
+	source   string // the previewed file, hogePath by default
+	events   syncBuffer
+
+	maxThunkFiles int
+
+	index   map[string]*pb.IndexFileData // of the last build
+	typeMap map[string][]string
+
+	// Sources of events for the loops that watch starts.
+	changes  []chan string              // one for each loop
+	inputs   []chan *previewproto.Input // one for each loop
+	switches chan string
+	nexts    chan struct{}
+	rebuilds chan struct{}
+	stop     func() // stops the last loop, so that its state can be examined
+
+	mu sync.Mutex
+	// buildErr and rejectThunk decide the outcome of builds and of thunk compilations. The
+	// latter gets the sources of the thunk and returns swiftc's output ("" = success).
+	buildErr    error
+	rejectThunk func(thunks string) string
+	duringBuild func(build int) // called while a build is running, with its number
+	builds      int
+	thunk       string   // sources of the last thunk that compiled
+	actions     []string // "build", "launch" and "reload", in order
+}
+
+func newWatchFixture(t *testing.T) *watchFixture {
+	t.Helper()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pc, bs, copier := setupSimRuntimeStreamTestProject(t, root)
+
+	f := &watchFixture{
+		t: t, pc: pc, bs: bs, copier: copier,
+		app:           &fakeAppRunner{},
+		cache:         newSharedIndexCache(nil),
+		log:           &buildLog{},
+		index:         make(map[string]*pb.IndexFileData),
+		typeMap:       make(map[string][]string),
+		maxThunkFiles: 32,
+		switches:      make(chan string, 1), nexts: make(chan struct{}, 1), rebuilds: make(chan struct{}, 1),
+		dirs: previewDirs{
+			ProjectDirs: build.ProjectDirs{Root: root, Build: filepath.Join(root, "build")},
+		},
+	}
+	f.newSession()
+	f.app.onLaunch = func() { f.record("launch") }
+	f.hogePath = f.addView("HogeView", hogeSource, property("body", 4), property("title", 7))
+	f.fugaPath = f.addView("FugaView", fugaSource, property("body", 4))
+	f.source = f.hogePath
+	return f
+}
+
+// newSession gives the next loop its own directories, like every stream has them.
+func (f *watchFixture) newSession() {
+	f.t.Helper()
+	// Not below the root of the project, because socket paths have a small maximum length.
+	session, err := os.MkdirTemp("", "axe")
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.t.Cleanup(func() { _ = os.RemoveAll(session) })
+	f.dirs.Thunk = filepath.Join(session, "thunk")
+	f.dirs.Staging = filepath.Join(session, "staging")
+	f.dirs.Socket = filepath.Join(session, "s.sock")
+	startFakeSocket(f.t, f.dirs.Socket, func(string) { f.record("reload") })
+}
+
+func property(name string, line int32) *pb.IndexMemberInfo {
+	return &pb.IndexMemberInfo{Name: name, Kind: pb.MemberKind_MEMBER_KIND_INSTANCE_PROPERTY, IsComputed: true, Line: line}
+}
+
+// addView adds the file of a view to the project and to the last build.
+func (f *watchFixture) addView(name, source string, members ...*pb.IndexMemberInfo) string {
+	f.t.Helper()
+	path := writeFixtureFile(f.t, f.dirs.Root, name+".swift", source)
+	f.index[path] = &pb.IndexFileData{FilePath: path, Types: []*pb.IndexTypeInfo{{
+		Name: name, Kind: pb.TypeKind_TYPE_KIND_STRUCT, InheritedTypes: []string{"View"}, Members: members,
+	}}}
+	f.typeMap[name] = []string{path}
+	f.cache.Set(analysis.NewIndexStoreCache(f.index, f.typeMap))
+	return path
+}
+
+// refer makes the file at path depend on the view called name.
+func (f *watchFixture) refer(path, name string) {
+	f.index[path].ReferencedTypeNames = append(f.index[path].ReferencedTypeNames, name)
+}
+
+func (f *watchFixture) record(action string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.actions = append(f.actions, action)
+}
+
+func (f *watchFixture) set(buildErr error, rejectThunk func(string) string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.buildErr, f.rejectThunk = buildErr, rejectThunk
+}
+
+// BuildRunner
+func (f *watchFixture) FetchBuildSettings(context.Context, []string) ([]byte, error) { return nil, nil }
+func (f *watchFixture) Build(context.Context, []string) ([]byte, error) {
+	f.record("build")
+	f.mu.Lock()
+	f.builds++
+	build, duringBuild := f.builds, f.duringBuild
+	f.mu.Unlock()
+	if duringBuild != nil {
+		duringBuild(build)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return nil, f.buildErr
+}
+
+// ToolchainRunner
+func (f *watchFixture) SDKPath(context.Context, string) (string, error)    { return "/fake/sdk", nil }
+func (f *watchFixture) CompileC(context.Context, []string) ([]byte, error) { return nil, nil }
+func (f *watchFixture) Codesign(context.Context, string) error             { return nil }
+func (f *watchFixture) CompileSwift(_ context.Context, args []string) ([]byte, error) {
+	f.mu.Lock()
+	reject := f.rejectThunk
+	f.mu.Unlock()
+	var thunks strings.Builder
+	for _, arg := range args {
+		if strings.HasSuffix(arg, ".swift") {
+			source, err := os.ReadFile(arg)
+			if err != nil {
+				return nil, err
+			}
+			thunks.Write(source)
+		}
+	}
+	if reject != nil {
+		if output := reject(thunks.String()); output != "" {
+			return []byte(output), errors.New("exit status 1")
+		}
+	}
+	f.mu.Lock()
+	f.thunk = thunks.String()
+	f.mu.Unlock()
+	return nil, touchOutputFile(args)
+}
+
+func (f *watchFixture) launchConfig(justBuilt bool) launchThunkConfig {
+	return launchThunkConfig{
+		sourceFile: f.source, selector: "0", pc: f.pc, bs: f.bs, dirs: f.dirs, indexCache: f.cache,
+		builds: f.log, build: f, toolchain: f, justBuilt: justBuilt, onStatus: func(string) {},
+		code: readBaseline([]string{f.source}),
+	}
+}
+
+// watch launches the preview and runs the event loop for it. It returns a function that edits
+// a file and waits until the loop has reacted with exactly the wanted actions.
+func (f *watchFixture) watch(justBuilt bool) (edit func(path, source string, want ...string), ws *watchState) {
+	f.t.Helper()
+	thunk, err := compileLaunchThunk(f.t.Context(), f.launchConfig(justBuilt))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.mu.Lock()
+	f.actions = nil
+	f.builds = 0
+	f.mu.Unlock()
+
+	ws = newWatchState(thunk, "0", f.cache, f.log, f.maxThunkFiles, 0)
+	changes := make(chan string, 1)
+	f.changes = append(f.changes, changes)
+	inputs := make(chan *previewproto.Input)
+	f.inputs = append(f.inputs, inputs)
+	cfg := &eventLoopConfig{
+		sourceFile: f.source, pc: f.pc, bs: f.bs.Clone(), dirs: f.dirs, ws: ws,
+		fileChangeCh: changes, switchFileCh: f.switches, nextPreviewCh: f.nexts, forceRebuildCh: f.rebuilds, inputCh: inputs,
+		wctx: watchContext{
+			serve: true, streamID: "s", ew: protocol.NewEventWriter(&f.events),
+			build: f, toolchain: f, copier: f.copier,
+			app: f.app, sources: &errSourceLister{err: errors.New("not a git repository")},
+		},
+	}
+	done := make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		defer close(done)
+		_ = runEventLoop(ctx, cfg)
+	}()
+	f.stop = func() { cancel(); <-done }
+	f.t.Cleanup(f.stop)
+
+	return func(path, source string, want ...string) {
+		f.t.Helper()
+		f.expect(func() { f.save(path, source) }, want...)
+	}, ws
+}
+
+// save writes a file and reports it to the loops like the watcher does, which drops events that a
+// loop has no room for.
+func (f *watchFixture) save(path, source string) {
+	writeFixtureFile(f.t, filepath.Dir(path), filepath.Base(path), source)
+	for _, changes := range f.changes {
+		select {
+		case changes <- path:
+		default:
+		}
+	}
+}
+
+// expect calls trigger and waits until the loop has reacted with exactly the wanted actions.
+func (f *watchFixture) expect(trigger func(), want ...string) {
+	f.t.Helper()
+	f.mu.Lock()
+	f.actions = nil
+	f.mu.Unlock()
+	trigger()
+
+	taken := func() []string {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return slices.Clone(f.actions)
+	}
+	deadline := time.Now().Add(time.Minute)
+	for len(taken()) < len(want) && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	f.waitUntilIdle()
+	if got := taken(); !slices.Equal(got, want) {
+		f.t.Fatalf("actions = %v, want %v", got, want)
+	}
+}
+
+// waitUntilIdle returns when the loops have had nothing to do for longer than the debounce delays.
+func (f *watchFixture) waitUntilIdle() {
+	f.t.Helper()
+	const interval = 100 * time.Millisecond
+	for _, inputs := range f.inputs {
+		for idle := time.Duration(0); idle < 700*time.Millisecond; idle += interval {
+			start := time.Now()
+			select {
+			case inputs <- nil: // ignored, but received only when the loop is not busy
+			case <-time.After(time.Minute):
+				f.t.Fatal("the loop is stuck")
+			}
+			if time.Since(start) > interval/2 {
+				idle = 0
+			}
+			time.Sleep(interval)
+		}
+	}
+}
+
+func (f *watchFixture) switchTo(path string, want ...string) {
+	f.t.Helper()
+	f.expect(func() { f.switches <- path }, want...)
+}
+
+// shows reports whether the last thunk that compiled contains code.
+func (f *watchFixture) shows(code string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return strings.Contains(f.thunk, code)
+}
+
+// errorAt is swiftc output with an error at a line of path.
+func errorAt(path string, line int) string {
+	return fmt.Sprintf("%s:%d:5: error: something is wrong\n", path, line)
+}
+
+// rejectTitle fails thunks that replace HogeView.title.
+func (f *watchFixture) rejectTitle(thunks string) string {
+	if strings.Contains(thunks, "__preview__title") {
+		return errorAt(f.hogePath, 8)
+	}
+	return ""
+}
+
+// rejectReplacements fails every thunk except one that only shows the #Preview.
+func rejectReplacements(thunks string) string {
+	if strings.Contains(thunks, "@_dynamicReplacement") {
+		return "error: something is wrong\n"
+	}
+	return ""
+}
+
+// ambiguousTitle is an edited hogeSource. The index has one title, and the new lines in body hide
+// which one that is.
+var ambiguousTitle = strings.NewReplacer(
+	"Text(title)", "\n\nText(title)",
+	"    var title", "    #if HOGE\n    var title: String { \"b\" }\n    #else\n    var title",
+	"\"a\"\n    }\n", "\"a\"\n    }\n    #endif\n",
+).Replace(hogeSource)
+
+func TestCompileLaunchThunk(t *testing.T) {
+	errBuild := errors.New("broken project")
+	errThunk := func(string) string { return "error: something is wrong\n" }
+	tests := []struct {
+		name      string
+		source    string // of HogeView.swift ("" = as it was built)
+		justBuilt bool
+		buildInfo bool
+		strict    bool
+		buildErr  error
+		reject    func(f *watchFixture) func(string) string
+
+		wantActions []string
+		wantMembers int
+		wantStale   bool
+		wantErr     string
+	}{
+		{name: "reused app matches the source", wantMembers: 2},
+		{
+			name: "reused app may contain another declaration", source: ambiguousTitle,
+			wantActions: []string{"build"}, wantMembers: 1,
+		},
+		{
+			name: "ambiguous member without a rebuild", source: ambiguousTitle, buildInfo: true,
+			wantMembers: 1,
+		},
+		{
+			name: "strict does not exclude ambiguous members", source: ambiguousTitle, justBuilt: true, strict: true,
+			wantErr: "HogeView.title",
+		},
+		{
+			name: "reused app is outdated",
+			reject: func(f *watchFixture) func(string) string {
+				return func(string) string {
+					if f.taken("build") {
+						return ""
+					}
+					return errorAt(f.hogePath, 8)
+				}
+			},
+			wantActions: []string{"build"}, wantMembers: 2,
+		},
+		{
+			name: "failing member is excluded", justBuilt: true,
+			reject:      func(f *watchFixture) func(string) string { return f.rejectTitle },
+			wantMembers: 1,
+		},
+		{
+			name: "failing member is excluded without a rebuild", buildInfo: true,
+			reject:      func(f *watchFixture) func(string) string { return f.rejectTitle },
+			wantMembers: 1,
+		},
+		{
+			name: "error without a location", justBuilt: true,
+			reject:      func(*watchFixture) func(string) string { return rejectReplacements },
+			wantMembers: 0,
+		},
+		{
+			name: "strict does not exclude", justBuilt: true, strict: true,
+			reject:  func(f *watchFixture) func(string) string { return f.rejectTitle },
+			wantErr: "something is wrong",
+		},
+		{
+			name: "thunk never compiles", justBuilt: true,
+			reject:  func(*watchFixture) func(string) string { return errThunk },
+			wantErr: "something is wrong",
+		},
+		{
+			name: "source does not build", buildErr: errBuild,
+			reject:      func(*watchFixture) func(string) string { return rejectReplacements },
+			wantActions: []string{"build"}, wantMembers: 0, wantStale: true,
+		},
+		{
+			name: "source does not build in strict mode", buildErr: errBuild, strict: true,
+			reject:      func(*watchFixture) func(string) string { return rejectReplacements },
+			wantActions: []string{"build"}, wantErr: "broken project",
+		},
+		{
+			name: "source does not build and has no usable preview", buildErr: errBuild,
+			reject:      func(*watchFixture) func(string) string { return errThunk },
+			wantActions: []string{"build"}, wantErr: "broken project",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newWatchFixture(t)
+			if tt.buildInfo {
+				f.pc.BuildInfoPath = filepath.Join(f.dirs.Root, "build-info.json")
+			}
+			if tt.source != "" {
+				writeFixtureFile(t, f.dirs.Root, "HogeView.swift", tt.source)
+			}
+			var reject func(string) string
+			if tt.reject != nil {
+				reject = tt.reject(f)
+			}
+			f.set(tt.buildErr, reject)
+			cfg := f.launchConfig(tt.justBuilt)
+			cfg.strict = tt.strict
+
+			thunk, err := compileLaunchThunk(t.Context(), cfg)
+
+			if !slices.Equal(f.actions, tt.wantActions) {
+				t.Errorf("actions = %v, want %v", f.actions, tt.wantActions)
+			}
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("err = %v, want it to contain %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := len(thunk.target.files[0].Members()); got != tt.wantMembers {
+				t.Errorf("replaced members = %d, want %d", got, tt.wantMembers)
+			}
+			if thunk.appStale != tt.wantStale {
+				t.Errorf("appStale = %v, want %v", thunk.appStale, tt.wantStale)
+			}
+		})
+	}
+}
+
+// Members that are left out have to be named, or the user cannot know why editing them rebuilds.
+func TestCompileLaunchThunk_ReportsAmbiguousMembers(t *testing.T) {
+	f := newWatchFixture(t)
+	writeFixtureFile(t, f.dirs.Root, "HogeView.swift", ambiguousTitle)
+	stderr, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := os.Stderr
+	os.Stderr = stderr
+	_, err = compileLaunchThunk(t.Context(), f.launchConfig(true))
+	os.Stderr = original
+	_ = stderr.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	output, err := os.ReadFile(stderr.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"HogeView.title (HogeView.swift:10)", "HogeView.title (HogeView.swift:12)"} {
+		if !strings.Contains(string(output), want) {
+			t.Errorf("output does not contain %q:\n%s", want, output)
+		}
+	}
+}
+
+func (f *watchFixture) taken(action string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Contains(f.actions, action)
+}
+
+// The source does not build when the preview is launched. Fixing it has to bring the preview
+// up to date, and hot reload has to work from then on.
+func TestWatch_RecoversFromBrokenSourceAtLaunch(t *testing.T) {
+	t.Parallel()
+	f := newWatchFixture(t)
+	f.set(errors.New("does not build"), rejectReplacements)
+	edit, _ := f.watch(false)
+
+	edit(f.hogePath, strings.Replace(hogeSource, "HogeView()", "HogeView().bold()", 1), "build")
+	// The error may be in any file, also one that the preview does not depend on.
+	f.set(nil, nil)
+	edit(f.fugaPath, fugaSource+"\n", "build", "launch")
+	edit(f.hogePath, strings.Replace(hogeSource, `"a"`, `"b"`, 1), "reload")
+}
+
+func TestWatch_RecoversFromFailedRebuild(t *testing.T) {
+	t.Parallel()
+	f := newWatchFixture(t)
+	edit, _ := f.watch(true)
+	withState := strings.Replace(hogeSource, "    var body", "    @State var n = 0\n    var body", 1)
+
+	f.set(errors.New("does not build"), nil)
+	edit(f.hogePath, withState, "build")
+	events := filterEvents(collectEvents(t, &f.events), "s")
+	if phase := events[len(events)-1].StreamStatus["phase"]; phase != "running" {
+		t.Errorf("last phase = %v, want running because the previous app still is", phase)
+	}
+
+	// Only a body changes, but the app still lacks the property from before.
+	f.set(nil, nil)
+	edit(f.hogePath, strings.Replace(withState, `"a"`, `"b"`, 1), "build", "launch")
+	edit(f.hogePath, strings.Replace(withState, `"a"`, `"c"`, 1), "reload")
+}
+
+func TestWatch_ExcludedMemberIsRebuilt(t *testing.T) {
+	t.Parallel()
+	f := newWatchFixture(t)
+	f.set(nil, f.rejectTitle)
+	edit, _ := f.watch(true)
+
+	newBody := strings.Replace(hogeSource, "Text(title)", "Text(title).bold()", 1)
+	edit(f.hogePath, newBody, "reload")
+	edit(f.hogePath, strings.Replace(newBody, `"a"`, `"b"`, 1), "build", "launch")
+}
+
+// An app that is described by build info cannot be rebuilt. The edits that need it are reported,
+// and the members that the app contains can still be hot-reloaded afterwards.
+func TestWatch_BuildInfoKeepsHotReloading(t *testing.T) {
+	t.Parallel()
+	f := newWatchFixture(t)
+	f.pc.BuildInfoPath = filepath.Join(f.dirs.Root, "build-info.json")
+	f.set(nil, f.rejectTitle)
+	edit, _ := f.watch(true)
+	var thunk string
+	f.set(nil, func(thunks string) string {
+		thunk = thunks
+		return f.rejectTitle(thunks)
+	})
+
+	withMember := strings.Replace(hogeSource, "    var body", "    var other: String { \"other\" }\n    var body", 1)
+	edit(f.hogePath, withMember)
+	edit(f.hogePath, strings.Replace(withMember, "Text(title)", "Text(title).bold()", 1), "reload")
+
+	if !strings.Contains(thunk, "Text(title).bold()") || strings.Count(thunk, "@_dynamicReplacement") != 1 {
+		t.Errorf("the thunk has to replace body and nothing else:\n%s", thunk)
+	}
+}
+
+func TestWatch_FailedHotReload(t *testing.T) {
+	t.Parallel()
+	f := newWatchFixture(t)
+	edit, _ := f.watch(true)
+	rejectNew := func(thunks string) string {
+		if strings.Contains(thunks, "NewView()") && !f.taken("build") {
+			return errorAt(f.hogePath, 5)
+		}
+		return ""
+	}
+	f.set(nil, rejectNew)
+	usesNew := strings.Replace(hogeSource, "Text(title)", "NewView()", 1)
+
+	// A mistake is only reported, and correcting it hot-reloads.
+	edit(f.hogePath, usesNew)
+	edit(f.hogePath, strings.Replace(hogeSource, `"a"`, `"b"`, 1), "reload")
+
+	// With a new file around, the edit may be fine and need code that is not built yet.
+	edit(filepath.Join(f.dirs.Root, "NewView.swift"), "import SwiftUI\n")
+	edit(f.hogePath, usesNew, "build", "launch")
+}
+
+func TestSwitchFile_RebuildsForNewFile(t *testing.T) {
+	t.Parallel()
+	f := newWatchFixture(t)
+	_, ws := f.watch(true)
+	f.set(nil, func(string) string {
+		if f.taken("build") {
+			return ""
+		}
+		return errorAt(f.fugaPath, 5)
+	})
+
+	f.switchTo(f.fugaPath, "build", "launch")
+	f.stop()
+
+	if got, want := ws.target.paths(), []string{f.fugaPath}; !slices.Equal(got, want) {
+		t.Errorf("replaced files = %v, want %v", got, want)
+	}
+	if ws.previewCount != 2 {
+		t.Errorf("previewCount = %d, want 2", ws.previewCount)
+	}
+}
+
+// The rebuild that follows a failed hot reload does not report a phase with --build-info, so
+// the reload itself must not leave clients in the compiling phase.
+func TestReload_FailureEndsCompilingPhase(t *testing.T) {
+	f := newWatchFixture(t)
+	thunk, err := compileLaunchThunk(t.Context(), f.launchConfig(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws := newWatchState(thunk, "0", f.cache, f.log, 32, 0)
+	f.set(nil, func(string) string { return errorAt(f.hogePath, 5) })
+	wctx := watchContext{toolchain: f, serve: true, streamID: "s", ew: protocol.NewEventWriter(&f.events)}
+	job := newWatchJob(f.hogePath, f.bs, f.dirs, wctx, ws)
+
+	if err := reload(t.Context(), job, ws.plan(job, ws.target, ws.seen), wctx, ws); err == nil {
+		t.Fatal("expected the reload to fail")
+	}
+	var phases []any
+	for _, e := range filterEvents(collectEvents(t, &f.events), "s") {
+		phases = append(phases, e.StreamStatus["phase"])
+	}
+	if want := []any{"compiling_thunk", "running"}; !slices.Equal(phases, want) {
+		t.Errorf("phases = %v, want %v", phases, want)
+	}
+}
+
+func TestPlan_RebuildIsNeeded(t *testing.T) {
+	t.Parallel()
+	const source = `import SwiftUI
+
+struct HogeView: View {
+    var body: some View {
+        Text("a")
+    }
+    func title() -> String {
+        "a"
+    }
+    static func title() -> String {
+        "static"
+    }
+}
+
+#Preview {
+    HogeView()
+}
+`
+	tests := []struct {
+		name     string
+		module   string
+		old, new string
+		want     bool
+	}{
+		{"nothing", "App", "", "", false},
+		{"replaced body", "App", `Text("a")`, `Text("b")`, false},
+		{"preview body", "App", "HogeView()\n", "HogeView().bold()\n", false},
+		{"body that is not replaced", "App", "        \"a\"\n", "        \"b\"\n", true},
+		{"static body", "App", "        \"static\"\n", "        \"b\"\n", true},
+		{"stored property", "App", "    var body", "    @State var n = 0\n    var body", true},
+		{"import", "App", "import SwiftUI\n", "import SwiftUI\nimport MapKit\n", true},
+		{"condition", "App", `Text("a")`, "#if HOGE\nText(\"a\")\n#endif", false},
+		{"condition in a package", "Library", `Text("a")`, "#if HOGE\nText(\"a\")\n#endif", true},
+		{"everything is gone", "App", source, "", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := writeFixtureFile(t, t.TempDir(), "HogeView.swift", source)
+			body := &pb.IndexMemberInfo{Name: "body", Kind: pb.MemberKind_MEMBER_KIND_INSTANCE_PROPERTY, IsComputed: true, Line: 4}
+			job := thunkJob{sourceFile: path, bs: &build.Settings{SwiftFlagsModule: "App"}, cache: buildTestCache(map[string]*pb.IndexFileData{
+				path: {ModuleName: tt.module, Types: []*pb.IndexTypeInfo{{Name: "HogeView", Members: []*pb.IndexMemberInfo{body}}}},
+			})}
+			target, err := job.resolveTarget(t.Context(), 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ws := newWatchState(&launchThunk{target: target, code: readBaseline([]string{path})}, "0", nil, &buildLog{}, 0, 0)
+
+			writeFixtureFile(t, filepath.Dir(path), "HogeView.swift", strings.Replace(source, tt.old, tt.new, 1))
+
+			if missing := ws.plan(job, target, ws.readCode(target)).missing; (missing != nil) != tt.want {
+				t.Errorf("missing = %v, want it to be set: %v", missing, tt.want)
+			}
+		})
+	}
+}

@@ -1,19 +1,17 @@
 package preview
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
 
-	"github.com/k-kohey/axe/internal/preview/analysis"
 	"github.com/k-kohey/axe/internal/preview/build"
-	"github.com/k-kohey/axe/internal/preview/codegen"
 	pb "github.com/k-kohey/axe/internal/preview/previewproto"
 	"github.com/k-kohey/axe/internal/preview/watch"
 )
@@ -95,475 +93,253 @@ func runWatcher(ctx context.Context, sourceFile string, pc ProjectConfig,
 	return runEventLoop(ctx, cfg)
 }
 
-// reloadMultiFile generates a combined thunk for all tracked files and hot-reloads.
-func reloadMultiFile(ctx context.Context, sourceFile string, bs *build.Settings, dirs previewDirs, wctx watchContext, ws *watchState) error {
-	ws.mu.Lock()
-	if ws.building {
-		ws.mu.Unlock()
-		slog.Info("Build in progress, skipping hot-reload")
-		return nil
-	}
-	counter := ws.reloadCounter
-	tracked := append([]string{}, ws.trackedFiles...)
-	ws.mu.Unlock()
+const hotReloadedMessage = "Preview hot-reloaded."
 
-	fmt.Fprintln(os.Stderr, "\nFile changed, reloading...")
-
+// showCurrentCode brings the current code of all files that the preview depends on into the
+// running app, by hot reload if that is possible.
+func showCurrentCode(ctx context.Context, sourceFile string, pc ProjectConfig, bs *build.Settings, dirs previewDirs, wctx watchContext, ws *watchState) {
 	updatePreviewCount(sourceFile, ws)
+	ws.seen = ws.readCode(ws.target)
 
-	// Read selector AFTER updatePreviewCount so that a reset (e.g. preview
+	// Created AFTER updatePreviewCount so that a selector reset (e.g. preview
 	// removed) is reflected in this compile cycle.
-	ws.mu.Lock()
-	selector := ws.previewSelector
-	ws.mu.Unlock()
-
-	var cache *analysis.IndexStoreCache
-	if ws.indexCache != nil {
-		cache = ws.indexCache.Get()
+	job := newWatchJob(sourceFile, bs, dirs, wctx, ws)
+	plan := ws.plan(job, ws.target, ws.seen)
+	if plan.added > 0 && ws.incrementalCount >= defaultStaleThreshold {
+		plan.missing = fmt.Errorf("the dependencies may be outdated after %d incremental reloads", ws.incrementalCount)
+	}
+	if plan.missing != nil {
+		slog.Info("Change is not hot-reloadable, performing full rebuild", "reason", plan.missing)
+		rebuildAndRelaunch(ctx, sourceFile, pc, bs, dirs, wctx, ws)
+		return
 	}
 
+	if plan.added > 0 {
+		fmt.Fprintln(os.Stderr, "\nDependency changed, attempting incremental reload...")
+	} else {
+		fmt.Fprintln(os.Stderr, "\nFile changed, reloading...")
+	}
+	// NOTE: The dependency graph is intentionally NOT refreshed after hot-reload.
+	// A body-only change could introduce a new type reference (e.g. NewView()),
+	// but recomputing the graph here would add latency to the fastest path.
+	// The graph is refreshed on the next structural change (rebuild) or file switch.
+	err := reload(ctx, job, plan, wctx, ws)
+	if err == nil || ctx.Err() != nil {
+		return
+	}
+	if plan.added > 0 {
+		slog.Info("Incremental reload failed, performing full rebuild", "err", err)
+		rebuildAndRelaunch(ctx, sourceFile, pc, bs, dirs, wctx, ws)
+		return
+	}
+	slog.Warn("Hot-reload error", "err", err)
+	// Usually a mistake in the edit, which a rebuild would only report more slowly.
+	// But the edit may also use code from other files that the app does not have yet.
+	if ws.otherFilesChanged(ctx, wctx.sources, pc.ProjectRoot()) {
+		slog.Info("Other files have changed too, performing full rebuild")
+		rebuildAndRelaunch(ctx, sourceFile, pc, bs, dirs, wctx, ws)
+	}
+}
+
+// reload compiles a thunk for plan and hot-reloads it.
+func reload(ctx context.Context, job thunkJob, plan *reloadPlan, wctx watchContext, ws *watchState) error {
 	sendWatchStatus(wctx, "compiling_thunk")
-	dylibPath, err := compilePipeline(ctx, sourceFile, tracked, cache, bs, dirs, selector, counter, wctx.toolchain)
+	// The previous version keeps running when anything below fails.
+	defer sendWatchStatus(wctx, "running")
+
+	dylibPath, err := job.compile(ctx, plan.target.files)
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		return err
 	}
-
-	if err := deploy(ctx, dylibPath, dirs, bs, wctx); err != nil {
+	message := hotReloadedMessage
+	if plan.added > 0 {
+		message = "Preview incrementally reloaded."
+	}
+	if err := deploy(ctx, dylibPath, message, job.dirs, job.bs, wctx); err != nil {
 		return err
 	}
-	sendWatchStatus(wctx, "running")
-
-	ws.mu.Lock()
-	ws.reloadCounter++
-	// Touch all tracked files on successful reload to update LRU state.
-	for _, f := range ws.trackedFiles {
-		touchTrackedFile(ws, filepath.Clean(f))
-	}
-	cleanOldDylibs(dirs.Thunk, counter-1)
-	ws.mu.Unlock()
-
+	ws.reloaded(plan)
+	cleanOldDylibs(job.dirs.Thunk, job.counter-1)
 	return nil
 }
 
-// switchFile handles switching to a new source file in serve mode.
-// It resolves dependencies, generates a thunk, and attempts a hot-reload.
-// Falls back to rebuild+relaunch if compile fails, and full restart as last resort.
+// newWatchJob creates a job for the next thunk of the current preview.
+func newWatchJob(sourceFile string, bs *build.Settings, dirs previewDirs, wctx watchContext, ws *watchState) thunkJob {
+	job := thunkJob{
+		sourceFile: sourceFile,
+		selector:   ws.previewSelector,
+		counter:    ws.reloadCounter,
+		cache:      ws.indexCache.Get(),
+		bs:         bs,
+		dirs:       dirs,
+		toolchain:  wctx.toolchain,
+		strict:     wctx.strict,
+	}
+	ws.reloadCounter++
+	return job
+}
+
+// switchFile shows the preview of another source file, by hot reload if the running app contains
+// everything that it needs. After an error, the current preview stays.
 func switchFile(ctx context.Context, newSourceFile string, pc ProjectConfig, bs *build.Settings, dirs previewDirs, wctx watchContext, ws *watchState) error {
 	if _, err := os.Stat(newSourceFile); err != nil {
 		return fmt.Errorf("source file not found: %s", newSourceFile)
 	}
 
-	ws.mu.Lock()
-	if ws.building {
-		ws.mu.Unlock()
-		slog.Info("Build in progress, skipping file switch")
-		return nil
-	}
-	ws.mu.Unlock()
-
-	// 1. Resolve dependencies for the new file using index store.
-	var cache *analysis.IndexStoreCache
-	if ws.indexCache != nil {
-		cache = ws.indexCache.Get()
-	}
-	newGraph, _, err := analysis.ResolveTransitiveDependencies(ctx, newSourceFile, cache)
-	if err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		slog.Warn("Failed to resolve dependencies for new file", "err", err)
-	}
-
-	trackedFiles := []string{newSourceFile}
-	if newGraph != nil {
-		trackedFiles = append(trackedFiles, newGraph.DepsUpTo(ws.preThunkDepth)...)
-	}
-
-	// 2. Parse source and dependency files.
-	files, trackedFiles, err := parseAndFilterTrackedFiles(newSourceFile, trackedFiles, cache)
+	const selector = "0"
+	job := newWatchJob(newSourceFile, bs, dirs, wctx, ws)
+	job.selector = selector
+	target, err := job.resolveTarget(ctx, ws.preThunkDepth)
 	if err != nil {
 		return err
 	}
+	code := ws.readCode(target)
+	plan := ws.plan(job, target, code)
 
-	// Determine preview count/index for the new file.
-	previewCount := 0
-	if blocks, err := analysis.PreviewBlocks(newSourceFile); err == nil {
-		previewCount = len(blocks)
-	}
-
-	ws.mu.Lock()
-	counter := ws.reloadCounter
-	ws.previewSelector = "0"
-	ws.mu.Unlock()
-
-	// 3. Fast path: generate thunk → compile → hot-reload.
-	dylibPath, err := compileFullThunkFiles(ctx, newSourceFile, files, cache, bs, dirs, "0", counter, wctx.toolchain)
-	if err != nil {
-		// If context was cancelled (e.g. Ctrl+C), skip retries.
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		// 4. Retry: rebuild project then try compile again.
-		slog.Info("Thunk compile failed, attempting rebuild", "err", err)
-		if buildErr := build.Run(ctx, pc, dirs.ProjectDirs, wctx.build); buildErr != nil {
-			if errors.Is(buildErr, build.ErrRebuildUnsupported) {
-				// The app is not xcodebuild's to rebuild; keep the compile error.
-				return err
-			}
-			return fmt.Errorf("rebuild: %w", buildErr)
-		}
-		dylibPath, err = compileFullThunkFiles(ctx, newSourceFile, files, cache, bs, dirs, "0", counter, wctx.toolchain)
-		if err != nil {
-			// 5. Full restart as last resort.
-			slog.Warn("Compile still failing after rebuild, performing full restart", "err", err)
-			return rebuildAndRelaunch(ctx, newSourceFile, pc, bs, dirs, wctx, ws)
-		}
-	}
-
-	if err := deploy(ctx, dylibPath, dirs, bs, wctx); err != nil {
-		return err
-	}
-
-	// 6. Update watch state.
-	// Build skeleton map outside the lock to avoid holding ws.mu during file I/O.
-	newSkeletonMap := buildSkeletonMap(trackedFiles)
-
-	ws.mu.Lock()
-	ws.reloadCounter++
-	cleanOldDylibs(dirs.Thunk, counter-1)
-	ws.trackedFiles = trackedFiles
-	ws.skeletonMap = newSkeletonMap
-	ws.depGraph = newGraph
-	ws.previewIndex = 0
-	ws.previewCount = previewCount
-	ws.incrementalCount = 0
-	// Reset LRU state for the new file set.
-	ws.lastUsed = make(map[string]int64, len(trackedFiles))
-	ws.usageTick = 0
-	for _, f := range trackedFiles {
-		touchTrackedFile(ws, filepath.Clean(f))
-	}
-	ws.mu.Unlock()
-
-	// Update the trackedSet used by the watcher loop.
-	// Note: The caller should update sourceFile after this returns.
-	return nil
-}
-
-// rebuildAndRelaunch performs an incremental build, regenerates the thunk,
-// and restarts the app. Used when an untracked dependency .swift file changes.
-//
-// This function does NOT use compilePipeline because it has a unique fallback:
-// when parseTrackedFiles returns empty, it retries with sourceFile only.
-// It also uses terminate → install → launch (not the hot-reload deploy path).
-func rebuildAndRelaunch(ctx context.Context, sourceFile string, pc ProjectConfig, bs *build.Settings, dirs previewDirs, wctx watchContext, ws *watchState) error {
-	// Checked up front, not left to build.Run: the "building" status below would otherwise
-	// reach serve clients and never be followed by a ready/error state.
+	// Compiled before a build is tried, because a failed one can leave behind a module that is
+	// newer than the running app.
+	var dylibPath string
 	if pc.UsesBuildInfo() {
-		return fmt.Errorf("this change needs a rebuild: %w", build.ErrRebuildUnsupported)
-	}
-	ws.mu.Lock()
-	if ws.building {
-		ws.mu.Unlock()
-		slog.Info("Build already in progress, skipping")
-		return nil
-	}
-	ws.building = true
-	tracked := append([]string{}, ws.trackedFiles...)
-	ws.mu.Unlock()
-
-	defer func() {
-		ws.mu.Lock()
-		ws.building = false
-		ws.mu.Unlock()
-	}()
-
-	fmt.Fprintln(os.Stderr, "\nDependency changed, rebuilding...")
-	sendWatchStatus(wctx, "building")
-
-	if err := build.Run(ctx, pc, dirs.ProjectDirs, wctx.build); err != nil {
-		return fmt.Errorf("incremental build: %w", err)
-	}
-
-	var rebuildCache *analysis.IndexStoreCache
-	if ws.indexCache != nil {
-		rebuildCache = ws.indexCache.Get()
-	}
-
-	files := parseTrackedFiles(sourceFile, tracked, rebuildCache)
-
-	// Fallback: if no tracked dependency files have types, use target only.
-	if len(files) == 0 {
-		types, imports, err := analysis.SourceFile(sourceFile, rebuildCache)
-		if err != nil {
-			return fmt.Errorf("parse: %w", err)
+		// There is no rebuild to fall back to, so show what compiles.
+		if plan.missing != nil {
+			plan.target = target
 		}
-		var moduleName string
-		if rebuildCache != nil {
-			moduleName = rebuildCache.FileModuleName(sourceFile)
-		}
-		files = append(files, analysis.FileThunkData{
-			FileName:   filepath.Base(sourceFile),
-			AbsPath:    sourceFile,
-			Types:      types,
-			Imports:    imports,
-			ModuleName: moduleName,
-		})
+		dylibPath, plan.target.files, err = job.compileExcludingFailures(ctx, plan.target.files)
+	} else {
+		dylibPath, err = job.compile(ctx, plan.target.files)
 	}
-
-	ws.mu.Lock()
-	counter := ws.reloadCounter
-	selector := ws.previewSelector
-	ws.mu.Unlock()
-
-	sendWatchStatus(wctx, "compiling_thunk")
-	dylibPath, err := compileFullThunkFiles(ctx, sourceFile, files, rebuildCache, bs, dirs, selector, counter, wctx.toolchain)
-	if err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		return fmt.Errorf("compile: %w", err)
-	}
-
-	terminateApp(ctx, bs, wctx.device, wctx.deviceSetPath, wctx.app)
-
-	sendWatchStatus(wctx, "installing")
-	if _, err := installApp(ctx, bs, dirs, wctx.device, wctx.deviceSetPath, wctx.app, wctx.copier); err != nil {
-		return fmt.Errorf("install: %w", err)
-	}
-
-	sendWatchStatus(wctx, "running")
-	if err := launchWithHotReload(ctx, bs, wctx.loaderPath, dylibPath, dirs.Socket, wctx.device, wctx.deviceSetPath, wctx.app); err != nil {
-		return fmt.Errorf("launch: %w", err)
-	}
-
-	// Recompute transitive dependency graph after rebuild.
-	// Skip if context is cancelled; the caller will handle shutdown.
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-
-	// Reload Index Store cache after rebuild (index data is updated by the build).
-	// Update the shared cache so all streams (in multi-stream mode) see fresh data.
-	projectRoot := pc.ProjectRoot()
-	newCache, cacheErr := analysis.LoadIndexStore(ctx, dirs.IndexStorePath(), projectRoot)
-	if cacheErr != nil && ctx.Err() == nil {
-		slog.Warn("Failed to reload index store cache after rebuild", "err", cacheErr)
-	}
-	if ws.indexCache != nil {
-		ws.indexCache.Set(newCache)
+	if err != nil && pc.UsesBuildInfo() {
+		return err
 	}
 
-	var resolveCache *analysis.IndexStoreCache
-	if ws.indexCache != nil {
-		resolveCache = ws.indexCache.Get()
-	}
-	newGraph, _, err := analysis.ResolveTransitiveDependencies(ctx, sourceFile, resolveCache)
-	if err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
+	var buildErr error
+	if reason := cmp.Or(plan.missing, err); reason != nil {
+		slog.Info("The running app cannot show the current code of the file, rebuilding", "reason", reason)
+		var rebuilt *rebuiltPreview
+		rebuilt, code, buildErr = rebuildPreview(ctx, newSourceFile, selector, target, pc, bs, dirs, wctx, ws)
+		if buildErr == nil {
+			return relaunch(ctx, rebuilt, code, selector, bs, dirs, wctx, ws)
 		}
-		slog.Warn("Failed to recompute dependency graph after rebuild", "err", err)
+		if err != nil || ctx.Err() != nil {
+			return buildErr
+		}
 	}
 
-	newTracked := []string{sourceFile}
-	if newGraph != nil {
-		newTracked = append(newTracked, newGraph.DepsUpTo(ws.preThunkDepth)...)
+	if err := deploy(ctx, dylibPath, hotReloadedMessage, dirs, bs, wctx); err != nil {
+		return err
+	}
+	ws.adopt(plan.target, selector)
+	ws.reloaded(plan)
+	ws.seen = code
+	cleanOldDylibs(dirs.Thunk, job.counter-1)
+	switch {
+	case errors.Is(buildErr, build.ErrRebuildUnsupported):
+		slog.Warn("Rebuild error", "err", buildErr)
+		ws.acceptUnbuiltCode(bs.SwiftFlagsModule)
+	case buildErr != nil:
+		reportLastBuildShown(buildErr)
+	}
+	return nil
+}
+
+// reportLastBuildShown tells the user why the preview does not contain the current code.
+func reportLastBuildShown(buildErr error) {
+	fmt.Fprintf(os.Stderr, "\n%v\nShowing the last successful build. Fix the error and save to rebuild.\n", buildErr)
+}
+
+// rebuildAndRelaunch rebuilds the app for changes that hot reload cannot bring in, and
+// restarts it with the current preview. After an error, the previous app keeps running.
+func rebuildAndRelaunch(ctx context.Context, sourceFile string, pc ProjectConfig, bs *build.Settings, dirs previewDirs, wctx watchContext, ws *watchState) {
+	updatePreviewCount(sourceFile, ws)
+	selector := ws.previewSelector
+	rebuilt, code, err := rebuildPreview(ctx, sourceFile, selector, ws.target, pc, bs, dirs, wctx, ws)
+	ws.seen = code
+	if errors.Is(err, build.ErrRebuildUnsupported) {
+		// The change stays out of the preview until the app is built elsewhere. Accept it as
+		// the new baseline, or later body edits would not be hot-reloaded anymore.
+		ws.acceptUnbuiltCode(bs.SwiftFlagsModule)
+	}
+	if err == nil {
+		err = relaunch(ctx, rebuilt, code, selector, bs, dirs, wctx, ws)
+	}
+	if err != nil {
+		slog.Warn("Rebuild error", "err", err)
+	}
+}
+
+// rebuiltPreview is a new build of the app with a thunk to launch it with.
+type rebuiltPreview struct {
+	target    *previewTarget
+	dylibPath string
+	counter   int // thunkJob.counter
+}
+
+// rebuildPreview performs an incremental build and generates a thunk for sourceFile. The running
+// app is not affected. target tells which files the preview depended on before. The returned
+// baseline is the code that was built, also after an error.
+func rebuildPreview(ctx context.Context, sourceFile, selector string, target *previewTarget, pc ProjectConfig, bs *build.Settings, dirs previewDirs, wctx watchContext, ws *watchState) (_ *rebuiltPreview, code *baseline, err error) {
+	// Checked up front, not left to build.Run: the "building" status below would otherwise
+	// reach serve clients although nothing is built.
+	if pc.UsesBuildInfo() {
+		return nil, ws.readCode(target), fmt.Errorf("this change needs a rebuild: %w", build.ErrRebuildUnsupported)
+	}
+	fmt.Fprintln(os.Stderr, "\nRebuilding...")
+	sendWatchStatus(wctx, "building")
+	defer func() {
+		if err != nil {
+			sendWatchStatus(wctx, "running")
+		}
+	}()
+
+	code, err = rebuildApp(ctx, pc, bs, dirs, ws.indexCache, ws.builds, ws.knownFiles(target), wctx.build)
+	if err != nil {
+		return nil, code, err
+	}
+	sendWatchStatus(wctx, "compiling_thunk")
+	job := newWatchJob(sourceFile, bs, dirs, wctx, ws)
+	job.selector = selector
+	rebuilt := &rebuiltPreview{counter: job.counter}
+	if rebuilt.target, err = job.resolveTarget(ctx, ws.preThunkDepth); err != nil {
+		return nil, code, err
+	}
+	rebuilt.dylibPath, rebuilt.target.files, err = job.compileExcludingFailures(ctx, rebuilt.target.files)
+	if err != nil {
+		return nil, code, cmp.Or(ctx.Err(), err)
+	}
+	return rebuilt, code, nil
+}
+
+// relaunch replaces the running app with a new build of code.
+func relaunch(ctx context.Context, rebuilt *rebuiltPreview, code *baseline, selector string, bs *build.Settings, dirs previewDirs, wctx watchContext, ws *watchState) error {
+	// Until the new app runs there is none, so if this fails, the next change has to try again.
+	ws.replaceApp(&baseline{})
+	ws.seen = code
+	terminateApp(ctx, bs, wctx.device, wctx.deviceSetPath, wctx.app)
+
+	sendWatchStatus(wctx, "installing")
+	defer sendWatchStatus(wctx, "running")
+	if _, err := installApp(ctx, bs, dirs, wctx.device, wctx.deviceSetPath, wctx.app, wctx.copier); err != nil {
+		return fmt.Errorf("install: %w", err)
+	}
+	if err := launchWithHotReload(ctx, bs, wctx.injection, rebuilt.dylibPath, dirs.Socket, wctx.device, wctx.deviceSetPath, wctx.app); err != nil {
+		return fmt.Errorf("launch: %w", err)
 	}
 
-	ws.mu.Lock()
-	ws.reloadCounter++
-	ws.depGraph = newGraph
-	ws.trackedFiles = newTracked
-	ws.incrementalCount = 0
-	// Reset LRU state for the rebuilt file set.
-	ws.lastUsed = make(map[string]int64, len(newTracked))
-	ws.usageTick = 0
-	for _, f := range newTracked {
-		touchTrackedFile(ws, filepath.Clean(f))
-	}
-	cleanOldDylibs(dirs.Thunk, counter-1)
-	ws.mu.Unlock()
+	ws.replaceApp(code)
+	ws.adopt(rebuilt.target, selector)
+	cleanOldDylibs(dirs.Thunk, rebuilt.counter-1)
 
 	fmt.Fprintln(os.Stderr, "Preview rebuilt and relaunched.")
 	return nil
 }
 
-// tryIncrementalReload attempts to add the given dependency files to the
-// tracked set and hot-reload without a full rebuild.
-//
-// Returns true if the incremental reload succeeded (or was a no-op because
-// all files were already tracked). Returns false if a full rebuild is needed.
-//
-// Concurrency: this function uses multiple lock/unlock cycles on ws.mu with
-// state mutations between them. This is safe because the only production call
-// site is runEventLoop's single-goroutine select loop, which serializes all
-// ws state transitions. The mutex is still used because individual critical
-// sections must be protected and the function is also called directly by tests.
-func tryIncrementalReload(
-	ctx context.Context,
-	depFiles []string,
-	sourceFile string,
-	pc ProjectConfig,
-	bs *build.Settings,
-	dirs previewDirs,
-	wctx watchContext,
-	ws *watchState,
-) bool {
-	ws.mu.Lock()
-	if ws.building {
-		ws.mu.Unlock()
-		slog.Info("Build in progress, falling back to rebuild")
-		return false
-	}
-	if ws.incrementalCount >= defaultStaleThreshold {
-		ws.mu.Unlock()
-		slog.Info("Stale threshold reached, forcing rebuild",
-			"incrementalCount", ws.incrementalCount,
-			"threshold", defaultStaleThreshold)
-		return false
-	}
-
-	// Filter: keep only files that are in the depGraph but not yet tracked.
-	trackedSet := buildTrackedSet(ws.trackedFiles)
-	graph := ws.depGraph
-	ws.mu.Unlock()
-
-	// Without a dependency graph we cannot determine whether the changed files
-	// are relevant. Fall back to a full rebuild so the graph is recomputed.
-	if graph == nil {
-		slog.Info("No dependency graph available, falling back to rebuild")
-		return false
-	}
-
-	var newFiles []string
-	for _, f := range depFiles {
-		clean := filepath.Clean(f)
-		if trackedSet[clean] {
-			continue // already tracked
-		}
-		if !graph.Contains(clean) {
-			continue // outside dependency graph, can't affect preview
-		}
-		newFiles = append(newFiles, clean)
-	}
-	if len(newFiles) == 0 {
-		slog.Debug("All dep files already tracked or outside graph, no-op")
-		return true
-	}
-
-	// Check basename collisions.
-	ws.mu.Lock()
-	tracked := append([]string{}, ws.trackedFiles...)
-	ws.mu.Unlock()
-
-	for _, nf := range newFiles {
-		if codegen.HasBaseNameCollision(nf, tracked) {
-			slog.Info("Basename collision detected, falling back to rebuild",
-				"file", nf)
-			return false
-		}
-	}
-
-	// Precompute skeletons outside the lock to avoid holding the mutex during file I/O.
-	newSkeletons := make(map[string]string, len(newFiles))
-	for _, nf := range newFiles {
-		if sk, err := analysis.Skeleton(nf); err == nil {
-			newSkeletons[filepath.Clean(nf)] = sk
-		}
-	}
-
-	// Evict least-recently-used files if adding newFiles would exceed maxThunkFiles.
-	ws.mu.Lock()
-	maxFiles := ws.maxThunkFiles
-	lastUsedSnap := make(map[string]int64, len(ws.lastUsed))
-	maps.Copy(lastUsedSnap, ws.lastUsed)
-	ws.mu.Unlock()
-
-	if maxFiles > 0 {
-		totalAfter := len(tracked) + len(newFiles)
-		if totalAfter > maxFiles {
-			evictCount := totalAfter - maxFiles
-			tracked = evictLRU(tracked, sourceFile, evictCount, lastUsedSnap)
-		}
-	}
-
-	// Snapshot for rollback.
-	ws.mu.Lock()
-	snapTracked := append([]string{}, ws.trackedFiles...)
-	snapSkeleton := make(map[string]string, len(ws.skeletonMap))
-	maps.Copy(snapSkeleton, ws.skeletonMap)
-	snapCounter := ws.reloadCounter
-	snapLastUsed := make(map[string]int64, len(ws.lastUsed))
-	maps.Copy(snapLastUsed, ws.lastUsed)
-	counter := ws.reloadCounter
-
-	// Apply new files.
-	ws.trackedFiles = append(tracked, newFiles...)
-	maps.Copy(ws.skeletonMap, newSkeletons)
-	selector := ws.previewSelector
-	allTracked := append([]string{}, ws.trackedFiles...)
-	ws.mu.Unlock()
-
-	slog.Info("Attempting incremental reload",
-		"newFiles", len(newFiles),
-		"totalTracked", len(allTracked))
-	fmt.Fprintln(os.Stderr, "\nDependency changed, attempting incremental reload...")
-
-	// rollback restores trackedFiles, skeletonMap, reloadCounter, and lastUsed
-	// to their pre-increment state. Called on compile or deploy failure regardless
-	// of the reason (including context cancellation).
-	rollback := func() {
-		ws.mu.Lock()
-		ws.trackedFiles = snapTracked
-		ws.skeletonMap = snapSkeleton
-		ws.reloadCounter = snapCounter
-		ws.lastUsed = snapLastUsed
-		ws.mu.Unlock()
-	}
-
-	var cache *analysis.IndexStoreCache
-	if ws.indexCache != nil {
-		cache = ws.indexCache.Get()
-	}
-
-	sendWatchStatus(wctx, "compiling_thunk")
-	dylibPath, err := compilePipeline(ctx, sourceFile, allTracked, cache, bs, dirs, selector, counter, wctx.toolchain)
-	if err != nil {
-		rollback()
-		if ctx.Err() != nil {
-			return false
-		}
-		slog.Info("Incremental compile failed, rolling back", "err", err)
-		return false
-	}
-
-	if err := deploy(ctx, dylibPath, dirs, bs, wctx); err != nil {
-		slog.Warn("Incremental deploy failed, rolling back", "err", err)
-		rollback()
-		return false
-	}
-	sendWatchStatus(wctx, "running")
-
-	ws.mu.Lock()
-	ws.reloadCounter++
-	ws.incrementalCount++
-	// Touch newFiles to record their usage for LRU eviction.
-	for _, nf := range newFiles {
-		touchTrackedFile(ws, filepath.Clean(nf))
-	}
-	cleanOldDylibs(dirs.Thunk, counter-1)
-	ws.mu.Unlock()
-
-	fmt.Fprintln(os.Stderr, "Preview incrementally reloaded.")
-	return true
-}
-
 // touchTrackedFile bumps the LRU usage tick for a file.
-// Must be called with ws.mu held.
 func touchTrackedFile(ws *watchState, cleanPath string) {
 	ws.usageTick++
 	ws.lastUsed[cleanPath] = ws.usageTick
@@ -611,51 +387,21 @@ func evictLRU(tracked []string, sourceFile string, evictCount int, lastUsed map[
 	return result
 }
 
-// reloadStrategy describes whether a source file change can be handled via
-// hot-reload or requires a full rebuild.
-type reloadStrategy int
-
-const (
-	strategyHotReload reloadStrategy = iota
-	strategyRebuild
-)
-
-// classifyChange compares the current source skeleton against prevSkeleton and
-// returns the appropriate reload strategy plus the new skeleton hash.
-// If the skeleton cannot be computed, strategyRebuild is returned with an empty
-// skeleton (the caller should recompute after rebuilding).
-func classifyChange(sourceFile string, prevSkeleton string) (reloadStrategy, string) {
-	newSkeleton, err := analysis.Skeleton(sourceFile)
-	if err != nil {
-		slog.Warn("Skeleton computation failed, falling back to rebuild", "err", err)
-		return strategyRebuild, ""
-	}
-	if newSkeleton == prevSkeleton {
-		return strategyHotReload, newSkeleton
-	}
-	slog.Info("Structural change detected, performing full rebuild")
-	return strategyRebuild, newSkeleton
-}
-
 // handleSwitchFileCmd handles a file switch command from either legacy stdin or
-// the protocol. On success it returns the new sourceFile and updated trackedSet.
-// On error it logs and returns the original values unchanged.
+// the protocol. It returns the source file that is previewed afterwards.
 func handleSwitchFileCmd(
-	ctx context.Context, newFile, sourceFile string, trackedSet map[string]bool,
+	ctx context.Context, newFile, sourceFile string,
 	pc ProjectConfig, bs *build.Settings, dirs previewDirs, wctx watchContext, ws *watchState,
-) (string, map[string]bool) {
+) string {
 	if newFile == "" {
-		return sourceFile, trackedSet
+		return sourceFile
 	}
 	fmt.Fprintf(os.Stderr, "\nSwitching file to %s...\n", newFile)
 	if err := switchFile(ctx, newFile, pc, bs, dirs, wctx, ws); err != nil {
 		fmt.Fprintf(os.Stderr, "File switch error: %v\n", err)
-		return sourceFile, trackedSet
+		return sourceFile
 	}
-	ws.mu.Lock()
-	ts := buildTrackedSet(ws.trackedFiles)
-	ws.mu.Unlock()
-	return newFile, ts
+	return newFile
 }
 
 // handleNextPreviewCmd cycles to the next preview index and hot-reloads.
@@ -663,18 +409,15 @@ func handleNextPreviewCmd(
 	ctx context.Context, sourceFile string,
 	bs *build.Settings, dirs previewDirs, wctx watchContext, ws *watchState,
 ) {
-	ws.mu.Lock()
 	count := ws.previewCount
 	if count <= 1 {
-		ws.mu.Unlock()
 		return
 	}
 	ws.previewIndex = (ws.previewIndex + 1) % count
 	ws.previewSelector = strconv.Itoa(ws.previewIndex)
-	newIdx := ws.previewIndex
-	ws.mu.Unlock()
-	fmt.Fprintf(os.Stderr, "\nSwitching to preview %d/%d...\n", newIdx+1, count)
-	if err := reloadMultiFile(ctx, sourceFile, bs, dirs, wctx, ws); err != nil {
+	fmt.Fprintf(os.Stderr, "\nSwitching to preview %d/%d...\n", ws.previewIndex+1, count)
+	job := newWatchJob(sourceFile, bs, dirs, wctx, ws)
+	if err := reload(ctx, job, ws.plan(job, ws.target, ws.readCode(ws.target)), wctx, ws); err != nil {
 		fmt.Fprintf(os.Stderr, "Reload error: %v\n", err)
 	}
 }

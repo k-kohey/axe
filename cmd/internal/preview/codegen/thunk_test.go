@@ -720,6 +720,21 @@ func TestGenerateThunks_DuplicateBasenames(t *testing.T) {
 	}
 }
 
+func TestPerFileThunkPaths_AreUnique(t *testing.T) {
+	var files []analysis.FileThunkData
+	for _, path := range []string{"/a/Hoge.swift", "/b/Hoge.swift", "/c/Hoge_1.swift", "/d/hoge.swift", "/e/hoge_1.swift"} {
+		files = append(files, analysis.FileThunkData{AbsPath: path, Types: []analysis.TypeInfo{{Name: "Hoge"}}})
+	}
+	seen := make(map[string]string)
+	for i, path := range PerFileThunkPaths(files, "/thunks", 0) {
+		key := strings.ToLower(path) // macOS file systems ignore case by default
+		if previous, ok := seen[key]; ok {
+			t.Errorf("%s and %s share the thunk %s", previous, files[i].AbsPath, path)
+		}
+		seen[key] = files[i].AbsPath
+	}
+}
+
 func TestGenerateThunks_CrossModuleDependency(t *testing.T) {
 	dir := t.TempDir()
 	thunkDir := filepath.Join(dir, "thunk")
