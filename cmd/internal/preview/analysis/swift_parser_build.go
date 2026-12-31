@@ -114,7 +114,7 @@ func downloadSwiftBinary(product string) (string, error) {
 	if err != nil {
 		cacheDir = filepath.Join(os.Getenv("HOME"), "Library", "Caches")
 	}
-	binDir := filepath.Join(cacheDir, "axe", "swift-analysis", "releases", Version)
+	binDir := filepath.Join(cacheDir, "axe", "swift-analysis", swiftReleasesDirName, Version)
 	binPath := filepath.Join(binDir, product)
 
 	// Return cached download if present.
@@ -338,6 +338,14 @@ func buildSwiftAnalysisProduct(product string) (string, error) {
 	binDir := filepath.Join(cacheDir, "axe", "swift-analysis", cacheKey)
 	binPath := filepath.Join(binDir, product)
 
+	// Protect this version from removal by other axe processes. Taken before
+	// the lookup so that a binary found here stays until this process exits.
+	lease, err := leaseSwiftCacheVersion(binDir)
+	if err != nil {
+		return "", err
+	}
+	retainSwiftCacheLease(lease)
+
 	// Check if cached binary exists.
 	if _, err := os.Stat(binPath); err == nil {
 		slog.Debug("Swift analysis product cached", "product", product, "path", binPath)
@@ -392,28 +400,17 @@ func buildSwiftAnalysisProduct(product string) (string, error) {
 		return "", fmt.Errorf("built binary not found at %s: %w", srcBin, err)
 	}
 
-	// Copy to cache.
-	if err := os.MkdirAll(binDir, 0o755); err != nil {
-		return "", fmt.Errorf("creating cache dir: %w", err)
-	}
+	// Copy to cache. Processes that build the same version at the same time
+	// each write a complete binary; the last one wins.
 	data, err := os.ReadFile(srcBin)
 	if err != nil {
 		return "", fmt.Errorf("reading built binary: %w", err)
 	}
-	if err := os.WriteFile(binPath, data, 0o755); err != nil {
+	if err := writeExecutableAtomic(binPath, data); err != nil {
 		return "", fmt.Errorf("caching binary: %w", err)
 	}
 
-	// Trim old cache entries (keep only current).
-	parentDir := filepath.Dir(binDir)
-	dirEntries, _ := os.ReadDir(parentDir)
-	for _, d := range dirEntries {
-		if d.IsDir() && d.Name() != cacheKey {
-			old := filepath.Join(parentDir, d.Name())
-			slog.Debug("Removing old swift-analysis cache", "path", old)
-			_ = os.RemoveAll(old)
-		}
-	}
+	trimSwiftCache(filepath.Dir(binDir), swiftCacheMaxIdle)
 
 	slog.Debug("Swift analysis product built and cached", "product", product, "path", binPath)
 	swiftVersion := strings.TrimSpace(string(swiftVer))
