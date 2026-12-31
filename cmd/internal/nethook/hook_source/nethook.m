@@ -209,6 +209,13 @@ static NSError *NHError(NSInteger code, NSURL *url) {
 
 #pragma mark Forwarding through a proxy
 
+// Long enough for a busy machine to follow a redirect that the app does not refuse.
+static const NSTimeInterval NHRedirectDecisionTime = 1;
+
+static BOOL NHDecidesRedirects(id delegate) {
+    return [delegate respondsToSelector:@selector(URLSession:task:willPerformHTTPRedirection:newRequest:completionHandler:)];
+}
+
 // App Transport Security rejects a certificate authority that is not installed
 // in the system, even when the session's delegate accepts it. The documented
 // way out is the app's Info.plist, but that would loosen every request of the
@@ -227,6 +234,23 @@ static void NHAllowPrivateAuthority(NSURLSessionConfiguration *configuration) {
     [configuration setValue:context forKey:@"_atsContext"];
 }
 
+// URLSession hands every body to a protocol as a stream, which can be read once.
+// A login challenge or a 307 makes the forwarding session send the body again,
+// and with a stream the request would then never end. A body with a known length
+// is complete in memory or in a file, so reading it does not wait for the app.
+// A body that the app streams stays a stream, see needNewBodyStream below.
+static void NHMakeBodyRepeatable(NSMutableURLRequest *request) {
+    NSInputStream *stream = request.HTTPBodyStream;
+    if (!stream || ![request valueForHTTPHeaderField:@"Content-Length"]) return;
+    NSMutableData *body = [NSMutableData data];
+    uint8_t buffer[64 * 1024];
+    NSInteger count;
+    [stream open];
+    while ((count = [stream read:buffer maxLength:sizeof buffer]) > 0) [body appendBytes:buffer length:(NSUInteger)count];
+    [stream close];
+    request.HTTPBody = body;
+}
+
 // Each request gets its own session. A shared one would reuse connections, but
 // it would need a table from task to protocol instance that every request
 // reads and writes. Isolation is worth the extra handshake here.
@@ -242,6 +266,7 @@ static void NHAllowPrivateAuthority(NSURLSessionConfiguration *configuration) {
     // The timeout configured on that session is not visible here, so the forwarded request must not end first.
     NSMutableURLRequest *request = [self.request mutableCopy];
     request.timeoutInterval = configuration.timeoutIntervalForResource;
+    NHMakeBodyRepeatable(request);
     _task = [session dataTaskWithRequest:request];
     [_task resume];
     [session finishTasksAndInvalidate]; // the session retains self until then
@@ -276,15 +301,49 @@ static void NHAllowPrivateAuthority(NSURLSessionConfiguration *configuration) {
     }];
 }
 
-// Hands the redirect to the app's session, which asks its delegate and then
-// starts a new request. The rules apply to that request from the top.
+// Hands the redirect to the app's session, which follows it or asks its delegate.
+//
+// When the session follows it, it calls stopLoading and starts a new request, to
+// which the rules apply from the top. Whatever this instance tells the client
+// between that decision and stopLoading ends up in the app's result, even the
+// cancellation error that Apple's sample code sends. So nothing is sent, and the
+// forwarded request waits here, in its own redirect decision, to be cancelled.
+//
+// An app that refuses the redirect expects the redirect response itself, but no
+// call reports the refusal. Where the app can refuse, the response is therefore
+// delivered after NHRedirectDecisionTime. The session keeps it back while the app
+// is still deciding. What remains is an app that takes just that long and then
+// follows the redirect: it may get the redirect response.
 - (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task willPerformHTTPRedirection:(NSHTTPURLResponse *)response
         newRequest:(NSURLRequest *)request completionHandler:(void (^)(NSURLRequest *))completion {
+    NSMutableURLRequest *next = [request mutableCopy];
+    next.timeoutInterval = self.request.timeoutInterval; // the app sees this request, not the forwarded one
+    [self deliver:^{
+        [self.client URLProtocol:self wasRedirectedToRequest:next redirectResponse:response];
+        if (![self appCanRefuseRedirects]) return;
+        [self performSelector:@selector(deliverRedirectResponse:) withObject:completion afterDelay:NHRedirectDecisionTime inModes:self->_modes];
+    }];
+}
+
+- (BOOL)appCanRefuseRedirects {
+    if (!self.task) return YES; // NSURLConnection, whose delegate is unknown here
+    if (@available(iOS 15.0, macOS 12.0, *)) return NHDecidesRedirects(self.task.delegate);
+    return NO;
+}
+
+- (void)deliverRedirectResponse:(void (^)(NSURLRequest *))completion {
+    // The app's task already has the next request, so stopLoading is on its way.
+    if (self.task && ![self.task.currentRequest.URL isEqual:self.request.URL]) return;
+    completion(nil);
+}
+
+// Asked for when a streamed body has to be sent again. Only the app has it, and a
+// protocol cannot ask the app. Without an answer the request would never end, so
+// it ends with the error that URLSession has for this case.
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task needNewBodyStream:(void (^)(NSInputStream *))completion {
     [self deliver:^{
         self->_closed = YES;
-        [self.client URLProtocol:self wasRedirectedToRequest:request redirectResponse:response];
-        // The loading system expects the redirected load to end here.
-        [self.client URLProtocol:self didFailWithError:[NSError errorWithDomain:NSCocoaErrorDomain code:NSUserCancelledError userInfo:nil]];
+        [self.client URLProtocol:self didFailWithError:NHError(NSURLErrorRequestBodyStreamExhausted, self.request.URL)];
     }];
     completion(nil);
     [task cancel];
@@ -306,14 +365,28 @@ static void NHAllowPrivateAuthority(NSURLSessionConfiguration *configuration) {
 
 @end
 
+// For sessions whose delegate decides about redirects. A protocol instance sees
+// the task but not the session, so the class carries this fact.
+@interface NHRedirectDecidingProtocol : NHProtocol
+@end
+
+@implementation NHRedirectDecidingProtocol
+- (BOOL)appCanRefuseRedirects { return YES; }
+@end
+
 #pragma mark - Installation
 
-// Returns a configuration whose sessions offer every request to NHProtocol first.
-static NSURLSessionConfiguration *NHHook(NSURLSessionConfiguration *configuration) {
+// Returns a configuration whose sessions offer every request to nethook first.
+static NSURLSessionConfiguration *NHHook(NSURLSessionConfiguration *configuration, id<NSURLSessionDelegate> delegate) {
     // A background session runs in another process, where protocol classes do not exist.
-    if (configuration.identifier || [configuration.protocolClasses containsObject:NHProtocol.class]) return configuration;
+    if (configuration.identifier) return configuration;
+    NSMutableArray<Class> *classes = [NSMutableArray arrayWithObject:NHDecidesRedirects(delegate) ? NHRedirectDecidingProtocol.class : NHProtocol.class];
+    for (Class other in configuration.protocolClasses) {
+        // The configuration of an existing session already has one of the two.
+        if (![other isSubclassOfClass:NHProtocol.class]) [classes addObject:other];
+    }
     NSURLSessionConfiguration *hooked = [configuration copy];
-    hooked.protocolClasses = [@[NHProtocol.class] arrayByAddingObjectsFromArray:configuration.protocolClasses ?: @[]];
+    hooked.protocolClasses = classes;
     return hooked;
 }
 
@@ -324,7 +397,7 @@ static void NHHookSessionFactories(void) {
     Method method = class_getClassMethod(NSURLSession.class, plain);
     gSession = (NHSessionIMP)method_getImplementation(method);
     method_setImplementation(method, imp_implementationWithBlock(^(id cls, NSURLSessionConfiguration *configuration) {
-        return gSession(cls, plain, NHHook(configuration));
+        return gSession(cls, plain, NHHook(configuration, nil));
     }));
 
     SEL withDelegate = @selector(sessionWithConfiguration:delegate:delegateQueue:);
@@ -332,7 +405,7 @@ static void NHHookSessionFactories(void) {
     gDelegateSession = (NHDelegateSessionIMP)method_getImplementation(method);
     method_setImplementation(method, imp_implementationWithBlock(
         ^(id cls, NSURLSessionConfiguration *configuration, id<NSURLSessionDelegate> delegate, NSOperationQueue *queue) {
-            return gDelegateSession(cls, withDelegate, NHHook(configuration), delegate, queue);
+            return gDelegateSession(cls, withDelegate, NHHook(configuration, delegate), delegate, queue);
         }));
 }
 

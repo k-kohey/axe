@@ -287,6 +287,9 @@ func TestProxy(t *testing.T) {
 		{name: "POST", req: request{URL: "https://api.invalid/post", Method: "POST", Body: "hello"}, wantBody: "POST api.invalid/post length=5 hello"},
 		{name: "upload task", req: request{URL: "https://api.invalid/up", Method: "PUT", Body: "hello", Upload: true}, wantBody: "PUT api.invalid/up length=5 hello"},
 		{name: "redirect", req: request{URL: "https://api.invalid/redirect"}, wantBody: "GET api.invalid/landed length=0 "},
+		{name: "POST redirected with its body", req: request{URL: "https://api.invalid/redirect-with-body", Method: "POST", Body: "hello"}, wantBody: "POST api.invalid/landed length=5 hello"},
+		{name: "POST without the login", req: request{URL: "https://api.invalid/login", Method: "POST", Body: "hello"}, wantBody: "denied"},
+		{name: "upload task without the login", req: request{URL: "https://api.invalid/login", Method: "PUT", Body: "hello", Upload: true}, wantBody: "denied"},
 		{name: "compressed", req: request{URL: "https://api.invalid/gzip"}, wantBody: "unpacked"},
 		{name: "https without caFile", req: request{URL: "https://untrusted.invalid/a"}, wantError: "NSURLErrorDomain -1200"},
 	}
@@ -314,6 +317,60 @@ func TestProxy(t *testing.T) {
 
 // caFile lifts App Transport Security for the forwarded request. The app's own
 // requests must keep it, or a preview would hide a failure of the real app.
+// Many at once, because a message to the app at the wrong moment turns a followed
+// redirect into the redirect response, and that depends on timing.
+func TestConcurrentProxiedRedirects(t *testing.T) {
+	const followed, refused = `200 "GET api.invalid/landed length=0 "`, `302 "found"`
+	ca := newCertificateAuthority(t)
+	rules := writeRules(t, fmt.Sprintf(`{"rules": [{"url": "*", "proxy": {"url": %q, "caFile": "ca.pem"}}]}`, startProxy(t, ca)),
+		map[string]string{"ca.pem": string(ca.pem)})
+
+	type variant struct {
+		req  request
+		want string
+	}
+	variants := []variant{
+		{request{Session: "delegate", DecideAfterMs: 100}, followed},
+		{request{Session: "refusesRedirects"}, refused},
+		{request{Session: "refusesRedirects", DecideAfterMs: 100}, refused},
+	}
+	for _, session := range sessionKinds {
+		variants = append(variants, variant{request{Session: session}, followed})
+	}
+
+	var requests []request
+	for i := range 40 * len(variants) {
+		req := variants[i%len(variants)].req
+		req.URL = "https://api.invalid/redirect"
+		requests = append(requests, req)
+	}
+	outcomes, _ := send(t, rules, requests...)
+	for i, got := range outcomes {
+		v := variants[i%len(variants)]
+		if result := fmt.Sprintf("%d %q", got.Status, got.Body); result != v.want || got.Error != "" || got.Completions != 1 {
+			t.Errorf("%+v: got %s %q, %d completions, want %s", v.req, result, got.Error, got.Completions, v.want)
+		}
+	}
+}
+
+func TestProxyStreamsAnUpload(t *testing.T) {
+	ca := newCertificateAuthority(t)
+	rules := writeRules(t, fmt.Sprintf(`{"rules": [{"url": "*", "proxy": {"url": %q, "caFile": "ca.pem"}}]}`, startProxy(t, ca)),
+		map[string]string{"ca.pem": string(ca.pem)})
+
+	giveUp := 10_000 // turns a request that would never end into a failed test
+	outcomes, _ := send(t, rules,
+		request{Session: "delegate", URL: "https://api.invalid/up", Method: "POST", Body: "hello", Stream: true, CancelAfterMs: &giveUp},
+		request{Session: "delegate", URL: "https://api.invalid/login", Method: "POST", Body: "hello", Stream: true, CancelAfterMs: &giveUp})
+
+	if got := outcomes[0]; got.Body != "POST api.invalid/up length=-1 hello" || got.Error != "" {
+		t.Errorf("got %q %q, want the body streamed without a length", got.Body, got.Error)
+	}
+	if got := outcomes[1]; got.Error != "NSURLErrorDomain -1021" {
+		t.Errorf("a login challenge ended with %d %q %q, want -1021, body stream exhausted", got.Status, got.Body, got.Error)
+	}
+}
+
 func TestProxyKeepsTransportSecurityForTheApp(t *testing.T) {
 	const blocked = "NSURLErrorDomain -1022"
 	ca := newCertificateAuthority(t)

@@ -1,7 +1,7 @@
 // probe sends the requests described on stdin, all at once, and prints what the
 // app side of URLSession saw. It knows nothing about nethook.
 //
-// stdin:  [{"session":"shared","url":"https://...","method":"GET","headers":{},"body":"...","upload":false,"cancelAfterMs":10}]
+// stdin:  [{"session":"shared","url":"https://...","method":"GET","headers":{},"body":"...","upload":false,"stream":false,"decideAfterMs":0,"cancelAfterMs":10}]
 // stdout: [{"completions":1,"status":200,"url":"...","headers":{},"body":"...","error":"NSURLErrorDomain -1001","message":"..."}]
 
 #import <Foundation/Foundation.h>
@@ -41,8 +41,30 @@ static void Record(Outcome *outcome, NSData *data, NSURLResponse *response, NSEr
 @interface Receiver : NSObject <NSURLSessionDataDelegate>
 @property (nonatomic) NSMapTable<NSURLSessionTask *, Outcome *> *outcomes; // complete before the first task resumes
 @property (nonatomic) NSMapTable<NSURLSessionTask *, NSMutableData *> *data;
+@property (nonatomic) NSMapTable<NSURLSessionTask *, NSData *> *streams; // bodies of streamed uploads
+@property (nonatomic) NSMapTable<NSURLSessionTask *, NSNumber *> *decideAfterMs; // time to think about a redirect
+@property (nonatomic) BOOL refusesRedirects;
 @end
 @implementation Receiver
+- (instancetype)init {
+    self = [super init];
+    _outcomes = [NSMapTable strongToStrongObjectsMapTable];
+    _data = [NSMapTable strongToStrongObjectsMapTable];
+    _streams = [NSMapTable strongToStrongObjectsMapTable];
+    _decideAfterMs = [NSMapTable strongToStrongObjectsMapTable];
+    return self;
+}
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task willPerformHTTPRedirection:(NSHTTPURLResponse *)response
+        newRequest:(NSURLRequest *)request completionHandler:(void (^)(NSURLRequest *))completion {
+    NSURLRequest *decision = self.refusesRedirects ? nil : request;
+    NSNumber *delay = [self.decideAfterMs objectForKey:task];
+    if (!delay) return completion(decision);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay.longLongValue * NSEC_PER_MSEC),
+                   dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{ completion(decision); });
+}
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task needNewBodyStream:(void (^)(NSInputStream *))completion {
+    completion([NSInputStream inputStreamWithData:[self.streams objectForKey:task]]);
+}
 - (void)URLSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)task didReceiveData:(NSData *)chunk {
     NSMutableData *data = [self.data objectForKey:task];
     if (!data) [self.data setObject:data = [NSMutableData data] forKey:task];
@@ -58,9 +80,10 @@ int main(void) {
         gResults = dispatch_queue_create("probe.results", DISPATCH_QUEUE_SERIAL);
         gPending = dispatch_group_create();
 
-        Receiver *receiver = [Receiver new];
-        receiver.outcomes = [NSMapTable strongToStrongObjectsMapTable];
-        receiver.data = [NSMapTable strongToStrongObjectsMapTable];
+        Receiver *follower = [Receiver new];
+        Receiver *refuser = [Receiver new];
+        refuser.refusesRedirects = YES;
+        NSDictionary<NSString *, Receiver *> *receivers = @{@"delegate": follower, @"refusesRedirects": refuser};
         NSURLSessionConfiguration *appProtocols = NSURLSessionConfiguration.defaultSessionConfiguration;
         appProtocols.protocolClasses = @[];
         NSDictionary<NSString *, NSURLSession *> *sessions = @{
@@ -68,8 +91,11 @@ int main(void) {
             @"default": [NSURLSession sessionWithConfiguration:NSURLSessionConfiguration.defaultSessionConfiguration],
             @"ephemeral": [NSURLSession sessionWithConfiguration:NSURLSessionConfiguration.ephemeralSessionConfiguration],
             @"delegate": [NSURLSession sessionWithConfiguration:NSURLSessionConfiguration.defaultSessionConfiguration
-                                                       delegate:receiver
+                                                       delegate:follower
                                                   delegateQueue:nil],
+            @"refusesRedirects": [NSURLSession sessionWithConfiguration:NSURLSessionConfiguration.defaultSessionConfiguration
+                                                               delegate:refuser
+                                                          delegateQueue:nil],
             @"appProtocols": [NSURLSession sessionWithConfiguration:appProtocols],
         };
 
@@ -84,7 +110,8 @@ int main(void) {
             request.allHTTPHeaderFields = spec[@"headers"];
             NSData *body = [spec[@"body"] dataUsingEncoding:NSUTF8StringEncoding];
             BOOL upload = [spec[@"upload"] boolValue];
-            if (!upload) request.HTTPBody = body;
+            BOOL stream = [spec[@"stream"] boolValue]; // needs a session with a delegate
+            if (!upload && !stream) request.HTTPBody = body;
 
             Outcome *outcome = [Outcome new];
             [outcomes addObject:outcome];
@@ -98,9 +125,13 @@ int main(void) {
                     Record(outcome, [message.string dataUsingEncoding:NSUTF8StringEncoding], nil, error);
                 }];
                 task = socket;
-            } else if ([name isEqual:@"delegate"]) {
-                task = upload ? [session uploadTaskWithRequest:request fromData:body] : [session dataTaskWithRequest:request];
-                [receiver.outcomes setObject:outcome forKey:task];
+            } else if (receivers[name]) {
+                if (stream) task = [session uploadTaskWithStreamedRequest:request];
+                else if (upload) task = [session uploadTaskWithRequest:request fromData:body];
+                else task = [session dataTaskWithRequest:request];
+                [receivers[name].outcomes setObject:outcome forKey:task];
+                [receivers[name].streams setObject:body forKey:task];
+                [receivers[name].decideAfterMs setObject:spec[@"decideAfterMs"] forKey:task];
             } else {
                 void (^done)(NSData *, NSURLResponse *, NSError *) = ^(NSData *data, NSURLResponse *response, NSError *error) {
                     Record(outcome, data, response, error);

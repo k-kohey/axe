@@ -169,6 +169,10 @@ func parseRule(raw json.RawMessage, baseDir string) (rule, error) {
 	if !strings.HasPrefix(file.URL, "http://") && !strings.HasPrefix(file.URL, "https://") && !strings.HasPrefix(file.URL, "*") {
 		return rule{}, fmt.Errorf("url: %q must start with http://, https:// or *", file.URL)
 	}
+	// The same goes for characters that no request URL has.
+	if strings.ContainsFunc(file.URL, func(r rune) bool { return r <= ' ' || r >= 0x7f || r == '#' }) {
+		return rule{}, fmt.Errorf("url: %q can never match: percent-encode spaces and non-ASCII characters, and leave out the fragment", file.URL)
+	}
 
 	action, err := file.action(baseDir)
 	if err != nil {

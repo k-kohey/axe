@@ -88,7 +88,17 @@ func startProxy(t *testing.T, ca *certificateAuthority) string {
 		body, _ := io.ReadAll(r.Body)
 		switch r.URL.Path {
 		case "/redirect":
-			http.Redirect(w, r, "/landed", http.StatusFound)
+			w.Header().Set("Location", "/landed")
+			w.WriteHeader(http.StatusFound)
+			_, _ = io.WriteString(w, "found")
+			return
+		case "/redirect-with-body":
+			http.Redirect(w, r, "/landed", http.StatusTemporaryRedirect)
+			return
+		case "/login":
+			w.Header().Set("WWW-Authenticate", `Basic realm="test"`)
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(w, "denied")
 			return
 		case "/gzip":
 			w.Header().Set("Content-Encoding", "gzip")

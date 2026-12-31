@@ -130,12 +130,14 @@ func (h *hostToolchain) CompileC(_ context.Context, args []string) ([]byte, erro
 
 // request and outcome are the JSON that testdata/probe.m reads and prints.
 type request struct {
-	Session       string            `json:"session,omitempty"` // shared (the default), default, ephemeral, delegate or appProtocols
+	Session       string            `json:"session,omitempty"` // shared (the default), default, ephemeral, delegate, appProtocols or refusesRedirects
 	Method        string            `json:"method,omitempty"`
 	URL           string            `json:"url"`
 	Headers       map[string]string `json:"headers,omitempty"`
 	Body          string            `json:"body,omitempty"`
-	Upload        bool              `json:"upload,omitempty"` // send Body with an upload task
+	Upload        bool              `json:"upload,omitempty"`        // send Body with an upload task
+	Stream        bool              `json:"stream,omitempty"`        // stream Body, for a session with a delegate
+	DecideAfterMs int               `json:"decideAfterMs,omitempty"` // time that the session's delegate takes for a redirect
 	CancelAfterMs *int              `json:"cancelAfterMs,omitempty"`
 }
 

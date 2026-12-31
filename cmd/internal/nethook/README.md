@@ -40,7 +40,7 @@ Mistakes in the file are errors when it is loaded, before anything is built. Thi
 - A pattern without `?` is compared with the URL without its query. A pattern with `?` is compared with the URL including its query.
 - The fragment (`#...`) is ignored.
 - The comparison is case-sensitive and uses the percent-encoded URL as the app requested it. `https://example.com/*` does not match `https://example.com`, because that URL has no slash.
-- A pattern starts with `http://`, `https://` or `*`.
+- A pattern starts with `http://`, `https://` or `*`. It has no spaces, non-ASCII characters or fragment, because no request URL has them.
 
 ### Actions
 
@@ -92,7 +92,10 @@ Other limits:
 - `caFile` depends on a private property of CFNetwork. If an OS version removes it, the log says so and HTTPS through the proxy fails.
 - A proxied request uses the shared cookie storage, not the storage of the app's session.
 - Authentication challenges of a proxied request do not reach the app's session delegate.
-- Each proxied request opens its own connection.
+- A proxied upload does not report progress. If the app streams the body and the server asks for it again, the request ends with -1021.
+- An app that refuses a redirect of a proxied request gets the redirect response after one second.
+- Each proxied request opens its own connection, and there is no limit per host.
+- `Set-Cookie` in a stub reaches the app as a header but is not stored.
 
 The app's log has one line for each request that a rule answers or forwards. The line leaves out credentials and the query, because they can hold secrets:
 
