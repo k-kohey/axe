@@ -3,6 +3,8 @@ package platform
 import (
 	"context"
 	"fmt"
+	"log/slog"
+	"path/filepath"
 	"strings"
 
 	"github.com/k-kohey/axe/internal/procgroup"
@@ -54,7 +56,11 @@ func (r *RealSimctlRunner) Create(ctx context.Context, name, deviceType, runtime
 	if err != nil {
 		return "", fmt.Errorf("simctl create: %w\n%s", err, out)
 	}
-	return strings.TrimSpace(string(out)), nil
+	udid := strings.TrimSpace(string(out))
+	if err := skipIntelligenceNotice(filepath.Join(setPath, udid)); err != nil {
+		slog.Debug("A notification may cover the first previews", "udid", udid, "err", err)
+	}
+	return udid, nil
 }
 
 func (r *RealSimctlRunner) Shutdown(ctx context.Context, udid, setPath string) error {
