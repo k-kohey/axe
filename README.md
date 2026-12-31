@@ -96,7 +96,7 @@ Processing images is generally slower than processing text. The `axe view` comma
 
 - macOS (Apple Silicon)
 - One of the latest two major versions of Xcode, with a simulator of one of the latest two major versions of iOS. The deployment target of your app may be older.
-- [`idb_companion`](https://github.com/facebook/idb) — for headless simulator management
+- [`idb_companion`](https://github.com/facebook/idb) — for headless simulator management. With Xcode 27, version 1.1.8 cannot send touches and typed text to the preview; run `brew upgrade idb-companion`.
 
 ## Install
 

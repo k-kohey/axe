@@ -2,7 +2,9 @@ package idb
 
 import (
 	"context"
+	"fmt"
 	"net"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -195,6 +197,60 @@ func TestClient_Text(t *testing.T) {
 	// "hi" = 2 chars × 2 events (down+up) = 4 events
 	if len(srv.hidEvents) != 4 {
 		t.Fatalf("expected 4 HID events for 'hi', got %d", len(srv.hidEvents))
+	}
+}
+
+func TestClient_TextSendsKeycodes(t *testing.T) {
+	srv := &mockCompanionServer{}
+	client, err := NewClient(startMockServer(t, srv))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = client.Close() }()
+
+	if err := client.Text(context.Background(), "a B?"); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, e := range srv.hidEvents {
+		press := e.GetPress()
+		got = append(got, fmt.Sprint(press.GetAction().GetKey().GetKeycode(), press.GetDirection()))
+	}
+	want := []string{
+		"4 DOWN", "4 UP",
+		"44 DOWN", "44 UP",
+		"225 DOWN", "5 DOWN", "5 UP", "225 UP",
+		"225 DOWN", "56 DOWN", "56 UP", "225 UP",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("keys = %v, want %v", got, want)
+	}
+
+	srv.hidEvents = nil
+	if err := client.Text(context.Background(), "aあ"); err == nil || !strings.Contains(err.Error(), "あ") {
+		t.Errorf("error = %v, want one that names the character", err)
+	}
+	if len(srv.hidEvents) != 0 {
+		t.Errorf("typed %d events of a text that cannot be typed", len(srv.hidEvents))
+	}
+}
+
+func TestKeyForCoversASCII(t *testing.T) {
+	type stroke struct {
+		key   uint64
+		shift bool
+	}
+	seen := map[stroke]rune{}
+	for ch := ' '; ch <= '~'; ch++ {
+		key, shift, ok := keyFor(ch)
+		if !ok {
+			t.Errorf("no key for %q", ch)
+			continue
+		}
+		if other, dup := seen[stroke{key, shift}]; dup {
+			t.Errorf("%q and %q have the same key", other, ch)
+		}
+		seen[stroke{key, shift}] = ch
 	}
 }
 

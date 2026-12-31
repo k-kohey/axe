@@ -55,7 +55,7 @@ func runWatcher(ctx context.Context, sourceFile string, pc ProjectConfig,
 	switchFileCh := make(chan string, 1)
 	nextPreviewCh := make(chan struct{}, 1)
 	forceRebuildCh := make(chan struct{}, 1)
-	inputCh := make(chan *pb.Input, 1)
+	inputCh := make(chan *pb.Input, inputQueueSize)
 
 	// Register as a listener on the shared watcher.
 	const singleStreamID = "single"
