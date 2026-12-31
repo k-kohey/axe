@@ -25,11 +25,12 @@ import (
 
 // Generous, because CI runners are slow and start without any cache.
 const (
-	launchTimeout  = 10 * time.Minute
-	stepTimeout    = 4 * time.Minute
-	screenTimeout  = time.Minute
-	stopTimeout    = time.Minute
-	commandTimeout = time.Minute
+	launchTimeout    = 10 * time.Minute
+	stepTimeout      = 4 * time.Minute
+	screenTimeout    = time.Minute
+	stopTimeout      = time.Minute
+	commandTimeout   = time.Minute
+	firstBootTimeout = 10 * time.Minute
 )
 
 // outcome is how axe handled the last change, identified by what it prints to stderr.
@@ -187,7 +188,7 @@ func TestWatchRecoversFromErrors(t *testing.T) {
 // which would skip the cleanup.
 func checkDeadline(t *testing.T) {
 	t.Helper()
-	longest := 5 * commandTimeout
+	longest := 5*commandTimeout + firstBootTimeout
 	for _, s := range sessions {
 		longest += launchTimeout + screenTimeout + stopTimeout
 		longest += time.Duration(len(s.steps)) * (stepTimeout + screenTimeout)
@@ -382,7 +383,7 @@ func (w *watch) fatalf(t *testing.T, format string, args ...any) {
 	t.Helper()
 	log, _ := os.ReadFile(w.logPath)
 	lines := strings.Split(strings.TrimSpace(string(log)), "\n")
-	last := lines[max(0, len(lines)-20):]
+	last := lines[max(0, len(lines)-50):] // more than the usage text that follows an error
 	t.Fatalf("%s\n\nLast lines of axe (all in %s):\n%s", fmt.Sprintf(format, args...), w.logPath, strings.Join(last, "\n"))
 }
 
@@ -439,6 +440,19 @@ func createSimulator(t *testing.T, axe string) string {
 			t.Errorf("removing simulator %s: %v", simulator.UDID, errors.Join(shutdownErr, err))
 		}
 	})
+
+	// A new simulator sets itself up during its first boot. On CI that takes longer than axe
+	// waits for a boot.
+	start := time.Now()
+	ctx, cancel := context.WithTimeout(t.Context(), firstBootTimeout)
+	defer cancel()
+	for _, args := range [][]string{{"bootstatus", simulator.UDID, "-b"}, {"shutdown", simulator.UDID}} {
+		cmd := exec.CommandContext(ctx, "xcrun", append([]string{"simctl", "--set", deviceSet}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v: %v\n%s", cmd, err, out)
+		}
+	}
+	t.Logf("first boot: %v", time.Since(start).Round(time.Second))
 	return simulator.UDID
 }
 
