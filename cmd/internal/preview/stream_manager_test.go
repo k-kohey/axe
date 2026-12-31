@@ -951,7 +951,7 @@ func TestDegradedStreamLoop_RejectsCommands(t *testing.T) {
 	// Start degraded loop in a goroutine.
 	loopDone := make(chan error, 1)
 	go func() {
-		loopDone <- runDegradedStreamLoop(ctx, s, sm, idbErrCh)
+		loopDone <- runDegradedStreamLoop(ctx, s, sm, &build.Settings{}, idbErrCh)
 	}()
 
 	// Send commands that should be rejected.
@@ -1011,7 +1011,7 @@ func TestDegradedStreamLoop_ExitsOnRuntimeError(t *testing.T) {
 
 	loopDone := make(chan error, 1)
 	go func() {
-		loopDone <- runDegradedStreamLoop(ctx, s, sm, idbErrCh)
+		loopDone <- runDegradedStreamLoop(ctx, s, sm, &build.Settings{}, idbErrCh)
 	}()
 
 	idbErrCh <- fmt.Errorf("runtime stream failed")

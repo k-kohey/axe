@@ -4,8 +4,10 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"os"
 	"path/filepath"
 
+	"github.com/k-kohey/axe/internal/nethook"
 	"github.com/k-kohey/axe/internal/preview/build"
 	pb "github.com/k-kohey/axe/internal/preview/previewproto"
 	"github.com/k-kohey/axe/internal/preview/watch"
@@ -30,6 +32,7 @@ type eventLoopConfig struct {
 	nextPreviewCh  <-chan struct{}
 	forceRebuildCh <-chan struct{}
 	inputCh        <-chan *pb.Input
+	rulesCh        <-chan *nethook.Rules
 	idbErrCh       <-chan error
 	bootDiedCh     <-chan struct{}
 
@@ -137,6 +140,9 @@ func runEventLoop(ctx context.Context, cfg *eventLoopConfig) error {
 			// rebuildAndRelaunch updates ws.trackedFiles; sync local state.
 			trackedSet = refreshTrackedState(cfg.ws)
 
+		case rules := <-cfg.rulesCh:
+			applyRules(ctx, rules, cfg.bs, cfg.dirs, &cfg.wctx, cfg.ws)
+
 		case <-cfg.bootDiedCh:
 			msg := "simulator crashed unexpectedly"
 			if cfg.bootErr != nil {
@@ -161,31 +167,42 @@ func runEventLoop(ctx context.Context, cfg *eventLoopConfig) error {
 	}
 }
 
+// applyRules restarts the app with new network rules. The rules of a running app
+// never change, so no request can see half of an update. A restart also drops the
+// responses that the app keeps in memory.
+//
+// A failed launch is tried once more. The old app is gone by then, and saving the
+// same rules again would not count as a change.
+func applyRules(ctx context.Context, rules *nethook.Rules, bs *build.Settings, dirs previewDirs, wctx *watchContext, ws *watchState) {
+	fmt.Fprintln(os.Stderr, "\nNetwork rules changed, relaunching...")
+	inj, err := prepareInjection(ctx, dirs, bs.DeploymentTarget, rules, wctx.toolchain)
+	if err == nil {
+		wctx.injection = inj
+		ws.mu.Lock()
+		thunk := ws.thunkDylib
+		ws.mu.Unlock()
+		err = relaunch(ctx, thunk, dirs, bs, *wctx, ws)
+		if err != nil && ctx.Err() == nil {
+			slog.Warn("Relaunch failed, trying once more", "err", err)
+			err = relaunch(ctx, thunk, dirs, bs, *wctx, ws)
+		}
+	}
+	if err != nil && ctx.Err() == nil {
+		slog.Warn("Failed to apply the network rules", "err", err)
+	}
+}
+
 // runStreamLoop is the per-stream event loop for multi-stream mode.
 // It assembles an eventLoopConfig from the stream and delegates to runEventLoop.
 func runStreamLoop(ctx context.Context, s *stream, sm *StreamManager,
 	bs *build.Settings, idbErrCh <-chan error) error {
-
-	wctx := watchContext{
-		device:        s.deviceUDID,
-		deviceSetPath: sm.deviceSetPath,
-		injection:     s.injection,
-		streamID:      s.id,
-		serve:         true,
-		ew:            sm.ew,
-		build:         sm.build,
-		toolchain:     sm.toolchain,
-		app:           streamAppRunner(s, sm.app),
-		copier:        sm.copier,
-		sources:       sm.sources,
-	}
 
 	cfg := &eventLoopConfig{
 		sourceFile:     s.file,
 		pc:             sm.pc,
 		bs:             bs,
 		dirs:           s.dirs,
-		wctx:           wctx,
+		wctx:           newStreamWatchContext(s, sm),
 		ws:             s.ws,
 		hid:            s.hid,
 		fileChangeCh:   s.fileChangeCh,
@@ -193,6 +210,7 @@ func runStreamLoop(ctx context.Context, s *stream, sm *StreamManager,
 		nextPreviewCh:  s.nextPreviewCh,
 		forceRebuildCh: s.forceRebuildCh,
 		inputCh:        s.inputCh,
+		rulesCh:        watchRules(ctx, s.networkRules),
 		idbErrCh:       idbErrCh,
 		onFatal: func(reason, message string) {
 			s.sendStopped(sm.ew, reason, message, "")
@@ -209,11 +227,30 @@ func streamAppRunner(s *stream, fallback AppRunner) AppRunner {
 	return fallback
 }
 
+func newStreamWatchContext(s *stream, sm *StreamManager) watchContext {
+	return watchContext{
+		device:        s.deviceUDID,
+		deviceSetPath: sm.deviceSetPath,
+		injection:     s.injection,
+		networkRules:  s.networkRules,
+		streamID:      s.id,
+		serve:         true,
+		ew:            sm.ew,
+		build:         sm.build,
+		toolchain:     sm.toolchain,
+		app:           streamAppRunner(s, sm.app),
+		copier:        sm.copier,
+		sources:       sm.sources,
+	}
+}
+
 // runDegradedStreamLoop handles a degraded stream where hot-reload is unavailable.
-// Only Input events and fatal runtime events are processed.
+// Only changes of the network rules and fatal runtime events are processed.
 // SwitchFile, NextPreview, and ForceRebuild commands are rejected with a
 // "degraded" status re-send to inform the extension.
-func runDegradedStreamLoop(ctx context.Context, s *stream, sm *StreamManager, idbErrCh <-chan error) error {
+func runDegradedStreamLoop(ctx context.Context, s *stream, sm *StreamManager, bs *build.Settings, idbErrCh <-chan error) error {
+	wctx := newStreamWatchContext(s, sm)
+	rulesCh := watchRules(ctx, s.networkRules)
 	sendDegradedRejection := func() {
 		if err := sm.ew.Send(&pb.Event{
 			StreamId: s.id,
@@ -243,6 +280,9 @@ func runDegradedStreamLoop(ctx context.Context, s *stream, sm *StreamManager, id
 		case <-s.forceRebuildCh:
 			slog.Info("ForceRebuild rejected in degraded mode", "streamId", s.id)
 			sendDegradedRejection()
+
+		case rules := <-rulesCh: // needs no compiler, so it works here too
+			applyRules(ctx, rules, bs, s.dirs, &wctx, s.ws)
 
 		case err, ok := <-idbErrCh:
 			if ok && err != nil {

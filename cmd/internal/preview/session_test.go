@@ -663,9 +663,26 @@ func startFakeSocket(t *testing.T, sess *PreviewSession, onReload ...func(string
 		if !scanner.Scan() || screen.handle(conn, scanner.Text()) {
 			return
 		}
-		if path := scanner.Text(); path != "PING" && len(onReload) > 0 && onReload[0] != nil {
-			onReload[0](path)
-		}
-		_, _ = fmt.Fprintf(conn, "OK\n")
+		acceptReload(conn, scanner.Text(), onReload)
 	})
+}
+
+// startFakeWatchSocket is startFakeSocket for watch and serve, which never ask for the
+// launch frame.
+func startFakeWatchSocket(t *testing.T, socketPath string, onReload ...func(string)) {
+	t.Helper()
+
+	startFakeSocketCustom(t, socketPath, func(conn net.Conn) {
+		if scanner := bufio.NewScanner(conn); scanner.Scan() {
+			acceptReload(conn, scanner.Text(), onReload)
+		}
+	})
+}
+
+// acceptReload responds "OK\n" to a dylib path or PING, and reports a dylib path to onReload.
+func acceptReload(conn net.Conn, command string, onReload []func(string)) {
+	if command != "PING" && len(onReload) > 0 && onReload[0] != nil {
+		onReload[0](command)
+	}
+	_, _ = fmt.Fprintf(conn, "OK\n")
 }

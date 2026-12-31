@@ -38,6 +38,7 @@ type fakeSimRuntimeManager struct {
 	watchVideoErr error
 	createErr     error
 	installErr    error
+	failLaunches  int // number of launches that fail before one succeeds
 	launchPID     int // 0: unknown, so only the socket tells that the app launched
 }
 
@@ -102,6 +103,10 @@ func (m *fakeSimRuntimeManager) InstallApp(_ context.Context, _ string, appPath 
 func (m *fakeSimRuntimeManager) LaunchApp(_ context.Context, id, bundleID string, env map[string]string, args []string) (int, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.failLaunches > 0 {
+		m.failLaunches--
+		return 0, errors.New("launch failed")
+	}
 	m.launches = append(m.launches, runtimeLaunchCall{
 		sessionID: id,
 		bundleID:  bundleID,
@@ -577,7 +582,7 @@ func useFastSimRuntimeLauncher(t *testing.T, sm *StreamManager, bs *build.Settin
 			return
 		}
 
-		if err := runDegradedStreamLoop(ctx, s, sm, idbErrCh); err != nil {
+		if err := runDegradedStreamLoop(ctx, s, sm, &build.Settings{}, idbErrCh); err != nil {
 			return
 		}
 	}

@@ -45,6 +45,8 @@ type stream struct {
 	ws        *watchState
 	injection injection
 
+	networkRules *nethook.Rules // the rules at launch, whose file the stream follows
+
 	// Prevents duplicate StreamStopped events.
 	stoppedOnce sync.Once
 
@@ -97,6 +99,7 @@ type StreamManager struct {
 	watcher *watch.SharedWatcher
 
 	// Network rules for every stream (set by RunServe before starting command loop, nil = none).
+	// Each stream follows changes of the file by itself, so streams share nothing that changes.
 	networkRules *nethook.Rules
 
 	// Incremental thunk configuration.

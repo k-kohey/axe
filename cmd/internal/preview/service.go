@@ -318,34 +318,11 @@ func Run(opts RunOptions) error {
 		go relaySimRuntimeEvents(streamCtx, runtime, sessionInfo.ID, idbErrCh)
 	}
 
-	if compileResult.Degraded {
-		sendStatus("degraded")
-		slog.Warn("Running in degraded mode: hot-reload not available")
-		fmt.Fprintln(os.Stderr, "Preview launched in degraded mode (hot-reload disabled).")
-
-		// Block until termination signal or fatal event.
-		// Without this, the deferred cleanup would run immediately, stopping
-		// the simulator and making the degraded preview useless.
-		select {
-		case <-ctx.Done():
-			return nil
-		case err := <-idbErrCh:
-			if err != nil {
-				msg := fmt.Sprintf("idb_companion error: %v", err)
-				sendStopped("runtime_error", msg, "")
-				return fmt.Errorf("idb error: %w", err)
-			}
-			return nil
-		}
-	}
-
-	// Compute initial skeleton hashes for all tracked files.
-	skeletonMap := buildSkeletonMap(trackedFiles)
-
 	wctx := watchContext{
 		device:        device,
 		deviceSetPath: deviceSetPath,
 		injection:     inj,
+		networkRules:  opts.NetworkRules,
 		streamID:      defaultStreamID,
 		serve:         opts.Serve,
 		ew:            ew,
@@ -355,6 +332,36 @@ func Run(opts RunOptions) error {
 		copier:        fc,
 		sources:       sl,
 	}
+
+	if compileResult.Degraded {
+		sendStatus("degraded")
+		slog.Warn("Running in degraded mode: hot-reload not available")
+		fmt.Fprintln(os.Stderr, "Preview launched in degraded mode (hot-reload disabled).")
+
+		// Block until termination signal or fatal event.
+		// Without this, the deferred cleanup would run immediately, stopping
+		// the simulator and making the degraded preview useless.
+		ws := &watchState{thunkDylib: dylibPath}
+		rulesCh := watchRules(ctx, opts.NetworkRules)
+		for {
+			select {
+			case <-ctx.Done():
+				return nil
+			case rules := <-rulesCh:
+				applyRules(ctx, rules, bs, dirs, &wctx, ws)
+			case err := <-idbErrCh:
+				if err != nil {
+					msg := fmt.Sprintf("idb_companion error: %v", err)
+					sendStopped("runtime_error", msg, "")
+					return fmt.Errorf("idb error: %w", err)
+				}
+				return nil
+			}
+		}
+	}
+
+	// Compute initial skeleton hashes for all tracked files.
+	skeletonMap := buildSkeletonMap(trackedFiles)
 
 	initialIndex := 0
 	if idx, err := strconv.Atoi(opts.PreviewSelector); err == nil {
@@ -369,6 +376,7 @@ func Run(opts RunOptions) error {
 
 	ws := &watchState{
 		reloadCounter:   1, // 0 was used for the initial launch
+		thunkDylib:      dylibPath,
 		previewSelector: opts.PreviewSelector,
 		previewIndex:    initialIndex,
 		previewCount:    previewCount,

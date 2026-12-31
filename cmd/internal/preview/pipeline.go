@@ -240,10 +240,11 @@ func compileMainOnlyPipeline(
 
 // deploy attempts hot-reload via socket, falling back to full app relaunch.
 // It returns nil once the thunk is in the app, even if its preview cannot be shown.
-func deploy(ctx context.Context, dylibPath string, dirs previewDirs, bs *build.Settings, wctx watchContext) error {
+func deploy(ctx context.Context, dylibPath string, dirs previewDirs, bs *build.Settings, wctx watchContext, ws *watchState) error {
 	err := codegen.SendReloadCommand(ctx, dirs.Socket, dylibPath)
 	var previewErr *codegen.PreviewError
 	if errors.As(err, &previewErr) {
+		ws.setThunkDylib(dylibPath)
 		reportPreviewFailure(ctx, err)
 		return nil
 	}
@@ -252,19 +253,27 @@ func deploy(ctx context.Context, dylibPath string, dirs previewDirs, bs *build.S
 	}
 	if err != nil {
 		slog.Warn("Hot-reload failed, falling back to full relaunch", "err", err)
-		terminateApp(ctx, bs, wctx.device, wctx.deviceSetPath, wctx.app)
-		pid, err := launchWithHotReload(ctx, bs, wctx.injection, dylibPath, dirs.Socket, wctx.device, wctx.deviceSetPath, wctx.app)
-		if err != nil {
-			return fmt.Errorf("launch: %w", err)
-		}
-		if err := codegen.ShowAtLaunch(ctx, dirs.Socket, dylibPath, pid); err != nil {
-			reportPreviewFailure(ctx, err)
-			return nil
-		}
-		fmt.Fprintln(os.Stderr, "Preview relaunched (full restart).")
+		return relaunch(ctx, dylibPath, dirs, bs, wctx, ws)
+	}
+	ws.setThunkDylib(dylibPath)
+	fmt.Fprintln(os.Stderr, "Preview hot-reloaded.")
+	return nil
+}
+
+// relaunch restarts the installed app with the given thunk. Like deploy, it returns
+// nil once the thunk is in the app.
+func relaunch(ctx context.Context, dylibPath string, dirs previewDirs, bs *build.Settings, wctx watchContext, ws *watchState) error {
+	terminateApp(ctx, bs, wctx.device, wctx.deviceSetPath, wctx.app)
+	pid, err := launchWithHotReload(ctx, bs, wctx.injection, dylibPath, dirs.Socket, wctx.device, wctx.deviceSetPath, wctx.app)
+	if err != nil {
+		return fmt.Errorf("launch: %w", err)
+	}
+	ws.setThunkDylib(dylibPath)
+	if err := codegen.ShowAtLaunch(ctx, dirs.Socket, dylibPath, pid); err != nil {
+		reportPreviewFailure(ctx, err)
 		return nil
 	}
-	fmt.Fprintln(os.Stderr, "Preview hot-reloaded.")
+	fmt.Fprintln(os.Stderr, "Preview relaunched (full restart).")
 	return nil
 }
 

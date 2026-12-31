@@ -85,6 +85,7 @@ func runWatcher(ctx context.Context, sourceFile string, pc ProjectConfig,
 		nextPreviewCh:  nextPreviewCh,
 		forceRebuildCh: forceRebuildCh,
 		inputCh:        inputCh,
+		rulesCh:        watchRules(ctx, wctx.networkRules),
 		idbErrCh:       idbErrCh,
 		bootDiedCh:     bootDiedCh,
 		onCancel: func() {
@@ -131,7 +132,7 @@ func reloadMultiFile(ctx context.Context, sourceFile string, bs *build.Settings,
 		return err
 	}
 
-	if err := deploy(ctx, dylibPath, dirs, bs, wctx); err != nil {
+	if err := deploy(ctx, dylibPath, dirs, bs, wctx, ws); err != nil {
 		return err
 	}
 	sendWatchStatus(wctx, "running")
@@ -228,7 +229,7 @@ func switchFile(ctx context.Context, newSourceFile string, pc ProjectConfig, bs 
 		}
 	}
 
-	if err := deploy(ctx, dylibPath, dirs, bs, wctx); err != nil {
+	if err := deploy(ctx, dylibPath, dirs, bs, wctx, ws); err != nil {
 		return err
 	}
 
@@ -340,6 +341,14 @@ func rebuildAndRelaunch(ctx context.Context, sourceFile string, pc ProjectConfig
 		return fmt.Errorf("install: %w", err)
 	}
 
+	// Only this thunk matches the app that is installed now, even if the launch fails. Its
+	// number is used up for the same reason: a later launch may run it, and compiling over
+	// a thunk that an app has loaded has no effect.
+	ws.mu.Lock()
+	ws.thunkDylib = dylibPath
+	ws.reloadCounter++
+	ws.mu.Unlock()
+
 	sendWatchStatus(wctx, "running")
 	pid, err := launchWithHotReload(ctx, bs, wctx.injection, dylibPath, dirs.Socket, wctx.device, wctx.deviceSetPath, wctx.app)
 	if err != nil {
@@ -383,7 +392,6 @@ func rebuildAndRelaunch(ctx context.Context, sourceFile string, pc ProjectConfig
 	}
 
 	ws.mu.Lock()
-	ws.reloadCounter++
 	ws.depGraph = newGraph
 	ws.trackedFiles = newTracked
 	ws.incrementalCount = 0
@@ -551,7 +559,7 @@ func tryIncrementalReload(
 		return false
 	}
 
-	if err := deploy(ctx, dylibPath, dirs, bs, wctx); err != nil {
+	if err := deploy(ctx, dylibPath, dirs, bs, wctx, ws); err != nil {
 		slog.Warn("Incremental deploy failed, rolling back", "err", err)
 		rollback()
 		return false

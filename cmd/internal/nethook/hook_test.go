@@ -393,6 +393,31 @@ func TestASlowUploadDoesNotDelayOtherRequests(t *testing.T) {
 	}
 }
 
+// The app produces the bodies on a dispatch queue. Uploads that wait on the
+// threads of such a queue would keep it from doing so.
+func TestManyStreamedUploads(t *testing.T) {
+	ca := newCertificateAuthority(t)
+	rules := writeRules(t, fmt.Sprintf(`{"rules": [{"url": "*", "proxy": {"url": %q, "caFile": "ca.pem"}}]}`, startProxy(t, ca)),
+		map[string]string{"ca.pem": string(ca.pem)})
+
+	deadline := 40_000 // far more than needed, also on a busy machine
+	var requests []request
+	for range 200 {
+		requests = append(requests, request{Session: "delegate", URL: "https://api.invalid/up", Method: "PUT", Body: "hello",
+			Stream: true, Headers: map[string]string{"Content-Length": "5"}, StreamAfterMs: 500, CancelAfterMs: &deadline})
+	}
+	outcomes, _ := send(t, rules, requests...)
+	failed := 0
+	for _, got := range outcomes {
+		if got.Body != "PUT api.invalid/up length=5 hello" || got.Error != "" {
+			failed++
+		}
+	}
+	if failed > 0 {
+		t.Errorf("%d of %d uploads failed or took more than %d ms", failed, len(outcomes), deadline)
+	}
+}
+
 // caFile lifts App Transport Security for the forwarded request. The app's own
 // requests must keep it, or a preview would hide a failure of the real app.
 func TestProxyKeepsTransportSecurityForTheApp(t *testing.T) {

@@ -49,9 +49,13 @@ func TestDeploy(t *testing.T) {
 			})
 
 			app := &fakeAppRunner{onLaunch: func() { launches++ }}
-			err = deploy(t.Context(), "/tmp/thunk_1.dylib", dirs, &build.Settings{}, watchContext{app: app})
+			ws := &watchState{thunkDylib: "/tmp/thunk_0.dylib"}
+			err = deploy(t.Context(), "/tmp/thunk_1.dylib", dirs, &build.Settings{}, watchContext{app: app}, ws)
 			if err != nil {
 				t.Errorf("deploy() = %v, want nil because the thunk is in the app", err)
+			}
+			if ws.thunkDylib != "/tmp/thunk_1.dylib" {
+				t.Errorf("thunk = %q, want the one that is in the app", ws.thunkDylib)
 			}
 			if launches != tt.wantLaunches {
 				t.Errorf("launches = %d, want %d", launches, tt.wantLaunches)
