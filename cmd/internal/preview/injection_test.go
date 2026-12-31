@@ -163,8 +163,7 @@ func TestServeLaunchInjectsNetworkRules(t *testing.T) {
 	})
 }
 
-// The stream loop is entered directly: a stream that starts without an index
-// store, as every stream here does, is degraded and refuses to rebuild.
+// The stream loop is entered directly, because only the relaunch matters here.
 func TestRelaunchAfterRebuildInjectsNetworkRules(t *testing.T) {
 	injectionCases(t, func(t *testing.T, rules *nethook.Rules, check func(*testing.T, map[string]string)) {
 		dir := t.TempDir()
@@ -191,7 +190,7 @@ func TestRelaunchAfterRebuildInjectsNetworkRules(t *testing.T) {
 		s.dirs = dirs
 		s.injection = inj
 		s.appRunner = newSimRuntimeAppRunner(runtime, session.ID)
-		s.ws = &watchState{previewSelector: "0", trackedFiles: []string{s.file}}
+		s.ws = newTestWatchState(nil)
 		s.forceRebuildCh = make(chan struct{}, 1)
 		sm := NewRuntimeStreamManager(runtime, protocol.NewEventWriter(&syncBuffer{}), pc, "", nil,
 			&fakeBuildRunner{}, toolchain, &fakeAppRunner{}, copier, &errSourceLister{}, false, 32, 0)
