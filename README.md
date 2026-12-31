@@ -26,6 +26,35 @@ axe preview serve [flags]
 
 <img src="docs/demo.gif" alt="VS Code Extension demo">
 
+### 🔀 Pull Request Previews with GitHub Actions
+
+See how a pull request changes your UI without checking it out. The axe action posts Before/After screenshots as review comments on the diff.
+
+It finds the `#Preview` blocks affected by the changed Swift files, including through their dependencies, captures them at the PR head and its merge base, and comments only on the ones that are new or look different.
+
+Add the action to a `pull_request` workflow, once to capture and once to comment:
+
+```yaml
+# In a macOS job: capture the affected previews
+- uses: actions/checkout@v4
+  with:
+    ref: ${{ github.event.pull_request.head.sha }}
+    fetch-depth: 0
+    persist-credentials: false
+- uses: k-kohey/axe@v0.0.16
+  with:
+    mode: capture
+    project: App.xcodeproj # or workspace: App.xcworkspace
+    scheme: App
+
+# In a second job that needs the first: post them on the pull request
+- uses: k-kohey/axe@v0.0.16
+  with:
+    mode: comment
+```
+
+**[See the full workflow, with permissions and job conditions →](#github-actions)**
+
 ### 🤖 AI Agent Coding Support
 
 CLI-first design enables AI agents to operate SwiftUI Previews directly.
@@ -51,8 +80,6 @@ All features are accessible via the CLI, making it straightforward to capture pr
 Batch-capture screenshots of every `#Preview` block and generate a Storybook-style report.
 
 `axe preview report` captures screenshots of all `#Preview` blocks in the specified Swift files and outputs them as PNG, Markdown, or HTML. Useful for visual review in PRs or automated UI catalog generation. Host the generated HTML to use it as a living storybook.
-
-[Post preview screenshots on pull request diffs with GitHub Actions](#github-actions).
 
 <img src="docs/report_demo.png" alt="Preview Report demo">
 
@@ -314,11 +341,15 @@ The example skips forks and isolates the write token from the build. PNGs
 remain in Git history on a new `axe-previews/pr-<number>-<run>-<attempt>`
 branch per publication. Only capture content suitable for the repository’s audience.
 
+Specify a [release](https://github.com/k-kohey/axe/releases) from `v0.0.16` onward, and use
+the same version in both jobs. The action installs the CLI of that release. A full commit SHA
+also works if you need an immutable reference, but the CLI is then built from source, which
+takes longer.
+
 <details>
 <summary>Example pull request workflow</summary>
 
-Add this workflow to the app repository. Replace both `@main` references with
-the same audited commit SHA before production use. Set the scheme and project
+Add this workflow to the app repository. Set the scheme and project
 for your app, or omit them if configured in `.axerc`. Use `workspace` in place
 of `project` for an Xcode workspace.
 
@@ -344,7 +375,7 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: k-kohey/axe@main
+      - uses: k-kohey/axe@v0.0.16
         id: axe
         with:
           mode: capture
@@ -359,7 +390,7 @@ jobs:
       pull-requests: write
       actions: read
     steps:
-      - uses: k-kohey/axe@main
+      - uses: k-kohey/axe@v0.0.16
         with:
           mode: comment
 ```
