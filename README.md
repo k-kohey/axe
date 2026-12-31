@@ -94,9 +94,22 @@ Processing images is generally slower than processing text. The `axe view` comma
 
 ## Requirements
 
-- macOS (Apple Silicon)
-- Xcode (command-line tools)
+- macOS 15 or later (Apple Silicon)
+- Xcode (command-line tools), in a [supported version](#supported-versions)
 - [`idb_companion`](https://github.com/facebook/idb) — for headless simulator management
+
+### Supported Versions
+
+| | Supported major versions | As of December 2026 |
+|---|---|---|
+| Xcode | Latest two | 27, 26 |
+| iOS Simulator | Latest three. The oldest is best effort. | 27, 26, 18 (best effort) |
+
+We develop and fix axe for the latest two iOS versions. We expect the oldest one to mostly work, but a problem that occurs only there has low priority and may stay unfixed.
+
+When Apple releases a new major version, the oldest one in each row loses support, and we remove any code that exists only for it.
+
+The iOS row is about the simulator that runs the preview. Your app can have a lower deployment target.
 
 ## Install
 
@@ -267,8 +280,8 @@ axe preview simulator list --available
 
 # Add a simulator
 axe preview simulator add \
-  --device-type com.apple.CoreSimulator.SimDeviceType.iPhone-16-Pro \
-  --runtime com.apple.CoreSimulator.SimRuntime.iOS-18-2
+  --device-type com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro \
+  --runtime com.apple.CoreSimulator.SimRuntime.iOS-27-0
 
 # Set the default simulator
 axe preview simulator default <udid>
@@ -345,6 +358,8 @@ Specify a [release](https://github.com/k-kohey/axe/releases) from `v0.0.16` onwa
 the same version in both jobs. The action installs the CLI of that release. A full commit SHA
 also works if you need an immutable reference, but the CLI is then built from source, which
 takes longer.
+
+The runner must select a [supported Xcode version](#supported-versions).
 
 <details>
 <summary>Example pull request workflow</summary>

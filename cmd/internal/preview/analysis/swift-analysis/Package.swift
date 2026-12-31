@@ -1,10 +1,12 @@
-// swift-tools-version: 6.0
+// swift-tools-version: 6.2
 
 import PackageDescription
 
+// The tools version and the macOS version are the minimums of the oldest Xcode that axe supports
+// (Xcode 26: Swift 6.2, macOS 15.6). Raise both when that Xcode loses support.
 let package = Package(
     name: "SwiftAnalysis",
-    platforms: [.macOS(.v13)],
+    platforms: [.macOS(.v15)],
     products: [
         .executable(name: "axe-parser", targets: ["AxeParser"]),
         .executable(name: "axe-index-reader", targets: ["AxeIndexReader"]),
