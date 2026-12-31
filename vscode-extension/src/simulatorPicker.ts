@@ -14,7 +14,8 @@ export interface DeviceSelection {
 	name: string;
 }
 
-const EXEC_TIMEOUT_MS = 30_000;
+// Longer than axe waits for simctl, so that axe can report what went wrong.
+const EXEC_TIMEOUT_MS = 200_000;
 
 /**
  * Runs an axe CLI command and returns its stdout.
