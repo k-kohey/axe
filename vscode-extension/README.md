@@ -32,6 +32,8 @@ Download the `.vsix` from the [Releases](https://github.com/k-kohey/axe/releases
 
 All settings are optional. When left empty, `axe` falls back to the corresponding `.axerc` values.
 
+To stub or proxy the network requests of previews, set `NETWORK_RULES=<file>` in `.axerc` (see [Network Rules](https://github.com/k-kohey/axe#network-rules)).
+
 | Setting | Description | Default |
 |---------|-------------|---------|
 | `axe.executablePath` | Path to the `axe` binary | `"axe"` |

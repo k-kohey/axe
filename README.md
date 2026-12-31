@@ -219,6 +219,7 @@ These flags are shared by all `preview` subcommands:
 | `--device` | Simulator UDID to use (searches axe set first, then standard Xcode set) |
 | `--configuration` | Build configuration (e.g. `Debug`) |
 | `--build-info` | BuildInfo JSON of an app built by another build system; skips `xcodebuild` (see [Other Build Systems](#other-build-systems-buildinfo)) |
+| `--network-rules` | JSON file with rules that stub, fail or proxy the app's requests (see [Network Rules](#network-rules)) |
 
 All flags fall back to `.axerc` values when not specified.
 
@@ -432,7 +433,37 @@ PROJECT=MyApp.xcodeproj
 SCHEME=MyApp
 CONFIGURATION=Debug
 DEVICE=<simulator-udid>
+NETWORK_RULES=rules.json
 ```
+
+`NETWORK_RULES` is optional and relative to the directory you run axe in (see [Network Rules](#network-rules)).
+
+## Network Rules
+
+A preview often needs data from a server. `--network-rules` answers those requests from a file, without a change to the app's code:
+
+```json
+{
+  "rules": [
+    { "url": "https://api.example.com/users/*", "stub": { "json": { "id": 1, "name": "Hoge" } } },
+    { "url": "https://api.example.com/flaky", "fail": "timedOut" },
+    { "url": "https://api.example.com/*", "proxy": { "url": "http://127.0.0.1:8080" } }
+  ]
+}
+```
+
+```bash
+axe preview MyView.swift --network-rules rules.json
+```
+
+Set `NETWORK_RULES=rules.json` in `.axerc` to use the file without the flag.
+
+The first rule that matches a request wins. A request that matches no rule goes to the network as usual. The flag works with every way to render a preview: oneshot, `watch`, `serve` and `report`.
+
+- axe reads the file once, when it starts. After you edit the file, start `axe preview` again. Hot reload does not apply the change.
+- The rules cover `URLSession`. They do not cover background sessions, `WKWebView`, `Network.framework` or WebSockets.
+
+See the [nethook README](cmd/internal/nethook/README.md) for every field, HTTPS proxies and the full list of limits.
 
 ## Other Build Systems (BuildInfo)
 

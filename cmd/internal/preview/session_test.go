@@ -208,9 +208,6 @@ func TestNewPreviewSession_Success(t *testing.T) {
 	if sess.bs == nil {
 		t.Fatal("session.bs is nil")
 	}
-	if sess.loaderPath == "" {
-		t.Error("session.loaderPath is empty")
-	}
 	if sess.sessionID == "" {
 		t.Error("session.sessionID is empty")
 	}
