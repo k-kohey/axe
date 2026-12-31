@@ -80,7 +80,7 @@ func (inj injection) checkValues(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, checkValuesTimeout)
 	defer cancel()
 	err := storehook.App{Socket: inj.storage.socket}.CheckValues(ctx)
-	if errors.Is(err, storehook.ErrNotRunning) {
+	if errors.Is(err, storehook.ErrNotRunning) || errors.Is(err, storehook.ErrEnded) {
 		return nil // the app has crashed, which is reported elsewhere
 	}
 	if err != nil {
