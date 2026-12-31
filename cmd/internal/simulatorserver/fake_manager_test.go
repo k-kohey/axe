@@ -85,6 +85,10 @@ func (m *fakeManager) StopSession(_ context.Context, id string) error {
 	return nil
 }
 
+func (m *fakeManager) StartOver(context.Context, string) (bool, error) {
+	return false, nil
+}
+
 func (m *fakeManager) InstallApp(_ context.Context, id, appPath string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

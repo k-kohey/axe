@@ -161,14 +161,20 @@ const (
 
 func newTestPool(t *testing.T, runner *fakeSimctlRunner) *DevicePool {
 	t.Helper()
-	return NewDevicePool(runner, t.TempDir())
+	return NewDevicePool(runner, t.TempDir(), nil)
+}
+
+// acquireUDID is Acquire for tests in which no device was left running.
+func acquireUDID(p *DevicePool, ctx context.Context, deviceType, runtime string) (string, error) {
+	device, err := p.Acquire(ctx, deviceType, runtime)
+	return device.UDID, err
 }
 
 func TestDevicePool_Acquire_EmptyPool_NoExisting(t *testing.T) {
 	runner := newFakeSimctlRunner()
 	pool := newTestPool(t, runner)
 
-	udid, err := pool.Acquire(context.Background(), testDeviceType, testRuntime)
+	udid, err := acquireUDID(pool, context.Background(), testDeviceType, testRuntime)
 	if err != nil {
 		t.Fatalf("Acquire: %v", err)
 	}
@@ -194,7 +200,7 @@ func TestDevicePool_Acquire_EmptyPool_ExistingDevice(t *testing.T) {
 
 	pool := newTestPool(t, runner)
 
-	udid, err := pool.Acquire(context.Background(), testDeviceType, testRuntime)
+	udid, err := acquireUDID(pool, context.Background(), testDeviceType, testRuntime)
 	if err != nil {
 		t.Fatalf("Acquire: %v", err)
 	}
@@ -218,11 +224,11 @@ func TestDevicePool_Acquire_AvailableInPool(t *testing.T) {
 	pool := newTestPool(t, runner)
 
 	// Acquire and release to put a device in the pool.
-	udid1, err := pool.Acquire(context.Background(), testDeviceType, testRuntime)
+	udid1, err := acquireUDID(pool, context.Background(), testDeviceType, testRuntime)
 	if err != nil {
 		t.Fatalf("Acquire: %v", err)
 	}
-	if err := pool.Release(context.Background(), udid1); err != nil {
+	if err := pool.Release(context.Background(), udid1, true); err != nil {
 		t.Fatalf("Release: %v", err)
 	}
 
@@ -233,7 +239,7 @@ func TestDevicePool_Acquire_AvailableInPool(t *testing.T) {
 	runner.mu.Unlock()
 
 	// Second Acquire should reuse the pooled device.
-	udid2, err := pool.Acquire(context.Background(), testDeviceType, testRuntime)
+	udid2, err := acquireUDID(pool, context.Background(), testDeviceType, testRuntime)
 	if err != nil {
 		t.Fatalf("Acquire: %v", err)
 	}
@@ -256,16 +262,16 @@ func TestDevicePool_Acquire_DifferentType_NotReused(t *testing.T) {
 	pool := newTestPool(t, runner)
 
 	// Acquire and release an iPhone.
-	udid1, err := pool.Acquire(context.Background(), testDeviceType, testRuntime)
+	udid1, err := acquireUDID(pool, context.Background(), testDeviceType, testRuntime)
 	if err != nil {
 		t.Fatalf("Acquire: %v", err)
 	}
-	if err := pool.Release(context.Background(), udid1); err != nil {
+	if err := pool.Release(context.Background(), udid1, true); err != nil {
 		t.Fatalf("Release: %v", err)
 	}
 
 	// Acquire an iPad — should not reuse the iPhone.
-	udid2, err := pool.Acquire(context.Background(), otherDeviceType, otherRuntime)
+	udid2, err := acquireUDID(pool, context.Background(), otherDeviceType, otherRuntime)
 	if err != nil {
 		t.Fatalf("Acquire: %v", err)
 	}
@@ -278,12 +284,12 @@ func TestDevicePool_Release_ReturnsToPool(t *testing.T) {
 	runner := newFakeSimctlRunner()
 	pool := newTestPool(t, runner)
 
-	udid, err := pool.Acquire(context.Background(), testDeviceType, testRuntime)
+	udid, err := acquireUDID(pool, context.Background(), testDeviceType, testRuntime)
 	if err != nil {
 		t.Fatalf("Acquire: %v", err)
 	}
 
-	if err := pool.Release(context.Background(), udid); err != nil {
+	if err := pool.Release(context.Background(), udid, true); err != nil {
 		t.Fatalf("Release: %v", err)
 	}
 
@@ -295,7 +301,7 @@ func TestDevicePool_Release_ReturnsToPool(t *testing.T) {
 	runner.mu.Unlock()
 
 	// Device should be available for reuse.
-	udid2, err := pool.Acquire(context.Background(), testDeviceType, testRuntime)
+	udid2, err := acquireUDID(pool, context.Background(), testDeviceType, testRuntime)
 	if err != nil {
 		t.Fatalf("Acquire after Release: %v", err)
 	}
@@ -308,7 +314,7 @@ func TestDevicePool_Release_ShutdownError(t *testing.T) {
 	runner := newFakeSimctlRunner()
 	pool := newTestPool(t, runner)
 
-	udid, err := pool.Acquire(context.Background(), testDeviceType, testRuntime)
+	udid, err := acquireUDID(pool, context.Background(), testDeviceType, testRuntime)
 	if err != nil {
 		t.Fatalf("Acquire: %v", err)
 	}
@@ -322,7 +328,7 @@ func TestDevicePool_Release_ShutdownError(t *testing.T) {
 	runner.mu.Unlock()
 
 	runner.shutdownErr = fmt.Errorf("simctl shutdown failed")
-	err = pool.Release(context.Background(), udid)
+	err = pool.Release(context.Background(), udid, true)
 	if err == nil {
 		t.Fatal("expected error from Release, got nil")
 	}
@@ -330,7 +336,7 @@ func TestDevicePool_Release_ShutdownError(t *testing.T) {
 	// The device should NOT be in the pool (shutdown failed, device remains Booted).
 	// Priority 2 (reuse from set) also skips it because it is not Shutdown.
 	runner.shutdownErr = nil
-	udid2, err := pool.Acquire(context.Background(), testDeviceType, testRuntime)
+	udid2, err := acquireUDID(pool, context.Background(), testDeviceType, testRuntime)
 	if err != nil {
 		t.Fatalf("Acquire after failed Release: %v", err)
 	}
@@ -343,7 +349,7 @@ func TestDevicePool_Release_UnknownUDID(t *testing.T) {
 	runner := newFakeSimctlRunner()
 	pool := newTestPool(t, runner)
 
-	err := pool.Release(context.Background(), "UNKNOWN-UDID")
+	err := pool.Release(context.Background(), "UNKNOWN-UDID", true)
 	if err == nil {
 		t.Fatal("expected error releasing unknown UDID, got nil")
 	}
@@ -354,16 +360,16 @@ func TestDevicePool_ShutdownAll(t *testing.T) {
 	pool := newTestPool(t, runner)
 
 	// Acquire two devices (different types).
-	_, err := pool.Acquire(context.Background(), testDeviceType, testRuntime)
+	_, err := acquireUDID(pool, context.Background(), testDeviceType, testRuntime)
 	if err != nil {
 		t.Fatalf("Acquire 1: %v", err)
 	}
-	udid2, err := pool.Acquire(context.Background(), otherDeviceType, otherRuntime)
+	udid2, err := acquireUDID(pool, context.Background(), otherDeviceType, otherRuntime)
 	if err != nil {
 		t.Fatalf("Acquire 2: %v", err)
 	}
-	// Release one to put it in available pool.
-	if err := pool.Release(context.Background(), udid2); err != nil {
+	// Release one, which shuts it down.
+	if err := pool.Release(context.Background(), udid2, true); err != nil {
 		t.Fatalf("Release: %v", err)
 	}
 
@@ -374,11 +380,12 @@ func TestDevicePool_ShutdownAll(t *testing.T) {
 
 	pool.ShutdownAll(context.Background())
 
-	// Should have shutdown both in-use and available devices.
+	// Should have shut down the device that is still in use. The released one may
+	// belong to another process by now.
 	runner.mu.Lock()
 	defer runner.mu.Unlock()
-	if runner.shutdownCalls != 2 {
-		t.Errorf("expected 2 Shutdown calls, got %d", runner.shutdownCalls)
+	if runner.shutdownCalls != 1 {
+		t.Errorf("expected 1 Shutdown call, got %d", runner.shutdownCalls)
 	}
 }
 
@@ -395,7 +402,7 @@ func TestDevicePool_ConcurrentAcquire(t *testing.T) {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
-			udids[idx], errs[idx] = pool.Acquire(context.Background(), testDeviceType, testRuntime)
+			udids[idx], errs[idx] = acquireUDID(pool, context.Background(), testDeviceType, testRuntime)
 		}(i)
 	}
 	wg.Wait()
@@ -420,7 +427,7 @@ func TestDevicePool_ConcurrentAcquire(t *testing.T) {
 func TestDevicePool_CleanupOrphans(t *testing.T) {
 	runner := newFakeSimctlRunner()
 	setPath := t.TempDir()
-	pool := NewDevicePool(runner, setPath)
+	pool := NewDevicePool(runner, setPath, nil)
 
 	// Add a Booted device (simulates a zombie).
 	runner.addDevice("ZOMBIE-1", "axe iPhone 16 Pro (1)", testDeviceType, testRuntime, "Booted")
@@ -446,7 +453,7 @@ func TestDevicePool_CleanupOrphans(t *testing.T) {
 func TestDevicePool_CleanupOrphans_LockedDevice(t *testing.T) {
 	runner := newFakeSimctlRunner()
 	setPath := t.TempDir()
-	pool := NewDevicePool(runner, setPath)
+	pool := NewDevicePool(runner, setPath, nil)
 
 	// Add a Booted device.
 	runner.addDevice("ACTIVE-1", "axe iPhone 16 Pro (1)", testDeviceType, testRuntime, "Booted")
@@ -479,9 +486,9 @@ func TestDevicePool_CleanupOrphans_LockedDevice(t *testing.T) {
 func TestDevicePool_Acquire_HoldsLockFile(t *testing.T) {
 	runner := newFakeSimctlRunner()
 	setPath := t.TempDir()
-	pool := NewDevicePool(runner, setPath)
+	pool := NewDevicePool(runner, setPath, nil)
 
-	udid, err := pool.Acquire(context.Background(), testDeviceType, testRuntime)
+	udid, err := acquireUDID(pool, context.Background(), testDeviceType, testRuntime)
 	if err != nil {
 		t.Fatalf("Acquire: %v", err)
 	}
@@ -504,14 +511,14 @@ func TestDevicePool_Acquire_HoldsLockFile(t *testing.T) {
 func TestDevicePool_Release_ReleasesLockFile(t *testing.T) {
 	runner := newFakeSimctlRunner()
 	setPath := t.TempDir()
-	pool := NewDevicePool(runner, setPath)
+	pool := NewDevicePool(runner, setPath, nil)
 
-	udid, err := pool.Acquire(context.Background(), testDeviceType, testRuntime)
+	udid, err := acquireUDID(pool, context.Background(), testDeviceType, testRuntime)
 	if err != nil {
 		t.Fatalf("Acquire: %v", err)
 	}
 
-	if err := pool.Release(context.Background(), udid); err != nil {
+	if err := pool.Release(context.Background(), udid, true); err != nil {
 		t.Fatalf("Release: %v", err)
 	}
 
@@ -535,10 +542,10 @@ func TestDevicePool_Release_ReleasesLockFile(t *testing.T) {
 func TestDevicePool_CleanupOrphans_AcquiredDeviceNotOrphaned(t *testing.T) {
 	runner := newFakeSimctlRunner()
 	setPath := t.TempDir()
-	pool := NewDevicePool(runner, setPath)
+	pool := NewDevicePool(runner, setPath, nil)
 
 	// Acquire a device — this should hold the lock file.
-	udid, err := pool.Acquire(context.Background(), testDeviceType, testRuntime)
+	udid, err := acquireUDID(pool, context.Background(), testDeviceType, testRuntime)
 	if err != nil {
 		t.Fatalf("Acquire: %v", err)
 	}
@@ -567,7 +574,7 @@ func TestDevicePool_CleanupOrphans_AcquiredDeviceNotOrphaned(t *testing.T) {
 func TestDevicePool_GC_Expired(t *testing.T) {
 	runner := newFakeSimctlRunner()
 	setPath := t.TempDir()
-	pool := NewDevicePool(runner, setPath)
+	pool := NewDevicePool(runner, setPath, nil)
 
 	// Add a Shutdown device with an old meta file.
 	runner.addDevice("OLD-1", "axe iPhone 16 Pro (1)", testDeviceType, testRuntime, "Shutdown")
@@ -596,7 +603,7 @@ func TestDevicePool_GC_ExpiredButLocked(t *testing.T) {
 	// going through the pool; GC must not delete it however old its meta is.
 	runner := newFakeSimctlRunner()
 	setPath := t.TempDir()
-	pool := NewDevicePool(runner, setPath)
+	pool := NewDevicePool(runner, setPath, nil)
 
 	runner.addDevice("BUSY-1", "axe iPhone 16 Pro (1)", testDeviceType, testRuntime, "Booted")
 	metaPath := filepath.Join(setPath, "BUSY-1.meta.json")
@@ -626,7 +633,7 @@ func TestDevicePool_GC_ExpiredButLocked(t *testing.T) {
 func TestDevicePool_GC_Recent(t *testing.T) {
 	runner := newFakeSimctlRunner()
 	setPath := t.TempDir()
-	pool := NewDevicePool(runner, setPath)
+	pool := NewDevicePool(runner, setPath, nil)
 
 	// Add a Shutdown device with a recent meta file.
 	runner.addDevice("RECENT-1", "axe iPhone 16 Pro (1)", testDeviceType, testRuntime, "Shutdown")
@@ -649,7 +656,7 @@ func TestDevicePool_GC_Recent(t *testing.T) {
 func TestDevicePool_GC_NoMeta(t *testing.T) {
 	runner := newFakeSimctlRunner()
 	setPath := t.TempDir()
-	pool := NewDevicePool(runner, setPath)
+	pool := NewDevicePool(runner, setPath, nil)
 
 	// Add a Shutdown device with no meta file — should not be deleted.
 	runner.addDevice("NOMETA-1", "axe iPhone 16 Pro (1)", testDeviceType, testRuntime, "Shutdown")
@@ -666,10 +673,10 @@ func TestDevicePool_GC_NoMeta(t *testing.T) {
 func TestDevicePool_GC_InUseNotDeleted(t *testing.T) {
 	runner := newFakeSimctlRunner()
 	setPath := t.TempDir()
-	pool := NewDevicePool(runner, setPath)
+	pool := NewDevicePool(runner, setPath, nil)
 
 	// Acquire a device then write an expired meta.
-	udid, err := pool.Acquire(context.Background(), testDeviceType, testRuntime)
+	udid, err := acquireUDID(pool, context.Background(), testDeviceType, testRuntime)
 	if err != nil {
 		t.Fatalf("Acquire: %v", err)
 	}
@@ -701,7 +708,7 @@ func TestDevicePool_Acquire_CloneError_FallbackToCreate(t *testing.T) {
 	pool := newTestPool(t, runner)
 
 	// Clone fails → should fall back to Create.
-	udid, err := pool.Acquire(context.Background(), testDeviceType, testRuntime)
+	udid, err := acquireUDID(pool, context.Background(), testDeviceType, testRuntime)
 	if err != nil {
 		t.Fatalf("Acquire: %v", err)
 	}
@@ -725,7 +732,7 @@ func TestDevicePool_Acquire_CreateError(t *testing.T) {
 
 	pool := newTestPool(t, runner)
 
-	_, err := pool.Acquire(context.Background(), testDeviceType, testRuntime)
+	_, err := acquireUDID(pool, context.Background(), testDeviceType, testRuntime)
 	if err == nil {
 		t.Fatal("expected error from Acquire, got nil")
 	}
@@ -734,9 +741,9 @@ func TestDevicePool_Acquire_CreateError(t *testing.T) {
 func TestDevicePool_Acquire_WritesMetaFile(t *testing.T) {
 	runner := newFakeSimctlRunner()
 	setPath := t.TempDir()
-	pool := NewDevicePool(runner, setPath)
+	pool := NewDevicePool(runner, setPath, nil)
 
-	udid, err := pool.Acquire(context.Background(), testDeviceType, testRuntime)
+	udid, err := acquireUDID(pool, context.Background(), testDeviceType, testRuntime)
 	if err != nil {
 		t.Fatalf("Acquire: %v", err)
 	}
@@ -766,7 +773,7 @@ func TestDevicePool_Acquire_ReusesShutdownDeviceFromSet(t *testing.T) {
 
 	pool := newTestPool(t, runner)
 
-	udid, err := pool.Acquire(context.Background(), testDeviceType, testRuntime)
+	udid, err := acquireUDID(pool, context.Background(), testDeviceType, testRuntime)
 	if err != nil {
 		t.Fatalf("Acquire: %v", err)
 	}
@@ -792,7 +799,7 @@ func TestDevicePool_Acquire_SkipsBootedDevice_FallsBackToClone(t *testing.T) {
 
 	pool := newTestPool(t, runner)
 
-	udid, err := pool.Acquire(context.Background(), testDeviceType, testRuntime)
+	udid, err := acquireUDID(pool, context.Background(), testDeviceType, testRuntime)
 	if err != nil {
 		t.Fatalf("Acquire: %v", err)
 	}
@@ -810,7 +817,7 @@ func TestDevicePool_Acquire_SkipsBootedDevice_FallsBackToClone(t *testing.T) {
 func TestDevicePool_Acquire_SkipsLockedShutdownDevice(t *testing.T) {
 	runner := newFakeSimctlRunner()
 	setPath := t.TempDir()
-	pool := NewDevicePool(runner, setPath)
+	pool := NewDevicePool(runner, setPath, nil)
 
 	// Add a Shutdown device with matching type+runtime.
 	runner.addDevice("LOCKED-1", "axe iPhone 16 Pro (1)", testDeviceType, testRuntime, "Shutdown")
@@ -827,7 +834,7 @@ func TestDevicePool_Acquire_SkipsLockedShutdownDevice(t *testing.T) {
 	}
 	defer func() { _ = syscall.Flock(int(lockFile.Fd()), syscall.LOCK_UN) }()
 
-	udid, err := pool.Acquire(context.Background(), testDeviceType, testRuntime)
+	udid, err := acquireUDID(pool, context.Background(), testDeviceType, testRuntime)
 	if err != nil {
 		t.Fatalf("Acquire: %v", err)
 	}
@@ -850,7 +857,7 @@ func TestDevicePool_Acquire_SkipsShutdownDeviceWithDifferentType(t *testing.T) {
 
 	pool := newTestPool(t, runner)
 
-	udid, err := pool.Acquire(context.Background(), testDeviceType, testRuntime)
+	udid, err := acquireUDID(pool, context.Background(), testDeviceType, testRuntime)
 	if err != nil {
 		t.Fatalf("Acquire: %v", err)
 	}

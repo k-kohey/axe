@@ -16,6 +16,7 @@ var (
 	reportFormat                   string
 	reportConcurrency              int
 	reportReuseBuild               bool
+	reportFresh                    bool
 )
 
 var previewReportCmd = &cobra.Command{
@@ -74,6 +75,7 @@ var previewReportCmd = &cobra.Command{
 			Concurrency:  reportConcurrency,
 			ReuseBuild:   reportReuseBuild,
 			NetworkRules: rules,
+			Reuse:        simulatorReuse(reportFresh),
 		})
 	},
 }
@@ -88,5 +90,7 @@ func init() {
 		"skip xcodebuild and reuse artifacts from a previous build (later source changes are not shown)")
 	previewReportCmd.Flags().StringVar(&reportAffected, "affected-by", "", "capture previews affected by changes since a Git revision (instead of file arguments)")
 	previewReportCmd.Flags().StringVar(&reportBaseline, "baseline", "", "compare against a JSON report directory; list only changed or new previews (json only)")
+	// Screenshots are compared with each other, so nothing a previous run left may show in them.
+	addFreshFlag(previewReportCmd, &reportFresh, true)
 	previewCmd.AddCommand(previewReportCmd)
 }

@@ -32,6 +32,8 @@ Download the `.vsix` from the [Releases](https://github.com/k-kohey/axe/releases
 
 All settings are optional. When left empty, `axe` falls back to the corresponding `.axerc` values.
 
+The simulator of the last preview keeps running for 10 minutes after you close it, so that the next one starts sooner. To shut it down at once, add `--fresh` to `axe.additionalArgs` (see [Simulator Management](https://github.com/k-kohey/axe#simulator-management)).
+
 To stub or proxy the network requests of previews, set `NETWORK_RULES=<file>` in `.axerc` (see [Network Rules](https://github.com/k-kohey/axe#network-rules)).
 
 | Setting | Description | Default |

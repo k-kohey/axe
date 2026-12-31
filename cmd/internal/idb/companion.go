@@ -2,6 +2,8 @@ package idb
 
 import (
 	"bufio"
+	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -32,6 +34,9 @@ type CmdRunner interface {
 	Process() *os.Process
 	Wait() error
 }
+
+// bootTimeout covers the first boot of a new simulator on a busy Mac.
+const bootTimeout = 120 * time.Second
 
 // Companion manages an idb_companion process.
 type Companion struct {
@@ -136,7 +141,8 @@ func Start(udid, deviceSetPath string) (*Companion, error) {
 
 // StartWith launches idb_companion using the given Commander.
 func StartWith(cmdr Commander, udid, deviceSetPath string) (*Companion, error) {
-	args := []string{"--udid", udid, "--grpc-port", "0"}
+	// Without --terminate-offline the companion would outlive the simulator.
+	args := []string{"--udid", udid, "--grpc-port", "0", "--terminate-offline", "1"}
 	if deviceSetPath != "" {
 		args = append(args, "--device-set-path", deviceSetPath)
 	}
@@ -245,81 +251,44 @@ func (c *Companion) Stop() error {
 	}
 }
 
-// BootWith boots a simulator using the given Commander.
-func BootWith(cmdr Commander, udid, deviceSetPath string) (*Companion, error) {
-	return bootSimulator(cmdr, udid, deviceSetPath, false)
-}
-
-// BootHeadless boots a simulator headlessly via idb_companion.
-// The returned Companion's Stop() will terminate idb_companion and shut down
-// the simulator automatically.
-func BootHeadless(udid, deviceSetPath string) (*Companion, error) {
-	return BootHeadlessWith(DefaultCommander(), udid, deviceSetPath)
-}
-
-// BootHeadlessWith boots a simulator headlessly using the given Commander.
-func BootHeadlessWith(cmdr Commander, udid, deviceSetPath string) (*Companion, error) {
-	return bootSimulator(cmdr, udid, deviceSetPath, true)
-}
-
-// bootSimulator is the shared implementation for Boot and BootHeadless.
-func bootSimulator(cmdr Commander, udid, deviceSetPath string, headless bool) (*Companion, error) {
+// Boot boots a simulator without a window and returns once it is usable. The simulator
+// keeps running until it is shut down, also if this process ends.
+func Boot(ctx context.Context, udid, deviceSetPath string) error {
+	// --headless would tie the simulator to the life of idb_companion. The window that the
+	// name alludes to belongs to the Simulator app, which idb_companion does not start.
 	args := []string{"--boot", udid}
-	if headless {
-		args = append(args, "--headless", "1")
-	}
 	if deviceSetPath != "" {
 		args = append(args, "--device-set-path", deviceSetPath)
 	}
-	cmd := cmdr.Command("idb_companion", args...)
-	stdout, err := cmd.StdoutPipe()
+	ctx, cancel := context.WithTimeout(ctx, bootTimeout)
+	defer cancel()
+	cmd := procgroup.Command(ctx, "idb_companion", args...)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	stdout, err := cmd.Output()
+	if ctx.Err() != nil {
+		return fmt.Errorf("booting simulator: %w", ctx.Err())
+	}
 	if err != nil {
-		return nil, fmt.Errorf("creating stdout pipe: %w", err)
+		// Its stderr is a long log that also lists every simulator.
+		slog.Debug("idb_companion --boot failed", "udid", udid, "stderr", stderr.String())
+		return fmt.Errorf("idb_companion --boot: %w", err)
 	}
-
-	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("starting idb_companion boot: %w", err)
+	if !reportsBooted(stdout) {
+		return fmt.Errorf("idb_companion boot did not report Booted state")
 	}
+	return nil
+}
 
-	// Wait for JSON output confirming boot (e.g. {"state":"Booted",...}).
-	scanner := bufio.NewScanner(stdout)
-	bootCh := make(chan struct{}, 1)
-	go func() {
-		for scanner.Scan() {
-			line := strings.TrimSpace(scanner.Text())
-			if line == "" {
-				continue
-			}
-			var info map[string]any
-			if err := json.Unmarshal([]byte(line), &info); err == nil {
-				if state, ok := info["state"].(string); ok && state == "Booted" {
-					bootCh <- struct{}{}
-					return
-				}
-			}
+// reportsBooted looks for the JSON line that confirms the boot (e.g. {"state":"Booted",...}).
+func reportsBooted(stdout []byte) bool {
+	for line := range bytes.Lines(stdout) {
+		var info struct {
+			State string `json:"state"`
 		}
-		close(bootCh)
-	}()
-
-	select {
-	case _, ok := <-bootCh:
-		if !ok {
-			if proc := cmd.Process(); proc != nil {
-				_ = procgroup.KillProcess(proc)
-			}
-			return nil, fmt.Errorf("idb_companion boot did not report Booted state")
+		if json.Unmarshal(line, &info) == nil && info.State == "Booted" {
+			return true
 		}
-		c := &Companion{
-			cmd:     cmd,
-			process: cmd.Process(),
-			done:    make(chan struct{}),
-		}
-		c.startMonitor()
-		return c, nil
-	case <-time.After(120 * time.Second):
-		if proc := cmd.Process(); proc != nil {
-			_ = procgroup.KillProcess(proc)
-		}
-		return nil, fmt.Errorf("timed out waiting for simulator boot (120s)")
 	}
+	return false
 }

@@ -30,6 +30,7 @@ var (
 	previewSelector   string
 	previewExpr       string
 	previewReuseBuild bool
+	previewFresh      bool
 )
 
 var previewCmd = &cobra.Command{
@@ -38,7 +39,10 @@ var previewCmd = &cobra.Command{
 	Long: `Aiming to reproduce the behavior of Xcode Previews,
 	this command builds the project, compiles the #Preview of the source file into a dylib,
 	and launches the app on a headless simulator with the dylib injected.
-	The simulator is managed automatically in axe's dedicated device set and shut down on exit.
+	The simulator is managed automatically in axe's dedicated device set. It keeps running
+	for 10 minutes after the command exits, so that the next preview starts sooner. An app
+	that did not change is not installed again. --fresh turns both off; it is the default
+	in CI (when the CI environment variable is set).
 
 	The project is resolved in this order:
 	  1. --project / --workspace flags (highest priority)
@@ -137,6 +141,7 @@ func runOneshotLogic(sourceArg string) error {
 		PreferredDevice: previewDevice,
 		ReuseBuild:      previewReuseBuild,
 		NetworkRules:    rules,
+		Reuse:           simulatorReuse(previewFresh),
 	}
 	opts.OnScreenshot = func(_ context.Context, data []byte) error {
 		_, err = os.Stdout.Write(data)
@@ -158,7 +163,7 @@ func validateThunkFlags(maxThunkFiles, preThunkDepth int) error {
 }
 
 // runWatchLogic starts preview in watch mode with hot-reload.
-func runWatchLogic(sourceArg, selector string, reuseBuild, strict, noHeadless bool, maxThunkFiles, preThunkDepth int) error {
+func runWatchLogic(sourceArg, selector string, reuseBuild, strict, noHeadless, fresh bool, maxThunkFiles, preThunkDepth int) error {
 	if err := validateThunkFlags(maxThunkFiles, preThunkDepth); err != nil {
 		return err
 	}
@@ -188,11 +193,12 @@ func runWatchLogic(sourceArg, selector string, reuseBuild, strict, noHeadless bo
 		MaxThunkFiles:   maxThunkFiles,
 		PreThunkDepth:   preThunkDepth,
 		NetworkRules:    rules,
+		Reuse:           simulatorReuse(fresh),
 	})
 }
 
 // runServeLogic starts preview in multi-stream serve mode.
-func runServeLogic(strict bool, maxThunkFiles, preThunkDepth int) error {
+func runServeLogic(strict, fresh bool, maxThunkFiles, preThunkDepth int) error {
 	if err := validateThunkFlags(maxThunkFiles, preThunkDepth); err != nil {
 		return err
 	}
@@ -204,7 +210,7 @@ func runServeLogic(strict bool, maxThunkFiles, preThunkDepth int) error {
 	if err != nil {
 		return err
 	}
-	return preview.RunServe(pc, rules, strict, maxThunkFiles, preThunkDepth)
+	return preview.RunServe(pc, rules, simulatorReuse(fresh), strict, maxThunkFiles, preThunkDepth)
 }
 
 // resolveProjectConfig resolves project settings using the following priority:
@@ -313,6 +319,8 @@ func init() {
 	// There is only one way to compile thunks now. The flag remains so that scripts keep working.
 	previewCmd.Flags().Bool("full-thunk", false, "")
 	_ = previewCmd.Flags().MarkDeprecated("full-thunk", "it has no effect anymore")
+
+	addFreshFlag(previewCmd, &previewFresh, isCI())
 
 	rootCmd.AddCommand(previewCmd)
 }

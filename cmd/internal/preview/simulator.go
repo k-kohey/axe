@@ -2,6 +2,7 @@ package preview
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/k-kohey/axe/internal/preview/build"
 	"github.com/k-kohey/axe/internal/preview/buildlock"
+	"github.com/k-kohey/axe/internal/preview/codegen"
 	"howett.net/plist"
 )
 
@@ -173,6 +175,34 @@ func launchWithHotReload(ctx context.Context, bs *build.Settings, inj injection,
 	}
 
 	return ar.Launch(ctx, device, bs.BundleID, deviceSetPath, env, nil)
+}
+
+// showPreview launches the app and has it show the preview of the thunk at thunkPath. If that
+// fails with a simulator or an app that was reused, it tries once more with fresh ones.
+// launched reports whether the app started; any error is then about the preview.
+func showPreview(ctx context.Context, bs *build.Settings, inj injection, thunkPath, socketPath string, device, deviceSetPath string, ar AppRunner) (launched bool, err error) {
+	attempt := func() (bool, error) {
+		pid, err := launchWithHotReload(ctx, bs, inj, thunkPath, socketPath, device, deviceSetPath, ar)
+		if err != nil {
+			return false, fmt.Errorf("launch: %w", err)
+		}
+		return true, codegen.ShowAtLaunch(ctx, socketPath, thunkPath, pid)
+	}
+
+	launched, err = attempt()
+	var previewErr *codegen.PreviewError
+	if err == nil || errors.As(err, &previewErr) || ctx.Err() != nil {
+		return launched, err
+	}
+	reused, startOverErr := ar.StartOver(ctx)
+	if startOverErr != nil {
+		return false, errors.Join(err, fmt.Errorf("starting over: %w", startOverErr))
+	}
+	if !reused {
+		return launched, err
+	}
+	slog.Warn("The preview did not come up, trying again without reusing anything", "err", err)
+	return attempt()
 }
 
 // reportPreviewFailure tells the user of watch and serve that the preview is not shown.

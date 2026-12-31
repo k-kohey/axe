@@ -5,20 +5,36 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/k-kohey/axe/internal/idb"
 	"github.com/k-kohey/axe/internal/platform"
 	"github.com/k-kohey/axe/internal/procgroup"
-	"howett.net/plist"
 )
 
 const bootRetryDelay = 2 * time.Second
+
+// These are shorter in tests.
+var (
+	// reusedTimeout limits each step on a simulator that another session left running,
+	// after which it counts as hanging and is restarted. On a busy Mac simulators are slow
+	// more often than broken, and a restart takes longer than a slow answer. So this waits
+	// for about as long as a restart takes there.
+	reusedTimeout = time.Minute
+
+	// terminateTimeout limits the attempt to end an app that may not even run.
+	terminateTimeout = 10 * time.Second
+)
+
+const shutdownTimeout = 30 * time.Second
 
 type Option func(*RuntimeManager)
 
@@ -34,12 +50,21 @@ func WithSkipOrphanCleanup(skip bool) Option {
 	}
 }
 
+// WithReuse lets sessions continue with what earlier sessions left: a running simulator, and
+// an installed app that is the same as the one to install. nil, the default, makes every
+// session boot its simulator and install its app.
+func WithReuse(reuse *platform.Reuse) Option {
+	return func(m *RuntimeManager) {
+		m.reuse = reuse
+	}
+}
+
 type RuntimeManager struct {
 	mu                sync.Mutex
 	deviceSetPath     string
 	simctl            platform.SimctlRunner
 	pool              *platform.DevicePool
-	locks             *platform.DeviceLocks
+	reuse             *platform.Reuse
 	sessions          map[string]*Session
 	skipOrphanCleanup bool
 }
@@ -57,8 +82,7 @@ func New(opts ...Option) (*RuntimeManager, error) {
 	for _, opt := range opts {
 		opt(m)
 	}
-	m.pool = platform.NewDevicePool(m.simctl, m.deviceSetPath)
-	m.locks = platform.NewDeviceLocks(m.deviceSetPath)
+	m.pool = platform.NewDevicePool(m.simctl, m.deviceSetPath, m.reuse)
 	if !m.skipOrphanCleanup {
 		if err := m.pool.CleanupOrphans(context.Background()); err != nil {
 			slog.Warn("Failed to clean up orphaned simulator devices", "err", err)
@@ -101,7 +125,13 @@ func (m *RuntimeManager) CreateSession(ctx context.Context, req CreateSessionReq
 	m.sessions[id] = s
 	m.mu.Unlock()
 
-	if err := m.startSession(sessionCtx, s, req); err != nil {
+	// The session outlives ctx, but its start must not: booting can take minutes.
+	detach := context.AfterFunc(ctx, cancel)
+	err = m.startSession(sessionCtx, s, req)
+	if !detach() && err == nil {
+		err = ctx.Err()
+	}
+	if err != nil {
 		s.setState(SessionFailed)
 		s.publish(Event{SessionID: id, Time: time.Now(), Error: &ErrorEvent{Message: err.Error()}})
 		s.publish(Event{SessionID: id, Time: time.Now(), Stopped: &StoppedEvent{Reason: "start_failed", Message: err.Error()}})
@@ -119,88 +149,128 @@ func (m *RuntimeManager) startSession(ctx context.Context, s *Session, req Creat
 	if err := m.acquireDevice(ctx, s, req); err != nil {
 		return err
 	}
-
-	s.publish(Event{SessionID: s.id, Time: time.Now(), Status: &StatusEvent{Phase: "booting"}})
-	if req.NoHeadless && m.deviceSetPath == "" {
-		// A device of Xcode's own set may be in use elsewhere, so it outlives the session.
-		if err := m.simctl.Boot(ctx, s.deviceUDID); err != nil {
-			return fmt.Errorf("booting simulator: %w", err)
-		}
-	} else {
-		bootCompanion, err := bootHeadlessWithRetry(ctx, s.deviceUDID, m.deviceSetPath)
-		if err != nil {
-			return fmt.Errorf("booting simulator: %w", err)
-		}
-		s.bootCompanion = bootCompanion
-		if req.NoHeadless {
-			if err := showWindow(ctx, s.deviceUDID, m.deviceSetPath); err != nil {
-				slog.Warn("Preview runs without a window", "reason", err)
-			}
-		}
-	}
-
-	s.publish(Event{SessionID: s.id, Time: time.Now(), Status: &StatusEvent{Phase: "starting_idb"}})
-	idbCompanion, err := idb.Start(s.deviceUDID, m.deviceSetPath)
-	if err != nil {
-		return fmt.Errorf("starting idb companion: %w", err)
-	}
-	s.idbCompanion = idbCompanion
-
-	client, err := idb.NewClient(idbCompanion.Address())
-	if err != nil {
+	if err := m.startDevice(ctx, s); err != nil {
 		return err
 	}
-	s.client = client
-
-	w, h, err := client.ScreenSize(ctx)
-	if err != nil {
-		return fmt.Errorf("screen size: %w", err)
+	if req.NoHeadless && m.deviceSetPath != "" {
+		// The window belongs to the session: it closes with ctx, even if the simulator runs on.
+		if err := showWindow(ctx, s.deviceUDID, m.deviceSetPath); err != nil {
+			slog.Warn("Preview runs without a window", "reason", err)
+		}
 	}
-	s.screenWidth = w
-	s.screenHeight = h
 
 	bundleID, err := m.prepareLaunchTarget(ctx, s, req.Target)
 	if err != nil {
 		return err
 	}
-	s.bundleID = bundleID
 	if bundleID != "" {
 		s.publish(Event{SessionID: s.id, Time: time.Now(), Status: &StatusEvent{Phase: "launching"}})
-		if _, err := m.launchApp(ctx, s.deviceUDID, bundleID, nil, nil); err != nil {
+		if _, err := m.launchApp(ctx, s, bundleID, nil, nil); err != nil {
 			return err
 		}
 	}
 
 	s.setState(SessionRunning)
 	s.publish(Event{SessionID: s.id, Time: time.Now(), Status: &StatusEvent{Phase: "running"}})
-	go m.watchCompanions(s)
 	return nil
 }
 
-// acquireDevice takes the session's device and records how to give it back,
-// so cleanup does not have to infer ownership from the request fields.
 func (m *RuntimeManager) acquireDevice(ctx context.Context, s *Session, req CreateSessionRequest) error {
+	var device platform.AcquiredDevice
+	var err error
 	if req.DeviceUDID != "" {
-		udid := req.DeviceUDID
-		if err := m.locks.Lock(udid); err != nil {
-			return fmt.Errorf("locking device: %w", err)
-		}
-		s.deviceUDID = udid
-		s.releaseDevice = func(context.Context) { m.locks.Unlock(udid) }
-		return nil
+		device, err = m.pool.AcquireUDID(ctx, req.DeviceUDID)
+	} else {
+		s.publish(Event{SessionID: s.id, Time: time.Now(), Status: &StatusEvent{Phase: "acquiring_device"}})
+		device, err = m.pool.Acquire(ctx, req.DeviceType, req.Runtime)
 	}
-
-	s.publish(Event{SessionID: s.id, Time: time.Now(), Status: &StatusEvent{Phase: "acquiring_device"}})
-	udid, err := m.pool.Acquire(ctx, req.DeviceType, req.Runtime)
 	if err != nil {
 		return fmt.Errorf("acquiring device: %w", err)
 	}
-	s.deviceUDID = udid
-	s.releaseDevice = func(ctx context.Context) {
-		if err := m.pool.Release(ctx, udid); err != nil {
-			slog.Debug("failed to release device", "session", s.id, "udid", udid, "err", err)
+	s.deviceUDID = device.UDID
+	s.setReusedDevice(device.Running)
+	return nil
+}
+
+// startDevice boots the simulator, unless it runs already, and connects idb to it.
+func (m *RuntimeManager) startDevice(ctx context.Context, s *Session) error {
+	if s.reusesDevice() {
+		reusedCtx, cancel := context.WithTimeout(ctx, reusedTimeout)
+		err := m.connectIDB(reusedCtx, s)
+		if err == nil {
+			err = m.checkResponds(reusedCtx, s.deviceUDID)
 		}
+		cancel()
+		if err == nil {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		slog.Warn("The running simulator does not respond, restarting it", "udid", s.deviceUDID, "err", err)
+		return m.restartDevice(ctx, s)
 	}
+
+	s.publish(Event{SessionID: s.id, Time: time.Now(), Status: &StatusEvent{Phase: "booting"}})
+	if err := m.boot(ctx, s.deviceUDID); err != nil {
+		return fmt.Errorf("booting simulator: %w", err)
+	}
+	return m.connectIDB(ctx, s)
+}
+
+// restartDevice replaces a simulator that another session left running by a fresh one.
+func (m *RuntimeManager) restartDevice(ctx context.Context, s *Session) error {
+	s.disconnectIDB()
+	s.setReusedDevice(false)
+	if err := m.shutdownDevice(ctx, s.deviceUDID); err != nil {
+		return err
+	}
+	return m.startDevice(ctx, s)
+}
+
+func (m *RuntimeManager) shutdownDevice(ctx context.Context, udid string) error {
+	ctx, cancel := context.WithTimeout(ctx, shutdownTimeout)
+	defer cancel()
+	return m.simctl.Shutdown(ctx, udid, m.deviceSetPath)
+}
+
+func (m *RuntimeManager) boot(ctx context.Context, udid string) error {
+	if m.deviceSetPath == "" {
+		// A device of Xcode's own set may run already.
+		return m.simctl.Boot(ctx, udid)
+	}
+	return m.bootWithRetry(ctx, udid)
+}
+
+// checkResponds notices a simulator that hangs. idb connects to it all the same, but the
+// processes that launch and end apps do not answer. So this asks them to end an app that
+// does not exist, which a working simulator refuses at once.
+func (m *RuntimeManager) checkResponds(ctx context.Context, udid string) error {
+	if err := m.terminateApp(ctx, udid, "axe.none", reusedTimeout); errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	return nil
+}
+
+func (m *RuntimeManager) connectIDB(ctx context.Context, s *Session) error {
+	s.publish(Event{SessionID: s.id, Time: time.Now(), Status: &StatusEvent{Phase: "starting_idb"}})
+	companion, err := idb.Start(s.deviceUDID, m.deviceSetPath)
+	if err != nil {
+		return fmt.Errorf("starting idb companion: %w", err)
+	}
+	client, err := idb.NewClient(companion.Address())
+	if err != nil {
+		_ = companion.Stop()
+		return err
+	}
+	w, h, err := client.ScreenSize(ctx)
+	if err != nil {
+		_ = client.Close()
+		_ = companion.Stop()
+		return fmt.Errorf("screen size: %w", err)
+	}
+	s.connectIDB(companion, client, w, h)
+	go m.watchCompanion(s, companion)
 	return nil
 }
 
@@ -211,7 +281,7 @@ func (m *RuntimeManager) prepareLaunchTarget(ctx context.Context, s *Session, ta
 			return "", fmt.Errorf("app bundle path is required")
 		}
 		s.publish(Event{SessionID: s.id, Time: time.Now(), Status: &StatusEvent{Phase: "installing"}})
-		if err := m.installApp(ctx, s.deviceUDID, target.AppBundle.Path); err != nil {
+		if err := m.installApp(ctx, s, target.AppBundle.Path); err != nil {
 			return "", err
 		}
 		if target.AppBundle.BundleID != "" {
@@ -260,7 +330,33 @@ func (m *RuntimeManager) InstallApp(ctx context.Context, id, appPath string) err
 		return fmt.Errorf("app path is required")
 	}
 	s.publish(Event{SessionID: id, Time: time.Now(), Status: &StatusEvent{Phase: "installing"}})
-	return m.installApp(ctx, s.deviceUDID, appPath)
+	return m.installApp(ctx, s, appPath)
+}
+
+// StartOver replaces what the session reused: it restarts a simulator that was already
+// running and installs the app even if it was there. It returns false if the session
+// reused nothing, in which case another try would not go differently.
+func (m *RuntimeManager) StartOver(ctx context.Context, id string) (bool, error) {
+	s, err := m.lookup(id)
+	if err != nil {
+		return false, err
+	}
+	reusedApp := s.reusedAppPath()
+	if !s.reusesDevice() && reusedApp == "" {
+		return false, nil
+	}
+	if s.reusesDevice() {
+		if err := m.restartDevice(ctx, s); err != nil {
+			return true, fmt.Errorf("restarting simulator: %w", err)
+		}
+	}
+	if reusedApp != "" {
+		if err := m.simctlInstall(ctx, s.deviceUDID, reusedApp); err != nil {
+			return true, err
+		}
+		s.setReusedAppPath("")
+	}
+	return true, nil
 }
 
 func (m *RuntimeManager) LaunchApp(ctx context.Context, id, bundleID string, env map[string]string, args []string) (int, error) {
@@ -272,13 +368,10 @@ func (m *RuntimeManager) LaunchApp(ctx context.Context, id, bundleID string, env
 		return 0, fmt.Errorf("bundle id is required")
 	}
 	s.publish(Event{SessionID: id, Time: time.Now(), Status: &StatusEvent{Phase: "launching"}})
-	pid, err := m.launchApp(ctx, s.deviceUDID, bundleID, env, args)
+	pid, err := m.launchApp(ctx, s, bundleID, env, args)
 	if err != nil {
 		return 0, err
 	}
-	s.mu.Lock()
-	s.bundleID = bundleID
-	s.mu.Unlock()
 	s.publish(Event{SessionID: id, Time: time.Now(), Status: &StatusEvent{Phase: "running"}})
 	return pid, nil
 }
@@ -291,7 +384,7 @@ func (m *RuntimeManager) TerminateApp(ctx context.Context, id, bundleID string) 
 	if bundleID == "" {
 		return fmt.Errorf("bundle id is required")
 	}
-	return m.terminateApp(ctx, s.deviceUDID, bundleID)
+	return m.terminateApp(ctx, s.deviceUDID, bundleID, terminateTimeout)
 }
 
 func (m *RuntimeManager) SendInput(ctx context.Context, id string, input InputEvent) error {
@@ -307,10 +400,11 @@ func (m *RuntimeManager) Screenshot(ctx context.Context, id string) ([]byte, err
 	if err != nil {
 		return nil, err
 	}
-	if s.client == nil {
+	client := s.idbClient()
+	if client == nil {
 		return nil, fmt.Errorf("session is not ready for screenshot")
 	}
-	return s.client.Screenshot(ctx)
+	return client.Screenshot(ctx)
 }
 
 func (m *RuntimeManager) SubscribeEvents(ctx context.Context, id string) (<-chan Event, error) {
@@ -329,7 +423,11 @@ func (m *RuntimeManager) WatchVideo(ctx context.Context, id string, fps int) (<-
 	if fps <= 0 {
 		fps = 30
 	}
-	rawCh, err := s.client.VideoStream(ctx, fps)
+	client := s.idbClient()
+	if client == nil {
+		return nil, fmt.Errorf("session is not ready for video")
+	}
+	rawCh, err := client.VideoStream(ctx, fps)
 	if err != nil {
 		return nil, err
 	}
@@ -411,17 +509,20 @@ func (m *RuntimeManager) lookup(id string) (*Session, error) {
 }
 
 func (m *RuntimeManager) cleanupSession(ctx context.Context, s *Session) {
-	if s.client != nil {
-		_ = s.client.Close()
+	works := s.works()
+	if bundleID := s.info().BundleID; works && bundleID != "" {
+		// The simulator may outlive the session, but the app must not.
+		if err := m.terminateApp(ctx, s.deviceUDID, bundleID, terminateTimeout); err != nil {
+			slog.Debug("terminate app (may not be running)", "session", s.id, "err", err)
+			works = !errors.Is(err, context.DeadlineExceeded)
+		}
 	}
-	if s.idbCompanion != nil {
-		_ = s.idbCompanion.Stop()
+	s.disconnectIDB()
+	if s.deviceUDID == "" {
+		return
 	}
-	if s.bootCompanion != nil {
-		_ = s.bootCompanion.Stop()
-	}
-	if s.releaseDevice != nil {
-		s.releaseDevice(ctx)
+	if err := m.pool.Release(ctx, s.deviceUDID, works); err != nil {
+		slog.Warn("Failed to release simulator", "session", s.id, "udid", s.deviceUDID, "err", err)
 	}
 }
 
@@ -431,61 +532,95 @@ func (m *RuntimeManager) cleanupSessionWithTimeout(parent context.Context, s *Se
 	m.cleanupSession(ctx, s)
 }
 
-func (m *RuntimeManager) watchCompanions(s *Session) {
-	var bootDone <-chan struct{}
-	if s.bootCompanion != nil {
-		bootDone = s.bootCompanion.Done()
+// watchCompanion reports that idb_companion ended, which it also does when the simulator
+// goes away, unless the session is done with it.
+func (m *RuntimeManager) watchCompanion(s *Session, companion *idb.Companion) {
+	<-companion.Done()
+	if !s.isConnectedTo(companion) {
+		return
 	}
-	select {
-	case <-bootDone:
-		if err := s.bootCompanion.Err(); err != nil {
-			s.publish(Event{SessionID: s.id, Time: time.Now(), Error: &ErrorEvent{Message: err.Error()}})
-		}
-	case <-s.idbCompanion.Done():
-		if err := s.idbCompanion.Err(); err != nil {
-			s.publish(Event{SessionID: s.id, Time: time.Now(), Error: &ErrorEvent{Message: err.Error()}})
-		}
+	message := "idb_companion ended, probably together with the simulator"
+	if err := companion.Err(); err != nil {
+		message = err.Error()
 	}
+	s.publish(Event{SessionID: s.id, Time: time.Now(), Error: &ErrorEvent{Message: message}})
 }
 
-func (m *RuntimeManager) installApp(ctx context.Context, udid, path string) error {
-	abs, err := filepath.Abs(path)
+// installApp installs the app, unless reuse is on and the very same app is there already.
+// The first installation after a boot takes over ten seconds, even of an unchanged app.
+func (m *RuntimeManager) installApp(ctx context.Context, s *Session, path string) error {
+	path, err := filepath.Abs(path)
 	if err != nil {
 		return err
 	}
-	args := []string{"simctl"}
-	if m.deviceSetPath != "" {
-		args = append(args, "--set", m.deviceSetPath)
+	if m.reuse != nil && m.isInstalled(ctx, s.deviceUDID, path) {
+		slog.Info("App is already installed", "udid", s.deviceUDID, "app", path)
+		s.setReusedAppPath(path)
+		return nil
 	}
-	args = append(args, "install", udid, abs)
-	out, err := procgroup.Command(ctx, "xcrun", args...).CombinedOutput()
+	s.setReusedAppPath("")
+	return m.simctlInstall(ctx, s.deviceUDID, path)
+}
+
+// isInstalled compares the app with the files on the simulator. A record of what was
+// installed would be cheaper, but could be wrong: apps of different checkouts share a
+// bundle ID, and other tools can install apps too.
+func (m *RuntimeManager) isInstalled(ctx context.Context, udid, path string) bool {
+	bundleID, err := bundleIDFromApp(path)
+	if err != nil {
+		slog.Debug("Cannot tell whether the app is installed", "app", path, "err", err)
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, reusedTimeout)
+	defer cancel()
+	out, err := m.simctlCommand(ctx, "get_app_container", udid, bundleID, "app").Output()
+	if err != nil {
+		slog.Debug("App is not installed yet", "bundleID", bundleID, "err", err)
+		return false
+	}
+	same, err := sameBundle(path, strings.TrimSpace(string(out)))
+	if err != nil {
+		slog.Debug("Cannot compare the app with the installed one", "bundleID", bundleID, "err", err)
+	}
+	return same
+}
+
+func (m *RuntimeManager) simctlInstall(ctx context.Context, udid, path string) error {
+	out, err := m.simctlCommand(ctx, "install", udid, path).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("simctl install: %w\n%s", err, out)
 	}
 	return nil
 }
 
-func (m *RuntimeManager) terminateApp(ctx context.Context, udid, bundleID string) error {
-	args := []string{"simctl"}
+func (m *RuntimeManager) simctlCommand(ctx context.Context, args ...string) *exec.Cmd {
+	base := []string{"simctl"}
 	if m.deviceSetPath != "" {
-		args = append(args, "--set", m.deviceSetPath)
+		base = append(base, "--set", m.deviceSetPath)
 	}
-	args = append(args, "terminate", udid, bundleID)
-	out, err := procgroup.Command(ctx, "xcrun", args...).CombinedOutput()
+	return procgroup.Command(ctx, "xcrun", append(base, args...)...)
+}
+
+func (m *RuntimeManager) terminateApp(ctx context.Context, udid, bundleID string, timeout time.Duration) error {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	out, err := m.simctlCommand(ctx, "terminate", udid, bundleID).CombinedOutput()
+	if ctx.Err() != nil {
+		return fmt.Errorf("simctl terminate: %w", ctx.Err())
+	}
 	if err != nil {
 		return fmt.Errorf("simctl terminate: %w\n%s", err, out)
 	}
 	return nil
 }
 
-func (m *RuntimeManager) launchApp(ctx context.Context, udid, bundleID string, env map[string]string, args []string) (int, error) {
-	launchArgs := []string{"simctl"}
-	if m.deviceSetPath != "" {
-		launchArgs = append(launchArgs, "--set", m.deviceSetPath)
+func (m *RuntimeManager) launchApp(ctx context.Context, s *Session, bundleID string, env map[string]string, args []string) (int, error) {
+	if s.reusesDevice() {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, reusedTimeout)
+		defer cancel()
 	}
-	launchArgs = append(launchArgs, platform.LaunchArgs(udid, bundleID)...)
-	launchArgs = append(launchArgs, args...)
-	cmd := procgroup.Command(ctx, "xcrun", launchArgs...)
+	cmd := m.simctlCommand(ctx, append(platform.LaunchArgs(s.deviceUDID, bundleID), args...)...)
 	cmd.Env = os.Environ()
 	for k, v := range env {
 		cmd.Env = append(cmd.Env, k+"="+v)
@@ -494,27 +629,39 @@ func (m *RuntimeManager) launchApp(ctx context.Context, udid, bundleID string, e
 	if err != nil {
 		return 0, fmt.Errorf("simctl launch: %w\n%s", err, out)
 	}
+	s.setBundleID(bundleID)
+	// A simulator that launches an app works. If the app fails now, a restart of the
+	// simulator would only delay the message.
+	s.setReusedDevice(false)
 	return platform.LaunchedPID(out, bundleID), nil
 }
 
-func bootHeadlessWithRetry(ctx context.Context, udid, deviceSetPath string) (*idb.Companion, error) {
+func (m *RuntimeManager) bootWithRetry(ctx context.Context, udid string) error {
+	const maxAttempts = 4
 	var lastErr error
-	for range 4 {
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		if lastErr = idb.Boot(ctx, udid, m.deviceSetPath); lastErr == nil {
+			return nil
+		}
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			return ctx.Err()
 		}
-		companion, err := idb.BootHeadless(udid, deviceSetPath)
-		if err == nil {
-			return companion, nil
+		if attempt == maxAttempts {
+			break
 		}
-		lastErr = err
+		slog.Warn("Boot attempt failed, retrying", "attempt", attempt, "maxAttempts", maxAttempts, "udid", udid, "err", lastErr)
+		// The boot may go on in the background. The next attempt would then report success
+		// at once, for a simulator that is not usable yet.
+		if err := m.shutdownDevice(ctx, udid); err != nil {
+			slog.Warn("Failed to shut down simulator after a failed boot", "udid", udid, "err", err)
+		}
 		select {
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return ctx.Err()
 		case <-time.After(bootRetryDelay):
 		}
 	}
-	return nil, fmt.Errorf("boot failed after retries: %w", lastErr)
+	return fmt.Errorf("boot failed after %d attempts: %w", maxAttempts, lastErr)
 }
 
 func newSessionID() (string, error) {
@@ -523,22 +670,4 @@ func newSessionID() (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(b[:]), nil
-}
-
-func bundleIDFromApp(path string) (string, error) {
-	infoPlist := filepath.Join(path, "Info.plist")
-	data, err := os.ReadFile(infoPlist)
-	if err != nil {
-		return "", fmt.Errorf("reading app Info.plist: %w", err)
-	}
-	var info struct {
-		BundleID string `plist:"CFBundleIdentifier"`
-	}
-	if _, err := plist.Unmarshal(data, &info); err != nil {
-		return "", fmt.Errorf("parsing app Info.plist: %w", err)
-	}
-	if info.BundleID == "" {
-		return "", fmt.Errorf("CFBundleIdentifier not found in %s", infoPlist)
-	}
-	return info.BundleID, nil
 }

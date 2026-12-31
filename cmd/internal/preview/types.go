@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/k-kohey/axe/internal/nethook"
+	"github.com/k-kohey/axe/internal/platform"
 	"github.com/k-kohey/axe/internal/preview/analysis"
 	"github.com/k-kohey/axe/internal/preview/build"
 	"github.com/k-kohey/axe/internal/preview/codegen"
@@ -36,9 +37,10 @@ type RunOptions struct {
 	ReuseBuild      bool
 	Strict          bool
 	NoHeadless      bool
-	MaxThunkFiles   int            // max tracked files for incremental thunk (0 = unlimited)
-	PreThunkDepth   int            // initial thunk generation depth (0 = target only, 1 = direct deps)
-	NetworkRules    *nethook.Rules // nil leaves the app's network traffic alone
+	MaxThunkFiles   int             // max tracked files for incremental thunk (0 = unlimited)
+	PreThunkDepth   int             // initial thunk generation depth (0 = target only, 1 = direct deps)
+	NetworkRules    *nethook.Rules  // nil leaves the app's network traffic alone
+	Reuse           *platform.Reuse // nil starts with a fresh simulator and shuts it down
 
 	// Preparer caches FetchSettings results across multiple Run invocations.
 	// When set, Run() delegates to Preparer.Prepare() instead of calling
