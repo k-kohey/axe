@@ -25,7 +25,9 @@ import (
 //  3. For each connection: reads a dylib path, dlopen()s it, calls
 //     axe_preview_refresh via dlsym to replace rootViewController with preview content,
 //     and answers "ERR:<why the dylib did not load>" or what axe_preview_refresh returned:
-//     "OK", "OK:<warning>" or "PREVIEW_ERR:<why the preview cannot be shown>"
+//     "OK", "OK:<warning>" or "PREVIEW_ERR:<why the preview cannot be shown>".
+//     Instead of a path it also takes "PING" and the commands of ShowLaunchFrame and
+//     HideLaunchFrame
 //  4. Shows the preview injected at launch once the app has set up its UI
 //
 //go:embed loader_source/loader.m
@@ -153,13 +155,35 @@ const pingTimeout = 30 * time.Second
 // Ping returns an error if the app is gone. A preview may crash after it was shown, for
 // example in onAppear or in a task.
 func Ping(ctx context.Context, socketPath string) error {
+	return command(ctx, socketPath, "PING", pingTimeout)
+}
+
+// ShowLaunchFrame draws a frame along the edges of the window with the preview, above its
+// content. Calling it again moves the frame back to the top.
+func ShowLaunchFrame(ctx context.Context, socketPath string) error {
+	return command(ctx, socketPath, "SHOW_LAUNCH_FRAME", reloadTimeout)
+}
+
+// HideLaunchFrame removes the frame drawn by ShowLaunchFrame.
+func HideLaunchFrame(ctx context.Context, socketPath string) error {
+	return command(ctx, socketPath, "HIDE_LAUNCH_FRAME", reloadTimeout)
+}
+
+// command sends a command other than a reload to the loader of a running app.
+func command(ctx context.Context, socketPath, name string, timeout time.Duration) error {
 	conn, err := net.DialTimeout("unix", socketPath, time.Second)
 	if err != nil {
 		return fmt.Errorf("connecting to loader socket: %w", err)
 	}
 	defer func() { _ = conn.Close() }()
-	_, err = request(ctx, conn, "PING", pingTimeout)
-	return err
+	resp, err := request(ctx, conn, name, timeout)
+	if err != nil {
+		return err
+	}
+	if resp != "OK" {
+		return fmt.Errorf("unexpected loader response to %s: %s", name, resp)
+	}
+	return nil
 }
 
 // request sends a line to the loader and returns the line it answers.

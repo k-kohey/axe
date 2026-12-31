@@ -106,6 +106,34 @@ static void load(int client, const char *path) {
     free(result);
 }
 
+// Main thread only. Draws a frame along the edges of the window with the preview, or removes
+// it. axe looks for the frame in screenshots to tell when the window has reached its final
+// place: the app itself cannot see the animation with which the system opens it.
+static const char *setLaunchFrame(BOOL visible) {
+    static UIView *frame;
+    [frame removeFromSuperview];
+    frame = nil;
+    if (!visible) return "OK";
+
+    // The window that axe_preview_refresh mounts the preview in.
+    UIWindow *window = nil;
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+        window = ((UIWindowScene *)scene).windows.firstObject;
+        if (window) break;
+    }
+    if (!window) return "ERR:the app has no window";
+
+    frame = [[UIView alloc] initWithFrame:window.bounds];
+    frame.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    frame.userInteractionEnabled = NO;
+    frame.layer.borderWidth = 4;
+    // Keep in sync with isLaunchFrameColor in launch_frame.go.
+    frame.layer.borderColor = [UIColor colorWithDisplayP3Red:1 green:0 blue:1 alpha:1].CGColor;
+    [window addSubview:frame];
+    return "OK";
+}
+
 static void *listener_thread(void *arg) {
     const char *sock_path = (const char *)arg;
 
@@ -147,6 +175,11 @@ static void *listener_thread(void *arg) {
 
         if (strcmp(buf, "PING") == 0) {
             reply(client, "", "OK");
+        } else if (strcmp(buf, "SHOW_LAUNCH_FRAME") == 0 || strcmp(buf, "HIDE_LAUNCH_FRAME") == 0) {
+            BOOL visible = buf[0] == 'S';
+            __block const char *result = NULL;
+            dispatch_sync(dispatch_get_main_queue(), ^{ result = setLaunchFrame(visible); });
+            reply(client, "", result);
         } else {
             @autoreleasepool { load(client, buf); }
         }

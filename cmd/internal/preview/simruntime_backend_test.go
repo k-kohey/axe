@@ -31,6 +31,7 @@ type fakeSimRuntimeManager struct {
 	stopped    []string
 	shutdown   bool
 	screenshot []byte
+	screen     fakeScreen // drawn by Screenshot unless screenshot is set
 
 	frames        chan simruntime.VideoFrame
 	events        chan simruntime.Event
@@ -125,7 +126,7 @@ func (m *fakeSimRuntimeManager) Screenshot(context.Context, string) ([]byte, err
 	if m.screenshot != nil {
 		return m.screenshot, nil
 	}
-	return []byte("fake-png"), nil
+	return m.screen.png(), nil
 }
 
 func (m *fakeSimRuntimeManager) SubscribeEvents(context.Context, string) (<-chan simruntime.Event, error) {

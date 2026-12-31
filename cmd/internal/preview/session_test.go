@@ -296,7 +296,7 @@ func TestCapturePreview_SingleCapture(t *testing.T) {
 	defer sess.Close()
 
 	// Create a fake Unix socket listener that answers for the loader.
-	startFakeSocket(t, sess.dirs.Socket)
+	startFakeSocket(t, sess)
 
 	var onReadyCalled bool
 	err := sess.CapturePreview(t.Context(), CaptureRequest{
@@ -338,7 +338,7 @@ func TestCapturePreview_MultipleCaptures_UsesHotReload(t *testing.T) {
 
 	// Track hot-reload commands received by the fake socket.
 	var reloadCount atomic.Int32
-	startFakeSocket(t, sess.dirs.Socket, func(_ string) {
+	startFakeSocket(t, sess, func(_ string) {
 		reloadCount.Add(1)
 	})
 
@@ -391,12 +391,13 @@ func TestCapturePreview_HotReloadFailure_FallsBackToColdStart(t *testing.T) {
 	// Socket that responds with ERR: on the second reload to simulate
 	// hot-reload failure. Connection sequence:
 	// 1st = mount at launch, 2nd = hot-reload (ERR), 3rd = mount at fallback launch.
+	// The launch frame commands that follow each mount at launch are not counted.
 	var connCount atomic.Int32
 	var reloadCount atomic.Int32
 	startFakeSocketCustom(t, sess.dirs.Socket, func(conn net.Conn) {
 		connCount.Add(1)
 		scanner := bufio.NewScanner(conn)
-		if scanner.Scan() {
+		if scanner.Scan() && !runtime.screen.handle(conn, scanner.Text()) {
 			// SendReloadCommand: client sent a dylib path.
 			n := reloadCount.Add(1)
 			if n == 2 {
@@ -448,7 +449,7 @@ func TestCapturePreview_ContextCanceled_NoFallback(t *testing.T) {
 	defer sess.Close()
 	runtime := cfg.RuntimeManager.(*fakeSimRuntimeManager)
 
-	startFakeSocket(t, sess.dirs.Socket)
+	startFakeSocket(t, sess)
 
 	// 1st capture: cold start succeeds.
 	err := sess.CapturePreview(t.Context(), CaptureRequest{
@@ -484,16 +485,17 @@ func TestCapturePreview_ContextCanceled_NoFallback(t *testing.T) {
 	}
 }
 
-// captureOutcomes has a fake loader answer each request with the next of responses, and
-// takes the given number of captures with a screenshot. It returns the result of each.
+// captureOutcomes has a fake loader answer each reload and ping with the next of responses,
+// and takes the given number of captures with a screenshot. It returns the result of each.
 func captureOutcomes(t *testing.T, sess *PreviewSession, sourceFile string, captures int, responses ...string) []error {
 	t.Helper()
 	next := make(chan string, len(responses))
 	for _, r := range responses {
 		next <- r
 	}
+	screen := &sess.runtime.(*fakeSimRuntimeManager).screen
 	startFakeSocketCustom(t, sess.dirs.Socket, func(conn net.Conn) {
-		if scanner := bufio.NewScanner(conn); scanner.Scan() {
+		if scanner := bufio.NewScanner(conn); scanner.Scan() && !screen.handle(conn, scanner.Text()) {
 			_, _ = fmt.Fprint(conn, <-next)
 		}
 	})
@@ -642,39 +644,21 @@ func startFakeSocketCustom(t *testing.T, socketPath string, handler func(net.Con
 }
 
 // startFakeSocket creates a Unix domain socket listener that simulates the
-// loader socket: it reads a dylib path and responds "OK\n".
+// loader socket of sess: it handles the launch frame commands, and responds "OK\n" to
+// a dylib path or PING.
 // The optional onReload callback is invoked with each received dylib path.
-func startFakeSocket(t *testing.T, socketPath string, onReload ...func(string)) {
+func startFakeSocket(t *testing.T, sess *PreviewSession, onReload ...func(string)) {
 	t.Helper()
 
-	if err := os.MkdirAll(filepath.Dir(socketPath), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	// Remove any existing socket file.
-	_ = os.Remove(socketPath)
-
-	ln, err := net.Listen("unix", socketPath)
-	if err != nil {
-		t.Fatalf("listen unix: %v", err)
-	}
-	t.Cleanup(func() { _ = ln.Close() })
-
-	go func() {
-		for {
-			conn, err := ln.Accept()
-			if err != nil {
-				return // listener closed
-			}
-			scanner := bufio.NewScanner(conn)
-			if scanner.Scan() {
-				path := scanner.Text()
-				if path != "PING" && len(onReload) > 0 && onReload[0] != nil {
-					onReload[0](path)
-				}
-				_, _ = fmt.Fprintf(conn, "OK\n")
-			}
-			_ = conn.Close()
+	screen := &sess.runtime.(*fakeSimRuntimeManager).screen
+	startFakeSocketCustom(t, sess.dirs.Socket, func(conn net.Conn) {
+		scanner := bufio.NewScanner(conn)
+		if !scanner.Scan() || screen.handle(conn, scanner.Text()) {
+			return
 		}
-	}()
+		if path := scanner.Text(); path != "PING" && len(onReload) > 0 && onReload[0] != nil {
+			onReload[0](path)
+		}
+		_, _ = fmt.Fprintf(conn, "OK\n")
+	})
 }
