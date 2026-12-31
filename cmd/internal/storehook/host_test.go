@@ -54,12 +54,15 @@ type probe struct {
 	stdin    io.Closer
 	output   *bufio.Reader
 	log      *bytes.Buffer // to read after stop
+
+	injection storehook.Injection
 }
 
 type options struct {
 	bundleID     string // of an earlier probe, to get its defaults
 	hangs        bool   // the main thread does nothing
 	realKeychain bool
+	values       *storehook.Values
 }
 
 // start runs a probe of its own for the test, which can therefore run in parallel to others.
@@ -90,10 +93,11 @@ func start(t *testing.T, opts options) *probe {
 	}
 
 	p.Socket = filepath.Join(dir, "s")
-	injection, err := storehook.Prepare(t.Context(), dir, p.Socket, deploymentTarget, hook)
+	injection, err := storehook.Prepare(t.Context(), dir, p.Socket, deploymentTarget, opts.values, hook)
 	if err != nil {
 		t.Fatal(err)
 	}
+	p.injection = injection
 	libraries := []string{injection.Library}
 	if !opts.realKeychain {
 		libraries = append(libraries, buildKeychain(t, dir))

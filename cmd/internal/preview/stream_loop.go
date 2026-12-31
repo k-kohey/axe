@@ -180,7 +180,7 @@ func runEventLoop(ctx context.Context, cfg *eventLoopConfig) error {
 // responses that the app keeps in memory.
 func applyRules(ctx context.Context, rules *nethook.Rules, bs *build.Settings, dirs previewDirs, wctx *watchContext, ws *watchState) {
 	fmt.Fprintln(os.Stderr, "\nNetwork rules changed, relaunching...")
-	inj, err := prepareLiveInjection(ctx, dirs, bs.DeploymentTarget, rules, wctx.toolchain)
+	inj, err := prepareInjection(ctx, dirs, bs.DeploymentTarget, hooks{rules: rules, live: true}, wctx.toolchain)
 	if err == nil {
 		wctx.injection = inj
 		err = relaunchCurrent(ctx, bs, dirs, *wctx, ws)

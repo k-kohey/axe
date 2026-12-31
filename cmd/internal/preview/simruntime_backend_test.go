@@ -46,6 +46,7 @@ type runtimeLaunchCall struct {
 	bundleID  string
 	env       map[string]string
 	args      []string
+	values    string // what storehook reads at this launch; axe deletes the file later
 }
 
 func newFakeSimRuntimeManager() *fakeSimRuntimeManager {
@@ -110,11 +111,13 @@ func (m *fakeSimRuntimeManager) LaunchApp(_ context.Context, id, bundleID string
 		m.failLaunches--
 		return 0, errors.New("launch failed")
 	}
+	values, _ := os.ReadFile(env["SIMCTL_CHILD_STOREHOOK_VALUES"])
 	m.launches = append(m.launches, runtimeLaunchCall{
 		sessionID: id,
 		bundleID:  bundleID,
 		env:       env,
 		args:      args,
+		values:    string(values),
 	})
 	return m.launchPID, nil
 }

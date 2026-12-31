@@ -162,7 +162,14 @@ func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream
 		// the ones that other streams kept. Fixing the mistake updates all streams.
 		s.networkRules = sm.networkRules.Latest()
 	}
-	s.injection, err = prepareLiveInjection(ctx, s.dirs, bs.DeploymentTarget, s.networkRules, sm.toolchain)
+	values := sm.storedValues
+	if values != nil {
+		// As for the rules, a mistake must not keep the preview from being shown.
+		if values, err = values.Latest(); err != nil {
+			slog.Warn("Using the stored values from the start of serve", "err", err)
+		}
+	}
+	s.injection, err = prepareInjection(ctx, s.dirs, bs.DeploymentTarget, hooks{rules: s.networkRules, values: values, live: true}, sm.toolchain)
 	if err != nil {
 		s.sendStopped(sm.ew, "build_error", err.Error(), "")
 		return
@@ -170,6 +177,7 @@ func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream
 
 	sendStatus(resultPhase(thunk.appStale))
 	launched, previewErr := showPreview(ctx, bs, s.injection, thunk.dylibPath, s.dirs.Socket, info.DeviceUDID, sm.deviceSetPath, s.appRunner)
+	s.injection = s.injection.withoutValues() // a relaunch keeps what the user or the app has stored since
 	if !launched {
 		s.sendStopped(sm.ew, "runtime_error", previewErr.Error(), "")
 		return

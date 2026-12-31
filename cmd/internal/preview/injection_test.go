@@ -16,6 +16,7 @@ import (
 	"github.com/k-kohey/axe/internal/preview/build"
 	"github.com/k-kohey/axe/internal/preview/protocol"
 	"github.com/k-kohey/axe/internal/simruntime"
+	"github.com/k-kohey/axe/internal/storehook"
 )
 
 const injectionTestSource = `import SwiftUI
@@ -152,7 +153,7 @@ func TestSessionLaunchInjectsNetworkRules(t *testing.T) {
 
 func TestServeLaunchInjectsNetworkRules(t *testing.T) {
 	injectionCases(t, true, func(t *testing.T, rules *nethook.Rules, check func(*testing.T, map[string]string)) {
-		check(t, serveOneStream(t, rules)[0])
+		check(t, serveOneStream(t, hooks{rules: rules})[0].env)
 	})
 }
 
@@ -160,23 +161,23 @@ func TestServeStartsAStreamWithTheRulesOfThatMoment(t *testing.T) {
 	path, rules := writeTestRules(t, "https://hoge.invalid/at-start")
 	rewriteTestRules(t, path, "https://hoge.invalid/later")
 
-	if plan := planIn(t, serveOneStream(t, rules)[0]); !strings.Contains(plan, "invalid/later") {
+	if plan := planIn(t, serveOneStream(t, hooks{rules: rules})[0].env); !strings.Contains(plan, "invalid/later") {
 		t.Errorf("plan = %s, want the rules that the file has now", plan)
 	}
 }
 
 func TestServeKeepsTheThunkWhenTheRulesChange(t *testing.T) {
 	path, rules := writeTestRules(t, "https://hoge.invalid/one")
-	launches := serveOneStream(t, rules, func() { rewriteTestRules(t, path, "https://hoge.invalid/two") })
+	launches := serveOneStream(t, hooks{rules: rules}, func() { rewriteTestRules(t, path, "https://hoge.invalid/two") })
 
-	if before, after := thunkIn(t, launches[0]), thunkIn(t, launches[1]); before != after {
+	if before, after := thunkIn(t, launches[0].env), thunkIn(t, launches[1].env); before != after {
 		t.Errorf("relaunched with %q, want %q", after, before)
 	}
 }
 
-// serveOneStream runs serve with one stream and returns the environment of each
-// launch. Every edit has to cause one more launch.
-func serveOneStream(t *testing.T, rules *nethook.Rules, edits ...func()) []map[string]string {
+// serveOneStream runs serve with one stream and returns its launches. Every edit has
+// to cause one more launch.
+func serveOneStream(t *testing.T, h hooks, edits ...func()) []runtimeLaunchCall {
 	t.Helper()
 	dir := t.TempDir()
 	pc, _, copier := setupSimRuntimeStreamTestProject(t, dir)
@@ -201,7 +202,7 @@ func serveOneStream(t *testing.T, rules *nethook.Rules, edits ...func()) []map[s
 	in, commands := io.Pipe()
 	served := make(chan error, 1)
 	go func() {
-		served <- runServeWithDeps(t.Context(), pc, rules, false, 32, 0, serveDeps{
+		served <- runServeWithDeps(t.Context(), pc, h.rules, h.values, false, 32, 0, serveDeps{
 			in:  in,
 			out: &syncBuffer{},
 			runners: func() (BuildRunner, ToolchainRunner, AppRunner, FileCopier, SourceLister) {
@@ -227,11 +228,112 @@ func serveOneStream(t *testing.T, rules *nethook.Rules, edits ...func()) []map[s
 	if err := <-served; err != nil {
 		t.Fatalf("runServeWithDeps: %v", err)
 	}
-	var envs []map[string]string
-	for _, launch := range takeLaunches(runtime) {
-		envs = append(envs, launch.env)
+	return takeLaunches(runtime)
+}
+
+// writeTestValues writes a values file with one value.
+func writeTestValues(t *testing.T, path, value string) {
+	t.Helper()
+	if err := os.WriteFile(path, fmt.Appendf(nil, `{"defaults": [{"key": "session", "value": %q}]}`, value), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	return envs
+}
+
+func loadTestValues(t *testing.T, value string) (string, *storehook.Values) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "values.json")
+	writeTestValues(t, path, value)
+	values, err := storehook.LoadValues(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return path, values
+}
+
+func TestSessionStoresValuesAtEveryLaunch(t *testing.T) {
+	_, values := loadTestValues(t, "signed in")
+	dir := t.TempDir()
+	pc, bs, copier := setupSimRuntimeStreamTestProject(t, dir)
+	removeProjectCache(t, pc)
+	runtime := newFakeSimRuntimeManager()
+	sess, err := NewPreviewSession(t.Context(), SessionConfig{
+		PC:             pc,
+		DeviceUDID:     "FAKE-VALUES-DEVICE",
+		Preparer:       sessionPreparer(t, pc, filepath.Join(dir, "build"), bs),
+		StoredValues:   values,
+		Toolchain:      &sessionToolchainRunner{sdkPathResult: "/fake/sdk"},
+		AppRunner:      &fakeAppRunner{},
+		Copier:         copier,
+		RuntimeManager: runtime,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(sess.Close)
+	startFakeSocket(t, sess)
+
+	source := writeFixtureFile(t, dir, "HogeView.swift", injectionTestSource)
+	for range 2 {
+		sess.appLaunched = false // as after a crash
+		if err := sess.CapturePreview(t.Context(), CaptureRequest{SourceFile: source, PreviewSelector: "0"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	launches := takeLaunches(runtime)
+	if len(launches) != 2 {
+		t.Fatalf("launched %d times, want 2", len(launches))
+	}
+	for i, launch := range launches {
+		if !strings.Contains(launch.values, "signed in") {
+			t.Errorf("launch %d got the values %q", i, launch.values)
+		}
+		if libraries := launch.env["SIMCTL_CHILD_DYLD_INSERT_LIBRARIES"]; !strings.Contains(libraries, "storehook.dylib") {
+			t.Errorf("launch %d injects %s", i, libraries)
+		}
+	}
+
+	sess.Close()
+	assertNoCopyOfValues(t, launches[0])
+}
+
+// assertNoCopyOfValues checks that the file with the values, which may be secrets, is gone.
+func assertNoCopyOfValues(t *testing.T, launch runtimeLaunchCall) {
+	t.Helper()
+	path := launch.env["SIMCTL_CHILD_STOREHOOK_VALUES"]
+	if _, err := os.Stat(path); path == "" || !os.IsNotExist(err) {
+		t.Errorf("a copy of the values at %q: %v, want none", path, err)
+	}
+}
+
+// A relaunch must not undo what the user has changed in the meantime.
+func TestServeStoresValuesOnlyAtTheFirstLaunch(t *testing.T) {
+	rulesPath, rules := writeTestRules(t, "https://hoge.invalid/one")
+	valuesPath, values := loadTestValues(t, "at the start of serve")
+	writeTestValues(t, valuesPath, "at the start of the stream")
+
+	launches := serveOneStream(t, hooks{rules: rules, values: values}, func() {
+		rewriteTestRules(t, rulesPath, "https://hoge.invalid/two")
+	})
+	if got := launches[0].values; !strings.Contains(got, "at the start of the stream") {
+		t.Errorf("the first launch got the values %q, want those that the file has now", got)
+	}
+	if path, ok := launches[1].env["SIMCTL_CHILD_STOREHOOK_VALUES"]; ok {
+		t.Errorf("the second launch got the values in %s", path)
+	}
+	if launches[1].env["SIMCTL_CHILD_STOREHOOK_SOCKET"] == "" {
+		t.Error("the second launch got no socket")
+	}
+	assertNoCopyOfValues(t, launches[0])
+}
+
+func TestServeShowsAPreviewDespiteAMistakeInTheValues(t *testing.T) {
+	path, values := loadTestValues(t, "valid")
+	if err := os.WriteFile(path, []byte(`{"defaults": [{}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := serveOneStream(t, hooks{values: values})[0].values; !strings.Contains(got, "valid") {
+		t.Errorf("the launch got the values %q, want those from the start of serve", got)
+	}
 }
 
 // The stream loop is entered directly, because only the relaunch matters here.
@@ -426,7 +528,7 @@ func launchedStream(t *testing.T, rules *nethook.Rules) (*stream, *StreamManager
 	if s.dirs, err = newPreviewDirs(pc.PrimaryPath(), session.DeviceUDID); err != nil {
 		t.Fatal(err)
 	}
-	if s.injection, err = prepareLiveInjection(t.Context(), s.dirs, bs.DeploymentTarget, rules, toolchain); err != nil {
+	if s.injection, err = prepareInjection(t.Context(), s.dirs, bs.DeploymentTarget, hooks{rules: rules, live: true}, toolchain); err != nil {
 		t.Fatal(err)
 	}
 	return s, sm, bs, runtime

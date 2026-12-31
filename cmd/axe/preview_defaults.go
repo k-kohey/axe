@@ -81,7 +81,7 @@ var previewDefaultsGetCmd = &cobra.Command{
 }
 
 var previewDefaultsSetCmd = &cobra.Command{
-	Use:   "set <key> <value>",
+	Use:   "set <key> [value]",
 	Short: "Store a value",
 	Long: `Store a value. Without --type, true, false, numbers, and arrays and objects in JSON
 	syntax get their type from there. Everything else is a string:
@@ -97,15 +97,25 @@ var previewDefaultsSetCmd = &cobra.Command{
 	  axe preview defaults set lastLogin 2027-01-02T15:04:05Z --type date
 	  axe preview defaults set user "$(base64 < user.json)" --type data
 
+	Without a value, the command reads it from standard input and drops one line break at the
+	end. That keeps a real secret out of the shell history and out of the list of processes:
+
+	  axe preview defaults set session --type string < token.txt
+
 	A value that starts with - has to follow --, as in 'set -- offset -1'.`,
-	Args: cobra.ExactArgs(2),
+	Args: cobra.RangeArgs(1, 2),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		key := args[0]
-		value, err := storehook.ParseValue(args[1], defaultsType)
+		text, err := valueArgument(args[1:], cmd.InOrStdin())
 		if err != nil {
 			return err
 		}
-		done := fmt.Sprintf("Set %s to %s (%s).", key, inline(value), storehook.TypeName(value))
+		value, err := storehook.ParseValue(text, defaultsType)
+		if err != nil {
+			return err
+		}
+		// The value may be a secret, so it is not repeated.
+		done := fmt.Sprintf("Set %s (%s).", key, storehook.TypeName(value))
 		return changeApp(cmd, defaultsRelaunch, done, func(ctx context.Context, app storehook.App) error {
 			return app.SetDefault(ctx, defaultsSuite, key, value)
 		})

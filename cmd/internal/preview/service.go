@@ -18,6 +18,7 @@ import (
 	"github.com/k-kohey/axe/internal/preview/runner"
 	"github.com/k-kohey/axe/internal/preview/watch"
 	"github.com/k-kohey/axe/internal/simruntime"
+	"github.com/k-kohey/axe/internal/storehook"
 )
 
 type serveDeps struct {
@@ -222,9 +223,7 @@ func Run(opts RunOptions) error {
 		}
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cleanupCancel()
-		if err := os.Remove(dirs.Socket); err != nil && !os.IsNotExist(err) {
-			slog.Debug("Failed to remove socket", "path", dirs.Socket, "err", err)
-		}
+		removeSocket(dirs.Socket)
 		if err := runtime.StopSession(cleanupCtx, sessionInfo.ID); err != nil {
 			slog.Debug("Failed to stop simulator runtime session", "sessionId", sessionInfo.ID, "err", err)
 		}
@@ -242,7 +241,7 @@ func Run(opts RunOptions) error {
 		return err
 	}
 
-	inj, err := prepareLiveInjection(ctx, dirs, bs.DeploymentTarget, opts.NetworkRules, tc)
+	inj, err := prepareInjection(ctx, dirs, bs.DeploymentTarget, hooks{rules: opts.NetworkRules, values: opts.StoredValues, live: true}, tc)
 	if err != nil {
 		sendStopped("build_error", err.Error(), "")
 		return err
@@ -252,6 +251,7 @@ func Run(opts RunOptions) error {
 	done = step.begin("Launching app...")
 	launched, previewErr := showPreview(ctx, bs, inj, thunk.dylibPath, dirs.Socket, device, deviceSetPath, runtimeApp)
 	done()
+	inj = inj.withoutValues() // a relaunch keeps what the user or the app has stored since
 	if !launched {
 		sendStopped("runtime_error", previewErr.Error(), "")
 		return previewErr
@@ -330,6 +330,7 @@ func runOneshot(ctx context.Context, opts RunOptions, br BuildRunner, tc Toolcha
 		Preparer:         opts.Preparer,
 		ReuseBuild:       opts.ReuseBuild,
 		NetworkRules:     opts.NetworkRules,
+		StoredValues:     opts.StoredValues,
 		Reuse:            opts.Reuse,
 		BuildRunner:      br,
 		Toolchain:        tc,
@@ -364,14 +365,14 @@ func runOneshot(ctx context.Context, opts RunOptions, br BuildRunner, tc Toolcha
 // It reads AddStream/RemoveStream commands from stdin and manages
 // multiple preview streams concurrently via StreamManager.
 // A nil reuse gives every stream a fresh simulator.
-func RunServe(pc ProjectConfig, rules *nethook.Rules, reuse *platform.Reuse, strict bool, maxThunkFiles, preThunkDepth int) error {
+func RunServe(pc ProjectConfig, rules *nethook.Rules, values *storehook.Values, reuse *platform.Reuse, strict bool, maxThunkFiles, preThunkDepth int) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 
-	return runServeWithDeps(ctx, pc, rules, strict, maxThunkFiles, preThunkDepth, defaultServeDeps(reuse))
+	return runServeWithDeps(ctx, pc, rules, values, strict, maxThunkFiles, preThunkDepth, defaultServeDeps(reuse))
 }
 
-func runServeWithDeps(ctx context.Context, pc ProjectConfig, rules *nethook.Rules, strict bool, maxThunkFiles, preThunkDepth int, deps serveDeps) error {
+func runServeWithDeps(ctx context.Context, pc ProjectConfig, rules *nethook.Rules, values *storehook.Values, strict bool, maxThunkFiles, preThunkDepth int, deps serveDeps) error {
 	ew := protocol.NewEventWriter(deps.out)
 
 	// Advertise the protocol version to the extension.
@@ -406,6 +407,7 @@ func runServeWithDeps(ctx context.Context, pc ProjectConfig, rules *nethook.Rule
 
 	sm := NewRuntimeStreamManager(runtime, ew, pc, deviceSetPath, preparer, br, tc, ar, fc, sl, strict, maxThunkFiles, preThunkDepth)
 	sm.networkRules = rules
+	sm.storedValues = values
 
 	// Start shared file watcher for all streams.
 	watcher, err := deps.newWatcher(ctx, pc.ProjectRoot(), sl)

@@ -49,9 +49,7 @@ func (a App) Default(ctx context.Context, suite, key string) (any, error) {
 
 // SetDefault stores a value. The app is notified as if it had stored the value itself.
 func (a App) SetDefault(ctx context.Context, suite, key string, value any) error {
-	request := defaultsRequest("set", suite, key)
-	request["value"] = value
-	_, err := a.call(ctx, request)
+	_, err := a.call(ctx, setDefaultRequest(suite, key, value))
 	return err
 }
 
@@ -66,6 +64,12 @@ func defaultsRequest(operation, suite, key string) map[string]any {
 	if suite != "" {
 		request["suite"] = suite
 	}
+	return request
+}
+
+func setDefaultRequest(suite, key string, value any) map[string]any {
+	request := defaultsRequest("set", suite, key)
+	request["value"] = value
 	return request
 }
 
@@ -117,9 +121,7 @@ func (a App) Password(ctx context.Context, p Password) ([]byte, error) {
 // SetPassword replaces the content of a keychain item or creates the item. iOS
 // does not tell the app about it.
 func (a App) SetPassword(ctx context.Context, p Password, content []byte) error {
-	request := p.request("set")
-	request["value"] = content
-	_, err := a.call(ctx, request)
+	_, err := a.call(ctx, p.setRequest(content))
 	return err
 }
 
@@ -134,6 +136,12 @@ func (p Password) request(operation string) map[string]any {
 	if p.AccessGroup != "" {
 		request["accessGroup"] = p.AccessGroup
 	}
+	return request
+}
+
+func (p Password) setRequest(content []byte) map[string]any {
+	request := p.request("set")
+	request["value"] = content
 	return request
 }
 

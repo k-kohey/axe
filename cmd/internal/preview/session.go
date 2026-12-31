@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
 	"time"
 
 	"github.com/k-kohey/axe/internal/nethook"
@@ -15,6 +14,7 @@ import (
 	"github.com/k-kohey/axe/internal/preview/codegen"
 	"github.com/k-kohey/axe/internal/preview/runner"
 	"github.com/k-kohey/axe/internal/simruntime"
+	"github.com/k-kohey/axe/internal/storehook"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -29,8 +29,9 @@ type SessionConfig struct {
 	NoHeadless       bool
 	Preparer         *build.Preparer
 	ReuseBuild       bool
-	NetworkRules     *nethook.Rules  // nil leaves the app's network traffic alone
-	Reuse            *platform.Reuse // nil starts with a fresh simulator; ignored if RuntimeManager is set
+	NetworkRules     *nethook.Rules    // nil leaves the app's network traffic alone
+	StoredValues     *storehook.Values // every launch of the app starts with them; nil leaves alone what is stored
+	Reuse            *platform.Reuse   // nil starts with a fresh simulator; ignored if RuntimeManager is set
 
 	BuildRunner    BuildRunner
 	Toolchain      ToolchainRunner
@@ -156,7 +157,7 @@ func NewPreviewSession(ctx context.Context, cfg SessionConfig) (*PreviewSession,
 		return nil, fmt.Errorf("install: %w", err)
 	}
 
-	inj, err := prepareInjection(ctx, dirs, bs.DeploymentTarget, cfg.NetworkRules, cfg.Toolchain)
+	inj, err := prepareInjection(ctx, dirs, bs.DeploymentTarget, hooks{rules: cfg.NetworkRules, values: cfg.StoredValues}, cfg.Toolchain)
 	if err != nil {
 		_ = runtime.StopSession(context.Background(), info.ID)
 		if ownsRuntime {
@@ -333,9 +334,9 @@ func (s *PreviewSession) Close() {
 		}
 	}
 
-	if err := os.Remove(s.dirs.Socket); err != nil && !os.IsNotExist(err) {
-		slog.Debug("Failed to remove socket", "path", s.dirs.Socket, "err", err)
-	}
+	removeSocket(s.dirs.Socket)
+	removeSocket(s.dirs.Storage)
+	s.injection = s.injection.withoutValues()
 
 	if s.ownsRuntime && s.runtime != nil {
 		s.runtime.Shutdown(cleanupCtx)

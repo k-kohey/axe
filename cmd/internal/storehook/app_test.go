@@ -282,7 +282,7 @@ func TestSocketIsPrivateAndSurvivesOtherClients(t *testing.T) {
 func TestPrepareBuildsForAnOldSimulatorTarget(t *testing.T) {
 	t.Parallel()
 	simdylibtest.RequireXcode(t, "iphonesimulator")
-	if _, err := storehook.Prepare(t.Context(), t.TempDir(), "/s", "15.0", simdylibtest.Simulator{}); err != nil {
+	if _, err := storehook.Prepare(t.Context(), t.TempDir(), "/s", "15.0", nil, simdylibtest.Simulator{}); err != nil {
 		t.Fatal(err)
 	}
 }

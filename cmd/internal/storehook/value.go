@@ -50,6 +50,8 @@ func TypeName(value any) string {
 //
 // Without a type name, true, false, a number, an array or an object in JSON
 // syntax gets its type from there. All other text is a string.
+//
+// The errors do not contain the text, because it may be a secret.
 func ParseValue(text, typeName string) (any, error) {
 	if typeName == "" {
 		value, err := parseJSON(text)
@@ -61,7 +63,7 @@ func ParseValue(text, typeName string) (any, error) {
 
 	value, err := parseAs(text, typeName)
 	if err != nil {
-		return nil, fmt.Errorf("%q is not a value of type %s: %w", text, typeName, err)
+		return nil, fmt.Errorf("not a value of type %s: %w", typeName, err)
 	}
 	return value, nil
 }

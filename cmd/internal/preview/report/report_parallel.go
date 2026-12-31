@@ -146,6 +146,7 @@ func runParallelCapture(ctx context.Context, opts ReportOptions, blocks []fileBl
 				Preparer:       preparer,
 				ReuseBuild:     opts.ReuseBuild,
 				NetworkRules:   opts.NetworkRules,
+				StoredValues:   opts.StoredValues,
 				BuildRunner:    br,
 				Toolchain:      tc,
 				AppRunner:      ar,

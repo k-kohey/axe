@@ -183,7 +183,7 @@ func TestStorageCommandsRejectBadArguments(t *testing.T) {
 		{"a value of another type", []string{"defaults", "set", "count", "many", "--type", "int"}, "int"},
 		{"an unknown type", []string{"defaults", "set", "count", "1", "--type", "number"}, "number"},
 		{"a negative number", []string{"defaults", "set", "offset", "-1"}, "set -- offset -1"},
-		{"no value", []string{"defaults", "set", "count"}, "accepts 2 arg(s)"},
+		{"no value", []string{"defaults", "set", "count"}, "the value is missing"},
 		{"a type that the keychain does not have", []string{"keychain", "set", "token", "1", "--type", "int"}, "use string or data"},
 		{"valid arguments without a preview", []string{"defaults", "list"}, "no preview is running"},
 	}
@@ -194,16 +194,18 @@ func TestStorageCommandsRejectBadArguments(t *testing.T) {
 	}
 }
 
-func TestKeychainErrorsDoNotContainTheContent(t *testing.T) {
+func TestErrorsDoNotContainTheValue(t *testing.T) {
 	isolateHome(t)
-	err := executeStorage(t, "keychain", "set", "token", "p@ssword", "--type", "data")
-	assertError(t, err, "not Base64")
-	if strings.Contains(err.Error(), "p@ssword") {
-		t.Errorf("err = %v", err)
+	for _, store := range []string{"defaults", "keychain"} {
+		err := executeStorage(t, store, "set", "token", "p@ssword", "--type", "data")
+		assertError(t, err, "use Base64")
+		if strings.Contains(err.Error(), "p@ssword") {
+			t.Errorf("err = %v", err)
+		}
 	}
 }
 
-func TestKeychainContentCanComeFromStandardInput(t *testing.T) {
+func TestValueCanComeFromStandardInput(t *testing.T) {
 	for _, tt := range []struct {
 		args        []string
 		input, want string
@@ -215,8 +217,8 @@ func TestKeychainContentCanComeFromStandardInput(t *testing.T) {
 		{nil, "a\nb\n\n", "a\nb\n"},
 		{nil, "", ""},
 	} {
-		if got, err := valueOrInput(tt.args, strings.NewReader(tt.input)); err != nil || got != tt.want {
-			t.Errorf("valueOrInput(%q, %q) = %q, %v, want %q", tt.args, tt.input, got, err, tt.want)
+		if got, err := valueArgument(tt.args, strings.NewReader(tt.input)); err != nil || got != tt.want {
+			t.Errorf("valueArgument(%q, %q) = %q, %v, want %q", tt.args, tt.input, got, err, tt.want)
 		}
 	}
 
@@ -225,7 +227,7 @@ func TestKeychainContentCanComeFromStandardInput(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = terminal.Close() }()
-	_, err = valueOrInput(nil, terminal)
+	_, err = valueArgument(nil, terminal)
 	assertError(t, err, "the value is missing")
 }
 
