@@ -17,6 +17,7 @@ const fakeBinarySize = 32 << 20
 // first in PATH, so the build path runs without a real toolchain. The version
 // that the fake reports is part of the cache key: changing
 // FAKE_SWIFT_VERSION stands in for a worktree with different helper sources.
+// A build removes the directory in FAKE_SWIFT_REMOVES, if set.
 // It returns the swift-analysis cache root.
 func setupFakeSwift(t *testing.T) string {
 	t.Helper()
@@ -35,6 +36,9 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+if [ -n "$FAKE_SWIFT_REMOVES" ]; then
+  rm -rf "$FAKE_SWIFT_REMOVES"
+fi
 mkdir -p "$pkg/.build/release"
 exec dd if=/dev/zero of="$pkg/.build/release/$product" bs=1048576 count=32 2>/dev/null
 `
@@ -44,6 +48,7 @@ exec dd if=/dev/zero of="$pkg/.build/release/$product" bs=1048576 count=32 2>/de
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("FAKE_SWIFT_VERSION", "current")
+	t.Setenv("FAKE_SWIFT_REMOVES", "")
 	return filepath.Join(home, "Library", "Caches", "axe", "swift-analysis")
 }
 
@@ -187,8 +192,61 @@ func TestBuildSwiftAnalysisProduct_ConcurrentBuildsNeverExposePartialBinary(t *t
 	}
 }
 
-// A process that opened a version just as another one was removing it must end
-// up with a lock on the directory that exists afterwards, not on the removed one.
+// An axe version that ignores the locks can remove the directory while the
+// build runs. The build must still succeed, and the recreated directory must be
+// protected like any other version in use.
+func TestBuildSwiftAnalysisProduct_SurvivesRemovalDuringBuild(t *testing.T) {
+	root := setupFakeSwift(t)
+	t.Setenv("FAKE_SWIFT_REMOVES", root)
+
+	built := mustBuild(t)
+
+	assertExists(t, built, true)
+	trimSwiftCache(root, -time.Hour)
+	assertExists(t, built, true)
+}
+
+// A lock taken on a directory that was removed or replaced after it was opened
+// must not count, for a user of the version or for a remover.
+func TestLockCurrentDir_RejectsRemovedDirectory(t *testing.T) {
+	t.Parallel()
+	for name, mode := range map[string]int{"shared": syscall.LOCK_SH, "exclusive": syscall.LOCK_EX} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dir := filepath.Join(t.TempDir(), "version")
+			if err := os.Mkdir(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			f, err := os.Open(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = f.Close() }()
+
+			check := func(state string, want bool) {
+				t.Helper()
+				got, err := lockCurrentDir(f, dir, mode)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got != want {
+					t.Errorf("%s: locked = %v, want %v", state, got, want)
+				}
+			}
+			check("current", true)
+			if err := os.Remove(dir); err != nil {
+				t.Fatal(err)
+			}
+			check("removed", false)
+			if err := os.Mkdir(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			check("replaced", false)
+		})
+	}
+}
+
+// Picking a version that is being removed waits, then locks a new directory.
 func TestLeaseSwiftCacheVersion_WaitsForRemoval(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()

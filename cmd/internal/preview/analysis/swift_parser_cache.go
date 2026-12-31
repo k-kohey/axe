@@ -97,29 +97,34 @@ func tryLeaseSwiftCacheVersion(dir string) (*os.File, error) {
 		}
 	}()
 
-	locked, err := tryFlock(f, syscall.LOCK_SH)
-	if err != nil || !locked {
+	leased, err = lockCurrentDir(f, dir, syscall.LOCK_SH)
+	if err != nil || !leased {
 		return nil, err
 	}
+	return f, nil
+}
 
-	// The directory may have been removed between the open and the lock. The
-	// lock is then on an orphan and protects nothing at this path.
+// lockCurrentDir locks f, an open handle on dir, without blocking. It reports
+// false when another holder conflicts, or when dir was removed or replaced
+// since f was opened: the lock is then on an orphan and says nothing about the
+// directory now at that path.
+func lockCurrentDir(f *os.File, dir string, mode int) (bool, error) {
+	locked, err := tryFlock(f, mode)
+	if err != nil || !locked {
+		return false, err
+	}
 	held, err := f.Stat()
 	if err != nil {
-		return nil, err
+		return false, err
 	}
 	current, err := os.Stat(dir)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
+		return false, nil
 	}
 	if err != nil {
-		return nil, err
+		return false, err
 	}
-	if !os.SameFile(held, current) {
-		return nil, nil
-	}
-	leased = true
-	return f, nil
+	return os.SameFile(held, current), nil
 }
 
 // tryFlock takes a flock without blocking. It reports false when another
@@ -165,7 +170,7 @@ func removeIdleSwiftCacheVersion(dir string, maxIdle time.Duration) error {
 	}
 	defer func() { _ = f.Close() }() // also releases the lock
 
-	locked, err := tryFlock(f, syscall.LOCK_EX)
+	locked, err := lockCurrentDir(f, dir, syscall.LOCK_EX)
 	if err != nil || !locked {
 		return err
 	}

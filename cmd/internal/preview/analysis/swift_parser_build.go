@@ -406,6 +406,14 @@ func buildSwiftAnalysisProduct(product string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("reading built binary: %w", err)
 	}
+	// Lease again: axe versions that ignore the lock, or the user, may have
+	// removed the directory during the build. This recreates it and locks the
+	// new one.
+	lease, err = leaseSwiftCacheVersion(binDir)
+	if err != nil {
+		return "", err
+	}
+	retainSwiftCacheLease(lease)
 	if err := writeExecutableAtomic(binPath, data); err != nil {
 		return "", fmt.Errorf("caching binary: %w", err)
 	}
