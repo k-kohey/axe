@@ -69,6 +69,7 @@ esac`, testRuntime, testUDID, testDeviceType))
 	mac.script("idb_companion", fmt.Sprintf(`
 echo "idb$1" >> calls
 if [ -f "fail-idb$1" ]; then rm "fail-idb$1"; exit 1; fi
+if [ -f "hang-idb$1" ]; then rm "hang-idb$1"; sleep 60; fi
 case "$1" in
 --boot) printf Booted > state; echo '{"state":"Booted"}' ;;
 --udid) echo '{"grpc_port":%d}'; exec sleep 60 ;;
@@ -95,7 +96,7 @@ func (f *fakeMac) write(name, content string) {
 // failNext makes the next call of a simctl or idb command fail.
 func (f *fakeMac) failNext(command string) { f.write("fail-"+command, "") }
 
-// hangNext makes the next call of a simctl command hang, as if the simulator does.
+// hangNext makes the next call of a simctl or idb command hang, as if the simulator does.
 func (f *fakeMac) hangNext(command string) {
 	f.write("hang-"+command, "")
 	reused, terminate := reusedTimeout, terminateTimeout
@@ -259,6 +260,27 @@ func TestCreateSession_ShutsDownBetweenBootAttempts(t *testing.T) {
 	mac.expectCalls("start", "idb--boot", "shutdown", "idb--boot", "idb--udid", "install", "launch")
 }
 
+func TestCreateSession_Canceled(t *testing.T) {
+	mac := newFakeMac(t)
+	m := mac.manager(true)
+	defer m.Shutdown(t.Context())
+	mac.hangNext("idb--boot")
+
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	start := time.Now()
+	if _, err := m.CreateSession(ctx, CreateSessionRequest{DeviceUDID: testUDID}); err == nil {
+		t.Error("CreateSession succeeded although it was canceled")
+	}
+	if elapsed := time.Since(start); elapsed > 20*time.Second {
+		t.Errorf("CreateSession returned after %v", elapsed)
+	}
+	mac.expectCalls("canceled start", "idb--boot", "shutdown")
+	if mac.isLocked() {
+		t.Error("the simulator is still locked")
+	}
+}
+
 func TestStopSession_KeepsOnlySimulatorsThatWork(t *testing.T) {
 	t.Run("hangs", func(t *testing.T) {
 		mac := newFakeMac(t)
@@ -278,6 +300,19 @@ func TestStopSession_KeepsOnlySimulatorsThatWork(t *testing.T) {
 		mac.calls()
 		m.Shutdown(t.Context())
 		mac.expectCalls("stop", "shutdown")
+	})
+	t.Run("reused, but the app does not build", func(t *testing.T) {
+		mac := newFakeMac(t)
+		first := mac.manager(true)
+		mac.start(first, mac.app("v1"))
+		first.Shutdown(t.Context())
+		m := mac.manager(true)
+		if _, err := m.CreateSession(t.Context(), CreateSessionRequest{DeviceUDID: testUDID}); err != nil {
+			t.Fatal(err)
+		}
+		mac.calls()
+		m.Shutdown(t.Context())
+		mac.expectCalls("stop")
 	})
 }
 

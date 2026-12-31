@@ -125,7 +125,13 @@ func (m *RuntimeManager) CreateSession(ctx context.Context, req CreateSessionReq
 	m.sessions[id] = s
 	m.mu.Unlock()
 
-	if err := m.startSession(sessionCtx, s, req); err != nil {
+	// The session outlives ctx, but its start must not: booting can take minutes.
+	detach := context.AfterFunc(ctx, cancel)
+	err = m.startSession(sessionCtx, s, req)
+	if !detach() && err == nil {
+		err = ctx.Err()
+	}
+	if err != nil {
 		s.setState(SessionFailed)
 		s.publish(Event{SessionID: id, Time: time.Now(), Error: &ErrorEvent{Message: err.Error()}})
 		s.publish(Event{SessionID: id, Time: time.Now(), Stopped: &StoppedEvent{Reason: "start_failed", Message: err.Error()}})
@@ -504,9 +510,9 @@ func (m *RuntimeManager) lookup(id string) (*Session, error) {
 
 func (m *RuntimeManager) cleanupSession(ctx context.Context, s *Session) {
 	works := s.works()
-	if works {
+	if bundleID := s.info().BundleID; works && bundleID != "" {
 		// The simulator may outlive the session, but the app must not.
-		if err := m.terminateApp(ctx, s.deviceUDID, s.info().BundleID, terminateTimeout); err != nil {
+		if err := m.terminateApp(ctx, s.deviceUDID, bundleID, terminateTimeout); err != nil {
 			slog.Debug("terminate app (may not be running)", "session", s.id, "err", err)
 			works = !errors.Is(err, context.DeadlineExceeded)
 		}

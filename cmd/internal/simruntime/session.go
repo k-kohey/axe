@@ -132,11 +132,12 @@ func (s *Session) idbClient() idb.IDBClient {
 	return s.client
 }
 
-// works reports whether the simulator proved to work by launching an app and is still there.
+// works reports whether the simulator proved to work by launching an app, in this session or
+// in the one that left it running, and is still there.
 func (s *Session) works() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.bundleID == "" || s.idbCompanion == nil {
+	if s.bundleID == "" && !s.reusedDevice || s.idbCompanion == nil {
 		return false
 	}
 	select {
