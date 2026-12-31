@@ -204,14 +204,19 @@ func toJSON(value any) any {
 	return value
 }
 
-// normalize gives the integers of a decoded property list one type. The decoder
-// returns those that are not negative as uint64.
+// normalize gives the numbers of a decoded property list one type each. The decoder
+// returns integers that are not negative as uint64, and what an app stored as a Swift
+// Float as float32.
 func normalize(value any) any {
 	switch value := value.(type) {
 	case uint64:
 		if value <= math.MaxInt64 {
 			return int64(value)
 		}
+	case float32:
+		// By way of the shortest text, because float64(value) turns 0.1 into 0.10000000149011612.
+		short, _ := strconv.ParseFloat(strconv.FormatFloat(float64(value), 'g', -1, 32), 64)
+		return short
 	case []any:
 		for i := range value {
 			value[i] = normalize(value[i])

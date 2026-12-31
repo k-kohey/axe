@@ -86,6 +86,9 @@ func TestMissingAndRegisteredDefaults(t *testing.T) {
 	if got, err := p.Default(ctx, "", "registered"); err != nil || got != "by the app" {
 		t.Errorf("Default(registered) = %v, %v", got, err)
 	}
+	if got, err := p.Default(ctx, "", "registeredFloat"); err != nil || got != 0.1 {
+		t.Errorf("Default(registeredFloat) = %#v, %v, want a float64", got, err)
+	}
 	if err := p.DeleteDefault(ctx, "", "registered"); !errors.Is(err, storehook.ErrNotFound) {
 		t.Errorf("DeleteDefault(registered) error = %v, want ErrNotFound", err)
 	}

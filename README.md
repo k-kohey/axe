@@ -534,6 +534,7 @@ axe preview keychain delete token --service com.example.app
 - `defaults set` takes the type from the value: `true` and `false`, numbers, and arrays and objects in JSON syntax. Everything else is a string. `@AppStorage` ignores a value of another type than its own, so pass `--type string` for a string that looks like a number. `--type` also takes `int`, `float`, `bool`, `date`, `data`, `array` and `dict`.
 - `@AppStorage` and other observers show a new value at once. A view that reads a value only once needs `--relaunch`, which restarts the app.
 - `keychain set` and `delete` always restart the app, because iOS does not tell an app that a keychain item has changed. `--relaunch=false` leaves that out. A restart resets the app's state, such as scroll position and `@State` values.
+- `keychain set token --service com.example.app < token.txt` reads the content from standard input, which keeps a real secret out of the shell history.
 - The keychain commands cover generic passwords. The app has to be built with code signing, as Xcode does it for simulators by default. Without `--access-group`, a new item goes to the app's default access group.
 - In a preview, the app's bundle identifier starts with `axe.`. An app that uses it as the keychain service has another service here; `keychain list` shows it.
 - If a value makes the preview crash, set another one or delete it. The commands start a crashed app again.

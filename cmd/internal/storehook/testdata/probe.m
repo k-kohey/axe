@@ -16,7 +16,7 @@
 int main(void) {
     @autoreleasepool {
         NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
-        [defaults registerDefaults:@{@"registered": @"by the app"}];
+        [defaults registerDefaults:@{@"registered": @"by the app", @"registeredFloat": @0.1f}];
         Observer *observer = [Observer new];
         [defaults addObserver:observer forKeyPath:@"title" options:0 context:NULL];
 

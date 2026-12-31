@@ -203,6 +203,32 @@ func TestKeychainErrorsDoNotContainTheContent(t *testing.T) {
 	}
 }
 
+func TestKeychainContentCanComeFromStandardInput(t *testing.T) {
+	for _, tt := range []struct {
+		args        []string
+		input, want string
+	}{
+		{[]string{"abc"}, "ignored", "abc"},
+		{[]string{""}, "ignored", ""},
+		{nil, "abc\n", "abc"},
+		{nil, "abc\r\n", "abc"},
+		{nil, "a\nb\n\n", "a\nb\n"},
+		{nil, "", ""},
+	} {
+		if got, err := valueOrInput(tt.args, strings.NewReader(tt.input)); err != nil || got != tt.want {
+			t.Errorf("valueOrInput(%q, %q) = %q, %v, want %q", tt.args, tt.input, got, err, tt.want)
+		}
+	}
+
+	terminal, err := os.Open(os.DevNull) // a character device too
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = terminal.Close() }()
+	_, err = valueOrInput(nil, terminal)
+	assertError(t, err, "the value is missing")
+}
+
 // executeStorage runs axe preview with args and resets the flags afterwards.
 func executeStorage(t *testing.T, args ...string) error {
 	t.Helper()

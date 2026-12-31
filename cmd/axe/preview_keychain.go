@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"os"
+	"strings"
 	"text/tabwriter"
 	"unicode/utf8"
 
@@ -86,12 +89,21 @@ var previewKeychainGetCmd = &cobra.Command{
 }
 
 var previewKeychainSetCmd = &cobra.Command{
-	Use:   "set <account> <value>",
+	Use:   "set <account> [value]",
 	Short: "Create an item or replace its content",
-	Args:  cobra.ExactArgs(2),
+	Long: `Create an item or replace its content. Without a value, the command reads it from
+	standard input and drops one line break at the end. That keeps a real secret out of the
+	shell history and out of the list of processes:
+
+	  axe preview keychain set token --service com.example.App < token.txt`,
+	Args: cobra.RangeArgs(1, 2),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		item := keychainItem(args[0])
-		content, err := parseKeychainContent(args[1], keychainType)
+		text, err := valueOrInput(args[1:], cmd.InOrStdin())
+		if err != nil {
+			return err
+		}
+		content, err := parseKeychainContent(text, keychainType)
 		if err != nil {
 			return err
 		}
@@ -116,6 +128,23 @@ var previewKeychainDeleteCmd = &cobra.Command{
 
 func keychainItem(account string) storehook.Password {
 	return storehook.Password{Service: keychainService, Account: account, AccessGroup: keychainGroup}
+}
+
+// valueOrInput returns the value in args or, if there is none, what input contains.
+func valueOrInput(args []string, input io.Reader) (string, error) {
+	if len(args) > 0 {
+		return args[0], nil
+	}
+	if file, ok := input.(*os.File); ok {
+		if info, err := file.Stat(); err == nil && info.Mode()&os.ModeCharDevice != 0 {
+			return "", errors.New("the value is missing. Add it as an argument or pipe it to the command")
+		}
+	}
+	text, err := io.ReadAll(input)
+	if err != nil {
+		return "", fmt.Errorf("reading the value from standard input: %w", err)
+	}
+	return strings.TrimSuffix(strings.TrimSuffix(string(text), "\n"), "\r"), nil
 }
 
 func parseKeychainContent(text, typeName string) ([]byte, error) {
