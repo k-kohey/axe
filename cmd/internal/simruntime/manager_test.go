@@ -278,6 +278,7 @@ func TestInstallApp_WritesDefaultsBeforeItReplacesAnApp(t *testing.T) {
 		mac.write(defaultsInMemory+suite, defaultsFile("new"))
 		const array = `<plist version="1.0"><array/></plist>`
 		mac.write(defaultsOnDisk+other+".plist", array)
+		mac.write(defaultsOnDisk+".GlobalPreferences.plist", defaultsFile("old"))
 		install("rebuild", mac.app("v2"), "defaults-export", "defaults-export", "install")
 		expectOnDisk("rebuild", testBundleID, defaultsFile("new"))
 		expectOnDisk("rebuild", suite, defaultsFile("new"))
@@ -295,11 +296,20 @@ func TestInstallApp_WritesDefaultsBeforeItReplacesAnApp(t *testing.T) {
 		install("rebuild after an error", mac.app("v3"), "defaults-export", "install")
 		expectOnDisk("rebuild after an error", testBundleID, defaultsFile("new"))
 
+		const empty = `<plist version="1.0"><dict/></plist>`
+		mac.write(defaultsInMemory+testBundleID, empty)
+		install("rebuild when the domain is not found", mac.app("v4"), "defaults-export", "install")
+		expectOnDisk("rebuild when the domain is not found", testBundleID, defaultsFile("new"))
+		mac.write(defaultsOnDisk+testBundleID+".plist", empty) // the command makes iOS do this
+		install("rebuild after the last value was deleted", mac.app("v5"), "defaults-export", "install")
+		expectOnDisk("rebuild after the last value was deleted", testBundleID, empty)
+		mac.write(defaultsOnDisk+testBundleID+".plist", defaultsFile("new"))
+
 		// `defaults export` succeeds even if it cannot write the file.
 		if err := os.Remove(filepath.Join(mac.dir, defaultsInMemory, testBundleID)); err != nil {
 			t.Fatal(err)
 		}
-		install("rebuild without an exported file", mac.app("v4"), "defaults-export", "install")
+		install("rebuild without an exported file", mac.app("v6"), "defaults-export", "install")
 		expectOnDisk("rebuild without an exported file", testBundleID, defaultsFile("new"))
 	}
 }

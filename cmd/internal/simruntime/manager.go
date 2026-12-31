@@ -663,7 +663,8 @@ func (m *RuntimeManager) exportDefaults(ctx context.Context, udid, bundleID stri
 	var g errgroup.Group // one failure does not keep the other files from being replaced
 	g.SetLimit(4)
 	for _, entry := range entries {
-		if filepath.Ext(entry.Name()) == ".plist" {
+		// The names of files that belong to no app, like .GlobalPreferences.plist, start with a dot.
+		if name := entry.Name(); entry.Type().IsRegular() && filepath.Ext(name) == ".plist" && name[0] != '.' {
 			g.Go(func() error {
 				return m.exportDefaultsFile(ctx, udid, container, filepath.Join(directory, entry.Name()))
 			})
@@ -673,10 +674,7 @@ func (m *RuntimeManager) exportDefaults(ctx context.Context, udid, bundleID stri
 }
 
 func (m *RuntimeManager) exportDefaultsFile(ctx context.Context, udid, container, file string) error {
-	var stored map[string]any
-	if data, err := os.ReadFile(file); err != nil {
-		return err
-	} else if _, err := plist.Unmarshal(data, &stored); err != nil {
+	if _, err := readDefaults(file); err != nil {
 		slog.Debug("Not a file with UserDefaults", "path", file, "err", err)
 		return nil
 	}
@@ -689,8 +687,26 @@ func (m *RuntimeManager) exportDefaultsFile(ctx context.Context, udid, container
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("defaults export %s: %w\n%s", domain, err, out)
 	}
-	// The command also succeeds when it cannot write the file. Then there is nothing to rename.
+	latest, err := readDefaults(exported)
+	if err != nil {
+		return fmt.Errorf("defaults export %s: %w", domain, err) // it also succeeds without writing the file
+	}
+	// The command makes iOS write the values too. So if they are still there, the command has not
+	// found the domain, which must not delete them.
+	if stored, err := readDefaults(file); len(latest) == 0 && (err != nil || len(stored) > 0) {
+		return fmt.Errorf("defaults export %s has not found the values in %s", domain, file)
+	}
 	return os.Rename(exported, file)
+}
+
+func readDefaults(file string) (map[string]any, error) {
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return nil, err
+	}
+	var values map[string]any
+	_, err = plist.Unmarshal(data, &values)
+	return values, err
 }
 
 func (m *RuntimeManager) simctlInstall(ctx context.Context, udid, path string) error {
