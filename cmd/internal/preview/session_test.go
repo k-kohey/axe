@@ -315,6 +315,17 @@ func TestCapturePreview_SingleCapture(t *testing.T) {
 	if !onReadyCalled {
 		t.Error("OnReady was not called")
 	}
+
+	// Without a #Preview, only an expression can be captured.
+	if err := os.WriteFile(sourceFile, []byte("import SwiftUI\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := sess.CapturePreview(t.Context(), CaptureRequest{SourceFile: sourceFile}); err == nil {
+		t.Error("CapturePreview() without a #Preview or an expression succeeded")
+	}
+	if err := sess.CapturePreview(t.Context(), CaptureRequest{SourceFile: sourceFile, Expr: "HogeView()"}); err != nil {
+		t.Errorf("CapturePreview() of an expression: %v", err)
+	}
 }
 
 func TestCapturePreview_MultipleCaptures_UsesHotReload(t *testing.T) {

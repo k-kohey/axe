@@ -279,7 +279,11 @@ func (sm *StreamManager) compileInitialThunk(ctx context.Context, s *stream, bs 
 			return dylibPath, err
 		},
 		CompileModeMainOnly: func(context.Context) (string, error) {
-			return compileMainOnlyPipeline(ctx, s.file, bs, s.dirs, "0", 0, sm.toolchain)
+			preview, err := analysis.FindPreview(s.file, "0")
+			if err != nil {
+				return "", err
+			}
+			return compileMainOnlyPipeline(ctx, s.file, bs, s.dirs, preview, 0, sm.toolchain)
 		},
 	})
 	if err != nil {

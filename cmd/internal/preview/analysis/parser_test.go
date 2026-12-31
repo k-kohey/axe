@@ -1024,6 +1024,29 @@ func TestSelectPreview_TitleNotFound(t *testing.T) {
 	}
 }
 
+func TestFindPreview_NothingToPreview(t *testing.T) {
+	tests := []struct {
+		name, source, selector, want string
+	}{
+		{"no #Preview", "import SwiftUI\nstruct HogeView: View { var body: some View { EmptyView() } }\n", "", "no #Preview"},
+		{"PreviewProvider only", "import SwiftUI\nstruct Hoge_Previews: PreviewProvider { static var previews: some View { EmptyView() } }\n", "", "no #Preview"},
+		{"unknown title", "import SwiftUI\n#Preview(\"A\") { EmptyView() }\n", "B", `no preview with title "B"`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			src := filepath.Join(dir, "HogeView.swift")
+			if err := os.WriteFile(src, []byte(tt.source), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			_, err := FindPreview(src, tt.selector)
+			if err == nil || !strings.Contains(err.Error(), tt.want) || !strings.Contains(err.Error(), "HogeView.swift") {
+				t.Errorf("err = %v, want one that names HogeView.swift and contains %q", err, tt.want)
+			}
+		})
+	}
+}
+
 func TestParseSourceFile_WithMethods(t *testing.T) {
 	src := `import SwiftUI
 

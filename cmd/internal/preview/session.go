@@ -41,6 +41,7 @@ type SessionConfig struct {
 type CaptureRequest struct {
 	SourceFile      string
 	PreviewSelector string
+	Expr            string // Swift expression to show instead of a #Preview
 	OnReady         func(ctx context.Context, device, setPath string) error
 }
 
@@ -179,8 +180,12 @@ func NewPreviewSession(ctx context.Context, cfg SessionConfig) (*PreviewSession,
 // start on failure. A *codegen.PreviewError is returned as is: the session stays
 // usable, because the app is still running.
 func (s *PreviewSession) CapturePreview(ctx context.Context, req CaptureRequest) error {
+	preview, err := resolvePreview(req.SourceFile, req.PreviewSelector, req.Expr)
+	if err != nil {
+		return err
+	}
 	counter := s.reloadCounter
-	dylibPath, err := compileMainOnlyPipeline(ctx, req.SourceFile, s.bs, s.dirs, req.PreviewSelector, counter, s.cfg.Toolchain)
+	dylibPath, err := compileMainOnlyPipeline(ctx, req.SourceFile, s.bs, s.dirs, preview, counter, s.cfg.Toolchain)
 	if err != nil {
 		return fmt.Errorf("compile thunk: %w", err)
 	}
