@@ -27,6 +27,7 @@ var hookSource string
 // Rules is a validated rules file. It never changes after Load, so goroutines
 // can share one value.
 type Rules struct {
+	path  string // absolute
 	rules []rule
 }
 

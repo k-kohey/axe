@@ -85,7 +85,7 @@ nethook does not see these requests, so they reach the real network:
 
 Other limits:
 
-- The rules are read when the app starts. To apply a change, call `Load` and `Prepare` again and restart the app.
+- The rules of a running app never change. To apply a change, prepare the new rules and restart the app (see `Watch` below).
 - The rules have no state. A URL gets the same answer every time.
 - A stub with a 3xx status is delivered as it is. The app does not follow it.
 - App Transport Security applies to a proxied request without `caFile`, as it does to the app's own requests. A stub answers `http://` URLs that the real app may not be allowed to load.
@@ -115,6 +115,7 @@ injection, err := rules.Prepare(ctx, dir, "17.0", toolchain)
 - `"17.0"` is the deployment target of the app.
 - `toolchain` implements `simdylib.Toolchain`, which wraps three commands: `xcrun --show-sdk-path`, `xcrun clang` and `codesign`.
 - One `*Rules` value can be used by many goroutines.
+- `rules.Watch` reports new rules when the file, or a file that it refers to, gets new content. Call `Prepare` with them and restart the app.
 
 Pass the result to the app at launch. `simctl` forwards variables with the prefix `SIMCTL_CHILD_`:
 
