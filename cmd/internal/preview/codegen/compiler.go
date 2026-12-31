@@ -103,9 +103,13 @@ func compileAndLink(ctx context.Context, cfg CompileConfig, buildDir, sdk, targe
 		}
 		args = append(args, "-swift-version", sv)
 	}
+	args = append(args, cfg.SwiftFlags...)
+	if cfg.ReportAllErrors {
+		args = append(args, "-continue-building-after-errors")
+	}
 	slog.Debug("Compiling thunk .swift -> .dylib", "args", args)
 	if out, err := tc.CompileSwift(ctx, args); err != nil {
-		return fmt.Errorf("compiling thunk: %w\n%s", err, out)
+		return &CompileError{Err: err, Output: string(out)}
 	}
 
 	return nil

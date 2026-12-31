@@ -63,7 +63,7 @@ func (f *fakeAppRunner) Install(_ context.Context, device, appPath, deviceSetPat
 	return f.installErr
 }
 
-func (f *fakeAppRunner) Launch(_ context.Context, device, bundleID, deviceSetPath string, env map[string]string, args []string) error {
+func (f *fakeAppRunner) Launch(_ context.Context, device, bundleID, deviceSetPath string, env map[string]string, args []string) (int, error) {
 	f.launchDevice = device
 	f.launchBundleID = bundleID
 	f.launchDeviceSet = deviceSetPath
@@ -72,7 +72,7 @@ func (f *fakeAppRunner) Launch(_ context.Context, device, bundleID, deviceSetPat
 	if f.onLaunch != nil {
 		f.onLaunch()
 	}
-	return f.launchErr
+	return 0, f.launchErr
 }
 
 // --- Fake FileCopier ---
@@ -139,6 +139,7 @@ func TestStageAppBundle_Success(t *testing.T) {
 
 	bs := &build.Settings{
 		ModuleName:       "TestModule",
+		AppBundleName:    "TestModule.app",
 		BuiltProductsDir: productsDir,
 	}
 	stagingDir := filepath.Join(t.TempDir(), "staging")
@@ -175,6 +176,7 @@ func TestStageAppBundle_AppNotFound(t *testing.T) {
 	tmpDir := t.TempDir()
 	bs := &build.Settings{
 		ModuleName:       "NoSuchModule",
+		AppBundleName:    "NoSuchModule.app",
 		BuiltProductsDir: filepath.Join(tmpDir, "Build", "Products", "Debug-iphonesimulator"),
 	}
 	dirs := previewDirs{
@@ -204,6 +206,7 @@ func TestStageAppBundle_CopyError(t *testing.T) {
 
 	bs := &build.Settings{
 		ModuleName:       "TestModule",
+		AppBundleName:    "TestModule.app",
 		BuiltProductsDir: productsDir,
 	}
 	dirs := previewDirs{
@@ -235,6 +238,7 @@ func TestInstallApp_Success(t *testing.T) {
 
 	bs := &build.Settings{
 		ModuleName:       "TestModule",
+		AppBundleName:    "TestModule.app",
 		BundleID:         "axe.com.example.TestModule",
 		BuiltProductsDir: productsDir,
 	}
@@ -275,6 +279,7 @@ func TestInstallApp_InstallError(t *testing.T) {
 
 	bs := &build.Settings{
 		ModuleName:       "TestModule",
+		AppBundleName:    "TestModule.app",
 		BundleID:         "axe.com.example.TestModule",
 		BuiltProductsDir: productsDir,
 	}
@@ -301,6 +306,7 @@ func TestInstallApp_StageError(t *testing.T) {
 	// No app bundle exists -> stageAppBundle will fail.
 	bs := &build.Settings{
 		ModuleName:       "MissingModule",
+		AppBundleName:    "MissingModule.app",
 		BuiltProductsDir: filepath.Join(tmpDir, "Build", "Products", "Debug-iphonesimulator"),
 	}
 	dirs := previewDirs{
@@ -398,7 +404,7 @@ func TestShowPreview_StartsOver(t *testing.T) {
 				responses <- response
 			}
 			startFakeSocketCustom(t, socket, func(conn net.Conn) {
-				if bufio.NewScanner(conn).Scan() { // otherwise it is WaitForReady
+				if bufio.NewScanner(conn).Scan() {
 					_, _ = fmt.Fprintln(conn, <-responses)
 				}
 			})
@@ -437,7 +443,7 @@ func TestLaunchWithHotReload_Success(t *testing.T) {
 	ar := &fakeAppRunner{}
 	bs := &build.Settings{BundleID: "axe.com.example.TestModule"}
 
-	err := launchWithHotReload(
+	_, err := launchWithHotReload(
 		context.Background(), bs,
 		injection{libraries: []string{"/path/to/loader.dylib"}}, "/path/to/thunk.dylib", "/path/to/socket.sock",
 		"device-uuid", "/device/set",
@@ -486,7 +492,7 @@ func TestLaunchWithHotReload_Error(t *testing.T) {
 	ar := &fakeAppRunner{launchErr: errors.New("simctl launch failed")}
 	bs := &build.Settings{BundleID: "axe.com.example.TestModule"}
 
-	err := launchWithHotReload(
+	_, err := launchWithHotReload(
 		context.Background(), bs,
 		injection{libraries: []string{"/path/to/loader.dylib"}}, "/path/to/thunk.dylib", "/path/to/socket.sock",
 		"device-uuid", "",
@@ -531,7 +537,7 @@ func TestLaunchWithHotReload_Environment(t *testing.T) {
 
 			ar := &fakeAppRunner{}
 			bs := &build.Settings{BundleID: "axe.com.example.TestModule"}
-			if err := launchWithHotReload(context.Background(), bs, tt.inj, "/thunk.dylib", "/socket.sock", "device-uuid", "", ar); err != nil {
+			if _, err := launchWithHotReload(context.Background(), bs, tt.inj, "/thunk.dylib", "/socket.sock", "device-uuid", "", ar); err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
 			if !maps.Equal(ar.launchEnv, tt.want) {

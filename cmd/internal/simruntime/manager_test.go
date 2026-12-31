@@ -164,7 +164,7 @@ func (f *fakeMac) start(m *RuntimeManager, app string) string {
 	if err := m.InstallApp(f.t.Context(), info.ID, app); err != nil {
 		f.t.Fatal(err)
 	}
-	if err := m.LaunchApp(f.t.Context(), info.ID, testBundleID, nil, nil); err != nil {
+	if _, err := m.LaunchApp(f.t.Context(), info.ID, testBundleID, nil, nil); err != nil {
 		f.t.Fatal(err)
 	}
 	return info.ID
@@ -303,7 +303,7 @@ func TestStartOver(t *testing.T) {
 		t.Fatal(err)
 	}
 	mac.failNext("launch")
-	if err := second.LaunchApp(t.Context(), info.ID, testBundleID, nil, nil); err == nil {
+	if _, err := second.LaunchApp(t.Context(), info.ID, testBundleID, nil, nil); err == nil {
 		t.Fatal("LaunchApp() succeeded, want an error")
 	}
 	mac.calls()

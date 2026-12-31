@@ -41,7 +41,7 @@ func TestPrepareFromBuildInfo(t *testing.T) {
 		t.Error("build info mode must not report a build")
 	}
 	s := result.Settings
-	if s.ModuleName != "MyApp" || s.BundleID != "axe.com.example.app" || s.OriginalBundleID != "com.example.app" {
+	if s.ModuleName != "MyApp" || s.AppBundleName != "MyApp.app" || s.BundleID != "axe.com.example.app" || s.OriginalBundleID != "com.example.app" {
 		t.Errorf("app identity: %+v", s)
 	}
 	if s.BuiltProductsDir != filepath.Join(root, "out/app") || s.DeploymentTarget != "17.0" || s.SwiftVersion != "6" {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/k-kohey/axe/internal/nethook"
 	"github.com/k-kohey/axe/internal/platform"
@@ -27,8 +28,8 @@ var (
 // Oneshot-specific flags.
 var (
 	previewSelector   string
+	previewExpr       string
 	previewReuseBuild bool
-	previewFullThunk  bool
 	previewFresh      bool
 )
 
@@ -49,11 +50,20 @@ var previewCmd = &cobra.Command{
 	  3. PROJECT / WORKSPACE in .axerc
 
 	--network-rules (or NETWORK_RULES in .axerc) names a JSON file that stubs, fails or
-	proxies the app's URLSession requests without changing its code. The file is read once
-	at startup, so restart the command after editing it.
+	proxies the app's URLSession requests without changing its code. In watch
+	and serve mode, saving the file relaunches the app with the new rules.
 
 	By default the command runs in oneshot mode: build, launch, capture a screenshot
 	to stdout (PNG), then clean up and exit. Exit 0 on success, exit 1 on failure.
+
+	Oneshot mode shows the first #Preview of the source file, or the one that --preview
+	selects. With --expr it shows a SwiftUI View, UIView or UIViewController that a Swift
+	expression returns, so the file needs no #Preview:
+
+	  axe preview HogeView.swift --expr 'HogeView(title: "a", isOn: .constant(true))' > a.png
+
+	The expression can use the imports and the private types of the source file. An
+	environment object that it does not provide crashes the preview, as it does in the app.
 
 	Subcommands:
 	  build     — build the project (xcodebuild phase only)
@@ -65,6 +75,10 @@ var previewCmd = &cobra.Command{
 	Requires idb_companion (install via: brew install facebook/fb/idb-companion).`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
+		// An unset shell variable must not show the first #Preview instead.
+		if cmd.Flags().Changed("expr") && strings.TrimSpace(previewExpr) == "" {
+			return fmt.Errorf("--expr is blank: pass a Swift expression such as 'HogeView()'")
+		}
 		return runOneshotLogic(args[0])
 	},
 }
@@ -123,9 +137,9 @@ func runOneshotLogic(sourceArg string) error {
 		SourceFile:      sourceFile,
 		PC:              pc,
 		PreviewSelector: previewSelector,
+		Expr:            previewExpr,
 		PreferredDevice: previewDevice,
 		ReuseBuild:      previewReuseBuild,
-		FullThunk:       previewFullThunk,
 		NetworkRules:    rules,
 		Reuse:           simulatorReuse(previewFresh),
 	}
@@ -299,8 +313,12 @@ func init() {
 
 	// Oneshot-specific flags.
 	previewCmd.Flags().StringVar(&previewSelector, "preview", "", "select preview by title or index (e.g. --preview \"Dark Mode\" or --preview 1)")
-	previewCmd.Flags().BoolVar(&previewReuseBuild, "reuse-build", false, "skip xcodebuild and reuse artifacts from a previous build")
-	previewCmd.Flags().BoolVar(&previewFullThunk, "full-thunk", false, "use full thunk compilation in oneshot mode (per-file dynamic replacement)")
+	previewCmd.Flags().StringVar(&previewExpr, "expr", "", "show a Swift expression instead of a #Preview (e.g. --expr 'HogeView(title: \"a\")')")
+	previewCmd.MarkFlagsMutuallyExclusive("preview", "expr")
+	previewCmd.Flags().BoolVar(&previewReuseBuild, "reuse-build", false, "skip xcodebuild and reuse artifacts from a previous build (later source changes are not shown)")
+	// There is only one way to compile thunks now. The flag remains so that scripts keep working.
+	previewCmd.Flags().Bool("full-thunk", false, "")
+	_ = previewCmd.Flags().MarkDeprecated("full-thunk", "it has no effect anymore")
 
 	addFreshFlag(previewCmd, &previewFresh, isCI())
 

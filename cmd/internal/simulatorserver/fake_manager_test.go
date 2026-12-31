@@ -96,11 +96,11 @@ func (m *fakeManager) InstallApp(_ context.Context, id, appPath string) error {
 	return nil
 }
 
-func (m *fakeManager) LaunchApp(_ context.Context, id, bundleID string, env map[string]string, args []string) error {
+func (m *fakeManager) LaunchApp(_ context.Context, id, bundleID string, env map[string]string, args []string) (int, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.launched = append(m.launched, launchCall{sessionID: id, bundleID: bundleID, env: env, args: args})
-	return nil
+	return 0, nil
 }
 
 func (m *fakeManager) TerminateApp(_ context.Context, id, bundleID string) error {

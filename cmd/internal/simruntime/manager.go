@@ -159,7 +159,7 @@ func (m *RuntimeManager) startSession(ctx context.Context, s *Session, req Creat
 	}
 	if bundleID != "" {
 		s.publish(Event{SessionID: s.id, Time: time.Now(), Status: &StatusEvent{Phase: "launching"}})
-		if err := m.launchApp(ctx, s, bundleID, nil, nil); err != nil {
+		if _, err := m.launchApp(ctx, s, bundleID, nil, nil); err != nil {
 			return err
 		}
 	}
@@ -353,20 +353,21 @@ func (m *RuntimeManager) StartOver(ctx context.Context, id string) (bool, error)
 	return true, nil
 }
 
-func (m *RuntimeManager) LaunchApp(ctx context.Context, id, bundleID string, env map[string]string, args []string) error {
+func (m *RuntimeManager) LaunchApp(ctx context.Context, id, bundleID string, env map[string]string, args []string) (int, error) {
 	s, err := m.lookup(id)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if bundleID == "" {
-		return fmt.Errorf("bundle id is required")
+		return 0, fmt.Errorf("bundle id is required")
 	}
 	s.publish(Event{SessionID: id, Time: time.Now(), Status: &StatusEvent{Phase: "launching"}})
-	if err := m.launchApp(ctx, s, bundleID, env, args); err != nil {
-		return err
+	pid, err := m.launchApp(ctx, s, bundleID, env, args)
+	if err != nil {
+		return 0, err
 	}
 	s.publish(Event{SessionID: id, Time: time.Now(), Status: &StatusEvent{Phase: "running"}})
-	return nil
+	return pid, nil
 }
 
 func (m *RuntimeManager) TerminateApp(ctx context.Context, id, bundleID string) error {
@@ -607,26 +608,26 @@ func (m *RuntimeManager) terminateApp(ctx context.Context, udid, bundleID string
 	return nil
 }
 
-func (m *RuntimeManager) launchApp(ctx context.Context, s *Session, bundleID string, env map[string]string, args []string) error {
+func (m *RuntimeManager) launchApp(ctx context.Context, s *Session, bundleID string, env map[string]string, args []string) (int, error) {
 	if s.reusesDevice() {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, reusedTimeout)
 		defer cancel()
 	}
-	cmd := m.simctlCommand(ctx, append([]string{"launch", s.deviceUDID, bundleID}, args...)...)
+	cmd := m.simctlCommand(ctx, append(platform.LaunchArgs(s.deviceUDID, bundleID), args...)...)
 	cmd.Env = os.Environ()
 	for k, v := range env {
 		cmd.Env = append(cmd.Env, k+"="+v)
 	}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("simctl launch: %w\n%s", err, out)
+		return 0, fmt.Errorf("simctl launch: %w\n%s", err, out)
 	}
 	s.setBundleID(bundleID)
 	// A simulator that launches an app works. If the app fails now, a restart of the
 	// simulator would only delay the message.
 	s.setReusedDevice(false)
-	return nil
+	return platform.LaunchedPID(out, bundleID), nil
 }
 
 func (m *RuntimeManager) bootWithRetry(ctx context.Context, udid string) error {

@@ -31,10 +31,10 @@ type RunOptions struct {
 	PC              ProjectConfig
 	Watch           bool
 	PreviewSelector string
+	Expr            string // Swift expression to show instead of a #Preview (oneshot only)
 	Serve           bool
 	PreferredDevice string
 	ReuseBuild      bool
-	FullThunk       bool
 	Strict          bool
 	NoHeadless      bool
 	MaxThunkFiles   int             // max tracked files for incremental thunk (0 = unlimited)
@@ -78,6 +78,7 @@ func compileConfigFromSettings(s *build.Settings) codegen.CompileConfig {
 		BuiltProductsDir:    s.BuiltProductsDir,
 		DeploymentTarget:    s.DeploymentTarget,
 		SwiftVersion:        s.SwiftVersion,
+		SwiftFlags:          s.SwiftFlags,
 		ExtraIncludePaths:   s.ExtraIncludePaths,
 		ExtraFrameworkPaths: s.ExtraFrameworkPaths,
 		ExtraModuleMapFiles: s.ExtraModuleMapFiles,
@@ -98,13 +99,20 @@ func newSharedIndexCache(c *analysis.IndexStoreCache) *sharedIndexCache {
 	return &sharedIndexCache{cache: c}
 }
 
+// Get returns the current cache. It is nil when the Index Store is unavailable.
 func (s *sharedIndexCache) Get() *analysis.IndexStoreCache {
+	if s == nil {
+		return nil
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.cache
 }
 
 func (s *sharedIndexCache) Set(c *analysis.IndexStoreCache) {
+	if s == nil {
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.cache = c
@@ -115,38 +123,17 @@ func (s *sharedIndexCache) Set(c *analysis.IndexStoreCache) {
 // body-only changes can introduce new type references that the stale graph misses.
 const defaultStaleThreshold = 5
 
-// watchState holds mutable state for the watch loop, protected by a mutex.
-// Immutable configuration (device, injection, etc.) lives in watchContext.
-type watchState struct {
-	mu              sync.Mutex
-	reloadCounter   int
-	previewSelector string
-	previewIndex    int                       // current 0-based preview index
-	previewCount    int                       // total number of #Preview blocks (0 = unknown)
-	building        bool                      // true while rebuildAndRelaunch is running
-	skeletonMap     map[string]string         // file path → skeleton hash
-	trackedFiles    []string                  // target + dependency file paths
-	depGraph        *analysis.DependencyGraph // transitive dependency graph (nil = fallback to rebuild)
-	indexCache      *sharedIndexCache         // shared Index Store cache (nil = fallback to parser)
-
-	maxThunkFiles    int // max tracked files for incremental thunk (0 = unlimited)
-	preThunkDepth    int // initial thunk generation depth
-	incrementalCount int // consecutive incremental reloads since last rebuild
-
-	// LRU eviction state: usageTick is a monotonic counter incremented on each
-	// file touch; lastUsed maps cleaned file paths to their last usage tick.
-	usageTick int64
-	lastUsed  map[string]int64
-}
-
-// watchContext holds immutable configuration for the watch loop.
-// These values are set once during initialization and never modified.
+// watchContext holds the configuration for the watch loop. It is set once during
+// initialization, except for injection, which the event loop replaces when the
+// network rules change.
 type watchContext struct {
 	device        string // simulator device identifier for simctl
 	deviceSetPath string // custom device set path for simctl --set
 	injection     injection
-	streamID      string // protocol stream id in serve mode
-	serve         bool   // true when running in serve mode (IDE integration)
+	networkRules  *nethook.Rules // the rules at launch, whose file the loop follows
+	streamID      string         // protocol stream id in serve mode
+	serve         bool           // true when running in serve mode (IDE integration)
+	strict        bool           // true when members that fail in the thunk are an error
 	ew            *protocol.EventWriter
 
 	// Injected runners for testability.
@@ -210,15 +197,4 @@ func newPreviewDirs(projectPath string, deviceUDID string) (previewDirs, error) 
 		Staging:     filepath.Join(session, "staging"),
 		Socket:      socketPath,
 	}, nil
-}
-
-// buildSkeletonMap computes skeleton hashes for the given files.
-func buildSkeletonMap(files []string) map[string]string {
-	m := make(map[string]string, len(files))
-	for _, f := range files {
-		if sk, err := analysis.Skeleton(f); err == nil {
-			m[filepath.Clean(f)] = sk
-		}
-	}
-	return m
 }

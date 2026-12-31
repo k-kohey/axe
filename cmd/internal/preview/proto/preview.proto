@@ -97,9 +97,11 @@ message StreamStopped {
   string diagnostic = 3;   // compiler output excerpt for build errors
 }
 
-// StreamStatus reports progress during stream initialization.
+// StreamStatus reports progress of the launch and of later reloads.
 message StreamStatus {
-  string phase = 1;  // "booting", "building", "installing", "running", "degraded"
+  // "booting", "reusing_build", "building", "compiling_thunk", "installing", "running", or
+  // "build_failed" when the code does not compile and the previous preview keeps running.
+  string phase = 1;
 }
 
 // ProtocolError reports a protocol-level error (e.g. invalid command JSON).

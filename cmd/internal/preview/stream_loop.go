@@ -4,8 +4,11 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"os"
 	"path/filepath"
+	"slices"
 
+	"github.com/k-kohey/axe/internal/nethook"
 	"github.com/k-kohey/axe/internal/preview/build"
 	pb "github.com/k-kohey/axe/internal/preview/previewproto"
 	"github.com/k-kohey/axe/internal/preview/watch"
@@ -30,6 +33,7 @@ type eventLoopConfig struct {
 	nextPreviewCh  <-chan struct{}
 	forceRebuildCh <-chan struct{}
 	inputCh        <-chan *pb.Input
+	rulesCh        <-chan *nethook.Rules
 	idbErrCh       <-chan error
 	bootDiedCh     <-chan struct{}
 
@@ -47,14 +51,28 @@ type eventLoopConfig struct {
 	onFatal func(reason, message string)
 }
 
+// fileChangeBuffer is the size of eventLoopConfig.fileChangeCh. The watcher drops events when it is
+// full, and the loop does not receive any while it builds.
+const fileChangeBuffer = 1000
+
+// receiveAll returns first and what is waiting in ch.
+func receiveAll(first string, ch <-chan string) []string {
+	paths := []string{filepath.Clean(first)}
+	for {
+		select {
+		case path := <-ch:
+			paths = append(paths, filepath.Clean(path))
+		default:
+			slices.Sort(paths)
+			return slices.Compact(paths)
+		}
+	}
+}
+
 // runEventLoop is the unified event loop shared by single-stream and multi-stream modes.
 // It blocks until the context is cancelled or a fatal event occurs (boot crash, idb error).
 func runEventLoop(ctx context.Context, cfg *eventLoopConfig) error {
 	sourceFile := cfg.sourceFile
-
-	cfg.ws.mu.Lock()
-	trackedSet := buildTrackedSet(cfg.ws.trackedFiles)
-	cfg.ws.mu.Unlock()
 
 	inputCtx, stopInput := context.WithCancel(ctx)
 	defer stopInput()
@@ -62,6 +80,27 @@ func runEventLoop(ctx context.Context, cfg *eventLoopConfig) error {
 
 	db := watch.NewDebouncer()
 	defer db.Stop()
+
+	// Undoing an edit that does not compile needs no reload, but the client has to know.
+	reportRecovery := func() {
+		if cfg.ws.reportedFailure && cfg.ws.upToDate() {
+			sendResult(cfg.wctx, cfg.ws, false)
+		}
+	}
+	// Finds changes from before the watcher was started, and those of dropped events.
+	catchUp := func() {
+		for _, path := range cfg.ws.missedChanges() {
+			db.HandleFileChange(path, cfg.ws.trackedSet())
+		}
+		reportRecovery()
+	}
+	update := func() {
+		if !cfg.ws.upToDate() {
+			showCurrentCode(ctx, sourceFile, cfg.pc, cfg.bs, cfg.dirs, cfg.wctx, cfg.ws)
+		}
+		catchUp()
+	}
+	catchUp()
 
 	for {
 		select {
@@ -72,70 +111,37 @@ func runEventLoop(ctx context.Context, cfg *eventLoopConfig) error {
 			return nil
 
 		case path := <-cfg.fileChangeCh:
-			// If a transitive dependency graph is available, ignore files
-			// outside it entirely — they cannot affect the current preview.
-			cfg.ws.mu.Lock()
-			graph := cfg.ws.depGraph
-			cfg.ws.mu.Unlock()
-			if graph != nil && !graph.Contains(filepath.Clean(path)) {
-				slog.Debug("Ignoring file change outside dependency graph", "path", path)
-				continue
+			for _, path := range cfg.ws.relevantChanges(receiveAll(path, cfg.fileChangeCh)) {
+				db.HandleFileChange(path, cfg.ws.trackedSet())
 			}
-			db.HandleFileChange(path, trackedSet)
+			reportRecovery()
 
-		case changedFile := <-db.TrackedCh:
-			cfg.ws.mu.Lock()
-			prev := cfg.ws.skeletonMap[changedFile]
-			cfg.ws.mu.Unlock()
+		case <-db.TrackedCh:
+			update()
 
-			strategy, newSkeleton := classifyChange(changedFile, prev)
-
-			switch strategy {
-			case strategyHotReload:
-				cfg.ws.mu.Lock()
-				cfg.ws.skeletonMap[changedFile] = newSkeleton
-				cfg.ws.mu.Unlock()
-				if err := reloadMultiFile(ctx, sourceFile, cfg.bs, cfg.dirs, cfg.wctx, cfg.ws); err != nil {
-					slog.Warn("Hot-reload error", "err", err)
-				}
-				// NOTE: The depGraph is intentionally NOT refreshed after hot-reload.
-				// A body-only change could introduce a new type reference (e.g. NewView()),
-				// but recomputing the graph here would add latency to the fastest path.
-				// The graph is refreshed on the next structural change (rebuild) or file switch.
-			case strategyRebuild:
-				if err := rebuildAndRelaunch(ctx, sourceFile, cfg.pc, cfg.bs, cfg.dirs, cfg.wctx, cfg.ws); err != nil {
-					slog.Warn("Rebuild error", "err", err)
-				}
-				// Recompute skeletons and trackedSet after rebuild
-				// (rebuildAndRelaunch may update trackedFiles and depGraph).
-				trackedSet = refreshTrackedState(cfg.ws)
-			}
-
-		case depFiles := <-db.DepCh:
+		case <-db.DepCh:
 			db.ClearDepTimer()
-			if !tryIncrementalReload(ctx, depFiles, sourceFile, cfg.pc, cfg.bs, cfg.dirs, cfg.wctx, cfg.ws) {
-				if err := rebuildAndRelaunch(ctx, sourceFile, cfg.pc, cfg.bs, cfg.dirs, cfg.wctx, cfg.ws); err != nil {
-					slog.Warn("Dependency rebuild error", "err", err)
-				}
-			}
-			// Rebuild skeletonMap and trackedSet after potential changes.
-			trackedSet = refreshTrackedState(cfg.ws)
+			update()
 
 		case newFile := <-cfg.switchFileCh:
-			db.Reset()
-			newSrc, newSet := handleSwitchFileCmd(ctx, newFile, sourceFile, trackedSet, cfg.pc, cfg.bs, cfg.dirs, cfg.wctx, cfg.ws)
-			sourceFile = newSrc
-			trackedSet = newSet
+			shown := handleSwitchFileCmd(ctx, newFile, sourceFile, cfg.pc, cfg.bs, cfg.dirs, cfg.wctx, cfg.ws)
+			if shown != sourceFile {
+				db.Reset() // the new preview is up to date
+			}
+			sourceFile = shown
+			catchUp()
 
 		case <-cfg.nextPreviewCh:
-			handleNextPreviewCmd(ctx, sourceFile, cfg.bs, cfg.dirs, cfg.wctx, cfg.ws)
+			handleNextPreviewCmd(ctx, sourceFile, cfg.pc, cfg.bs, cfg.dirs, cfg.wctx, cfg.ws)
+			catchUp()
 
 		case <-cfg.forceRebuildCh:
-			if err := rebuildAndRelaunch(ctx, sourceFile, cfg.pc, cfg.bs, cfg.dirs, cfg.wctx, cfg.ws); err != nil {
-				slog.Warn("Force rebuild error", "err", err)
-			}
-			// rebuildAndRelaunch updates ws.trackedFiles; sync local state.
-			trackedSet = refreshTrackedState(cfg.ws)
+			rebuildAndRelaunch(ctx, sourceFile, cfg.pc, cfg.bs, cfg.dirs, cfg.wctx, cfg.ws)
+			catchUp()
+
+		case rules := <-cfg.rulesCh:
+			applyRules(ctx, rules, cfg.bs, cfg.dirs, &cfg.wctx, cfg.ws)
+			catchUp()
 
 		case <-cfg.bootDiedCh:
 			msg := "simulator crashed unexpectedly"
@@ -161,31 +167,40 @@ func runEventLoop(ctx context.Context, cfg *eventLoopConfig) error {
 	}
 }
 
+// applyRules restarts the app with new network rules. The rules of a running app
+// never change, so no request can see half of an update. A restart also drops the
+// responses that the app keeps in memory.
+//
+// A failed launch is tried once more. The old app is gone by then, and saving the
+// same rules again would not count as a change.
+func applyRules(ctx context.Context, rules *nethook.Rules, bs *build.Settings, dirs previewDirs, wctx *watchContext, ws *watchState) {
+	fmt.Fprintln(os.Stderr, "\nNetwork rules changed, relaunching...")
+	inj, err := prepareInjection(ctx, dirs, bs.DeploymentTarget, rules, wctx.toolchain)
+	if err == nil {
+		wctx.injection = inj
+		thunk := ws.thunkDylib
+		err = relaunch(ctx, thunk, dirs, bs, *wctx, ws)
+		if err != nil && ctx.Err() == nil {
+			slog.Warn("Relaunch failed, trying once more", "err", err)
+			err = relaunch(ctx, thunk, dirs, bs, *wctx, ws)
+		}
+	}
+	if err != nil && ctx.Err() == nil {
+		slog.Warn("Failed to apply the network rules", "err", err)
+	}
+}
+
 // runStreamLoop is the per-stream event loop for multi-stream mode.
 // It assembles an eventLoopConfig from the stream and delegates to runEventLoop.
 func runStreamLoop(ctx context.Context, s *stream, sm *StreamManager,
 	bs *build.Settings, idbErrCh <-chan error) error {
-
-	wctx := watchContext{
-		device:        s.deviceUDID,
-		deviceSetPath: sm.deviceSetPath,
-		injection:     s.injection,
-		streamID:      s.id,
-		serve:         true,
-		ew:            sm.ew,
-		build:         sm.build,
-		toolchain:     sm.toolchain,
-		app:           streamAppRunner(s, sm.app),
-		copier:        sm.copier,
-		sources:       sm.sources,
-	}
 
 	cfg := &eventLoopConfig{
 		sourceFile:     s.file,
 		pc:             sm.pc,
 		bs:             bs,
 		dirs:           s.dirs,
-		wctx:           wctx,
+		wctx:           newStreamWatchContext(s, sm),
 		ws:             s.ws,
 		hid:            s.hid,
 		fileChangeCh:   s.fileChangeCh,
@@ -193,6 +208,7 @@ func runStreamLoop(ctx context.Context, s *stream, sm *StreamManager,
 		nextPreviewCh:  s.nextPreviewCh,
 		forceRebuildCh: s.forceRebuildCh,
 		inputCh:        s.inputCh,
+		rulesCh:        watchRules(ctx, s.networkRules),
 		idbErrCh:       idbErrCh,
 		onFatal: func(reason, message string) {
 			s.sendStopped(sm.ew, reason, message, "")
@@ -209,78 +225,20 @@ func streamAppRunner(s *stream, fallback AppRunner) AppRunner {
 	return fallback
 }
 
-// runDegradedStreamLoop handles a degraded stream where hot-reload is unavailable.
-// Only Input events and fatal runtime events are processed.
-// SwitchFile, NextPreview, and ForceRebuild commands are rejected with a
-// "degraded" status re-send to inform the extension.
-func runDegradedStreamLoop(ctx context.Context, s *stream, sm *StreamManager, idbErrCh <-chan error) error {
-	sendDegradedRejection := func() {
-		if err := sm.ew.Send(&pb.Event{
-			StreamId: s.id,
-			Payload:  &pb.Event_StreamStatus{StreamStatus: &pb.StreamStatus{Phase: "degraded"}},
-		}); err != nil {
-			slog.Warn("Failed to re-send degraded status", "streamId", s.id, "err", err)
-		}
+func newStreamWatchContext(s *stream, sm *StreamManager) watchContext {
+	return watchContext{
+		device:        s.deviceUDID,
+		deviceSetPath: sm.deviceSetPath,
+		injection:     s.injection,
+		networkRules:  s.networkRules,
+		streamID:      s.id,
+		serve:         true,
+		strict:        sm.strict,
+		ew:            sm.ew,
+		build:         sm.build,
+		toolchain:     sm.toolchain,
+		app:           streamAppRunner(s, sm.app),
+		copier:        sm.copier,
+		sources:       sm.sources,
 	}
-
-	inputCtx, stopInput := context.WithCancel(ctx)
-	defer stopInput()
-	go forwardInput(inputCtx, s.inputCh, s.hid)
-
-	for {
-		select {
-		case <-ctx.Done():
-			return nil
-
-		case <-s.switchFileCh:
-			slog.Info("SwitchFile rejected in degraded mode", "streamId", s.id)
-			sendDegradedRejection()
-
-		case <-s.nextPreviewCh:
-			slog.Info("NextPreview rejected in degraded mode", "streamId", s.id)
-			sendDegradedRejection()
-
-		case <-s.forceRebuildCh:
-			slog.Info("ForceRebuild rejected in degraded mode", "streamId", s.id)
-			sendDegradedRejection()
-
-		case err, ok := <-idbErrCh:
-			if ok && err != nil {
-				msg := fmt.Sprintf("idb_companion error: %v", err)
-				s.sendStopped(sm.ew, "runtime_error", msg, "")
-				return fmt.Errorf("idb error: %w", err)
-			}
-		}
-	}
-}
-
-// refreshTrackedState rebuilds the skeleton map and tracked set without holding
-// ws.mu during file I/O (buildSkeletonMap reads and hashes each file).
-// Returns the new trackedSet for the caller's local variable.
-//
-// This function snapshots trackedFiles and swaps skeletonMap across two separate
-// lock regions. This is safe because the only caller is runEventLoop's
-// single-goroutine select loop, which serializes all ws state transitions.
-func refreshTrackedState(ws *watchState) map[string]bool {
-	ws.mu.Lock()
-	files := append([]string{}, ws.trackedFiles...)
-	ws.mu.Unlock()
-
-	newSkeletonMap := buildSkeletonMap(files) // file I/O — must be outside lock
-	newTrackedSet := buildTrackedSet(files)
-
-	ws.mu.Lock()
-	ws.skeletonMap = newSkeletonMap
-	ws.mu.Unlock()
-
-	return newTrackedSet
-}
-
-// buildTrackedSet creates a set of cleaned file paths for efficient lookup.
-func buildTrackedSet(files []string) map[string]bool {
-	set := make(map[string]bool, len(files))
-	for _, f := range files {
-		set[filepath.Clean(f)] = true
-	}
-	return set
 }

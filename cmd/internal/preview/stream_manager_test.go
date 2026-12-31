@@ -808,9 +808,7 @@ func TestStreamManager_SharedIndexCache(t *testing.T) {
 		s.deviceUDID = udid
 
 		// Initialize per-stream watchState with the shared cache.
-		s.ws = &watchState{
-			indexCache: sm.indexCache, // shared reference
-		}
+		s.ws = newTestWatchState(sm.indexCache) // shared reference
 
 		switch s.id {
 		case "stream-a":
@@ -928,7 +926,7 @@ func waitForStreamCount(t *testing.T, sm *StreamManager, n int, timeout time.Dur
 	}
 }
 
-func TestDegradedStreamLoop_RejectsCommands(t *testing.T) {
+func TestStreamLoop_ExitsOnRuntimeError(t *testing.T) {
 	t.Parallel()
 
 	var buf syncBuffer
@@ -936,69 +934,8 @@ func TestDegradedStreamLoop_RejectsCommands(t *testing.T) {
 	sm := newTestStreamManagerWithRunners(ew)
 
 	s := &stream{
-		id:             "degraded-1",
-		degraded:       true,
-		switchFileCh:   make(chan string, 1),
-		nextPreviewCh:  make(chan struct{}, 1),
-		forceRebuildCh: make(chan struct{}, 1),
-		inputCh:        make(chan *pb.Input, inputQueueSize),
-		fileChangeCh:   make(chan string, 1),
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	idbErrCh := make(chan error, 1)
-
-	// Start degraded loop in a goroutine.
-	loopDone := make(chan error, 1)
-	go func() {
-		loopDone <- runDegradedStreamLoop(ctx, s, sm, idbErrCh)
-	}()
-
-	// Send commands that should be rejected.
-	s.switchFileCh <- "/new/file.swift"
-	s.nextPreviewCh <- struct{}{}
-	s.forceRebuildCh <- struct{}{}
-
-	// Wait for all 3 rejection events.
-	waitForEvents(t, &buf, 3, 2*time.Second)
-
-	// Cancel context to stop the loop.
-	cancel()
-
-	select {
-	case err := <-loopDone:
-		if err != nil {
-			t.Fatalf("degraded loop returned unexpected error: %v", err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for degraded loop to exit")
-	}
-
-	events := collectEvents(t, &buf)
-	if len(events) != 3 {
-		t.Fatalf("expected 3 rejection events, got %d", len(events))
-	}
-	for i, e := range events {
-		if e.StreamStatus == nil {
-			t.Errorf("event %d: expected StreamStatus, got %+v", i, e)
-			continue
-		}
-		if phase, _ := e.StreamStatus["phase"].(string); phase != "degraded" {
-			t.Errorf("event %d: phase = %q, want \"degraded\"", i, phase)
-		}
-	}
-}
-
-func TestDegradedStreamLoop_ExitsOnRuntimeError(t *testing.T) {
-	t.Parallel()
-
-	var buf syncBuffer
-	ew := protocol.NewEventWriter(&buf)
-	sm := newTestStreamManagerWithRunners(ew)
-
-	s := &stream{
-		id:             "degraded-runtime-error",
-		degraded:       true,
+		id:             "runtime-error",
+		ws:             newTestWatchState(nil),
 		switchFileCh:   make(chan string, 1),
 		nextPreviewCh:  make(chan struct{}, 1),
 		forceRebuildCh: make(chan struct{}, 1),
@@ -1011,7 +948,7 @@ func TestDegradedStreamLoop_ExitsOnRuntimeError(t *testing.T) {
 
 	loopDone := make(chan error, 1)
 	go func() {
-		loopDone <- runDegradedStreamLoop(ctx, s, sm, idbErrCh)
+		loopDone <- runStreamLoop(ctx, s, sm, &build.Settings{}, idbErrCh)
 	}()
 
 	idbErrCh <- fmt.Errorf("runtime stream failed")
@@ -1022,7 +959,7 @@ func TestDegradedStreamLoop_ExitsOnRuntimeError(t *testing.T) {
 			t.Fatal("expected error on runtime failure, got nil")
 		}
 	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for degraded loop to exit on runtime failure")
+		t.Fatal("timed out waiting for the loop to exit on runtime failure")
 	}
 
 	// Verify StreamStopped was sent.
@@ -1054,8 +991,8 @@ func (a *cleanupCountingAppRunner) Install(context.Context, string, string, stri
 	return nil
 }
 func (a *cleanupCountingAppRunner) StartOver(context.Context) (bool, error) { return false, nil }
-func (a *cleanupCountingAppRunner) Launch(context.Context, string, string, string, map[string]string, []string) error {
-	return nil
+func (a *cleanupCountingAppRunner) Launch(context.Context, string, string, string, map[string]string, []string) (int, error) {
+	return 0, nil
 }
 
 func TestStreamManager_CleanupStreamResources_Idempotent(t *testing.T) {
@@ -1065,9 +1002,11 @@ func TestStreamManager_CleanupStreamResources_Idempotent(t *testing.T) {
 
 	// Create a preparer with a fake runner that returns valid settings,
 	// then call Prepare() to populate the cache so that Cached() returns non-nil.
-	output := []byte(`    PRODUCT_MODULE_NAME = TestModule
-    PRODUCT_BUNDLE_IDENTIFIER = com.example.TestModule
+	output := []byte(`    FULL_PRODUCT_NAME = TestModule.app
     IPHONEOS_DEPLOYMENT_TARGET = 17.0
+    PRODUCT_BUNDLE_IDENTIFIER = com.example.TestModule
+    PRODUCT_MODULE_NAME = TestModule
+    TARGET_NAME = TestModule
 `)
 	br := &fakeBuildRunner{fetchOutput: output}
 	pc := ProjectConfig{Project: "/tmp/TestProject.xcodeproj", Scheme: "TestScheme"}
@@ -1114,5 +1053,15 @@ func TestStreamManager_CleanupStreamResources_Idempotent(t *testing.T) {
 
 	if _, err := os.Stat(socketPath); !os.IsNotExist(err) {
 		t.Fatalf("socket file still exists after cleanup: %v", err)
+	}
+}
+
+func TestStreamManager_StreamsShareBuildLog(t *testing.T) {
+	sm := newTestStreamManagerWithRunners(protocol.NewEventWriter(&syncBuffer{}))
+	config := func() launchThunkConfig {
+		return sm.launchThunkConfig(&stream{}, &build.Settings{}, &baseline{}, true, func(string) {})
+	}
+	if first, second := config().builds, config().builds; first == nil || first != second {
+		t.Errorf("build logs = %p and %p, want the same one", first, second)
 	}
 }

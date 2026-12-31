@@ -53,6 +53,19 @@ func AxeDeviceSetPath() (string, error) {
 	return filepath.Join(home, "Library", "Developer", "axe", "Simulator Devices"), nil
 }
 
+// ensureAxeDeviceSet returns AxeDeviceSetPath and creates the directory on first use, because
+// simctl does not accept a device set that does not exist.
+func ensureAxeDeviceSet() (string, error) {
+	path, err := AxeDeviceSetPath()
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(path, 0o755); err != nil {
+		return "", fmt.Errorf("creating axe device set directory: %w", err)
+	}
+	return path, nil
+}
+
 // ResolveAxeSimulator finds or creates a simulator in the axe device set.
 // It returns the UDID, device set path, and whether the device is external
 // (belongs to the standard Xcode simulator set rather than the axe set).
@@ -84,12 +97,9 @@ func AxeDeviceSetPath() (string, error) {
 // into the runtime session. The current behavior is acceptable for typical usage since
 // duplicate creation is harmless and same-device collision is unlikely in practice.
 func ResolveAxeSimulator(simctl SimctlRunner, preferredUDID string) (udid, deviceSetPath string, isExternal bool, err error) {
-	deviceSetPath, err = AxeDeviceSetPath()
+	deviceSetPath, err = ensureAxeDeviceSet()
 	if err != nil {
 		return "", "", false, err
-	}
-	if err := os.MkdirAll(deviceSetPath, 0o755); err != nil {
-		return "", "", false, fmt.Errorf("creating axe device set directory: %w", err)
 	}
 
 	listCtx, listCancel := simctlContext()

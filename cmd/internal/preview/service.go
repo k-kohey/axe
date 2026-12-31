@@ -7,14 +7,11 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
-	"path/filepath"
-	"strconv"
 	"syscall"
 	"time"
 
 	"github.com/k-kohey/axe/internal/nethook"
 	"github.com/k-kohey/axe/internal/platform"
-	"github.com/k-kohey/axe/internal/preview/analysis"
 	"github.com/k-kohey/axe/internal/preview/build"
 	pb "github.com/k-kohey/axe/internal/preview/previewproto"
 	"github.com/k-kohey/axe/internal/preview/protocol"
@@ -93,7 +90,7 @@ func Run(opts RunOptions) error {
 	br, tc, ar, fc, sl := defaultRunners()
 
 	// Fail before the slow build and boot if there is nothing to preview.
-	if _, err := analysis.FindPreview(opts.SourceFile, opts.PreviewSelector); err != nil {
+	if _, err := resolvePreview(opts.SourceFile, opts.PreviewSelector, opts.Expr); err != nil {
 		return err
 	}
 
@@ -151,6 +148,7 @@ func Run(opts RunOptions) error {
 
 	sendStatus("building")
 	done = step.begin("Building...")
+	code := readBaseline([]string{opts.SourceFile})
 	var result *build.Result
 	if opts.Preparer != nil {
 		result, err = opts.Preparer.Prepare(ctx)
@@ -164,55 +162,30 @@ func Run(opts RunOptions) error {
 	}
 	bs := result.Settings
 
-	// Use CompileStrategy to decide between full and main-only thunk compilation.
-	var depGraph *analysis.DependencyGraph
-	var trackedFiles []string
-	var indexCache *sharedIndexCache
-
-	strategy := NewCompileStrategy(opts.Watch, opts.Serve, opts.FullThunk, opts.Strict)
-	compilers := map[CompileMode]CompileFunc{
-		CompileModeFull: func(ctx context.Context) (string, error) {
-			// Load Index Store cache for fast in-memory dependency resolution.
-			projectRoot := opts.PC.ProjectRoot()
-			rawCache, cacheErr := analysis.LoadIndexStore(ctx, dirs.IndexStorePath(), projectRoot)
-			if cacheErr != nil && ctx.Err() == nil {
-				slog.Warn("Index store cache unavailable", "err", cacheErr)
-			}
-			indexCache = newSharedIndexCache(rawCache)
-
-			dg, _, err := analysis.ResolveTransitiveDependencies(ctx, opts.SourceFile, indexCache.Get())
-			if err != nil && ctx.Err() == nil {
-				slog.Warn("Failed to resolve dependencies, proceeding with target only", "err", err)
-			}
-			depGraph = dg
-
-			tf := []string{opts.SourceFile}
-			if dg != nil {
-				tf = append(tf, dg.DepsUpTo(opts.PreThunkDepth)...)
-			}
-			slog.Debug("Tracked files", "count", len(tf), "files", tf)
-
-			files, tf, err := parseAndFilterTrackedFiles(opts.SourceFile, tf, indexCache.Get())
-			if err != nil {
-				return "", err
-			}
-			trackedFiles = tf
-
-			return compileFullThunkFiles(ctx, opts.SourceFile, files, indexCache.Get(), bs, dirs, opts.PreviewSelector, 0, tc)
-		},
-		CompileModeMainOnly: func(ctx context.Context) (string, error) {
-			return compileMainOnlyPipeline(ctx, opts.SourceFile, bs, dirs, opts.PreviewSelector, 0, tc)
-		},
-	}
-
+	indexCache := newSharedIndexCache(nil)
+	builds := &buildLog{}
 	done = step.begin("Compiling thunk...")
-	compileResult, err := ExecuteCompileStrategy(ctx, strategy, compilers)
+	thunk, err := compileLaunchThunk(ctx, launchThunkConfig{
+		sourceFile:    opts.SourceFile,
+		selector:      opts.PreviewSelector,
+		pc:            opts.PC,
+		bs:            bs,
+		dirs:          dirs,
+		indexCache:    indexCache,
+		builds:        builds,
+		preThunkDepth: opts.PreThunkDepth,
+		strict:        opts.Strict,
+		build:         br,
+		toolchain:     tc,
+		code:          code,
+		justBuilt:     result.Built,
+		onStatus:      sendStatus,
+	})
 	done()
 	if err != nil {
 		sendStopped("build_error", err.Error(), "")
 		return err
 	}
-	dylibPath := compileResult.DylibPath
 
 	// Create a runtime session.
 	sendStatus("booting")
@@ -275,27 +248,21 @@ func Run(opts RunOptions) error {
 		return err
 	}
 
-	sendStatus("running")
+	sendStatus(resultPhase(thunk.appStale))
 	done = step.begin("Launching app...")
-	launched, previewErr := showPreview(ctx, bs, inj, dylibPath, dirs.Socket, device, deviceSetPath, runtimeApp)
+	launched, previewErr := showPreview(ctx, bs, inj, thunk.dylibPath, dirs.Socket, device, deviceSetPath, runtimeApp)
 	done()
-	if !launched || previewErr != nil && compileResult.Degraded && ctx.Err() == nil {
-		// Without a launch or in degraded mode, nothing can reload the preview after an edit,
-		// so there is nothing to wait for.
+	if !launched {
 		sendStopped("runtime_error", previewErr.Error(), "")
 		return previewErr
 	}
 	reportPreviewFailure(ctx, previewErr)
 
-	// Count previews for StreamStarted.
-	previewCount := 0
-	if blocks, parseErr := analysis.PreviewBlocks(opts.SourceFile); parseErr == nil {
-		previewCount = len(blocks)
-	}
+	ws := newWatchState(thunk, previewErr, opts.PreviewSelector, indexCache, builds, opts.MaxThunkFiles, opts.PreThunkDepth)
 
 	// Send StreamStarted event in serve mode.
 	if ew != nil {
-		if err := ew.Send(&pb.Event{StreamId: defaultStreamID, Payload: &pb.Event_StreamStarted{StreamStarted: &pb.StreamStarted{PreviewCount: int32(previewCount)}}}); err != nil {
+		if err := ew.Send(&pb.Event{StreamId: defaultStreamID, Payload: &pb.Event_StreamStarted{StreamStarted: &pb.StreamStarted{PreviewCount: int32(ws.previewCount)}}}); err != nil {
 			slog.Warn("Failed to send StreamStarted", "err", err)
 		}
 	}
@@ -309,36 +276,14 @@ func Run(opts RunOptions) error {
 		go relaySimRuntimeEvents(streamCtx, runtime, sessionInfo.ID, idbErrCh)
 	}
 
-	if compileResult.Degraded {
-		sendStatus("degraded")
-		slog.Warn("Running in degraded mode: hot-reload not available")
-		fmt.Fprintln(os.Stderr, "Preview launched in degraded mode (hot-reload disabled).")
-
-		// Block until termination signal or fatal event.
-		// Without this, the deferred cleanup would run immediately, stopping
-		// the simulator and making the degraded preview useless.
-		select {
-		case <-ctx.Done():
-			return nil
-		case err := <-idbErrCh:
-			if err != nil {
-				msg := fmt.Sprintf("idb_companion error: %v", err)
-				sendStopped("runtime_error", msg, "")
-				return fmt.Errorf("idb error: %w", err)
-			}
-			return nil
-		}
-	}
-
-	// Compute initial skeleton hashes for all tracked files.
-	skeletonMap := buildSkeletonMap(trackedFiles)
-
 	wctx := watchContext{
 		device:        device,
 		deviceSetPath: deviceSetPath,
 		injection:     inj,
+		networkRules:  opts.NetworkRules,
 		streamID:      defaultStreamID,
 		serve:         opts.Serve,
+		strict:        opts.Strict,
 		ew:            ew,
 		build:         br,
 		toolchain:     tc,
@@ -347,33 +292,7 @@ func Run(opts RunOptions) error {
 		sources:       sl,
 	}
 
-	initialIndex := 0
-	if idx, err := strconv.Atoi(opts.PreviewSelector); err == nil {
-		initialIndex = idx
-	}
-
-	// Initialize LRU state for all tracked files.
-	initialLastUsed := make(map[string]int64, len(trackedFiles))
-	for i, f := range trackedFiles {
-		initialLastUsed[filepath.Clean(f)] = int64(i + 1)
-	}
-
-	ws := &watchState{
-		reloadCounter:   1, // 0 was used for the initial launch
-		previewSelector: opts.PreviewSelector,
-		previewIndex:    initialIndex,
-		previewCount:    previewCount,
-		skeletonMap:     skeletonMap,
-		trackedFiles:    trackedFiles,
-		depGraph:        depGraph,
-		indexCache:      indexCache,
-		maxThunkFiles:   opts.MaxThunkFiles,
-		preThunkDepth:   opts.PreThunkDepth,
-		usageTick:       int64(len(trackedFiles)),
-		lastUsed:        initialLastUsed,
-	}
-
-	if previewErr == nil {
+	if !thunk.appStale && previewErr == nil {
 		fmt.Fprintln(os.Stderr, "Preview launched with hot-reload support.")
 	}
 	return runWatcher(ctx, opts.SourceFile, opts.PC, bs, dirs, wctx, ws, runtimeHID, idbErrCh, nil)
@@ -427,6 +346,7 @@ func runOneshot(ctx context.Context, opts RunOptions, br BuildRunner, tc Toolcha
 	err = sess.CapturePreview(ctx, CaptureRequest{
 		SourceFile:      opts.SourceFile,
 		PreviewSelector: opts.PreviewSelector,
+		Expr:            opts.Expr,
 		OnReady:         opts.OnReady,
 	})
 	if err == nil && opts.OnScreenshot != nil {

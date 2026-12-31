@@ -27,10 +27,6 @@ type stream struct {
 	cancel           context.CancelFunc
 	done             chan struct{} // closed when stream goroutine exits
 
-	// degraded is true when the stream launched using main-only thunk fallback.
-	// Hot-reload is not available in this mode.
-	degraded bool
-
 	// Per-stream command channels (buffered size 1).
 	switchFileCh   chan string
 	nextPreviewCh  chan struct{}
@@ -44,6 +40,8 @@ type stream struct {
 	appRunner AppRunner
 	ws        *watchState
 	injection injection
+
+	networkRules *nethook.Rules // the rules at launch, whose file the stream follows
 
 	// Prevents duplicate StreamStopped events.
 	stoppedOnce sync.Once
@@ -77,7 +75,7 @@ type StreamManager struct {
 	runtime simruntime.Manager
 	ew      *protocol.EventWriter
 
-	// strict mode disables degraded fallback.
+	// strict makes members that fail in the thunk an error instead of excluding them.
 	strict bool
 
 	// Shared project configuration.
@@ -93,10 +91,14 @@ type StreamManager struct {
 	// see fresh type/reference data without a stale in-memory snapshot.
 	indexCache *sharedIndexCache
 
+	// builds is shared like indexCache, because all streams use the same build directory.
+	builds *buildLog
+
 	// Shared file watcher (set by RunServe before starting command loop).
 	watcher *watch.SharedWatcher
 
 	// Network rules for every stream (set by RunServe before starting command loop, nil = none).
+	// Each stream follows changes of the file by itself, so streams share nothing that changes.
 	networkRules *nethook.Rules
 
 	// Incremental thunk configuration.
@@ -136,6 +138,7 @@ func newStreamManager(runtime simruntime.Manager, ew *protocol.EventWriter, pc P
 		deviceSetPath: deviceSetPath,
 		preparer:      preparer,
 		indexCache:    newSharedIndexCache(nil),
+		builds:        &buildLog{},
 		maxThunkFiles: maxThunkFiles,
 		preThunkDepth: preThunkDepth,
 		build:         br,
@@ -188,7 +191,7 @@ func (sm *StreamManager) handleAddStream(ctx context.Context, streamID string, a
 		nextPreviewCh:  make(chan struct{}, 1),
 		forceRebuildCh: make(chan struct{}, 1),
 		inputCh:        make(chan *pb.Input, inputQueueSize),
-		fileChangeCh:   make(chan string, 1),
+		fileChangeCh:   make(chan string, fileChangeBuffer),
 	}
 	sm.streams[streamID] = s
 	sm.mu.Unlock()

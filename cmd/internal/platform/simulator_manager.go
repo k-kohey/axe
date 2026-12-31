@@ -155,7 +155,7 @@ func parseAvailable(runtimesJSON, deviceTypesJSON []byte) ([]AvailableDeviceType
 // Add creates a new simulator in the axe device set.
 // It generates a sequential name like "axe iPhone 16 Pro (1)".
 func Add(simctl SimctlRunner, deviceType, runtime string, setDefault bool, store *ConfigStore) (ManagedSimulator, error) {
-	deviceSetPath, err := AxeDeviceSetPath()
+	deviceSetPath, err := ensureAxeDeviceSet()
 	if err != nil {
 		return ManagedSimulator{}, err
 	}

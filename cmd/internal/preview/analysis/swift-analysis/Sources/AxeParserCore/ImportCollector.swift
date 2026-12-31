@@ -2,11 +2,9 @@ import SwiftSyntax
 
 /// Collects import declarations from Swift source, excluding SwiftUI.
 ///
-/// Only `#if` blocks whose **every** import-bearing clause is a simple
-/// `canImport(X)` condition are preserved. Mixed chains (e.g.
-/// `#if os(macOS) ... #elseif canImport(UIKit)`) and compound conditions
-/// (`canImport(X) && DEBUG`) are skipped entirely because the thunk
-/// cannot reliably evaluate the non-`canImport` parts.
+/// Imports inside `#if` blocks keep their conditions. Thunks are compiled for the same
+/// platform and with the same compilation conditions as the module they replace code in, so
+/// the compiler picks the same branch it picked for the original file.
 final class ImportCollector: SyntaxVisitor {
   private(set) var imports: [String] = []
 
@@ -14,63 +12,55 @@ final class ImportCollector: SyntaxVisitor {
     super.init(viewMode: .sourceAccurate)
   }
 
-  // NOTE: Nested #if blocks inside canImport clauses are not recursively
-  // processed. This is acceptable because nested conditional imports are
-  // extremely rare in practice.
   override func visit(_ node: IfConfigDeclSyntax) -> SyntaxVisitorContinueKind {
-    // Pass 1: reject the entire block if any clause that is part of the
-    // chain has a non-canImport condition. This prevents partial
-    // reconstruction of mixed chains like `#if os(macOS) ... #elseif
-    // canImport(UIKit)` which would break mutual-exclusion semantics.
-    for clause in node.clauses {
-      guard isSimpleCanImport(clause.condition) else { return .skipChildren }
+    if let block = conditionalImports(in: node) {
+      imports.append(block)
     }
-
-    // Pass 2: all clauses are simple canImport — collect imports.
-    var blockLines: [String] = []
-    var emittedClauseCount = 0
-
-    for clause in node.clauses {
-      guard case .statements(let stmts) = clause.elements else { continue }
-
-      let importsInClause = stmts.compactMap { stmt -> String? in
-        guard let importDecl = stmt.item.as(ImportDeclSyntax.self) else { return nil }
-        let moduleName = importDecl.path.map { $0.name.text }.joined(separator: ".")
-        return moduleName == "SwiftUI" ? nil : importDecl.trimmedDescription
-      }
-      guard !importsInClause.isEmpty else { continue }
-
-      let directive = emittedClauseCount == 0 ? "#if" : "#elseif"
-      blockLines.append("\(directive) \(clause.condition!.trimmedDescription)")
-      blockLines.append(contentsOf: importsInClause)
-      emittedClauseCount += 1
-    }
-
-    if emittedClauseCount > 0 {
-      blockLines.append("#endif")
-      imports.append(blockLines.joined(separator: "\n"))
-    }
-
     return .skipChildren
-  }
-
-  private func isSimpleCanImport(_ condition: ExprSyntax?) -> Bool {
-    guard let condition,
-      let callExpr = condition.as(FunctionCallExprSyntax.self),
-      let declRef = callExpr.calledExpression.as(DeclReferenceExprSyntax.self),
-      declRef.baseName.text == "canImport"
-    else {
-      return false
-    }
-    return true
   }
 
   override func visit(_ node: ImportDeclSyntax) -> SyntaxVisitorContinueKind {
-    let text = node.trimmedDescription
-    let moduleName = node.path.map { $0.name.text }.joined(separator: ".")
-    if moduleName != "SwiftUI" {
+    if let text = importText(node) {
       imports.append(text)
     }
     return .skipChildren
+  }
+
+  /// Reproduces an `#if` block with everything but its imports removed, or nil if it has none.
+  /// Clauses without imports are kept: dropping one would change when later clauses apply.
+  private func conditionalImports(in node: IfConfigDeclSyntax) -> String? {
+    var lines: [String] = []
+    var hasImport = false
+
+    for clause in node.clauses {
+      let condition = clause.condition.map { " \($0.trimmedDescription)" } ?? ""
+      lines.append(clause.poundKeyword.text + condition)
+
+      guard case .statements(let statements) = clause.elements else { continue }
+      for statement in statements {
+        let text: String?
+        if let importDecl = statement.item.as(ImportDeclSyntax.self) {
+          text = importText(importDecl)
+        } else if let nested = statement.item.as(IfConfigDeclSyntax.self) {
+          text = conditionalImports(in: nested)
+        } else {
+          text = nil
+        }
+        if let text {
+          lines.append(text)
+          hasImport = true
+        }
+      }
+    }
+
+    guard hasImport else { return nil }
+    lines.append("#endif")
+    return lines.joined(separator: "\n")
+  }
+
+  /// Source text of an import, or nil for SwiftUI, which every thunk imports itself.
+  private func importText(_ node: ImportDeclSyntax) -> String? {
+    let moduleName = node.path.map { $0.name.text }.joined(separator: ".")
+    return moduleName == "SwiftUI" ? nil : node.trimmedDescription
   }
 }

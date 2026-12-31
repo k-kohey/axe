@@ -9,558 +9,6 @@ import (
 	pb "github.com/k-kohey/axe/internal/preview/analysisproto"
 )
 
-// --- combineWithIndexStore unit tests ---
-
-func TestCombineWithIndexStore_ComputedProperty(t *testing.T) {
-	indexData := &pb.IndexFileData{
-		Types: []*pb.IndexTypeInfo{
-			{
-				Name:           "HogeView",
-				Kind:           pb.TypeKind_TYPE_KIND_STRUCT,
-				AccessLevel:    "internal",
-				InheritedTypes: []string{"View"},
-				Members: []*pb.IndexMemberInfo{
-					{Name: "body", Kind: pb.MemberKind_MEMBER_KIND_INSTANCE_PROPERTY, IsComputed: true, Line: 4},
-				},
-			},
-		},
-	}
-	parserResult := &pb.ParseResult{
-		MemberSources: []*pb.MemberSource{
-			{TypeName: "HogeView", Line: 4, Kind: pb.MemberSourceKind_MEMBER_SOURCE_KIND_PROPERTY, Name: "body", TypeExpr: "some View", BodyLine: 5, Source: "Text(\"Hello\")"},
-		},
-	}
-
-	types := combineWithIndexStore(indexData, parserResult)
-	if len(types) != 1 {
-		t.Fatalf("types count = %d, want 1", len(types))
-	}
-	if types[0].Name != "HogeView" {
-		t.Errorf("Name = %q, want HogeView", types[0].Name)
-	}
-	if len(types[0].Properties) != 1 {
-		t.Fatalf("Properties count = %d, want 1", len(types[0].Properties))
-	}
-	if types[0].Properties[0].Name != "body" {
-		t.Errorf("Property name = %q, want body", types[0].Properties[0].Name)
-	}
-	if types[0].Properties[0].TypeExpr != "some View" {
-		t.Errorf("TypeExpr = %q, want some View", types[0].Properties[0].TypeExpr)
-	}
-}
-
-func TestCombineWithIndexStore_InstanceMethod(t *testing.T) {
-	indexData := &pb.IndexFileData{
-		Types: []*pb.IndexTypeInfo{
-			{
-				Name:        "HogeView",
-				Kind:        pb.TypeKind_TYPE_KIND_STRUCT,
-				AccessLevel: "internal",
-				Members: []*pb.IndexMemberInfo{
-					{Name: "greet", Kind: pb.MemberKind_MEMBER_KIND_INSTANCE_METHOD, Line: 8},
-				},
-			},
-		},
-	}
-	parserResult := &pb.ParseResult{
-		MemberSources: []*pb.MemberSource{
-			{TypeName: "HogeView", Line: 8, Kind: pb.MemberSourceKind_MEMBER_SOURCE_KIND_METHOD, Name: "greet", Selector: "greet(name:)", Signature: "(name: String) -> String", BodyLine: 9, Source: `return "Hello"`},
-		},
-	}
-
-	types := combineWithIndexStore(indexData, parserResult)
-	if len(types) != 1 {
-		t.Fatalf("types count = %d, want 1", len(types))
-	}
-	if len(types[0].Methods) != 1 {
-		t.Fatalf("Methods count = %d, want 1", len(types[0].Methods))
-	}
-	m := types[0].Methods[0]
-	if m.Name != "greet" {
-		t.Errorf("Method.Name = %q, want greet", m.Name)
-	}
-	if m.Selector != "greet(name:)" {
-		t.Errorf("Method.Selector = %q, want greet(name:)", m.Selector)
-	}
-	if m.Signature != "(name: String) -> String" {
-		t.Errorf("Method.Signature = %q, want (name: String) -> String", m.Signature)
-	}
-}
-
-func TestCombineWithIndexStore_InstanceMethod_SelectorNameMismatch(t *testing.T) {
-	indexData := &pb.IndexFileData{
-		Types: []*pb.IndexTypeInfo{
-			{
-				Name:        "HogeView",
-				Kind:        pb.TypeKind_TYPE_KIND_STRUCT,
-				AccessLevel: "internal",
-				Members: []*pb.IndexMemberInfo{
-					// Index Store method names are selector-style.
-					{Name: "greet(name:)", Kind: pb.MemberKind_MEMBER_KIND_INSTANCE_METHOD, Line: 8},
-				},
-			},
-		},
-	}
-	parserResult := &pb.ParseResult{
-		MemberSources: []*pb.MemberSource{
-			// Parser method names are base-name style.
-			{TypeName: "HogeView", Line: 8, Kind: pb.MemberSourceKind_MEMBER_SOURCE_KIND_METHOD, Name: "greet", Selector: "greet(name:)", Signature: "(name: String) -> String", BodyLine: 9, Source: `return "Hello"`},
-		},
-	}
-
-	types := combineWithIndexStore(indexData, parserResult)
-	if len(types) != 1 {
-		t.Fatalf("types count = %d, want 1", len(types))
-	}
-	if len(types[0].Methods) != 1 {
-		t.Fatalf("Methods count = %d, want 1", len(types[0].Methods))
-	}
-	if got := types[0].Methods[0].Name; got != "greet" {
-		t.Errorf("Method.Name = %q, want greet", got)
-	}
-}
-
-func TestCombineWithIndexStore_SkipsStoredProperty(t *testing.T) {
-	indexData := &pb.IndexFileData{
-		Types: []*pb.IndexTypeInfo{
-			{
-				Name:        "MyView",
-				Kind:        pb.TypeKind_TYPE_KIND_STRUCT,
-				AccessLevel: "internal",
-				Members: []*pb.IndexMemberInfo{
-					{Name: "count", Kind: pb.MemberKind_MEMBER_KIND_INSTANCE_PROPERTY, IsComputed: false, Line: 3},
-					{Name: "body", Kind: pb.MemberKind_MEMBER_KIND_INSTANCE_PROPERTY, IsComputed: true, Line: 5},
-				},
-			},
-		},
-	}
-	parserResult := &pb.ParseResult{
-		MemberSources: []*pb.MemberSource{
-			{TypeName: "MyView", Line: 5, Kind: pb.MemberSourceKind_MEMBER_SOURCE_KIND_PROPERTY, Name: "body", TypeExpr: "some View", BodyLine: 6, Source: "Text(\"Hello\")"},
-		},
-	}
-
-	types := combineWithIndexStore(indexData, parserResult)
-	if len(types) != 1 {
-		t.Fatalf("types count = %d, want 1", len(types))
-	}
-	// Only body (computed) should be included, count (stored) should be skipped.
-	if len(types[0].Properties) != 1 {
-		t.Fatalf("Properties count = %d, want 1 (stored property should be skipped)", len(types[0].Properties))
-	}
-	if types[0].Properties[0].Name != "body" {
-		t.Errorf("Property name = %q, want body", types[0].Properties[0].Name)
-	}
-}
-
-func TestCombineWithIndexStore_SkipsStaticMember(t *testing.T) {
-	indexData := &pb.IndexFileData{
-		Types: []*pb.IndexTypeInfo{
-			{
-				Name:        "MyView",
-				Kind:        pb.TypeKind_TYPE_KIND_STRUCT,
-				AccessLevel: "internal",
-				Members: []*pb.IndexMemberInfo{
-					{Name: "create", Kind: pb.MemberKind_MEMBER_KIND_STATIC_METHOD, Line: 3},
-					{Name: "body", Kind: pb.MemberKind_MEMBER_KIND_INSTANCE_PROPERTY, IsComputed: true, Line: 5},
-				},
-			},
-		},
-	}
-	parserResult := &pb.ParseResult{
-		MemberSources: []*pb.MemberSource{
-			{TypeName: "MyView", Line: 3, Kind: pb.MemberSourceKind_MEMBER_SOURCE_KIND_METHOD, Name: "create", Source: "MyView()"},
-			{TypeName: "MyView", Line: 5, Kind: pb.MemberSourceKind_MEMBER_SOURCE_KIND_PROPERTY, Name: "body", TypeExpr: "some View", Source: "Text(\"Hello\")"},
-		},
-	}
-
-	types := combineWithIndexStore(indexData, parserResult)
-	if len(types) != 1 {
-		t.Fatalf("types count = %d, want 1", len(types))
-	}
-	// Static method should be skipped.
-	if len(types[0].Methods) != 0 {
-		t.Errorf("Methods count = %d, want 0 (static should be skipped)", len(types[0].Methods))
-	}
-}
-
-func TestCombineWithIndexStore_SkipsConstructor(t *testing.T) {
-	indexData := &pb.IndexFileData{
-		Types: []*pb.IndexTypeInfo{
-			{
-				Name:        "MyView",
-				Kind:        pb.TypeKind_TYPE_KIND_STRUCT,
-				AccessLevel: "internal",
-				Members: []*pb.IndexMemberInfo{
-					{Name: "init", Kind: pb.MemberKind_MEMBER_KIND_CONSTRUCTOR, Line: 3},
-					{Name: "body", Kind: pb.MemberKind_MEMBER_KIND_INSTANCE_PROPERTY, IsComputed: true, Line: 5},
-				},
-			},
-		},
-	}
-	parserResult := &pb.ParseResult{
-		MemberSources: []*pb.MemberSource{
-			{TypeName: "MyView", Line: 3, Kind: pb.MemberSourceKind_MEMBER_SOURCE_KIND_METHOD, Name: "init", Source: "self.x = 0"},
-			{TypeName: "MyView", Line: 5, Kind: pb.MemberSourceKind_MEMBER_SOURCE_KIND_PROPERTY, Name: "body", TypeExpr: "some View", Source: "Text(\"Hello\")"},
-		},
-	}
-
-	types := combineWithIndexStore(indexData, parserResult)
-	if len(types) != 1 {
-		t.Fatalf("types count = %d, want 1", len(types))
-	}
-	// init should be skipped.
-	if len(types[0].Methods) != 0 {
-		t.Errorf("Methods count = %d, want 0 (constructor should be skipped)", len(types[0].Methods))
-	}
-}
-
-func TestCombineWithIndexStore_NameFallback(t *testing.T) {
-	// Line number mismatch — should fall back to name-only lookup.
-	indexData := &pb.IndexFileData{
-		Types: []*pb.IndexTypeInfo{
-			{
-				Name:        "MyView",
-				Kind:        pb.TypeKind_TYPE_KIND_STRUCT,
-				AccessLevel: "internal",
-				Members: []*pb.IndexMemberInfo{
-					{Name: "body", Kind: pb.MemberKind_MEMBER_KIND_INSTANCE_PROPERTY, IsComputed: true, Line: 10},
-				},
-			},
-		},
-	}
-	parserResult := &pb.ParseResult{
-		MemberSources: []*pb.MemberSource{
-			// Line 5 from parser doesn't match line 10 from index store.
-			{TypeName: "MyView", Line: 5, Kind: pb.MemberSourceKind_MEMBER_SOURCE_KIND_PROPERTY, Name: "body", TypeExpr: "some View", BodyLine: 6, Source: "Text(\"Hello\")"},
-		},
-	}
-
-	types := combineWithIndexStore(indexData, parserResult)
-	if len(types) != 1 {
-		t.Fatalf("types count = %d, want 1", len(types))
-	}
-	if len(types[0].Properties) != 1 {
-		t.Fatalf("Properties count = %d, want 1 (should fallback to name match)", len(types[0].Properties))
-	}
-}
-
-func TestCombineWithIndexStore_MultipleTypes(t *testing.T) {
-	indexData := &pb.IndexFileData{
-		Types: []*pb.IndexTypeInfo{
-			{
-				Name:           "HogeView",
-				Kind:           pb.TypeKind_TYPE_KIND_STRUCT,
-				AccessLevel:    "internal",
-				InheritedTypes: []string{"View"},
-				Members: []*pb.IndexMemberInfo{
-					{Name: "body", Kind: pb.MemberKind_MEMBER_KIND_INSTANCE_PROPERTY, IsComputed: true, Line: 4},
-				},
-			},
-			{
-				Name:           "FugaView",
-				Kind:           pb.TypeKind_TYPE_KIND_STRUCT,
-				AccessLevel:    "internal",
-				InheritedTypes: []string{"View"},
-				Members: []*pb.IndexMemberInfo{
-					{Name: "body", Kind: pb.MemberKind_MEMBER_KIND_INSTANCE_PROPERTY, IsComputed: true, Line: 10},
-				},
-			},
-		},
-	}
-	parserResult := &pb.ParseResult{
-		MemberSources: []*pb.MemberSource{
-			{TypeName: "HogeView", Line: 4, Kind: pb.MemberSourceKind_MEMBER_SOURCE_KIND_PROPERTY, Name: "body", Source: "Text(\"Hello\")"},
-			{TypeName: "FugaView", Line: 10, Kind: pb.MemberSourceKind_MEMBER_SOURCE_KIND_PROPERTY, Name: "body", Source: "Text(\"World\")"},
-		},
-	}
-
-	types := combineWithIndexStore(indexData, parserResult)
-	if len(types) != 2 {
-		t.Fatalf("types count = %d, want 2", len(types))
-	}
-	if types[0].Name != "HogeView" {
-		t.Errorf("types[0].Name = %q, want HogeView", types[0].Name)
-	}
-	if types[1].Name != "FugaView" {
-		t.Errorf("types[1].Name = %q, want FugaView", types[1].Name)
-	}
-}
-
-func TestCombineWithIndexStore_NoMemberSource(t *testing.T) {
-	// Index Store says there's a computed property, but parser didn't extract source.
-	indexData := &pb.IndexFileData{
-		Types: []*pb.IndexTypeInfo{
-			{
-				Name:        "MyView",
-				Kind:        pb.TypeKind_TYPE_KIND_STRUCT,
-				AccessLevel: "internal",
-				Members: []*pb.IndexMemberInfo{
-					{Name: "body", Kind: pb.MemberKind_MEMBER_KIND_INSTANCE_PROPERTY, IsComputed: true, Line: 4},
-				},
-			},
-		},
-	}
-	parserResult := &pb.ParseResult{
-		MemberSources: nil, // No member sources from parser.
-	}
-
-	types := combineWithIndexStore(indexData, parserResult)
-	// Type has no properties (no matching source), so it should be empty.
-	if len(types) != 0 {
-		t.Errorf("types count = %d, want 0 (no matching member source)", len(types))
-	}
-}
-
-func TestCombineWithIndexStore_NestedTypeSameShortName(t *testing.T) {
-	indexData := &pb.IndexFileData{
-		Types: []*pb.IndexTypeInfo{
-			{
-				Name:        "Card",
-				Kind:        pb.TypeKind_TYPE_KIND_STRUCT,
-				AccessLevel: "internal",
-				Members: []*pb.IndexMemberInfo{
-					{Name: "body", Kind: pb.MemberKind_MEMBER_KIND_INSTANCE_PROPERTY, IsComputed: true, Line: 10},
-				},
-			},
-			{
-				Name:        "Card",
-				Kind:        pb.TypeKind_TYPE_KIND_STRUCT,
-				AccessLevel: "internal",
-				Members: []*pb.IndexMemberInfo{
-					{Name: "body", Kind: pb.MemberKind_MEMBER_KIND_INSTANCE_PROPERTY, IsComputed: true, Line: 20},
-				},
-			},
-		},
-	}
-	parserResult := &pb.ParseResult{
-		MemberSources: []*pb.MemberSource{
-			{TypeName: "FeatureX.Card", Line: 10, Kind: pb.MemberSourceKind_MEMBER_SOURCE_KIND_PROPERTY, Name: "body", Source: `Text("X")`},
-			{TypeName: "FeatureY.Card", Line: 20, Kind: pb.MemberSourceKind_MEMBER_SOURCE_KIND_PROPERTY, Name: "body", Source: `Text("Y")`},
-		},
-	}
-
-	types := combineWithIndexStore(indexData, parserResult)
-	if len(types) != 2 {
-		t.Fatalf("types count = %d, want 2", len(types))
-	}
-
-	names := []string{types[0].Name, types[1].Name}
-	if names[0] != "FeatureX.Card" && names[1] != "FeatureX.Card" {
-		t.Fatalf("missing FeatureX.Card in %v", names)
-	}
-	if names[0] != "FeatureY.Card" && names[1] != "FeatureY.Card" {
-		t.Fatalf("missing FeatureY.Card in %v", names)
-	}
-}
-
-func TestCombineWithIndexStore_InheritedTypes(t *testing.T) {
-	indexData := &pb.IndexFileData{
-		Types: []*pb.IndexTypeInfo{
-			{
-				Name:           "MyView",
-				Kind:           pb.TypeKind_TYPE_KIND_STRUCT,
-				AccessLevel:    "public",
-				InheritedTypes: []string{"View", "Identifiable"},
-				Members: []*pb.IndexMemberInfo{
-					{Name: "body", Kind: pb.MemberKind_MEMBER_KIND_INSTANCE_PROPERTY, IsComputed: true, Line: 4},
-				},
-			},
-		},
-	}
-	parserResult := &pb.ParseResult{
-		MemberSources: []*pb.MemberSource{
-			{TypeName: "MyView", Line: 4, Kind: pb.MemberSourceKind_MEMBER_SOURCE_KIND_PROPERTY, Name: "body", Source: "Text(\"Hello\")"},
-		},
-	}
-
-	types := combineWithIndexStore(indexData, parserResult)
-	if len(types) != 1 {
-		t.Fatalf("types count = %d, want 1", len(types))
-	}
-	if !types[0].IsView() {
-		t.Error("expected IsView() to be true")
-	}
-	if types[0].AccessLevel != "public" {
-		t.Errorf("AccessLevel = %q, want public", types[0].AccessLevel)
-	}
-	if len(types[0].InheritedTypes) != 2 {
-		t.Errorf("InheritedTypes = %v, want [View Identifiable]", types[0].InheritedTypes)
-	}
-}
-
-func TestCombineWithIndexStore_ParserAccessLevelOverridesIndexStore(t *testing.T) {
-	// Index Store reports "internal" (broken), but parser knows the type is "private".
-	indexData := &pb.IndexFileData{
-		Types: []*pb.IndexTypeInfo{
-			{
-				Name:        "DataFormatter",
-				Kind:        pb.TypeKind_TYPE_KIND_STRUCT,
-				AccessLevel: "internal", // Index Store always reports this
-				Members: []*pb.IndexMemberInfo{
-					{Name: "format", Kind: pb.MemberKind_MEMBER_KIND_INSTANCE_METHOD, Line: 3},
-				},
-			},
-		},
-	}
-	parserResult := &pb.ParseResult{
-		MemberSources: []*pb.MemberSource{
-			{TypeName: "DataFormatter", Line: 3, Kind: pb.MemberSourceKind_MEMBER_SOURCE_KIND_METHOD, Name: "format", Source: `"formatted"`},
-		},
-		TypeAccessLevels: map[string]string{
-			"DataFormatter": "private",
-		},
-	}
-
-	types := combineWithIndexStore(indexData, parserResult)
-	if len(types) != 1 {
-		t.Fatalf("types count = %d, want 1", len(types))
-	}
-	if types[0].AccessLevel != "private" {
-		t.Errorf("AccessLevel = %q, want %q (parser should override Index Store)", types[0].AccessLevel, "private")
-	}
-}
-
-func TestCombineWithIndexStore_FallbackToIndexStoreAccessLevel(t *testing.T) {
-	// When parser doesn't have access level info, fall back to Index Store's value.
-	indexData := &pb.IndexFileData{
-		Types: []*pb.IndexTypeInfo{
-			{
-				Name:        "SomeView",
-				Kind:        pb.TypeKind_TYPE_KIND_STRUCT,
-				AccessLevel: "public",
-				Members: []*pb.IndexMemberInfo{
-					{Name: "body", Kind: pb.MemberKind_MEMBER_KIND_INSTANCE_PROPERTY, IsComputed: true, Line: 4},
-				},
-			},
-		},
-	}
-	parserResult := &pb.ParseResult{
-		MemberSources: []*pb.MemberSource{
-			{TypeName: "SomeView", Line: 4, Kind: pb.MemberSourceKind_MEMBER_SOURCE_KIND_PROPERTY, Name: "body", Source: "Text(\"\")"},
-		},
-		// No TypeAccessLevels — fallback to Index Store.
-	}
-
-	types := combineWithIndexStore(indexData, parserResult)
-	if len(types) != 1 {
-		t.Fatalf("types count = %d, want 1", len(types))
-	}
-	if types[0].AccessLevel != "public" {
-		t.Errorf("AccessLevel = %q, want %q (should fallback to Index Store)", types[0].AccessLevel, "public")
-	}
-}
-
-func TestCombineWithIndexStore_SameNamePropertyAndMethod(t *testing.T) {
-	// When a class has both a stored property and a protocol conformance method
-	// with the same name (e.g. "handleError"), the Index Store reports the
-	// stored property as INSTANCE_PROPERTY with isComputed=true.
-	// The kind-aware fallback lookup must prevent cross-contamination: the
-	// property MemberSource must go to Properties, the method MemberSource to
-	// Methods.
-	//
-	// Line numbers are intentionally mismatched between Index Store and parser
-	// to exercise the fallback path (name+kind lookup), which is where the
-	// original bug manifested.
-	indexData := &pb.IndexFileData{
-		Types: []*pb.IndexTypeInfo{
-			{
-				Name:           "HogeViewModel",
-				Kind:           pb.TypeKind_TYPE_KIND_CLASS,
-				AccessLevel:    "internal",
-				InheritedTypes: []string{"ObservableObject"},
-				Members: []*pb.IndexMemberInfo{
-					// Index Store reports the stored closure property as computed.
-					{Name: "handleError", Kind: pb.MemberKind_MEMBER_KIND_INSTANCE_PROPERTY, IsComputed: true, Line: 50},
-					// Protocol conformance method with the same name.
-					{Name: "handleError", Kind: pb.MemberKind_MEMBER_KIND_INSTANCE_METHOD, Line: 80},
-				},
-			},
-		},
-	}
-	parserResult := &pb.ParseResult{
-		MemberSources: []*pb.MemberSource{
-			{
-				TypeName: "HogeViewModel", Line: 5,
-				Kind: pb.MemberSourceKind_MEMBER_SOURCE_KIND_PROPERTY,
-				Name: "handleError", TypeExpr: "((Error) -> Void)?",
-				BodyLine: 5, Source: "nil",
-			},
-			{
-				TypeName: "HogeViewModel", Line: 8,
-				Kind: pb.MemberSourceKind_MEMBER_SOURCE_KIND_METHOD,
-				Name: "handleError", Selector: "handleError(error:)",
-				Signature: "(error: Error)", BodyLine: 9,
-				Source: "print(error)",
-			},
-		},
-	}
-
-	types := combineWithIndexStore(indexData, parserResult)
-	if len(types) != 1 {
-		t.Fatalf("types count = %d, want 1", len(types))
-	}
-	ti := types[0]
-
-	// Property slot must contain the property source, not the method source.
-	if len(ti.Properties) != 1 {
-		t.Fatalf("Properties count = %d, want 1", len(ti.Properties))
-	}
-	if ti.Properties[0].TypeExpr != "((Error) -> Void)?" {
-		t.Errorf("Property.TypeExpr = %q, want ((Error) -> Void)?", ti.Properties[0].TypeExpr)
-	}
-
-	// Method slot must contain the method source, not the property source.
-	if len(ti.Methods) != 1 {
-		t.Fatalf("Methods count = %d, want 1", len(ti.Methods))
-	}
-	if ti.Methods[0].Selector != "handleError(error:)" {
-		t.Errorf("Method.Selector = %q, want handleError(error:)", ti.Methods[0].Selector)
-	}
-	if ti.Methods[0].Signature != "(error: Error)" {
-		t.Errorf("Method.Signature = %q, want (error: Error)", ti.Methods[0].Signature)
-	}
-}
-
-func TestCombineWithIndexStore_OverloadedMethodFallbackLimit(t *testing.T) {
-	// With the index-store-driven line+kind lookup, overloaded methods should
-	// resolve to their distinct parser sources even when names match.
-	indexData := &pb.IndexFileData{
-		Types: []*pb.IndexTypeInfo{
-			{
-				Name:        "HogeService",
-				Kind:        pb.TypeKind_TYPE_KIND_CLASS,
-				AccessLevel: "internal",
-				Members: []*pb.IndexMemberInfo{
-					{Name: "fetch(id:)", Kind: pb.MemberKind_MEMBER_KIND_INSTANCE_METHOD, Line: 3},
-					{Name: "fetch(query:)", Kind: pb.MemberKind_MEMBER_KIND_INSTANCE_METHOD, Line: 7},
-				},
-			},
-		},
-	}
-	parserResult := &pb.ParseResult{
-		MemberSources: []*pb.MemberSource{
-			{TypeName: "HogeService", Line: 3, Kind: pb.MemberSourceKind_MEMBER_SOURCE_KIND_METHOD, Name: "fetch", Selector: "fetch(id:)", Signature: "(id: Int) -> String", BodyLine: 4, Source: `""`},
-			{TypeName: "HogeService", Line: 7, Kind: pb.MemberSourceKind_MEMBER_SOURCE_KIND_METHOD, Name: "fetch", Selector: "fetch(query:)", Signature: "(query: String) -> String", BodyLine: 8, Source: `""`},
-		},
-	}
-
-	types := combineWithIndexStore(indexData, parserResult)
-	if len(types) != 1 {
-		t.Fatalf("types count = %d, want 1", len(types))
-	}
-
-	if len(types[0].Methods) != 2 {
-		t.Fatalf("Methods count = %d, want 2", len(types[0].Methods))
-	}
-	if types[0].Methods[0].Selector != "fetch(id:)" {
-		t.Errorf("Methods[0].Selector = %q, want fetch(id:)", types[0].Methods[0].Selector)
-	}
-	if types[0].Methods[1].Selector != "fetch(query:)" {
-		t.Errorf("Methods[1].Selector = %q, want fetch(query:)", types[0].Methods[1].Selector)
-	}
-}
-
 // --- SourceFile / DependencyFile integration tests ---
 // These require the axe-parser binary. They are integration tests that actually
 // parse Swift files and combine with a mock IndexStoreCache.
@@ -606,10 +54,11 @@ struct HogeView: View {
 		},
 	})
 
-	types, imports, err := SourceFile(path, cache)
+	file, err := SourceFile(path, cache, "")
 	if err != nil {
 		t.Fatal(err)
 	}
+	types, imports := file.Types, file.Imports
 
 	if len(types) != 1 {
 		t.Fatalf("types count = %d, want 1", len(types))
@@ -655,7 +104,7 @@ struct NotAView {
 		},
 	})
 
-	_, _, err := SourceFile(path, cache)
+	_, err := SourceFile(path, cache, "")
 	if err == nil {
 		t.Fatal("expected error for file without View struct")
 	}
@@ -693,7 +142,7 @@ extension BaseView {
 		},
 	})
 
-	_, _, err := SourceFile(path, cache)
+	_, err := SourceFile(path, cache, "")
 	if err != nil {
 		t.Fatalf("SourceFile returned error for extension-only preview file: %v", err)
 	}
@@ -715,7 +164,7 @@ struct HogeView: View {
 	}
 
 	// With nil cache, SourceFile can't find types → error.
-	_, _, err := SourceFile(path, nil)
+	_, err := SourceFile(path, nil, "")
 	if err == nil {
 		t.Fatal("expected error when cache is nil")
 	}
@@ -755,10 +204,11 @@ struct HogeView: View {
 		},
 	})
 
-	types, _, err := SourceFile(path, cache)
+	file, err := SourceFile(path, cache, "")
 	if err != nil {
 		t.Fatal(err)
 	}
+	types := file.Types
 
 	ti := types[0]
 	if ti.Name != "HogeView" {
@@ -822,10 +272,11 @@ struct PiyoView: View {
 		},
 	})
 
-	types, _, err := SourceFile(path, cache)
+	file, err := SourceFile(path, cache, "")
 	if err != nil {
 		t.Fatal(err)
 	}
+	types := file.Types
 
 	if len(types) != 3 {
 		t.Fatalf("types count = %d, want 3", len(types))
@@ -1024,6 +475,29 @@ func TestSelectPreview_TitleNotFound(t *testing.T) {
 	}
 }
 
+func TestFindPreview_NothingToPreview(t *testing.T) {
+	tests := []struct {
+		name, source, selector, want string
+	}{
+		{"no #Preview", "import SwiftUI\nstruct HogeView: View { var body: some View { EmptyView() } }\n", "", "no #Preview"},
+		{"PreviewProvider only", "import SwiftUI\nstruct Hoge_Previews: PreviewProvider { static var previews: some View { EmptyView() } }\n", "", "no #Preview"},
+		{"unknown title", "import SwiftUI\n#Preview(\"A\") { EmptyView() }\n", "B", `no preview with title "B"`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			src := filepath.Join(dir, "HogeView.swift")
+			if err := os.WriteFile(src, []byte(tt.source), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			_, err := FindPreview(src, tt.selector)
+			if err == nil || !strings.Contains(err.Error(), tt.want) || !strings.Contains(err.Error(), "HogeView.swift") {
+				t.Errorf("err = %v, want one that names HogeView.swift and contains %q", err, tt.want)
+			}
+		})
+	}
+}
+
 func TestParseSourceFile_WithMethods(t *testing.T) {
 	src := `import SwiftUI
 
@@ -1056,10 +530,11 @@ struct HogeView: View {
 		},
 	})
 
-	types, _, err := SourceFile(path, cache)
+	file, err := SourceFile(path, cache, "")
 	if err != nil {
 		t.Fatal(err)
 	}
+	types := file.Types
 
 	if len(types) != 1 {
 		t.Fatalf("types count = %d, want 1", len(types))
@@ -1115,10 +590,11 @@ struct HogeView: View {
 		},
 	})
 
-	types, _, err := SourceFile(path, cache)
+	file, err := SourceFile(path, cache, "")
 	if err != nil {
 		t.Fatal(err)
 	}
+	types := file.Types
 
 	if len(types[0].Methods) != 0 {
 		t.Errorf("Methods count = %d, want 0 (static should be skipped)", len(types[0].Methods))
@@ -1157,10 +633,11 @@ struct HogeView: View {
 		},
 	})
 
-	types, _, err := SourceFile(path, cache)
+	file, err := SourceFile(path, cache, "")
 	if err != nil {
 		t.Fatal(err)
 	}
+	types := file.Types
 
 	if len(types[0].Methods) != 1 {
 		t.Fatalf("Methods count = %d, want 1", len(types[0].Methods))
@@ -1206,10 +683,11 @@ struct HogeView: View {
 		},
 	})
 
-	types, _, err := SourceFile(path, cache)
+	file, err := SourceFile(path, cache, "")
 	if err != nil {
 		t.Fatal(err)
 	}
+	types := file.Types
 
 	if len(types[0].Methods) != 1 {
 		t.Fatalf("Methods count = %d, want 1", len(types[0].Methods))
@@ -1255,10 +733,11 @@ struct HogeView: View {
 		},
 	})
 
-	types, _, err := SourceFile(path, cache)
+	file, err := SourceFile(path, cache, "")
 	if err != nil {
 		t.Fatal(err)
 	}
+	types := file.Types
 
 	if len(types[0].Methods) != 1 {
 		t.Fatalf("Methods count = %d, want 1", len(types[0].Methods))
@@ -1284,6 +763,12 @@ func writeTemp(t *testing.T, dir, name, content string) string {
 	}
 	ResetCache()
 	return path
+}
+
+// skeletonOf returns the part of the file's snapshot that covers everything but bodies.
+func skeletonOf(path string) (string, error) {
+	s, err := TakeSnapshot(path)
+	return s.skeleton, err
 }
 
 func TestComputeSkeleton_BodyOnlyChange(t *testing.T) {
@@ -1315,13 +800,13 @@ struct MyView: View {
 }
 `
 	path := writeTemp(t, dir, "MyView.swift", base)
-	hash1, err := Skeleton(path)
+	hash1, err := skeletonOf(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	writeTemp(t, dir, "MyView.swift", modified)
-	hash2, err := Skeleton(path)
+	hash2, err := skeletonOf(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1352,13 +837,13 @@ struct MyView: View {
 }
 `
 	path := writeTemp(t, dir, "MyView.swift", base)
-	hash1, err := Skeleton(path)
+	hash1, err := skeletonOf(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	writeTemp(t, dir, "MyView.swift", modified)
-	hash2, err := Skeleton(path)
+	hash2, err := skeletonOf(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1390,13 +875,13 @@ struct MyView: View {
 }
 `
 	path := writeTemp(t, dir, "MyView.swift", base)
-	hash1, err := Skeleton(path)
+	hash1, err := skeletonOf(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	writeTemp(t, dir, "MyView.swift", modified)
-	hash2, err := Skeleton(path)
+	hash2, err := skeletonOf(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1432,13 +917,13 @@ struct MyView: View {
 }
 `
 	path := writeTemp(t, dir, "MyView.swift", base)
-	hash1, err := Skeleton(path)
+	hash1, err := skeletonOf(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	writeTemp(t, dir, "MyView.swift", modified)
-	hash2, err := Skeleton(path)
+	hash2, err := skeletonOf(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1477,13 +962,13 @@ struct MyView: View {
 }
 `
 	path := writeTemp(t, dir, "MyView.swift", base)
-	hash1, err := Skeleton(path)
+	hash1, err := skeletonOf(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	writeTemp(t, dir, "MyView.swift", modified)
-	hash2, err := Skeleton(path)
+	hash2, err := skeletonOf(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1526,13 +1011,13 @@ struct MyView: View {
 }
 `
 	path := writeTemp(t, dir, "MyView.swift", base)
-	hash1, err := Skeleton(path)
+	hash1, err := skeletonOf(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	writeTemp(t, dir, "MyView.swift", modified)
-	hash2, err := Skeleton(path)
+	hash2, err := skeletonOf(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1570,13 +1055,13 @@ struct MyView: View {
 }
 `
 	path := writeTemp(t, dir, "MyView.swift", base)
-	hash1, err := Skeleton(path)
+	hash1, err := skeletonOf(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	writeTemp(t, dir, "MyView.swift", modified)
-	hash2, err := Skeleton(path)
+	hash2, err := skeletonOf(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1614,13 +1099,13 @@ struct MyView: View {
 }
 `
 	path := writeTemp(t, dir, "MyView.swift", base)
-	hash1, err := Skeleton(path)
+	hash1, err := skeletonOf(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	writeTemp(t, dir, "MyView.swift", modified)
-	hash2, err := Skeleton(path)
+	hash2, err := skeletonOf(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1660,10 +1145,11 @@ struct HogeView: View {
 		},
 	})
 
-	types, _, err := DependencyFile(path, cache)
+	file, err := DependencyFile(path, cache, "")
 	if err != nil {
 		t.Fatal(err)
 	}
+	types := file.Types
 
 	if len(types) != 1 {
 		t.Fatalf("types count = %d, want 1", len(types))
@@ -1700,10 +1186,11 @@ struct NotAView {
 		},
 	})
 
-	types, _, err := DependencyFile(path, cache)
+	file, err := DependencyFile(path, cache, "")
 	if err != nil {
 		t.Fatal(err)
 	}
+	types := file.Types
 
 	// No computed properties, so no types should be returned.
 	if len(types) != 0 {
@@ -1728,10 +1215,11 @@ struct HogeView: View {
 	ResetCache()
 
 	// With nil cache, no types are produced (but no error either).
-	types, _, err := DependencyFile(path, nil)
+	file, err := DependencyFile(path, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
+	types := file.Types
 	if len(types) != 0 {
 		t.Errorf("types count = %d, want 0 with nil cache", len(types))
 	}

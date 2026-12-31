@@ -96,24 +96,15 @@ func generateThunksForTest(t *testing.T, sdk string, sources map[string]string, 
 	var files []analysis.FileThunkData
 	for name := range sources {
 		path := filepath.Join(parseDir, name)
-		var types []analysis.TypeInfo
-		var imports []string
-		var err error
+		parse := analysis.DependencyFile
 		if name == target {
-			types, imports, err = analysis.SourceFile(path, remappedCache)
-		} else {
-			types, imports, err = analysis.DependencyFile(path, remappedCache)
+			parse = analysis.SourceFile
 		}
+		file, err := parse(path, remappedCache, "")
 		if err != nil {
 			t.Fatal(err)
 		}
-		files = append(files, analysis.FileThunkData{
-			FileName:   name,
-			AbsPath:    path,
-			Types:      types,
-			Imports:    imports,
-			ModuleName: remappedCache.FileModuleName(path),
-		})
+		files = append(files, file)
 	}
 
 	thunkPaths = generateTestThunks(t, files, thunkDir, targetPath)
@@ -254,24 +245,20 @@ struct SameBaseHost: View {
 	}
 	remappedCache := analysis.NewIndexStoreCache(remappedFiles, map[string][]string{})
 
-	typesA, importsA, err := analysis.DependencyFile(srcA, remappedCache)
+	fileA, err := analysis.DependencyFile(srcA, remappedCache, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	typesB, importsB, err := analysis.DependencyFile(srcB, remappedCache)
+	fileB, err := analysis.DependencyFile(srcB, remappedCache, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	typesTarget, importsTarget, err := analysis.SourceFile(srcTarget, remappedCache)
+	fileTarget, err := analysis.SourceFile(srcTarget, remappedCache, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	files := []analysis.FileThunkData{
-		{FileName: "ItemView.swift", AbsPath: srcA, Types: typesA, Imports: importsA},
-		{FileName: "ItemView.swift", AbsPath: srcB, Types: typesB, Imports: importsB},
-		{FileName: "SameBaseHost.swift", AbsPath: srcTarget, Types: typesTarget, Imports: importsTarget},
-	}
+	files := []analysis.FileThunkData{fileA, fileB, fileTarget}
 
 	thunkDir := filepath.Join(t.TempDir(), "thunk")
 	thunkPaths := generateTestThunks(t, files, thunkDir, srcTarget)
@@ -283,115 +270,4 @@ struct SameBaseHost: View {
 		t.Fatal("Bug fixed: same-basename files no longer cause compile error. Update this test.")
 	}
 	t.Logf("Expected compile error: %v", tcErr)
-}
-
-// ============================================================
-// Category E: case-insensitive FS での thunk ファイル衝突
-//
-// macOS のデフォルト APFS は case-insensitive。
-// "ItemView.swift" と "itemView.swift" の thunk が同一ファイルに上書きされる。
-//
-// TODO: thunk ファイル名生成時に case-insensitive 衝突を検出し、
-//       サフィックスを付与して一意化する。
-// ============================================================
-
-func TestKnownBug_CaseInsensitiveFileCollision(t *testing.T) {
-	// Detect case sensitivity of the filesystem.
-	tmpDir := t.TempDir()
-	testUpper := filepath.Join(tmpDir, "CaseTest.txt")
-	testLower := filepath.Join(tmpDir, "casetest.txt")
-	if err := os.WriteFile(testUpper, []byte("upper"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(testLower, []byte("lower"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	upperData, _ := os.ReadFile(testUpper)
-	if string(upperData) != "lower" {
-		t.Skip("Filesystem is case-sensitive — this bug only manifests on case-insensitive FS")
-	}
-
-	sdk := simulatorSDKPath(t)
-
-	fixtureUpper := `import SwiftUI
-
-struct UpperItemView: View {
-    var body: some View { Text("Upper") }
-}
-`
-	fixtureLower := `import SwiftUI
-
-struct LowerItemView: View {
-    var body: some View { Text("Lower") }
-}
-`
-
-	parseDir := t.TempDir()
-	moduleSrcDir := t.TempDir()
-	dirA := filepath.Join(parseDir, "upper")
-	dirB := filepath.Join(parseDir, "lower")
-	if err := os.MkdirAll(dirA, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(dirB, 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	srcPathA := filepath.Join(dirA, "ItemView.swift")
-	srcPathB := filepath.Join(dirB, "itemView.swift")
-	if err := os.WriteFile(srcPathA, []byte(fixtureUpper), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(srcPathB, []byte(fixtureLower), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	modA := filepath.Join(moduleSrcDir, "ItemView.swift")
-	modB := filepath.Join(moduleSrcDir, "itemView2.swift")
-	if err := os.WriteFile(modA, []byte(stripPreviewBlocks(fixtureUpper)), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(modB, []byte(stripPreviewBlocks(fixtureLower)), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	_, cache := buildFixtureModule(t, []string{modA, modB}, compileTestModuleName, sdk)
-
-	remappedFiles := make(map[string]*pb.IndexFileData)
-	if data := cache.FileData(modA); data != nil {
-		remappedFiles[srcPathA] = data
-	}
-	if data := cache.FileData(modB); data != nil {
-		remappedFiles[srcPathB] = data
-	}
-	remappedCache := analysis.NewIndexStoreCache(remappedFiles, map[string][]string{})
-
-	typesA, importsA, _ := analysis.DependencyFile(srcPathA, remappedCache)
-	typesB, importsB, _ := analysis.DependencyFile(srcPathB, remappedCache)
-
-	files := []analysis.FileThunkData{
-		{FileName: "ItemView.swift", AbsPath: srcPathA, Types: typesA, Imports: importsA},
-		{FileName: "itemView.swift", AbsPath: srcPathB, Types: typesB, Imports: importsB},
-	}
-
-	thunkDir := filepath.Join(t.TempDir(), "thunk")
-	thunkPaths := generateTestThunks(t, files, thunkDir, srcPathA)
-
-	// BUG: case-insensitive FS で thunk_0_ItemView.swift と thunk_0_itemView.swift が衝突。
-	// 後者が前者を上書きし、UpperItemView の thunk が消失する。
-	perFileThunks := []string{}
-	for _, p := range thunkPaths {
-		if !strings.Contains(filepath.Base(p), "_main") {
-			perFileThunks = append(perFileThunks, p)
-		}
-	}
-
-	if len(perFileThunks) >= 2 {
-		data0, _ := os.ReadFile(perFileThunks[0])
-		data1, _ := os.ReadFile(perFileThunks[1])
-		if string(data0) == string(data1) {
-			t.Log("BUG confirmed: case-insensitive FS collision — both thunks have identical content")
-			return
-		}
-	}
-	t.Fatal("Bug fixed: case-insensitive file collision no longer occurs. Update this test.")
 }

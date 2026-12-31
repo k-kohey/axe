@@ -39,7 +39,7 @@ axe preview report "$0" --output <output.png>
 
 If the file has multiple `#Preview` blocks, `--output file.png` will fail (it requires exactly one preview). In that case:
 - Use a directory as `--output` to capture all, then pick the relevant one
-- Or fall back to `axe preview "$0" --preview <title|index>` (oneshot, no render wait)
+- Or fall back to `axe preview "$0" --preview <title|index>` (oneshot, waits at most 3 seconds for the view to settle)
 
 Read the captured image to see the current appearance.
 
@@ -60,11 +60,13 @@ Make targeted edits to the SwiftUI source file to address the identified differe
 
 ### 7. Re-capture and verify
 
-Capture a new preview after the edits. Use `--reuse-build` to skip rebuilding since only the View source changed:
+Capture a new preview after the edits:
 
 ```bash
-axe preview report "$0" --output <output.png> --reuse-build
+axe preview report "$0" --output <output.png>
 ```
+
+Do not use `--reuse-build` here. It shows the app as it was last built, without the edits.
 
 Read the new image and compare against the design.
 

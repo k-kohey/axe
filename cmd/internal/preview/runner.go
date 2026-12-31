@@ -22,7 +22,9 @@ type ToolchainRunner interface {
 type AppRunner interface {
 	Terminate(ctx context.Context, device, bundleID, deviceSetPath string) error
 	Install(ctx context.Context, device, appPath, deviceSetPath string) error
-	Launch(ctx context.Context, device, bundleID, deviceSetPath string, env map[string]string, args []string) error
+	// Launch starts a new process of the app, ending a running one. It returns the process
+	// id, or 0 if that is unknown.
+	Launch(ctx context.Context, device, bundleID, deviceSetPath string, env map[string]string, args []string) (pid int, err error)
 	// StartOver replaces a simulator and an app that were reused by fresh ones. It returns
 	// false if nothing was reused.
 	StartOver(ctx context.Context) (bool, error)

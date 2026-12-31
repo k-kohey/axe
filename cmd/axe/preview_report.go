@@ -87,7 +87,7 @@ func init() {
 	previewReportCmd.Flags().IntVarP(&reportConcurrency, "concurrency", "j", 0,
 		"max parallel simulators (0 = auto)")
 	previewReportCmd.Flags().BoolVar(&reportReuseBuild, "reuse-build", false,
-		"skip xcodebuild and reuse artifacts from a previous build")
+		"skip xcodebuild and reuse artifacts from a previous build (later source changes are not shown)")
 	previewReportCmd.Flags().StringVar(&reportAffected, "affected-by", "", "capture previews affected by changes since a Git revision (instead of file arguments)")
 	previewReportCmd.Flags().StringVar(&reportBaseline, "baseline", "", "compare against a JSON report directory; list only changed or new previews (json only)")
 	// Screenshots are compared with each other, so nothing a previous run left may show in them.

@@ -596,29 +596,6 @@ struct DepView: View {
 	}
 }
 
-func TestGenerateMainOnlyThunk_NothingToPreview(t *testing.T) {
-	tests := []struct {
-		name, source, selector, want string
-	}{
-		{"no #Preview", "import SwiftUI\nstruct HogeView: View { var body: some View { EmptyView() } }\n", "", "no #Preview"},
-		{"PreviewProvider only", "import SwiftUI\nstruct Hoge_Previews: PreviewProvider { static var previews: some View { EmptyView() } }\n", "", "no #Preview"},
-		{"unknown title", "import SwiftUI\n#Preview(\"A\") { EmptyView() }\n", "B", `no preview with title "B"`},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			dir := t.TempDir()
-			src := filepath.Join(dir, "HogeView.swift")
-			if err := os.WriteFile(src, []byte(tt.source), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			_, err := GenerateMainOnlyThunk("MyApp", filepath.Join(dir, "thunk"), src, tt.selector, nil, 0)
-			if err == nil || !strings.Contains(err.Error(), tt.want) || !strings.Contains(err.Error(), "HogeView.swift") {
-				t.Errorf("err = %v, want one that names HogeView.swift and contains %q", err, tt.want)
-			}
-		})
-	}
-}
-
 func TestGenerateThunks_DuplicateBasenames(t *testing.T) {
 	dir := t.TempDir()
 	thunkDir := filepath.Join(dir, "thunk")
@@ -680,6 +657,21 @@ func TestGenerateThunks_DuplicateBasenames(t *testing.T) {
 			t.Errorf("duplicate thunk filename: %s", base)
 		}
 		names[base] = true
+	}
+}
+
+func TestPerFileThunkPaths_AreUnique(t *testing.T) {
+	var files []analysis.FileThunkData
+	for _, path := range []string{"/a/Hoge.swift", "/b/Hoge.swift", "/c/Hoge_1.swift", "/d/hoge.swift", "/e/hoge_1.swift"} {
+		files = append(files, analysis.FileThunkData{AbsPath: path, Types: []analysis.TypeInfo{{Name: "Hoge"}}})
+	}
+	seen := make(map[string]string)
+	for i, path := range PerFileThunkPaths(files, "/thunks", 0) {
+		key := strings.ToLower(path) // macOS file systems ignore case by default
+		if previous, ok := seen[key]; ok {
+			t.Errorf("%s and %s share the thunk %s", previous, files[i].AbsPath, path)
+		}
+		seen[key] = files[i].AbsPath
 	}
 }
 

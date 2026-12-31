@@ -22,25 +22,6 @@ func terminateApp(ctx context.Context, bs *build.Settings, device, deviceSetPath
 	}
 }
 
-// resolveAppBundle locates the .app bundle in the build products directory.
-// It first checks BuiltProductsDir (configuration-specific), then falls back
-// to a glob across all configuration directories.
-func resolveAppBundle(bs *build.Settings, dirs previewDirs) (string, error) {
-	appName := bs.ModuleName + ".app"
-	srcAppPath := filepath.Join(bs.BuiltProductsDir, appName)
-
-	if _, err := os.Stat(srcAppPath); err != nil {
-		pattern := filepath.Join(dirs.Build, "Build", "Products", "*", appName)
-		matches, _ := filepath.Glob(pattern)
-		if len(matches) == 0 {
-			return "", fmt.Errorf("app bundle not found: %s", srcAppPath)
-		}
-		srcAppPath = matches[0]
-		slog.Debug("Found app bundle via glob", "path", srcAppPath)
-	}
-	return srcAppPath, nil
-}
-
 // stageAppBundle copies the .app bundle from dirs.Build to dirs.Staging
 // under LOCK_SH to protect against concurrent xcodebuild writes.
 func stageAppBundle(ctx context.Context, bs *build.Settings, dirs previewDirs, fc FileCopier) (string, error) {
@@ -50,9 +31,9 @@ func stageAppBundle(ctx context.Context, bs *build.Settings, dirs previewDirs, f
 	}
 	defer lock.RUnlock()
 
-	srcAppPath, err := resolveAppBundle(bs, dirs)
-	if err != nil {
-		return "", err
+	srcAppPath := build.FindAppBundle(bs, dirs.ProjectDirs)
+	if srcAppPath == "" {
+		return "", fmt.Errorf("app bundle not found: %s", filepath.Join(bs.BuiltProductsDir, bs.AppBundleName))
 	}
 
 	// Copy the app bundle to the session-specific staging directory so we
@@ -180,7 +161,8 @@ func rewriteEmbeddedAppExtensionBundleID(plistPath, originalBundleID, bundleID s
 
 // launchWithHotReload launches the app with the injected libraries and the
 // initial thunk dylib, plus the socket path for hot-reload communication.
-func launchWithHotReload(ctx context.Context, bs *build.Settings, inj injection, thunkPath, socketPath string, device, deviceSetPath string, ar AppRunner) error {
+// It returns the process for codegen.ShowAtLaunch.
+func launchWithHotReload(ctx context.Context, bs *build.Settings, inj injection, thunkPath, socketPath string, device, deviceSetPath string, ar AppRunner) (pid int, err error) {
 	libraries := slices.Concat(inj.libraries, []string{thunkPath})
 
 	env := map[string]string{
@@ -195,16 +177,16 @@ func launchWithHotReload(ctx context.Context, bs *build.Settings, inj injection,
 	return ar.Launch(ctx, device, bs.BundleID, deviceSetPath, env, nil)
 }
 
-// showPreview launches the app and waits until it shows the preview of the thunk at
-// thunkPath. If that fails with a simulator or an app that was reused, it tries once more
-// with fresh ones. launched reports whether the app started; any error is then about the
-// preview.
+// showPreview launches the app and has it show the preview of the thunk at thunkPath. If that
+// fails with a simulator or an app that was reused, it tries once more with fresh ones.
+// launched reports whether the app started; any error is then about the preview.
 func showPreview(ctx context.Context, bs *build.Settings, inj injection, thunkPath, socketPath string, device, deviceSetPath string, ar AppRunner) (launched bool, err error) {
 	attempt := func() (bool, error) {
-		if err := launchWithHotReload(ctx, bs, inj, thunkPath, socketPath, device, deviceSetPath, ar); err != nil {
+		pid, err := launchWithHotReload(ctx, bs, inj, thunkPath, socketPath, device, deviceSetPath, ar)
+		if err != nil {
 			return false, fmt.Errorf("launch: %w", err)
 		}
-		return true, waitForPreview(ctx, socketPath, thunkPath)
+		return true, codegen.ShowAtLaunch(ctx, socketPath, thunkPath, pid)
 	}
 
 	launched, err = attempt()
@@ -220,21 +202,7 @@ func showPreview(ctx context.Context, bs *build.Settings, inj injection, thunkPa
 		return launched, err
 	}
 	slog.Warn("The preview did not come up, trying again without reusing anything", "err", err)
-	terminateApp(ctx, bs, device, deviceSetPath, ar)
 	return attempt()
-}
-
-// waitForPreview waits until the launched app shows the preview of the thunk at thunkPath.
-// The explicit request makes the first mount deterministic, and its answer is the only
-// way to learn that the app crashed or that the preview cannot be shown.
-func waitForPreview(ctx context.Context, socketPath, thunkPath string) error {
-	if err := codegen.WaitForReady(ctx, socketPath); err != nil {
-		return fmt.Errorf("wait for ready: %w", err)
-	}
-	if err := codegen.SendReloadCommand(ctx, socketPath, thunkPath); err != nil {
-		return fmt.Errorf("initial reload: %w", err)
-	}
-	return nil
 }
 
 // reportPreviewFailure tells the user of watch and serve that the preview is not shown.

@@ -3,7 +3,6 @@ package platform
 import (
 	"context"
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/k-kohey/axe/internal/procgroup"
@@ -49,10 +48,6 @@ func (r *RealSimctlRunner) Clone(ctx context.Context, sourceUDID, name, setPath 
 }
 
 func (r *RealSimctlRunner) Create(ctx context.Context, name, deviceType, runtime, setPath string) (string, error) {
-	// simctl refuses a device set that does not exist, as is the case before the first simulator.
-	if err := os.MkdirAll(setPath, 0o755); err != nil {
-		return "", fmt.Errorf("creating device set directory: %w", err)
-	}
 	out, err := procgroup.Command(ctx, "xcrun", "simctl", "--set", setPath,
 		"create", name, deviceType, runtime,
 	).CombinedOutput()
