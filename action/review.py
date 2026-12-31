@@ -31,6 +31,8 @@ def checked_out(revision):
     original = read("rev-parse", "--abbrev-ref", "HEAD")
     if original == "HEAD":  # detached
         original = read("rev-parse", "HEAD")
+    # Without this, "stash create" fails if a file was only rewritten with the same content.
+    read("update-index", "-q", "--refresh")
     changes = read("stash", "create")
     # Git would replace ignored files without a warning, such as a generated project that revision still tracks.
     subprocess.run(["git", "checkout", "--no-overwrite-ignore", "--detach", revision], check=True)
