@@ -62,8 +62,9 @@ func planIn(t *testing.T, env map[string]string) string {
 }
 
 // injectionCases runs test once without and once with network rules. check
-// asserts what one launch of the app has to receive in that case.
-func injectionCases(t *testing.T, test func(t *testing.T, rules *nethook.Rules, check func(t *testing.T, env map[string]string))) {
+// asserts what one launch of the app has to receive in that case. live tells
+// whether the preview keeps running, so that other commands can change it.
+func injectionCases(t *testing.T, live bool, test func(t *testing.T, rules *nethook.Rules, check func(t *testing.T, env map[string]string))) {
 	const (
 		libraries = "SIMCTL_CHILD_DYLD_INSERT_LIBRARIES"
 		plan      = "SIMCTL_CHILD_NETHOOK_PLAN"
@@ -72,6 +73,10 @@ func injectionCases(t *testing.T, test func(t *testing.T, rules *nethook.Rules, 
 
 	check := func(t *testing.T, env map[string]string, wantKeys, wantLibraries []string) {
 		t.Helper()
+		if live {
+			wantKeys = append(slices.Clone(wantKeys), "SIMCTL_CHILD_STOREHOOK_SOCKET")
+			wantLibraries = append(wantLibraries, "storehook.dylib")
+		}
 		if got := slices.Sorted(maps.Keys(env)); !slices.Equal(got, slices.Sorted(slices.Values(wantKeys))) {
 			t.Errorf("launch variables = %v, want %v", got, wantKeys)
 		}
@@ -108,7 +113,7 @@ func injectionCases(t *testing.T, test func(t *testing.T, rules *nethook.Rules, 
 }
 
 func TestSessionLaunchInjectsNetworkRules(t *testing.T) {
-	injectionCases(t, func(t *testing.T, rules *nethook.Rules, check func(*testing.T, map[string]string)) {
+	injectionCases(t, false, func(t *testing.T, rules *nethook.Rules, check func(*testing.T, map[string]string)) {
 		dir := t.TempDir()
 		pc, bs, copier := setupSimRuntimeStreamTestProject(t, dir)
 		removeProjectCache(t, pc)
@@ -146,7 +151,7 @@ func TestSessionLaunchInjectsNetworkRules(t *testing.T) {
 }
 
 func TestServeLaunchInjectsNetworkRules(t *testing.T) {
-	injectionCases(t, func(t *testing.T, rules *nethook.Rules, check func(*testing.T, map[string]string)) {
+	injectionCases(t, true, func(t *testing.T, rules *nethook.Rules, check func(*testing.T, map[string]string)) {
 		check(t, serveOneStream(t, rules)[0])
 	})
 }
@@ -231,7 +236,7 @@ func serveOneStream(t *testing.T, rules *nethook.Rules, edits ...func()) []map[s
 
 // The stream loop is entered directly, because only the relaunch matters here.
 func TestRelaunchAfterRebuildInjectsNetworkRules(t *testing.T) {
-	injectionCases(t, func(t *testing.T, rules *nethook.Rules, check func(*testing.T, map[string]string)) {
+	injectionCases(t, true, func(t *testing.T, rules *nethook.Rules, check func(*testing.T, map[string]string)) {
 		s, sm, bs, runtime := launchedStream(t, rules)
 		startFakeWatchSocket(t, s.dirs.Socket)
 		s.forceRebuildCh = make(chan struct{}, 1)
@@ -286,8 +291,8 @@ func TestChangedRulesRelaunchThePreview(t *testing.T) {
 			if plan := planIn(t, env); !strings.Contains(plan, "invalid/two") {
 				t.Errorf("plan = %s, want the new rule", plan)
 			}
-			if libraries := env["SIMCTL_CHILD_DYLD_INSERT_LIBRARIES"]; !strings.HasSuffix(libraries, "nethook.dylib:/thunks/thunk_1.dylib") {
-				t.Errorf("injected libraries = %q, want nethook and the thunk of the last hot reload", libraries)
+			if libraries := env["SIMCTL_CHILD_DYLD_INSERT_LIBRARIES"]; !strings.HasSuffix(libraries, "storehook.dylib:/thunks/thunk_1.dylib") {
+				t.Errorf("injected libraries = %q, want the hooks and the thunk of the last hot reload", libraries)
 			}
 
 			// A mistake must not disturb the running preview. The next valid version proves
@@ -421,7 +426,7 @@ func launchedStream(t *testing.T, rules *nethook.Rules) (*stream, *StreamManager
 	if s.dirs, err = newPreviewDirs(pc.PrimaryPath(), session.DeviceUDID); err != nil {
 		t.Fatal(err)
 	}
-	if s.injection, err = prepareInjection(t.Context(), s.dirs, bs.DeploymentTarget, rules, toolchain); err != nil {
+	if s.injection, err = prepareLiveInjection(t.Context(), s.dirs, bs.DeploymentTarget, rules, toolchain); err != nil {
 		t.Fatal(err)
 	}
 	return s, sm, bs, runtime

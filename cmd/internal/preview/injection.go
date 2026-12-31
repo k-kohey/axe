@@ -2,10 +2,15 @@ package preview
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
+	"maps"
+	"os"
+	"path/filepath"
 
 	"github.com/k-kohey/axe/internal/nethook"
 	"github.com/k-kohey/axe/internal/preview/codegen"
+	"github.com/k-kohey/axe/internal/storehook"
 )
 
 // injection is what every launch of the previewed app adds to its process,
@@ -31,6 +36,25 @@ func prepareInjection(ctx context.Context, dirs previewDirs, deploymentTarget st
 		return injection{}, err
 	}
 	return injection{libraries: []string{loader, hook.Library}, env: hook.Env}, nil
+}
+
+// prepareLiveInjection adds storehook for a preview that keeps running, so that other
+// axe commands can change the app's UserDefaults and keychain at any time.
+func prepareLiveInjection(ctx context.Context, dirs previewDirs, deploymentTarget string, rules *nethook.Rules, tc ToolchainRunner) (injection, error) {
+	inj, err := prepareInjection(ctx, dirs, deploymentTarget, rules, tc)
+	if err != nil {
+		return injection{}, err
+	}
+	if err := os.MkdirAll(filepath.Dir(dirs.Storage), 0o700); err != nil {
+		return injection{}, fmt.Errorf("creating the directory for sockets: %w", err)
+	}
+	hook, err := storehook.Prepare(ctx, dirs.Storehook, dirs.Storage, deploymentTarget, tc)
+	if err != nil {
+		return injection{}, err
+	}
+	env := maps.Clone(hook.Env)
+	maps.Copy(env, inj.env)
+	return injection{libraries: append(inj.libraries, hook.Library), env: env}, nil
 }
 
 // watchRules returns a channel that receives the rules again each time their

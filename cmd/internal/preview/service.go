@@ -243,7 +243,7 @@ func Run(opts RunOptions) error {
 		return err
 	}
 
-	inj, err := prepareInjection(ctx, dirs, bs.DeploymentTarget, opts.NetworkRules, tc)
+	inj, err := prepareLiveInjection(ctx, dirs, bs.DeploymentTarget, opts.NetworkRules, tc)
 	if err != nil {
 		sendStopped("build_error", err.Error(), "")
 		return err

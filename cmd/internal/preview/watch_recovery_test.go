@@ -19,6 +19,7 @@ import (
 	pb "github.com/k-kohey/axe/internal/preview/analysisproto"
 	"github.com/k-kohey/axe/internal/preview/build"
 	"github.com/k-kohey/axe/internal/preview/protocol"
+	"github.com/k-kohey/axe/internal/preview/remote"
 )
 
 const (
@@ -141,6 +142,9 @@ func (f *watchFixture) newSession() {
 	f.dirs.Loader = filepath.Join(session, "loader")
 	f.dirs.Staging = filepath.Join(session, "staging")
 	f.dirs.Socket = filepath.Join(session, "s.sock")
+	f.dirs.Storehook = filepath.Join(session, "storehook")
+	f.dirs.Remote = remote.SocketPath(session, "remote")
+	f.dirs.Storage = filepath.Join(session, "remote.app")
 	startFakeSocketCustom(f.t, f.dirs.Socket, func(conn net.Conn) {
 		if !bufio.NewScanner(conn).Scan() {
 			return // only checks whether the loader is ready
