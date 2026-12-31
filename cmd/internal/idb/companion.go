@@ -35,9 +35,6 @@ type CmdRunner interface {
 	Wait() error
 }
 
-// bootTimeout covers the first boot of a new simulator on a busy Mac.
-const bootTimeout = 120 * time.Second
-
 // Companion manages an idb_companion process.
 type Companion struct {
 	cmd     CmdRunner
@@ -260,18 +257,21 @@ func Boot(ctx context.Context, udid, deviceSetPath string) error {
 	if deviceSetPath != "" {
 		args = append(args, "--device-set-path", deviceSetPath)
 	}
-	ctx, cancel := context.WithTimeout(ctx, bootTimeout)
-	defer cancel()
+	var watching sync.WaitGroup
+	defer watching.Wait()
+	ctx, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
 	cmd := procgroup.Command(ctx, "idb_companion", args...)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
+	progress := newBootProgress()
+	cmd.Stderr = progress
+	watching.Go(func() { progress.watch(ctx, udid, stop) })
 	stdout, err := cmd.Output()
 	if ctx.Err() != nil {
-		return fmt.Errorf("booting simulator: %w", ctx.Err())
+		return fmt.Errorf("booting simulator: %w", context.Cause(ctx))
 	}
 	if err != nil {
 		// Its stderr is a long log that also lists every simulator.
-		slog.Debug("idb_companion --boot failed", "udid", udid, "stderr", stderr.String())
+		slog.Debug("idb_companion --boot failed", "udid", udid, "stderr", progress.output())
 		return fmt.Errorf("idb_companion --boot: %w", err)
 	}
 	if !reportsBooted(stdout) {

@@ -1,9 +1,11 @@
 package idb
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -295,6 +297,40 @@ func TestBoot_Canceled(t *testing.T) {
 	if err := Boot(ctx, "ABCD-1234", ""); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("Boot() error = %v, want %v", err, context.DeadlineExceeded)
 	}
+}
+
+func TestBoot_Progress(t *testing.T) {
+	stall, notice, poll := bootStallTimeout, bootNoticeInterval, bootPollInterval
+	bootStallTimeout, bootNoticeInterval, bootPollInterval = 3*time.Second, 500*time.Millisecond, 20*time.Millisecond
+	t.Cleanup(func() { bootStallTimeout, bootNoticeInterval, bootPollInterval = stall, notice, poll })
+
+	// status logs a line as idb_companion does.
+	const status = `status() { echo "[ABCD-1234] Boot Status Changed: WaitingOnDataMigration | Elapsed $1.000000 | Migration Phase 'Running plugin $2' | Migration Elapsed $1.7" >&2; }; `
+
+	t.Run("a slow boot that goes on is not stopped", func(t *testing.T) {
+		var log bytes.Buffer
+		previous := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
+		defer slog.SetDefault(previous)
+		fakeIDBCompanion(t, status+`for i in 1 2 3 4 5; do status $i "hoge.$i"; sleep 1; done; echo '{"state":"Booted"}'`)
+
+		if err := Boot(t.Context(), "ABCD-1234", ""); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(log.String(), "still booting") || !strings.Contains(log.String(), "hoge.") {
+			t.Errorf("the slow boot was not reported with its phase: %s", log.String())
+		}
+	})
+
+	t.Run("a boot that hangs in a phase is stopped", func(t *testing.T) {
+		// The elapsed time goes on while the phase hangs.
+		fakeIDBCompanion(t, status+`i=0; while [ $i -lt 300 ]; do i=$((i+1)); status $i fuga; sleep 0.1; done`)
+
+		err := Boot(t.Context(), "ABCD-1234", "")
+		if err == nil || !strings.Contains(err.Error(), "no progress") || !strings.Contains(err.Error(), "fuga") {
+			t.Errorf("Boot() error = %v, want one that names the phase", err)
+		}
+	})
 }
 
 // newBlockingFakeCommander creates a fakeCommander whose Wait blocks
