@@ -41,6 +41,7 @@ type SessionConfig struct {
 type CaptureRequest struct {
 	SourceFile      string
 	PreviewSelector string
+	Expr            string // Swift expression to show instead of a #Preview
 	OnReady         func(ctx context.Context, device, setPath string) error
 }
 
@@ -179,8 +180,12 @@ func NewPreviewSession(ctx context.Context, cfg SessionConfig) (*PreviewSession,
 // start on failure. A *codegen.PreviewError is returned as is: the session stays
 // usable, because the app is still running.
 func (s *PreviewSession) CapturePreview(ctx context.Context, req CaptureRequest) error {
+	preview, err := resolvePreview(req.SourceFile, req.PreviewSelector, req.Expr)
+	if err != nil {
+		return err
+	}
 	counter := s.reloadCounter
-	dylibPath, err := compileMainOnlyPipeline(ctx, req.SourceFile, s.bs, s.dirs, req.PreviewSelector, counter, s.cfg.Toolchain)
+	dylibPath, err := compileMainOnlyPipeline(ctx, req.SourceFile, s.bs, s.dirs, preview, counter, s.cfg.Toolchain)
 	if err != nil {
 		return fmt.Errorf("compile thunk: %w", err)
 	}
@@ -225,16 +230,21 @@ func (s *PreviewSession) mount(ctx context.Context, dylibPath string) error {
 	return s.coldStart(ctx, dylibPath)
 }
 
-// coldStart terminates any running app, launches fresh and waits for the preview.
+// coldStart terminates any running app, launches fresh and waits until the preview is on
+// the screen.
 func (s *PreviewSession) coldStart(ctx context.Context, dylibPath string) error {
 	appRunner := newSimRuntimeAppRunner(s.runtime, s.sessionID)
 	terminateApp(ctx, s.bs, s.cfg.DeviceUDID, s.cfg.DeviceSetPath, appRunner)
 
-	if err := launchWithHotReload(ctx, s.bs, s.injection, dylibPath, s.dirs.Socket, s.cfg.DeviceUDID, s.cfg.DeviceSetPath, appRunner); err != nil {
+	pid, err := launchWithHotReload(ctx, s.bs, s.injection, dylibPath, s.dirs.Socket, s.cfg.DeviceUDID, s.cfg.DeviceSetPath, appRunner)
+	if err != nil {
 		return fmt.Errorf("launch: %w", err)
 	}
 
-	err := waitForPreview(ctx, s.dirs.Socket, dylibPath)
+	err = codegen.ShowAtLaunch(ctx, s.dirs.Socket, dylibPath, pid)
+	if err == nil {
+		err = s.waitForLaunchAnimation(ctx)
+	}
 	var previewErr *codegen.PreviewError
 	s.appLaunched = err == nil || errors.As(err, &previewErr)
 	return err
@@ -256,25 +266,32 @@ func (s *PreviewSession) pictureOfApp(ctx context.Context, capture func(context.
 	if err != nil {
 		return nil, err
 	}
-	if err := codegen.Ping(ctx, s.dirs.Socket); err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		s.appLaunched = false
-		return nil, fmt.Errorf("the app did not survive the preview: %w", err)
+	if err := s.checkAppAlive(ctx); err != nil {
+		return nil, err
 	}
 	return picture, nil
 }
 
-// Pace of StillScreenshot. The launch animation takes well under a second; the timeout is
-// for previews that never stop moving.
+func (s *PreviewSession) checkAppAlive(ctx context.Context) error {
+	if err := codegen.Ping(ctx, s.dirs.Socket); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		s.appLaunched = false
+		return fmt.Errorf("the app did not survive the preview: %w", err)
+	}
+	return nil
+}
+
+// Pace of StillScreenshot. A view that appears with an animation takes well under a second;
+// the timeout is for previews that never stop moving.
 const (
 	stillInterval = 200 * time.Millisecond
 	stillTimeout  = 3 * time.Second
 )
 
 // StillScreenshot captures the screen once it has stopped changing, so that the picture
-// does not show the app fading in. A preview that keeps moving is captured as it is
+// does not show the preview fading in. A preview that keeps moving is captured as it is
 // after stillTimeout.
 func (s *PreviewSession) StillScreenshot(ctx context.Context) ([]byte, error) {
 	return s.pictureOfApp(ctx, func(ctx context.Context) ([]byte, error) {

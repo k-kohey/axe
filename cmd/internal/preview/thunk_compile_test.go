@@ -48,6 +48,11 @@ func writeFixtureFile(t *testing.T, dir, fileName, source string) string {
 // Returns the module directory and an IndexStoreCache loaded from the built index store.
 func buildFixtureModule(t *testing.T, srcFiles []string, moduleName, sdk string) (string, *analysis.IndexStoreCache) {
 	t.Helper()
+	return buildFixtureModuleFor(t, srcFiles, moduleName, sdk, compileTestTarget)
+}
+
+func buildFixtureModuleFor(t *testing.T, srcFiles []string, moduleName, sdk, target string) (string, *analysis.IndexStoreCache) {
+	t.Helper()
 	outDir := t.TempDir()
 	indexStorePath := filepath.Join(outDir, "index-store")
 
@@ -61,7 +66,7 @@ func buildFixtureModule(t *testing.T, srcFiles []string, moduleName, sdk string)
 		"-module-name", moduleName,
 		"-parse-as-library",
 		"-sdk", sdk,
-		"-target", compileTestTarget,
+		"-target", target,
 		"-enable-testing",
 		"-Xfrontend", "-enable-implicit-dynamic",
 		"-Xfrontend", "-enable-private-imports",

@@ -28,9 +28,11 @@ func (c *countingRunner) Build(_ context.Context, _ []string) ([]byte, error) {
 	return c.buildOutput, c.buildErr
 }
 
-const validOutput = `    PRODUCT_MODULE_NAME = TestModule
-    PRODUCT_BUNDLE_IDENTIFIER = com.example.TestModule
+const validOutput = `    FULL_PRODUCT_NAME = TestModule.app
     IPHONEOS_DEPLOYMENT_TARGET = 17.0
+    PRODUCT_BUNDLE_IDENTIFIER = com.example.TestModule
+    PRODUCT_MODULE_NAME = TestModule
+    TARGET_NAME = TestModule
 `
 
 func newTestPreparer(r Runner) *Preparer {
