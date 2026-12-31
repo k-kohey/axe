@@ -28,9 +28,9 @@ axe preview serve [flags]
 
 ### 🔀 Pull Request Previews with GitHub Actions
 
-See how a pull request changes your UI without checking it out. The axe action posts Before/After screenshots as review comments on the diff.
+See how a pull request changes your UI without checking it out. The axe action posts screenshots as review comments on the diff.
 
-It finds the `#Preview` blocks affected by the changed Swift files, including through their dependencies, captures them at the PR head and its merge base, and comments only on the ones that are new or look different.
+It finds the `#Preview` blocks affected by the changed Swift files, including through their dependencies, and captures them. With `compare-with-base: true` it also captures them at the merge base, posts Before/After screenshots, and comments only on the ones that are new or look different.
 
 Add the action to a macOS job of a `pull_request` workflow:
 
@@ -370,12 +370,29 @@ axe view -i
 
 ## GitHub Actions
 
-Axe compares the PR head with its merge base and posts Before/After images
-on changed lines, including changes to dependencies of a preview. It matches
-previews by file, title and occurrence. Identical images are skipped. Dynamic
-content can cause false positives, and asset-only changes are not detected.
+Axe captures the previews that the changed Swift files affect, including changes to
+dependencies of a preview, and posts the images on the changed lines. Asset-only changes
+are not detected.
 
-Both revisions must build with the same scheme and relative project path.
+| Input | Description |
+|---|---|
+| `project`, `workspace`, `scheme` | The app to build. Not needed if configured in `.axerc` |
+| `compare-with-base` | Set to `true` to post Before/After images. Default: `false` |
+
+By default, axe builds only the PR head, so it also posts previews that look the same as before.
+With `compare-with-base: true`:
+
+- Axe also captures the merge base and skips previews with identical images. It matches previews
+  by file, title and occurrence. Dynamic content can cause false positives.
+- The job takes longer, because it builds and captures twice. The second build reuses the first one
+  and compiles only what the pull request changes.
+- Both revisions must build with the same scheme and relative project path. Axe checks out the merge
+  base in the workspace and then switches back. This fails if an earlier step of the job modified a
+  file that the pull request also changes.
+- Axe does not repeat earlier steps for the merge base. If one of them generates the Xcode project,
+  the merge base does not build when the pull request adds or removes files that the project lists.
+  Submodules stay at the commit of the PR head.
+
 PNGs remain in Git history on a new `axe-previews/pr-<number>-<run>-<attempt>`
 branch per publication. Only capture content suitable for the repository’s audience.
 
