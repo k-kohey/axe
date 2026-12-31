@@ -30,7 +30,6 @@ var (
 	previewSelector   string
 	previewExpr       string
 	previewReuseBuild bool
-	previewFullThunk  bool
 )
 
 var previewCmd = &cobra.Command{
@@ -137,7 +136,6 @@ func runOneshotLogic(sourceArg string) error {
 		Expr:            previewExpr,
 		PreferredDevice: previewDevice,
 		ReuseBuild:      previewReuseBuild,
-		FullThunk:       previewFullThunk,
 		NetworkRules:    rules,
 	}
 	opts.OnScreenshot = func(_ context.Context, data []byte) error {
@@ -312,7 +310,9 @@ func init() {
 	previewCmd.Flags().StringVar(&previewExpr, "expr", "", "show a Swift expression instead of a #Preview (e.g. --expr 'HogeView(title: \"a\")')")
 	previewCmd.MarkFlagsMutuallyExclusive("preview", "expr")
 	previewCmd.Flags().BoolVar(&previewReuseBuild, "reuse-build", false, "skip xcodebuild and reuse artifacts from a previous build")
-	previewCmd.Flags().BoolVar(&previewFullThunk, "full-thunk", false, "use full thunk compilation in oneshot mode (per-file dynamic replacement)")
+	// There is only one way to compile thunks now. The flag remains so that scripts keep working.
+	previewCmd.Flags().Bool("full-thunk", false, "")
+	_ = previewCmd.Flags().MarkDeprecated("full-thunk", "it has no effect anymore")
 
 	rootCmd.AddCommand(previewCmd)
 }

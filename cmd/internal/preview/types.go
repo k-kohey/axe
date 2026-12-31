@@ -34,7 +34,6 @@ type RunOptions struct {
 	Serve           bool
 	PreferredDevice string
 	ReuseBuild      bool
-	FullThunk       bool
 	Strict          bool
 	NoHeadless      bool
 	MaxThunkFiles   int            // max tracked files for incremental thunk (0 = unlimited)

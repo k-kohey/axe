@@ -174,7 +174,6 @@ Builds and launches the preview, captures a **PNG screenshot to stdout**, then e
 | `--preview` | Select a `#Preview` block by title or index (e.g. `--preview "Dark Mode"` or `--preview 1`) |
 | `--expr` | Show a Swift expression instead of a `#Preview` (see below). Mutually exclusive with `--preview` |
 | `--reuse-build` | Skip xcodebuild and reuse previous build artifacts |
-| `--full-thunk` | Use full thunk compilation (per-file dynamic replacement) |
 
 ##### Preview without a `#Preview`
 
@@ -195,6 +194,7 @@ axe preview HogeView.swift --expr 'let label = UILabel(); label.text = "a"; retu
 ```
 
 - The expression can use the imports and the private types of the source file, and no other private types.
+- A view that needs a newer iOS than the app's deployment target and iOS 17 has to be wrapped in `if #available(...)`, as in the app.
 - An environment object that the expression does not provide crashes the preview, as it does in the app. Add it with `.environmentObject(...)` or `.environment(...)`.
 - `@Previewable` also works in an app whose deployment target is older than iOS 17. The simulator must run iOS 17 or later.
 - Only oneshot mode supports `--expr`. `watch`, `serve` and `report` need a `#Preview`.
@@ -290,9 +290,13 @@ The project build is reused automatically after the first capture.
 
 | Flag | Description |
 |---|---|
-| `-o`, `--output` | Output path. Required. For `--format png`: directory or file. For `--format md`/`html`: directory only |
-| `--format` | Output format: `png` (default), `md`, or `html` |
+| `-o`, `--output` | Output path. Required. For `--format png`: directory or file. For the other formats: directory only |
+| `--format` | Output format: `png` (default), `md`, `html` or `json` |
 | `--wait` | Rendering delay before capture (default `10s`) |
+| `-j`, `--concurrency` | Maximum number of simulators that capture files in parallel (default `0` = up to 4). `--device` is ignored unless this is `1` or there is only one file |
+| `--reuse-build` | Skip xcodebuild and reuse previous build artifacts |
+| `--affected-by` | Capture the previews affected by changes since a Git revision, instead of file arguments |
+| `--baseline` | Directory of an earlier JSON report. Lists only new or visually changed previews (`--format json` only) |
 
 Project flags (`--project`, `--scheme`, etc.) are shared with the parent `preview` command.
 
