@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -214,11 +215,7 @@ func ExtractCompilerPaths(ctx context.Context, s *Settings, dirs ProjectDirs) {
 	}
 	defer lock.RUnlock()
 
-	// The intermediates use the same <config>-iphonesimulator name as the products.
-	objectsDir := filepath.Join(
-		dirs.Build, "Build", "Intermediates.noindex",
-		"*", filepath.Base(s.BuiltProductsDir), escapeGlob(s.TargetName)+".build", "Objects-normal", "arm64",
-	)
+	objectsDir := objectsDirPattern(s, dirs)
 	c := newPathCollector(s)
 
 	if path := findDependencyFile(objectsDir); path == "" {
@@ -241,6 +238,24 @@ func escapeGlob(name string) string {
 	return strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`).Replace(name)
 }
 
+// objectsDirPattern returns a glob pattern for the directory with the per-target files.
+func objectsDirPattern(s *Settings, dirs ProjectDirs) string {
+	pattern := func(config string) string {
+		return filepath.Join(
+			dirs.Build, "Build", "Intermediates.noindex",
+			"*", config, escapeGlob(s.TargetName)+".build", "Objects-normal", "arm64",
+		)
+	}
+	// The intermediates use the same <config>-iphonesimulator name as the products.
+	expected := pattern(filepath.Base(s.BuiltProductsDir))
+	if matches, _ := filepath.Glob(expected); len(matches) > 0 {
+		return expected
+	}
+	// Without --configuration, BuiltProductsDir assumes Debug, but the scheme may build
+	// another configuration.
+	return pattern("*")
+}
+
 // newestFile returns the most recently modified file of paths, or "" if none exists.
 func newestFile(paths []string) string {
 	var newest string
@@ -259,8 +274,8 @@ func newestFile(paths []string) string {
 
 // pathCollector appends compiler paths to Settings, without duplicates.
 type pathCollector struct {
-	s                                *Settings
-	includes, frameworks, moduleMaps map[string]bool
+	s                             *Settings
+	includes, frameworks, modules map[string]bool
 }
 
 func newPathCollector(s *Settings) *pathCollector {
@@ -269,7 +284,7 @@ func newPathCollector(s *Settings) *pathCollector {
 		// The thunk compilation always searches BuiltProductsDir.
 		includes:   map[string]bool{s.BuiltProductsDir: true},
 		frameworks: map[string]bool{s.BuiltProductsDir: true},
-		moduleMaps: map[string]bool{},
+		modules:    map[string]bool{},
 	}
 }
 
@@ -287,20 +302,35 @@ func (c *pathCollector) addFramework(path string) {
 	}
 }
 
-// addModuleMap reports whether path was added. A file that no longer exists is
-// skipped, because clang rejects it even if nothing imports the module.
-func (c *pathCollector) addModuleMap(path string) bool {
+// moduleDeclarationRE matches the top-level modules that a module map defines. Submodules
+// are told apart by their indentation.
+var moduleDeclarationRE = regexp.MustCompile(`(?m)^(?:(?:explicit|framework)\s+)*module\s+([\w.]+|"[^"]+")`)
+
+// addModuleMap returns the content of the module map and whether it was added. clang
+// rejects a file that does not exist and a second definition of a module, even if nothing
+// imports the module, so both are skipped. The first definition wins.
+func (c *pathCollector) addModuleMap(path string) (string, bool) {
 	path = filepath.Clean(path)
-	if path == "." || c.moduleMaps[path] {
-		return false
+	if slices.Contains(c.s.ExtraModuleMapFiles, path) {
+		return "", false
 	}
-	if _, err := os.Stat(path); err != nil {
-		slog.Debug("Skipping missing module map file", "path", path, "err", err)
-		return false
+	data, err := os.ReadFile(path)
+	if err != nil {
+		slog.Debug("Skipping unreadable module map file", "path", path, "err", err)
+		return "", false
 	}
-	c.moduleMaps[path] = true
+	declarations := moduleDeclarationRE.FindAllStringSubmatch(string(data), -1)
+	for _, m := range declarations {
+		if c.modules[m[1]] {
+			slog.Debug("Skipping module map file of an already defined module", "path", path, "module", m[1])
+			return "", false
+		}
+	}
+	for _, m := range declarations {
+		c.modules[m[1]] = true
+	}
 	c.s.ExtraModuleMapFiles = append(c.s.ExtraModuleMapFiles, path)
-	return true
+	return string(data), true
 }
 
 func (c *pathCollector) logCounts(source string) {
@@ -391,7 +421,10 @@ func parseDependencyFile(data string) []string {
 	// swiftc escapes only these characters: space and # with a backslash, $ with another $.
 	const escapedSpace = "\x00"
 	unescape := strings.NewReplacer(escapedSpace, " ", `\#`, "#", "$$", "$")
-	paths := strings.Fields(strings.ReplaceAll(data, `\ `, escapedSpace))
+	// Not strings.Fields: other Unicode spaces are left unescaped in a path.
+	paths := strings.FieldsFunc(strings.ReplaceAll(data, `\ `, escapedSpace), func(r rune) bool {
+		return r == ' ' || r == '\n'
+	})
 	for i, p := range paths {
 		paths[i] = unescape.Replace(p)
 	}
@@ -415,22 +448,32 @@ func collectFromDependencyFile(c *pathCollector, buildDir, dependencyFile string
 		// Third-party module maps may live outside buildDir when a project generator
 		// keeps checkouts or derived module maps in the workspace, so do not restrict
 		// the paths to buildDir.
-		if !strings.HasSuffix(path, ".modulemap") || isPrivateModuleMap(path) || isSDKOrToolchainModuleMap(path) {
+		if !isModuleMap(path) || isPrivateModuleMap(path) || isSDKOrToolchainModuleMap(path) {
 			continue
 		}
-		if c.addModuleMap(path) {
-			collectModuleMapSearchPaths(c, filepath.Clean(path))
+		if content, ok := c.addModuleMap(path); ok {
+			collectModuleMapSearchPaths(c, filepath.Clean(path), content)
 		}
 	}
 	c.logCounts(dependencyFile)
 	return nil
 }
 
+// isModuleMap reports whether path has an extension that module maps use. clang still
+// finds the old name module.map.
+func isModuleMap(path string) bool {
+	ext := filepath.Ext(path)
+	return ext == ".modulemap" || ext == ".map"
+}
+
 // isPrivateModuleMap reports whether path is the private companion of another module
 // map. clang loads it together with the public one, and rejects it when it comes first.
 func isPrivateModuleMap(path string) bool {
-	base := filepath.Base(path)
-	return base == "module.private.modulemap" || base == "module_private.modulemap"
+	switch filepath.Base(path) {
+	case "module.private.modulemap", "module_private.modulemap", "module_private.map":
+		return true
+	}
+	return false
 }
 
 // isSDKOrToolchainModuleMap reports whether swiftc resolves the module map (e.g. UIKit,
@@ -443,7 +486,7 @@ func isSDKOrToolchainModuleMap(path string) bool {
 }
 
 // collectModuleMapSearchPaths adds the -F or -I paths that the module map implies.
-func collectModuleMapSearchPaths(c *pathCollector, moduleMapPath string) {
+func collectModuleMapSearchPaths(c *pathCollector, moduleMapPath, content string) {
 	// For framework-style module maps, add -F for the framework's parent.
 	// Versioned frameworks or non-standard module map names are not covered here.
 	if strings.HasSuffix(moduleMapPath, "/Modules/module.modulemap") {
@@ -457,12 +500,7 @@ func collectModuleMapSearchPaths(c *pathCollector, moduleMapPath string) {
 	}
 
 	// For non-framework module maps, add referenced header or umbrella paths as -I.
-	data, err := os.ReadFile(moduleMapPath)
-	if err != nil {
-		slog.Debug("Failed to read module map file", "path", moduleMapPath, "err", err)
-		return
-	}
-	for line := range strings.SplitSeq(string(data), "\n") {
+	for line := range strings.SplitSeq(content, "\n") {
 		m := moduleMapIncludeDirectiveRE.FindStringSubmatch(strings.TrimSpace(line))
 		if len(m) != 3 {
 			continue

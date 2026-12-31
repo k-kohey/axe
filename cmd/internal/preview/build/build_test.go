@@ -800,7 +800,7 @@ func TestExtractCompilerPaths_DependencyFileWithoutModuleMaps(t *testing.T) {
 
 func TestExtractCompilerPaths_DependencyFileEscapedPath(t *testing.T) {
 	bs, dirs := setupDependencyFile(t)
-	moduleMapPath := writeFile(t, filepath.Join(t.TempDir(), "Hoge App #1 $x", "module.modulemap"), "module Hoge {}")
+	moduleMapPath := writeFile(t, filepath.Join(t.TempDir(), "Hoge App\u3000#1 $x", "module.modulemap"), "module Hoge {}")
 	writeDependencyFile(t, dirs, moduleMapPath)
 
 	ExtractCompilerPaths(context.Background(), bs, dirs)
@@ -866,6 +866,24 @@ func TestExtractCompilerPaths_StaleRespFile(t *testing.T) {
 	}
 }
 
+// Passing both definitions of a module would fail with "redefinition of module".
+func TestExtractCompilerPaths_StaleRespFileWithMovedModule(t *testing.T) {
+	dir := t.TempDir()
+	// Submodules may share a name.
+	const types = "  explicit module Types {}\n"
+	old := writeFile(t, filepath.Join(dir, "old", "module.modulemap"), "module Hoge {\n"+types+"}")
+	other := writeFile(t, filepath.Join(dir, "other", "module.modulemap"), "framework module Fuga {\n"+types+"}")
+	current := writeFile(t, filepath.Join(dir, "new", "module.modulemap"), "module Hoge {\n"+types+"}")
+	bs, dirs := setupRespFile(t, "-fmodule-map-file="+old+"\n-fmodule-map-file="+other+"\n")
+	writeDependencyFile(t, dirs, current)
+
+	ExtractCompilerPaths(context.Background(), bs, dirs)
+
+	if want := []string{current, other}; !slices.Equal(bs.ExtraModuleMapFiles, want) {
+		t.Errorf("ExtraModuleMapFiles = %v, want %v", bs.ExtraModuleMapFiles, want)
+	}
+}
+
 func TestExtractCompilerPaths_NewestRespFile(t *testing.T) {
 	bs, dirs := setupRespFile(t, "-I/old/headers\n")
 	// The names are random, so the older file may well come first.
@@ -904,6 +922,30 @@ func TestExtractCompilerPaths_IgnoresOtherConfiguration(t *testing.T) {
 
 	if want := []string{"/debug/headers"}; !slices.Equal(bs.ExtraIncludePaths, want) {
 		t.Errorf("ExtraIncludePaths = %v, want %v", bs.ExtraIncludePaths, want)
+	}
+}
+
+// Without --configuration, axe assumes Debug, but the scheme may build another one.
+func TestExtractCompilerPaths_FallsBackToOtherConfiguration(t *testing.T) {
+	bs, dirs := setupRespFile(t, "-I/path/to/headers\n")
+	bs.BuiltProductsDir = "/products/Hoge-iphonesimulator"
+
+	ExtractCompilerPaths(context.Background(), bs, dirs)
+
+	if want := []string{"/path/to/headers"}; !slices.Equal(bs.ExtraIncludePaths, want) {
+		t.Errorf("ExtraIncludePaths = %v, want %v", bs.ExtraIncludePaths, want)
+	}
+}
+
+func TestExtractCompilerPaths_DependencyFileOldModuleMapName(t *testing.T) {
+	bs, dirs := setupDependencyFile(t)
+	moduleMapPath := writeFile(t, filepath.Join(t.TempDir(), "module.map"), "module Hoge {}")
+	writeDependencyFile(t, dirs, moduleMapPath)
+
+	ExtractCompilerPaths(context.Background(), bs, dirs)
+
+	if want := []string{moduleMapPath}; !slices.Equal(bs.ExtraModuleMapFiles, want) {
+		t.Errorf("ExtraModuleMapFiles = %v, want %v", bs.ExtraModuleMapFiles, want)
 	}
 }
 
