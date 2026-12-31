@@ -504,6 +504,9 @@ func TestRun_Success(t *testing.T) {
 	if !strings.Contains(args, "OTHER_SWIFT_FLAGS=$(inherited)") {
 		t.Errorf("buildArgs should preserve inherited OTHER_SWIFT_FLAGS, got %v", r.buildArgs)
 	}
+	if !slices.Contains(r.buildArgs, "ARCHS=arm64") {
+		t.Errorf("buildArgs should build only for arm64, got %v", r.buildArgs)
+	}
 }
 
 func TestRun_Failure(t *testing.T) {
