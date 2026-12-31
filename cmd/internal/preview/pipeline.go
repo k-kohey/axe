@@ -193,7 +193,7 @@ func (j thunkJob) compileForNewApp(ctx context.Context, target *previewTarget, c
 			files = append(files, f)
 			continue
 		}
-		edited = append(edited, f)
+		edited = append(edited, f.Restrict(f.Members())) // without the ambiguous ones
 		if f.AbsPath == j.sourceFile {
 			files = append(files, f.Restrict(nil)) // for its #Preview
 		}

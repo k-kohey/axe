@@ -243,6 +243,9 @@ func newSnapshot(result *pb.ParseResult) Snapshot {
 	return s
 }
 
+// DiffersOnlyInBodies reports whether s and old are the same apart from bodies.
+func (s Snapshot) DiffersOnlyInBodies(old Snapshot) bool { return s.skeleton == old.skeleton }
+
 // DiffersOnlyIn reports whether s and old are the same apart from the bodies of the given
 // members (Replacement.Member values) and #Preview bodies.
 func (s Snapshot) DiffersOnlyIn(members map[int]bool, old Snapshot) bool {

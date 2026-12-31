@@ -117,6 +117,7 @@ func newWatchFixture(t *testing.T) *watchFixture {
 			ProjectDirs: build.ProjectDirs{Root: root, Build: filepath.Join(root, "build")},
 		},
 	}
+	f.writeModule(bs.ModuleName)
 	f.newSession()
 	f.app.onLaunch = func() { f.record("launch") }
 	f.hogePath = f.addView("HogeView", hogeSource, property("body", 4), property("title", 7))
@@ -150,6 +151,16 @@ func (f *watchFixture) newSession() {
 		}
 		_, _ = fmt.Fprint(conn, reply)
 	})
+}
+
+// writeModule does what a build does when it has compiled a module.
+func (f *watchFixture) writeModule(name string) {
+	f.t.Helper()
+	dir := filepath.Join(f.bs.BuiltProductsDir, name+".swiftmodule")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		f.t.Fatal(err)
+	}
+	writeFixtureFile(f.t, dir, "arm64.swiftmodule", "")
 }
 
 func property(name string, line int32) *pb.IndexMemberInfo {
@@ -190,6 +201,13 @@ func (f *watchFixture) set(buildErr error, rejectThunk func(string) string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.buildErr, f.rejectThunk = buildErr, rejectThunk
+}
+
+// fail makes builds fail from now on, also the one that is running.
+func (f *watchFixture) fail(buildErr error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.buildErr = buildErr
 }
 
 // BuildRunner

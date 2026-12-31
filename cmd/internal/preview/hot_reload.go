@@ -115,10 +115,10 @@ func showCurrentCode(ctx context.Context, sourceFile string, pc ProjectConfig, b
 		}
 		plan = ws.plan(job, ws.target, ws.seen, true)
 	}
-	if plan.added > 0 && ws.incrementalCount >= defaultStaleThreshold && !pc.UsesBuildInfo() {
+	if plan.added > 0 && ws.incrementalCount >= defaultStaleThreshold {
 		plan.missing = fmt.Errorf("the dependencies may be outdated after %d incremental reloads", ws.incrementalCount)
 	}
-	if plan.missing != nil {
+	if plan.missing != nil && !pc.UsesBuildInfo() {
 		slog.Info("Change is not hot-reloadable, performing full rebuild", "reason", plan.missing)
 		rebuildAndRelaunch(ctx, sourceFile, pc, bs, dirs, wctx, ws)
 		return
@@ -145,8 +145,8 @@ func showCurrentCode(ctx context.Context, sourceFile string, pc ProjectConfig, b
 	slog.Warn("Hot-reload error", "err", err)
 	// Usually a mistake in the edit, which a rebuild would only report more slowly. But the edit
 	// may also use code from other files that the app does not have yet, or be compiled against
-	// modules that do not fit the app.
-	if ws.failed != nil || ws.otherFilesChanged(ctx, wctx.sources, pc.ProjectRoot()) {
+	// modules that do not fit the app. Or the thunk has a member that cannot be replaced.
+	if ws.buildFailed || ws.savedDuringBuild() || ws.otherFilesChanged(ctx, wctx.sources, pc.ProjectRoot()) {
 		slog.Info("The error may have another cause, performing full rebuild")
 		rebuildAndRelaunch(ctx, sourceFile, pc, bs, dirs, wctx, ws)
 	}
@@ -214,6 +214,7 @@ func switchFile(ctx context.Context, newSourceFile string, pc ProjectConfig, bs 
 	if err != nil {
 		return err
 	}
+	ws.builds.preview(newSourceFile, ws.sources(target)) // also if this fails, because the user edits the file
 	code := ws.readCode(target)
 	plan := ws.plan(job, target, code, true)
 
@@ -242,7 +243,7 @@ func switchFile(ctx context.Context, newSourceFile string, pc ProjectConfig, bs 
 		if buildErr == nil {
 			return relaunch(ctx, rebuilt, code, selector, bs, dirs, wctx, ws)
 		}
-		if err != nil || ctx.Err() != nil {
+		if err != nil || plan.wrongModule != nil || ctx.Err() != nil {
 			return buildErr
 		}
 	}
@@ -309,13 +310,13 @@ func rebuildPreview(ctx context.Context, sourceFile, selector string, target *pr
 	sendWatchStatus(wctx, "building")
 	defer func() {
 		if err != nil {
-			ws.failed = code
+			ws.buildFailed = true
 			sendWatchStatus(wctx, "running")
 		}
 	}()
 
 	code, err = rebuildApp(ctx, pc, bs, dirs, ws.indexCache, ws.builds, ws.knownFiles(target), wctx.build)
-	ws.reportGenerated(target, code)
+	ws.reportGenerated(code)
 	if err != nil {
 		return nil, code, err
 	}
@@ -352,7 +353,7 @@ func relaunch(ctx context.Context, rebuilt *rebuiltPreview, code *baseline, sele
 
 	ws.replaceApp(code)
 	ws.adopt(rebuilt.target, selector)
-	ws.previewFailed = previewErr != nil
+	ws.launched(code, previewErr)
 	cleanOldDylibs(dirs.Thunk, rebuilt.counter-1)
 
 	if previewErr == nil {
@@ -437,15 +438,22 @@ func handleNextPreviewCmd(
 	}
 	ws.previewIndex = (ws.previewIndex + 1) % count
 	ws.previewSelector = strconv.Itoa(ws.previewIndex)
+	ws.previewFailed = true // until the app shows it
 	fmt.Fprintf(os.Stderr, "\nSwitching to preview %d/%d...\n", ws.previewIndex+1, count)
 	job := newWatchJob(sourceFile, bs, dirs, wctx, ws)
-	plan := ws.plan(job, ws.target, ws.readCode(ws.target), true)
+	ws.seen = ws.readCode(ws.target)
+	plan := ws.plan(job, ws.target, ws.seen, true)
+	if plan.wrongModule != nil {
+		slog.Info("Performing full rebuild", "reason", plan.wrongModule)
+		rebuildAndRelaunch(ctx, sourceFile, pc, bs, dirs, wctx, ws)
+		return
+	}
 	err := reload(ctx, job, plan, wctx, ws)
 	switch {
 	case ctx.Err() != nil:
 	case err != nil:
 		fmt.Fprintf(os.Stderr, "Reload error: %v\n", err)
-		if ws.failed != nil {
+		if ws.buildFailed {
 			slog.Info("The modules may be from a failed build, performing full rebuild")
 			rebuildAndRelaunch(ctx, sourceFile, pc, bs, dirs, wctx, ws)
 		}

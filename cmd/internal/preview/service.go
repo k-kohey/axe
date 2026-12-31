@@ -261,7 +261,7 @@ func Run(opts RunOptions) error {
 	reportPreviewFailure(ctx, previewErr)
 
 	ws := newWatchState(thunk, opts.PreviewSelector, indexCache, builds, opts.MaxThunkFiles, opts.PreThunkDepth)
-	ws.previewFailed = previewErr != nil
+	ws.launched(thunk.code, previewErr)
 
 	// Send StreamStarted event in serve mode.
 	if ew != nil {

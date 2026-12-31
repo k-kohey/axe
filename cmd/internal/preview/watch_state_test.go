@@ -5,9 +5,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/k-kohey/axe/internal/preview/build"
 )
 
 const (
@@ -252,6 +255,16 @@ func TestWatch_ModuleFromFailedBuild(t *testing.T) {
 	}
 }
 
+// writeModuleDuring makes the builds with the given numbers write the module called name.
+func (f *watchFixture) writeModuleDuring(name string, builds ...int) {
+	f.writeModule(name)
+	f.duringBuild = func(build int) {
+		if slices.Contains(builds, build) {
+			f.writeModule(name)
+		}
+	}
+}
+
 // Often, a thunk also compiles against the module from a failed build. But it then assumes another
 // memory layout than the running app has.
 func TestWatch_LayoutFromFailedBuild(t *testing.T) {
@@ -262,21 +275,142 @@ func TestWatch_LayoutFromFailedBuild(t *testing.T) {
 			f := newWatchFixture(t)
 			piyo := f.addPiyo("PiyoView")
 			f.index[piyo].ModuleName = module
-			dir := filepath.Join(f.bs.BuiltProductsDir, module+".swiftmodule")
-			if err := os.MkdirAll(dir, 0o755); err != nil {
-				t.Fatal(err)
-			}
-			f.duringBuild = func(int) { writeFixtureFile(t, dir, "arm64.swiftmodule", "") }
+			f.writeModuleDuring(module, 1, 3)
 			edit, _ := f.watch(true)
 			f.set(errBuild, nil)
 
 			edit(piyo, addProperty(t, piyoSource, "n"), "build")
-			edit(piyo, piyoSource)
+			writeFixtureFile(t, f.dirs.Root, "PiyoView.swift", piyoSource) // undone together with the next edit
+			edit(f.hogePath, addProperty(t, hogeSource, "n"), "build")     // fails before it writes the module
+			edit(f.hogePath, hogeSource)
 			f.set(nil, nil)
 			edit(f.hogePath, change(t, hogeSource, `"a"`, `"b"`), "build", "launch")
 			edit(f.hogePath, hogeSource, "reload")
 		})
 	}
+}
+
+func TestWatch_LayoutFromFailedBuildOfOtherStream(t *testing.T) {
+	t.Parallel()
+	f := newWatchFixture(t)
+	piyo := f.addPiyo("PiyoView")
+	f.index[piyo].ModuleName = "Library"
+	f.writeModuleDuring("Library", 1, 2)
+	f.watch(true)
+	f.newSession()
+	f.switches = make(chan string, 1) // of the second stream
+	edit, _ := f.watch(true)
+	f.switchTo(f.fugaPath, "reload")
+	f.set(errBuild, nil)
+
+	edit(piyo, addProperty(t, piyoSource, "n"), "build") // by the first stream
+	edit(piyo, piyoSource)
+	f.set(nil, nil)
+	f.switchTo(f.hogePath, "build", "launch")
+}
+
+// The preview that is shown must stay, instead of one that can crash.
+func TestWatch_ChangePreviewWithLayoutFromFailedBuild(t *testing.T) {
+	t.Parallel()
+	start := func(t *testing.T, source string) (f *watchFixture, piyo string, edit func(string, string, ...string)) {
+		f = newWatchFixture(t)
+		if source != "" {
+			f.source = f.fugaPath
+		}
+		piyo = f.addPiyo("PiyoView")
+		f.refer(f.fugaPath, "PiyoView")
+		f.index[piyo].ModuleName = "Library"
+		f.writeModuleDuring("Library", 1)
+		edit, _ = f.watch(true)
+		f.set(errBuild, nil)
+		edit(piyo, addProperty(t, piyoSource, "n"), "build")
+		edit(piyo, piyoSource)
+		return f, piyo, edit
+	}
+	t.Run("next preview", func(t *testing.T) {
+		t.Parallel()
+		f, piyo, edit := start(t, "FugaView")
+		f.expect(func() { f.nexts <- struct{}{} }, "build")
+		f.set(nil, nil)
+		edit(piyo, piyoSource, "build", "launch")
+		if !f.shows(`#Preview("Second")`) {
+			t.Error("the next preview is not shown")
+		}
+	})
+	t.Run("switch", func(t *testing.T) {
+		t.Parallel()
+		f, _, _ := start(t, "")
+		f.switchTo(f.fugaPath, "build")
+	})
+}
+
+// Bodies do not change the memory layout, so they can be edited while the project does not build.
+func TestWatch_BodyEditsWhileBuildIsBroken(t *testing.T) {
+	t.Parallel()
+	for _, module := range []string{"TestModule", "Library"} {
+		t.Run(module, func(t *testing.T) {
+			t.Parallel()
+			f := newWatchFixture(t)
+			f.index[f.hogePath].ModuleName = module
+			f.writeModuleDuring(module, 1, 2)
+			edit, _ := f.watch(true)
+			f.set(errBuild, nil)
+
+			edit(f.hogePath, addProperty(t, hogeSource, "n"), "build")
+			edit(f.hogePath, hogeSource)
+			edit(f.hogePath, change(t, hogeSource, `"a"`, `"b"`), "build") // brings back the layout of the app
+			edit(f.hogePath, change(t, hogeSource, `"a"`, `"c"`), "reload")
+			edit(f.hogePath, change(t, hogeSource, `"a"`, `"d"`), "reload")
+		})
+	}
+}
+
+// The thunk that a new app is launched with leaves out files that were edited during the build.
+// Which of their members thunks cannot replace is then still to be found.
+func TestWatch_FileWithUnreplaceableMemberSavedDuringBuild(t *testing.T) {
+	t.Parallel()
+	bold := func(t *testing.T, source string) string {
+		return change(t, source, "Text(title)", "Text(title).bold()")
+	}
+	check := func(t *testing.T, f *watchFixture, edit func(string, string, ...string), edited string) {
+		t.Helper()
+		if !f.shows(".bold()") {
+			t.Error("the edit during the build is not shown")
+		}
+		edit(f.hogePath, change(t, edited, ".bold()", ".italic()"), "reload")
+	}
+	t.Run("rejected by the compiler", func(t *testing.T) {
+		t.Parallel()
+		f := newWatchFixture(t)
+		f.set(nil, f.rejectTitle)
+		edit, _ := f.watch(true)
+		next := addProperty(t, hogeSource, "n")
+		f.duringBuild = func(build int) {
+			if build == 1 {
+				f.save(f.hogePath, bold(t, next))
+			}
+		}
+		edit(f.hogePath, next, "build", "launch", "build", "launch")
+		check(t, f, edit, bold(t, next))
+	})
+	t.Run("ambiguous", func(t *testing.T) {
+		t.Parallel()
+		f := newWatchFixture(t)
+		edit, _ := f.watch(true)
+		next := addProperty(t, ambiguousTitle, "n")
+		f.duringBuild = func(int) { f.save(f.hogePath, bold(t, next)) }
+		edit(f.hogePath, next, "build", "launch", "reload")
+		check(t, f, edit, bold(t, next))
+	})
+	t.Run("before the first launch", func(t *testing.T) {
+		t.Parallel()
+		f := newWatchFixture(t)
+		f.set(nil, f.rejectTitle)
+		f.duringBuild = func(int) { f.save(f.hogePath, bold(t, hogeSource)) }
+		edit, _ := f.watch(false)
+		f.waitUntilIdle()
+		check(t, f, edit, bold(t, hogeSource))
+	})
 }
 
 // The compiler rejects the member because of the mistake, not because thunks cannot replace it.
@@ -291,9 +425,15 @@ func TestWatch_MistakeSavedDuringBuild(t *testing.T) {
 		return ""
 	})
 	withProperty := addProperty(t, hogeSource, "n")
-	f.duringBuild = func(int) { f.save(f.hogePath, change(t, withProperty, "Text(title)", "Text(typo)")) }
+	f.duringBuild = func(build int) {
+		if build > 1 {
+			f.fail(errBuild) // because of the mistake
+			return
+		}
+		f.save(f.hogePath, change(t, withProperty, "Text(title)", "Text(typo)"))
+	}
 
-	edit(f.hogePath, withProperty, "build", "launch")
+	edit(f.hogePath, withProperty, "build", "launch", "build")
 	edit(f.hogePath, change(t, withProperty, "Text(title)", "Text(title).bold()"), "reload")
 	if !f.shows("Text(title).bold()") {
 		t.Error("the body is not replaced anymore")
@@ -340,6 +480,25 @@ func TestWatch_BuildInfoShowsWhatItCan(t *testing.T) {
 	}
 }
 
+// Without a rebuild to fall back to, a thunk that is larger than it should be is better than none.
+func TestWatch_BuildInfoWithManyChangedFiles(t *testing.T) {
+	t.Parallel()
+	f := newWatchFixture(t)
+	f.pc.BuildInfoPath = filepath.Join(f.dirs.Root, "build-info.json")
+	f.maxThunkFiles = 2
+	first, second := f.addPiyo("PiyoView"), f.addPiyo("PiyoView2")
+	edit, _ := f.watch(true)
+
+	edit(first, change(t, piyoSource, `"piyo"`, `"b"`), "reload")
+	edit(second, strings.ReplaceAll(change(t, piyoSource, `"piyo"`, `"c"`), "PiyoView", "PiyoView2"), "reload")
+	edit(f.hogePath, change(t, hogeSource, `"a"`, `"d"`), "reload")
+	for _, code := range []string{`"b"`, `"c"`, `"d"`} {
+		if !f.shows(code) {
+			t.Errorf("%s is not shown", code)
+		}
+	}
+}
+
 // Files that every build writes must not keep triggering rebuilds, but an edit during a build must
 // not get lost.
 func TestBuildLog(t *testing.T) {
@@ -360,7 +519,7 @@ func TestBuildLog(t *testing.T) {
 				t.Error("a file that changes during a build may have been written by it")
 			}
 		}
-		log.finish(code)
+		log.finish(code, nil)
 		if log.savedSinceBuild(path) {
 			t.Error("the file was not saved after the build")
 		}
@@ -395,6 +554,80 @@ func TestBuildLog(t *testing.T) {
 	build(false)
 	if log.generated(path) {
 		t.Error("builds do not write the file anymore")
+	}
+}
+
+// Another stream can depend on the file. It would show old code if it took the edits for generated.
+func TestBuildLog_PreviewedFile(t *testing.T) {
+	t.Parallel()
+	path := writeFixtureFile(t, t.TempDir(), "HogeView.swift", hogeSource)
+	log := &buildLog{}
+	log.preview(path, []string{path})
+	for n := range generatedAfter {
+		code := log.begin(&baseline{})
+		writeFixtureFile(t, filepath.Dir(path), "HogeView.swift", addProperty(t, hogeSource, fmt.Sprintf("n%d", n)))
+		log.finish(code, nil)
+		if code.content(path) == nil {
+			t.Error("builds have to know the code of all previews")
+		}
+	}
+	if log.generated(path) {
+		t.Error("the user edits the previewed file")
+	}
+}
+
+func TestBuildLog_Compiled(t *testing.T) {
+	t.Parallel()
+	log := &buildLog{}
+	build := func(err error) (code *baseline, written time.Time) {
+		code = log.begin(&baseline{})
+		time.Sleep(time.Millisecond)
+		written = time.Now()
+		time.Sleep(time.Millisecond)
+		log.finish(code, err)
+		return code, written
+	}
+	before := time.Now()
+	check := func(name string, written time.Time, want *baseline) {
+		t.Helper()
+		if got := log.compiled(written); got != want {
+			t.Errorf("%s: compiled() = %p, want %p", name, got, want)
+		}
+	}
+
+	check("no build", before, nil)
+	first, duringFirst := build(errBuild)
+	second, duringSecond := build(errBuild)
+	check("module from an earlier session", before, nil)
+	check("written by the first build", duringFirst, first)
+	check("written by the second build", duringSecond, second)
+	check("unknown time", time.Time{}, second)
+
+	third, duringThird := build(nil)
+	check("not written because it was up to date", duringFirst, third)
+	check("written by the successful build", duringThird, third)
+	fourth, duringFourth := build(errBuild)
+	check("not written by the failed build", duringThird, third)
+	check("written by the failed build", duringFourth, fourth)
+}
+
+func TestModuleWriteTime(t *testing.T) {
+	t.Parallel()
+	bs := &build.Settings{BuiltProductsDir: t.TempDir()}
+	if got := moduleWriteTime(bs, "Hoge"); !got.IsZero() {
+		t.Errorf("missing module: %v, want the zero time", got)
+	}
+	for _, dir := range []string{"Hoge.swiftmodule", "Hoge.framework/Modules/Hoge.swiftmodule"} {
+		start := time.Now()
+		time.Sleep(time.Millisecond)
+		path := filepath.Join(bs.BuiltProductsDir, dir)
+		if err := os.MkdirAll(path, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeFixtureFile(t, path, "arm64.swiftmodule", "")
+		if got := moduleWriteTime(bs, "Hoge"); !got.After(start) {
+			t.Errorf("%s: %v, want a time after %v", dir, got, start)
+		}
 	}
 }
 
