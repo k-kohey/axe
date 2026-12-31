@@ -1,45 +1,31 @@
 name: Axe SwiftUI Previews
 description: Capture SwiftUI previews and post screenshots on pull request diffs
 inputs:
-  mode:
-    description: capture or comment
-    required: true
   project:
     description: Path to the Xcode project
   workspace:
     description: Path to the Xcode workspace
   scheme:
     description: Xcode scheme (defaults to .axerc)
-outputs:
-  captured:
-    description: Whether screenshots were captured
-    value: ${{ steps.run.outputs.captured }}
 runs:
   using: composite
   steps:
-    - uses: actions/download-artifact@v4
-      if: inputs.mode == 'comment'
-      with:
-        name: axe-previews
-        path: ${{ runner.temp }}/axe-report
-    - if: inputs.mode == 'capture'
-      shell: bash
+    - shell: bash
       env:
         VERSION: ${{ github.action_ref }}
       run: bash "$GITHUB_ACTION_PATH/action/setup.sh"
-    - id: run
+    - id: capture
       shell: bash
       env:
-        GH_TOKEN: ${{ inputs.mode == 'comment' && github.token || '' }}
         PROJECT: ${{ inputs.project }}
         WORKSPACE: ${{ inputs.workspace }}
         SCHEME: ${{ inputs.scheme }}
-        MODE: ${{ inputs.mode }}
-      run: python3 -I "$GITHUB_ACTION_PATH/action/review.py"
-    - uses: actions/upload-artifact@v4
-      if: steps.run.outputs.captured == 'true'
-      with:
-        name: axe-previews
-        path: ${{ runner.temp }}/axe-report
-        overwrite: true
-        retention-days: 1
+      run: python3 -I "$GITHUB_ACTION_PATH/action/review.py" capture
+    # A step of its own keeps the token out of the environment of the build. That is not full
+    # isolation: code that runs in the build can still tamper with later steps of the job. Only
+    # a second job prevents that, but every user would have to wire it up in their workflow.
+    - if: steps.capture.outputs.captured == 'true'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: python3 -I "$GITHUB_ACTION_PATH/action/review.py" comment

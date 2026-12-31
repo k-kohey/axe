@@ -32,25 +32,18 @@ See how a pull request changes your UI without checking it out. The axe action p
 
 It finds the `#Preview` blocks affected by the changed Swift files, including through their dependencies, captures them at the PR head and its merge base, and comments only on the ones that are new or look different.
 
-Add the action to a `pull_request` workflow, once to capture and once to comment:
+Add the action to a macOS job of a `pull_request` workflow:
 
 ```yaml
-# In a macOS job: capture the affected previews
 - uses: actions/checkout@v4
   with:
     ref: ${{ github.event.pull_request.head.sha }}
     fetch-depth: 0
     persist-credentials: false
-- uses: k-kohey/axe@v0.0.16
+- uses: k-kohey/axe@v0.0.17
   with:
-    mode: capture
     project: App.xcodeproj # or workspace: App.xcworkspace
     scheme: App
-
-# In a second job that needs the first: post them on the pull request
-- uses: k-kohey/axe@v0.0.16
-  with:
-    mode: comment
 ```
 
 **[See the full workflow, with permissions and job conditions →](#github-actions)**
@@ -383,16 +376,20 @@ previews by file, title and occurrence. Identical images are skipped. Dynamic
 content can cause false positives, and asset-only changes are not detected.
 
 Both revisions must build with the same scheme and relative project path.
-The example skips forks and isolates the write token from the build. PNGs
-remain in Git history on a new `axe-previews/pr-<number>-<run>-<attempt>`
+PNGs remain in Git history on a new `axe-previews/pr-<number>-<run>-<attempt>`
 branch per publication. Only capture content suitable for the repository’s audience.
 
-Specify a [release](https://github.com/k-kohey/axe/releases) from `v0.0.16` onward, and use
-the same version in both jobs. The action installs the CLI of that release. A full commit SHA
-also works if you need an immutable reference, but the CLI is then built from source, which
-takes longer.
+The example skips forks. The job needs write permissions to push the images and to comment.
+The action does not pass the token to the build, but code that runs in the build, such as a
+package plugin or a macro, could still get hold of it. Only build dependencies you trust, and
+keep `persist-credentials: false`: without it, the checkout stores the token where the build can read it.
 
-The runner must select a [supported Xcode version](#supported-versions).
+Specify a [release](https://github.com/k-kohey/axe/releases) from `v0.0.17` onward. The action
+installs the CLI of that release. A full commit SHA also works if you need an immutable
+reference, but the CLI is then built from source, which takes longer.
+
+The runner must select a [supported Xcode version](#supported-versions). A self-hosted runner
+also needs `python3` and the [GitHub CLI](https://cli.github.com).
 
 <details>
 <summary>Example pull request workflow</summary>
@@ -410,37 +407,22 @@ concurrency:
   group: axe-previews-${{ github.event.number }}
   cancel-in-progress: true
 jobs:
-  capture:
+  previews:
     if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: macos-latest
     permissions:
-      contents: read
-    outputs:
-      captured: ${{ steps.axe.outputs.captured }}
+      contents: write
+      pull-requests: write
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: k-kohey/axe@v0.0.16
-        id: axe
+      - uses: k-kohey/axe@v0.0.17
         with:
-          mode: capture
           project: App.xcodeproj
           scheme: App
-  comment:
-    needs: capture
-    if: needs.capture.outputs.captured == 'true'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      pull-requests: write
-      actions: read
-    steps:
-      - uses: k-kohey/axe@v0.0.16
-        with:
-          mode: comment
 ```
 
 </details>

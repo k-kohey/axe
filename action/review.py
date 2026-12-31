@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 
 env = os.environ
 
@@ -35,7 +36,8 @@ def capture(pr, directory):
 
     worktree = temp / "axe-base"
     before, after = temp / "axe-before", temp / "axe-after"
-    subprocess.run(["git", "worktree", "add", "--detach", str(worktree), base], check=True)
+    # --force: a self-hosted runner deletes the directory between jobs, but Git still has it registered.
+    subprocess.run(["git", "worktree", "add", "--force", "--detach", str(worktree), base], check=True)
     subprocess.run(args + ["--affected-by", head, "-o", str(before)], cwd=worktree, check=True)
     subprocess.run(args + ["--affected-by", base, "--baseline", str(before), "-o", str(after)],
                    check=True)
@@ -43,7 +45,7 @@ def capture(pr, directory):
     if not entries:
         print("No visual changes")
         return
-    # Upload only changed pairs, under predictable names independent of PR paths.
+    # Keep only changed pairs, under predictable names independent of PR paths.
     directory.mkdir()
     for i, entry in enumerate(entries):
         for field, source in (("image", after), ("before", before)):
@@ -100,7 +102,7 @@ def screenshots(directory, files):
 
 
 def publish(images, number, sha):
-    # One independent Git tree per run. Never check out or execute PR code here.
+    # One independent Git tree per run. This step has the write token: never execute PR code here.
     tree = []
     for index, png in enumerate(images):
         blob = api("git/blobs", "POST", encoding="base64", content=base64.b64encode(png).decode())
@@ -148,20 +150,22 @@ def comment(pr, files, directory):
         api(endpoint, "POST", commit_id=sha, path=name, body="\n".join(body), **position)
 
 
-def main():
-    if env["GITHUB_EVENT_NAME"] != "pull_request" or env["MODE"] not in ("capture", "comment"):
-        raise ValueError("Expected pull_request and mode capture or comment")
+def main(command):
+    if env["GITHUB_EVENT_NAME"] != "pull_request":
+        raise ValueError("Expected a pull_request event")
     pr = json.loads(Path(env["GITHUB_EVENT_PATH"]).read_text())["pull_request"]
     if pr["head"]["repo"]["full_name"] != env["GITHUB_REPOSITORY"]:
         raise ValueError("Fork PRs are unsupported")
     directory = Path(env["RUNNER_TEMP"]).resolve() / "axe-report"
-    if env["MODE"] == "capture":
+    if command == "capture":
         capture(pr, directory)
-    else:
+    elif command == "comment":
         files = {f["filename"]: f.get("patch", "") for f in api(f"pulls/{pr['number']}/files")
                  if f["status"] != "removed" and f["filename"].endswith(".swift")}
         comment(pr, files, directory)
+    else:
+        raise ValueError(f"Unknown command: {command}")
 
 
 if __name__ == "__main__":
-    main()
+    main(sys.argv[1])
