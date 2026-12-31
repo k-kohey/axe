@@ -245,21 +245,20 @@ func GenerateThunks(
 // of files. The path is empty for files without members to replace, which get no thunk.
 func PerFileThunkPaths(files []analysis.FileThunkData, thunkDir string, reloadCounter int) []string {
 	paths := make([]string, len(files))
-	seen := make(map[string]int)
+	// Compare case-insensitively: the default macOS file system would otherwise write
+	// ItemView.swift and itemView.swift to the same thunk file.
+	used := make(map[string]bool)
 	for i, f := range files {
 		if len(f.Types) == 0 {
 			continue
 		}
 		base := strings.TrimSuffix(filepath.Base(f.AbsPath), filepath.Ext(f.AbsPath))
-		// Compare case-insensitively: the default macOS file system would otherwise write
-		// ItemView.swift and itemView.swift to the same thunk file.
-		key := strings.ToLower(base)
-		n := seen[key]
-		seen[key]++
-		if n > 0 {
-			base = fmt.Sprintf("%s_%d", base, n)
+		name := base
+		for n := 1; used[strings.ToLower(name)]; n++ {
+			name = fmt.Sprintf("%s_%d", base, n)
 		}
-		paths[i] = filepath.Join(thunkDir, fmt.Sprintf("thunk_%d_%s.swift", reloadCounter, base))
+		used[strings.ToLower(name)] = true
+		paths[i] = filepath.Join(thunkDir, fmt.Sprintf("thunk_%d_%s.swift", reloadCounter, name))
 	}
 	return paths
 }
