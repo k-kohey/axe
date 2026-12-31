@@ -30,6 +30,20 @@ func sendWatchStatus(wctx watchContext, phase string) {
 	}
 }
 
+// resultPhase returns the phase after a launch, reload or rebuild. buildFailed means that the
+// current code does not compile, so that the preview shows an older version.
+func resultPhase(buildFailed bool) string {
+	if buildFailed {
+		return "build_failed"
+	}
+	return "running"
+}
+
+func sendResult(wctx watchContext, ws *watchState, buildFailed bool) {
+	ws.reportedFailure = buildFailed
+	sendWatchStatus(wctx, resultPhase(buildFailed))
+}
+
 // runWatcher sets up file watching and command dispatching, then delegates
 // to the unified event loop. It uses SharedWatcher for file change detection
 // and dispatchStdinCommands / dispatchProtocolCommands for stdin routing.
@@ -156,10 +170,8 @@ func showCurrentCode(ctx context.Context, sourceFile string, pc ProjectConfig, b
 // reload compiles a thunk for plan and hot-reloads it.
 func reload(ctx context.Context, job thunkJob, plan *reloadPlan, wctx watchContext, ws *watchState) error {
 	sendWatchStatus(wctx, "compiling_thunk")
-	// The previous version keeps running when anything below fails.
-	defer sendWatchStatus(wctx, "running")
-
 	dylibPath, err := job.compile(ctx, plan.files)
+	defer sendResult(wctx, ws, ctx.Err() == nil && cmp.Or(err, plan.missing) != nil)
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -308,7 +320,7 @@ func rebuildPreview(ctx context.Context, sourceFile, selector string, target *pr
 	defer func() {
 		if err != nil {
 			ws.buildFailed = true
-			sendWatchStatus(wctx, "running")
+			sendResult(wctx, ws, ctx.Err() == nil)
 		}
 	}()
 
@@ -338,7 +350,7 @@ func launchRebuilt(ctx context.Context, rebuilt *rebuiltPreview, code *baseline,
 	terminateApp(ctx, bs, wctx.device, wctx.deviceSetPath, wctx.app)
 
 	sendWatchStatus(wctx, "installing")
-	defer sendWatchStatus(wctx, "running")
+	defer sendResult(wctx, ws, false)
 	if _, err := installApp(ctx, bs, dirs, wctx.device, wctx.deviceSetPath, wctx.app, wctx.copier); err != nil {
 		return fmt.Errorf("install: %w", err)
 	}

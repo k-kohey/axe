@@ -123,6 +123,7 @@
     .card .status-mini.loading {
       animation: statusPulse 1.1s ease-in-out infinite;
     }
+    .card .status-mini.failed { color: #e88; }
     @keyframes statusPulse {
       0% { opacity: 0.45; }
       50% { opacity: 1; }
@@ -208,6 +209,7 @@
         case 'building': return 'Building project...';
         case 'installing': return 'Installing app...';
         case 'running': return 'Launching app...';
+        case 'build_failed': return 'Build failed. Showing the previous preview.';
         default: return phase || 'Initializing...';
       }
     }
@@ -258,20 +260,21 @@
         }
         case 'status': {
           const label = phaseLabel(msg.phase);
-          const frame = queryCard(msg.streamId, '.device-frame');
-          if (frame) frame.style.display = 'none';
+          // Nothing is in progress then, and the previous preview keeps running.
+          const failed = msg.phase === 'build_failed';
           const text = queryCard(msg.streamId, '.status-text');
           if (text) text.textContent = label;
-          const overlay = queryCard(msg.streamId, '.status-overlay');
-          if (overlay) overlay.style.display = '';
+          if (!failed) {
+            const frame = queryCard(msg.streamId, '.device-frame');
+            if (frame) frame.style.display = 'none';
+            const overlay = queryCard(msg.streamId, '.status-overlay');
+            if (overlay) overlay.style.display = '';
+          }
           const mini = queryCard(msg.streamId, '.status-mini');
           if (mini) {
             mini.textContent = label;
-            if (label === 'LIVE') {
-              mini.classList.remove('loading');
-            } else {
-              mini.classList.add('loading');
-            }
+            mini.classList.toggle('loading', !failed);
+            mini.classList.toggle('failed', failed);
           }
           ensureStableButtons(msg.streamId);
           break;

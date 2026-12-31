@@ -165,7 +165,7 @@ func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream
 		return
 	}
 
-	sendStatus("running")
+	sendStatus(resultPhase(thunk.appStale))
 	pid, err := launchWithHotReload(ctx, bs, s.injection, thunk.dylibPath, s.dirs.Socket, info.DeviceUDID, sm.deviceSetPath, s.appRunner)
 	if err != nil {
 		s.sendStopped(sm.ew, "runtime_error", err.Error(), "")

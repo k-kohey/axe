@@ -81,11 +81,18 @@ func runEventLoop(ctx context.Context, cfg *eventLoopConfig) error {
 	db := watch.NewDebouncer()
 	defer db.Stop()
 
+	// Undoing an edit that does not compile needs no reload, but the client has to know.
+	reportRecovery := func() {
+		if cfg.ws.reportedFailure && cfg.ws.upToDate() {
+			sendResult(cfg.wctx, cfg.ws, false)
+		}
+	}
 	// Finds changes from before the watcher was started, and those of dropped events.
 	catchUp := func() {
 		for _, path := range cfg.ws.missedChanges() {
 			db.HandleFileChange(path, cfg.ws.trackedSet())
 		}
+		reportRecovery()
 	}
 	update := func() {
 		if !cfg.ws.upToDate() {
@@ -107,6 +114,7 @@ func runEventLoop(ctx context.Context, cfg *eventLoopConfig) error {
 			for _, path := range cfg.ws.relevantChanges(receiveAll(path, cfg.fileChangeCh)) {
 				db.HandleFileChange(path, cfg.ws.trackedSet())
 			}
+			reportRecovery()
 
 		case <-db.TrackedCh:
 			update()
