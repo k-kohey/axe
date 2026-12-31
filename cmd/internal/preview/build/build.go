@@ -62,26 +62,7 @@ func FetchSettings(ctx context.Context, pc ProjectConfig, dirs ProjectDirs, r Ru
 		return nil, fmt.Errorf("xcodebuild -showBuildSettings failed: %w\n%s", err, out)
 	}
 
-	keys := map[string]string{
-		"TARGET_NAME":                "",
-		"PRODUCT_MODULE_NAME":        "",
-		"FULL_PRODUCT_NAME":          "",
-		"PRODUCT_BUNDLE_IDENTIFIER":  "",
-		"IPHONEOS_DEPLOYMENT_TARGET": "",
-		"SWIFT_VERSION":              "",
-	}
-
-	// Not a bufio.Scanner: it stops at a line over 64 KB, and a value such as
-	// OTHER_SWIFT_FLAGS has no length limit.
-	for line := range strings.SplitSeq(string(out), "\n") {
-		line = strings.TrimSpace(line)
-		for k := range keys {
-			prefix := k + " = "
-			if after, ok := strings.CutPrefix(line, prefix); ok {
-				keys[k] = strings.TrimSpace(after)
-			}
-		}
-	}
+	keys := appBuildSettings(string(out))
 
 	config := pc.Configuration
 	if config == "" {
@@ -126,6 +107,41 @@ func FetchSettings(ctx context.Context, pc ProjectConfig, dirs ProjectDirs, r Ru
 		"swiftVersion", s.SwiftVersion,
 	)
 	return s, nil
+}
+
+// appBuildSettings parses the output of "xcodebuild -showBuildSettings" and returns the
+// settings of the target that builds the app. xcodebuild prints one section per target of
+// the scheme, and a section can lack keys, e.g. an aggregate target has no product. So
+// the sections must not be merged. Without an app, the last target with a product is used.
+func appBuildSettings(out string) map[string]string {
+	current := map[string]string{}
+	sections := []map[string]string{current}
+	// Not a bufio.Scanner: it stops at a line over 64 KB, and a value such as
+	// OTHER_SWIFT_FLAGS has no length limit.
+	for line := range strings.SplitSeq(out, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "Build settings for action ") {
+			current = map[string]string{}
+			sections = append(sections, current)
+		} else if key, value, ok := strings.Cut(line, " = "); ok {
+			current[key] = strings.TrimSpace(value)
+		}
+	}
+
+	best := sections[0]
+	for _, section := range sections[1:] {
+		product := section["FULL_PRODUCT_NAME"]
+		if isApp(product) || product != "" && !isApp(best["FULL_PRODUCT_NAME"]) {
+			best = section
+		}
+	}
+	return best
+}
+
+// isApp reports whether product is an app. A scheme can also build a framework or a
+// library, which cannot host a preview.
+func isApp(product string) bool {
+	return filepath.Ext(product) == ".app"
 }
 
 // ErrRebuildUnsupported is returned by Run when the app is described by build info:
@@ -481,8 +497,7 @@ func HasPreviousBuild(s *Settings, dirs ProjectDirs) bool {
 // It first checks BuiltProductsDir (configuration-specific), then falls back
 // to a glob across all configuration directories.
 func FindAppBundle(s *Settings, dirs ProjectDirs) string {
-	// A scheme can also build a framework or a library, which cannot host a preview.
-	if filepath.Ext(s.AppBundleName) != ".app" {
+	if !isApp(s.AppBundleName) {
 		return ""
 	}
 	path := filepath.Join(s.BuiltProductsDir, s.AppBundleName)

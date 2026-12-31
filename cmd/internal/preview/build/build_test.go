@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -175,6 +176,54 @@ func TestFetchSettings_LongLine(t *testing.T) {
 	}
 	if bs.ModuleName != "TestModule" {
 		t.Errorf("ModuleName = %q, want %q", bs.ModuleName, "TestModule")
+	}
+}
+
+// xcodebuild prints one section per target of the scheme, in the order of the scheme.
+func TestFetchSettings_SeveralTargets(t *testing.T) {
+	t.Parallel()
+
+	const app = "Build settings for action build and target TestModule:\n" + validOutput
+	const framework = `Build settings for action build and target Fuga:
+    FULL_PRODUCT_NAME = Fuga.framework
+    IPHONEOS_DEPLOYMENT_TARGET = 16.0
+    PRODUCT_BUNDLE_IDENTIFIER = com.example.Fuga
+    PRODUCT_MODULE_NAME = Fuga
+    TARGET_NAME = Fuga
+`
+	const aggregate = `Build settings for action build and target Lint:
+    IPHONEOS_DEPLOYMENT_TARGET = 16.0
+    PRODUCT_NAME =
+    TARGET_NAME = Lint
+`
+	testModule := Settings{TargetName: "TestModule", ModuleName: "TestModule", AppBundleName: "TestModule.app", DeploymentTarget: "17.0"}
+	fuga := Settings{TargetName: "Fuga", ModuleName: "Fuga", AppBundleName: "Fuga.framework", DeploymentTarget: "16.0"}
+
+	tests := []struct {
+		name   string
+		output string
+		want   Settings
+	}{
+		{"aggregate after app", app + aggregate, testModule},
+		{"aggregate before app", aggregate + app, testModule},
+		{"framework after app", app + framework, testModule},
+		{"no app", framework + aggregate, fuga},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			r := &fakeRunner{fetchOutput: []byte(tt.output)}
+			pc := ProjectConfig{Project: "/tmp/TestProject.xcodeproj", Scheme: "TestScheme"}
+			bs, err := FetchSettings(context.Background(), pc, ProjectDirs{Build: t.TempDir()}, r)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			got := Settings{TargetName: bs.TargetName, ModuleName: bs.ModuleName, AppBundleName: bs.AppBundleName, DeploymentTarget: bs.DeploymentTarget}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("settings = %+v, want %+v", got, tt.want)
+			}
+		})
 	}
 }
 
