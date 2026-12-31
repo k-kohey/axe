@@ -216,7 +216,8 @@ func (s *PreviewSession) CapturePreview(ctx context.Context, req CaptureRequest)
 }
 
 // coldStart terminates any running app, launches fresh, waits for the loader
-// socket, then explicitly asks the loader to mount the preview dylib.
+// socket, then explicitly asks the loader to mount the preview dylib. It returns once
+// the preview is on the screen.
 func (s *PreviewSession) coldStart(ctx context.Context, dylibPath string) error {
 	appRunner := newSimRuntimeAppRunner(s.runtime, s.sessionID)
 	terminateApp(ctx, s.bs, s.cfg.DeviceUDID, s.cfg.DeviceSetPath, appRunner)
@@ -228,8 +229,15 @@ func (s *PreviewSession) coldStart(ctx context.Context, dylibPath string) error 
 	if err := codegen.WaitForReady(ctx, s.dirs.Socket); err != nil {
 		return fmt.Errorf("wait for ready: %w", err)
 	}
+	// The loader answers before the app has a window, and mounts nothing then.
+	if err := s.waitForWindow(ctx); err != nil {
+		return err
+	}
 	if err := codegen.SendReloadCommand(ctx, s.dirs.Socket, dylibPath); err != nil {
 		return fmt.Errorf("initial reload: %w", err)
+	}
+	if err := s.waitForLaunchAnimation(ctx); err != nil {
+		return err
 	}
 
 	s.appLaunched = true

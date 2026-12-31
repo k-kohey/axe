@@ -8,6 +8,35 @@
 
 #define LOG(fmt, ...) NSLog(@"[axe-loader] " fmt, ##__VA_ARGS__)
 
+// Draws a frame along the edges of the preview window, or removes it. axe looks for the
+// frame in screenshots to tell when the window has reached its final place: the app
+// itself cannot see the animation with which the system opens it.
+// Returns an error message, or NULL. Must run on the main thread.
+static const char *set_launch_frame(BOOL visible) {
+    static UIView *frame;
+    [frame removeFromSuperview];
+    frame = nil;
+    if (!visible) return NULL;
+
+    // The window that axe_preview_refresh mounts the preview in.
+    UIWindow *window = nil;
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if (![scene isKindOfClass:UIWindowScene.class]) continue;
+        window = ((UIWindowScene *)scene).windows.firstObject;
+        if (window) break;
+    }
+    if (!window) return "the app has no window yet";
+
+    frame = [[UIView alloc] initWithFrame:window.bounds];
+    frame.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    frame.userInteractionEnabled = NO;
+    frame.layer.borderWidth = 4;
+    // Keep in sync with isLaunchFrameColor in launch_frame.go.
+    frame.layer.borderColor = [UIColor colorWithDisplayP3Red:1 green:0 blue:1 alpha:1].CGColor;
+    [window addSubview:frame];
+    return NULL;
+}
+
 static void *listener_thread(void *arg) {
     const char *sock_path = (const char *)arg;
 
@@ -46,6 +75,19 @@ static void *listener_thread(void *arg) {
 
         // Trim trailing newline
         while (n > 0 && (buf[n-1] == '\n' || buf[n-1] == '\r')) { buf[--n] = '\0'; }
+
+        BOOL show_frame = strcmp(buf, "axe:show-launch-frame") == 0;
+        if (show_frame || strcmp(buf, "axe:hide-launch-frame") == 0) {
+            __block const char *err = NULL;
+            dispatch_sync(dispatch_get_main_queue(), ^{ err = set_launch_frame(show_frame); });
+            if (err) {
+                dprintf(client, "ERR:%s\n", err);
+            } else {
+                write(client, "OK\n", 3);
+            }
+            close(client);
+            continue;
+        }
 
         LOG("Loading dylib: %s", buf);
         void *handle = dlopen(buf, RTLD_NOW);

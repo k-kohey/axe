@@ -317,7 +317,7 @@ struct HogeView: View {
 	}
 
 	// Create a fake Unix socket listener so WaitForReady succeeds.
-	startFakeSocket(t, sess.dirs.Socket)
+	startFakeSocket(t, sess)
 
 	var onReadyCalled bool
 	err = sess.CapturePreview(t.Context(), CaptureRequest{
@@ -391,7 +391,7 @@ struct HogeView: View {
 
 	// Track hot-reload commands received by the fake socket.
 	var reloadCount atomic.Int32
-	startFakeSocket(t, sess.dirs.Socket, func(_ string) {
+	startFakeSocket(t, sess, func(_ string) {
 		reloadCount.Add(1)
 	})
 
@@ -486,14 +486,17 @@ struct HogeView: View {
 
 	// Socket that responds with ERR: on the second reload to simulate
 	// hot-reload failure. Connection sequence:
-	// 1st = WaitForReady, 2nd = initial reload, 3rd = hot-reload (ERR),
-	// 4th = fallback WaitForReady, 5th = fallback initial reload.
+	// WaitForReady, initial reload, hot-reload (ERR), fallback WaitForReady,
+	// fallback initial reload, with launch frame commands around the initial reloads.
 	var connCount atomic.Int32
 	var reloadCount atomic.Int32
 	startFakeSocketCustom(t, sess.dirs.Socket, func(conn net.Conn) {
 		connCount.Add(1)
 		scanner := bufio.NewScanner(conn)
 		if scanner.Scan() {
+			if runtime.screen.handle(conn, scanner.Text()) {
+				return
+			}
 			// SendReloadCommand: client sent a dylib path.
 			n := reloadCount.Add(1)
 			if n == 2 {
@@ -589,7 +592,7 @@ struct HogeView: View {
 		t.Fatal(err)
 	}
 
-	startFakeSocket(t, sess.dirs.Socket)
+	startFakeSocket(t, sess)
 
 	// 1st capture: cold start succeeds.
 	err = sess.CapturePreview(t.Context(), CaptureRequest{
@@ -717,43 +720,21 @@ func startFakeSocketCustom(t *testing.T, socketPath string, handler func(net.Con
 }
 
 // startFakeSocket creates a Unix domain socket listener that simulates the
-// loader socket. It handles both WaitForReady (empty request → close) and
-// SendReloadCommand (reads dylib path → responds "OK\n").
+// loader socket of sess. It handles WaitForReady (empty request → close), the
+// launch frame commands, and SendReloadCommand (reads dylib path → responds "OK\n").
 // The optional onReload callback is invoked with each received dylib path.
-func startFakeSocket(t *testing.T, socketPath string, onReload ...func(string)) {
+func startFakeSocket(t *testing.T, sess *PreviewSession, onReload ...func(string)) {
 	t.Helper()
 
-	if err := os.MkdirAll(filepath.Dir(socketPath), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	// Remove any existing socket file.
-	_ = os.Remove(socketPath)
-
-	ln, err := net.Listen("unix", socketPath)
-	if err != nil {
-		t.Fatalf("listen unix: %v", err)
-	}
-	t.Cleanup(func() { _ = ln.Close() })
-
-	go func() {
-		for {
-			conn, err := ln.Accept()
-			if err != nil {
-				return // listener closed
-			}
-			// Try to read a dylib path. If the client sends data, respond
-			// with "OK\n" (hot-reload protocol). If the client disconnects
-			// without sending, this is a WaitForReady probe.
-			scanner := bufio.NewScanner(conn)
-			if scanner.Scan() {
-				path := scanner.Text()
-				if len(onReload) > 0 && onReload[0] != nil {
-					onReload[0](path)
-				}
-				_, _ = fmt.Fprintf(conn, "OK\n")
-			}
-			_ = conn.Close()
+	screen := &sess.runtime.(*fakeSimRuntimeManager).screen
+	startFakeSocketCustom(t, sess.dirs.Socket, func(conn net.Conn) {
+		scanner := bufio.NewScanner(conn)
+		if !scanner.Scan() || screen.handle(conn, scanner.Text()) {
+			return
 		}
-	}()
+		if len(onReload) > 0 && onReload[0] != nil {
+			onReload[0](scanner.Text())
+		}
+		_, _ = fmt.Fprintf(conn, "OK\n")
+	})
 }

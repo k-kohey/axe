@@ -100,7 +100,7 @@ func TestSessionLaunchInjectsNetworkRules(t *testing.T) {
 			t.Fatalf("NewPreviewSession: %v", err)
 		}
 		t.Cleanup(sess.Close)
-		startFakeSocket(t, sess.dirs.Socket)
+		startFakeSocket(t, sess)
 
 		err = sess.CapturePreview(t.Context(), CaptureRequest{
 			SourceFile:      writeFixtureFile(t, dir, "HogeView.swift", injectionTestSource),

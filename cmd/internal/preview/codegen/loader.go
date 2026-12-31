@@ -20,7 +20,8 @@ import (
 //  1. Reads the Unix domain socket path from AXE_PREVIEW_SOCKET_PATH env var
 //  2. Spawns a background pthread that listens on that socket
 //  3. For each connection: reads a dylib path, dlopen()s it, calls
-//     axe_preview_refresh via dlsym to replace rootViewController with preview content
+//     axe_preview_refresh via dlsym to replace rootViewController with preview content.
+//     Instead of a path it also takes the launch frame commands (see ShowLaunchFrame)
 //  4. Registers a UIApplicationDidBecomeActiveNotification observer (+fallback timer)
 //     for initial preview refresh on app launch
 //
@@ -90,6 +91,23 @@ func WaitForReady(ctx context.Context, socketPath string) error {
 // a dylib path for hot-reload. It retries with exponential backoff if the
 // socket is not yet ready.
 func SendReloadCommand(ctx context.Context, socketPath, dylibPath string) error {
+	return sendCommand(ctx, socketPath, dylibPath)
+}
+
+// ShowLaunchFrame draws a frame along the edges of the preview window, above its
+// content. It fails while the app has no window. Calling it again moves the frame back
+// to the top, e.g. after a reload has replaced the content.
+func ShowLaunchFrame(ctx context.Context, socketPath string) error {
+	return sendCommand(ctx, socketPath, "axe:show-launch-frame")
+}
+
+// HideLaunchFrame removes the frame drawn by ShowLaunchFrame.
+func HideLaunchFrame(ctx context.Context, socketPath string) error {
+	return sendCommand(ctx, socketPath, "axe:hide-launch-frame")
+}
+
+// sendCommand sends one line to the loader and waits for its answer.
+func sendCommand(ctx context.Context, socketPath, command string) error {
 	conn, err := dialWithRetry(ctx, socketPath, sendReloadBackoffs)
 	if err != nil {
 		return err
@@ -98,8 +116,8 @@ func SendReloadCommand(ctx context.Context, socketPath, dylibPath string) error 
 
 	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
 
-	if _, err := fmt.Fprintf(conn, "%s\n", dylibPath); err != nil {
-		return fmt.Errorf("sending dylib path: %w", err)
+	if _, err := fmt.Fprintf(conn, "%s\n", command); err != nil {
+		return fmt.Errorf("sending loader command: %w", err)
 	}
 
 	scanner := bufio.NewScanner(conn)
