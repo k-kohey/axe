@@ -84,7 +84,7 @@ func TestReload_SendsCompilingStatusInServeMode(t *testing.T) {
 // newTestWatchState returns the state for an app without any source files.
 func newTestWatchState(indexCache *sharedIndexCache) *watchState {
 	thunk := &launchThunk{target: &previewTarget{}, code: readBaseline(nil)}
-	return newWatchState(thunk, "0", indexCache, &buildLog{}, 0, 0)
+	return newWatchState(thunk, nil, "0", indexCache, &buildLog{}, 0, 0)
 }
 
 func TestSwitchFile_NonexistentPath(t *testing.T) {

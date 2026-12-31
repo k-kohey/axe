@@ -41,7 +41,7 @@ type watchState struct {
 	// crashed. The cause may be outside of the source, so saving any file tries again.
 	previewFailed bool
 	// shown holds the code of the files that hot reload has changed in the app, by clean path. It
-	// is nil when the app has some of the current code of a file, but not all.
+	// is nil when that is not known, for example because the app has only some of the current code.
 	shown map[string][]byte
 	// seen is the code that the loop last tried to show, which the app lacks after an error.
 	seen *baseline
@@ -58,16 +58,17 @@ type watchState struct {
 	lastUsed  map[string]int64
 }
 
-// newWatchState creates the state for an app that was launched with thunk.
-func newWatchState(thunk *launchThunk, selector string, indexCache *sharedIndexCache, builds *buildLog, maxThunkFiles, preThunkDepth int) *watchState {
+// newWatchState creates the state for an app that was launched with thunk. previewErr tells why it
+// does not show its preview.
+func newWatchState(thunk *launchThunk, previewErr error, selector string, indexCache *sharedIndexCache, builds *buildLog, maxThunkFiles, preThunkDepth int) *watchState {
 	ws := &watchState{
 		reloadCounter: 1, // 0 was used for the initial launch
-		thunkDylib:    thunk.dylibPath,
 		indexCache:    indexCache,
 		builds:        builds,
 		maxThunkFiles: maxThunkFiles,
 		preThunkDepth: preThunkDepth,
 	}
+	ws.runs(thunk.dylibPath, previewErr)
 	if thunk.appStale {
 		ws.replaceApp(&baseline{})
 		ws.seen = thunk.code
@@ -83,15 +84,17 @@ func (ws *watchState) replaceApp(code *baseline) {
 	ws.built = code
 	ws.buildFailed = false
 	ws.shown = make(map[string][]byte)
-	ws.seen = &baseline{} // what has changed during the build is still to be shown
-}
-
-// launched records whether an app that was launched to show code shows its preview.
-func (ws *watchState) launched(code *baseline, previewErr error) {
-	ws.previewFailed = previewErr != nil
 	if ws.previewFailed {
 		ws.seen = code // the same code would fail again
+	} else {
+		ws.seen = &baseline{} // what has changed during the build is still to be shown
 	}
+}
+
+// runs records that the app runs a thunk. previewErr tells why it does not show its preview.
+func (ws *watchState) runs(dylibPath string, previewErr error) {
+	ws.thunkDylib = dylibPath
+	ws.previewFailed = previewErr != nil
 }
 
 // adopt records that the app now runs a thunk for target.
@@ -208,6 +211,7 @@ func (ws *watchState) changedSinceSeen(path string) bool {
 // watcher drops events while the loop is busy.
 func (ws *watchState) missedChanges() []string {
 	if ws.upToDate() {
+		ws.seen = ws.readCode(ws.target) // the app shows it
 		return nil
 	}
 	return slices.DeleteFunc(ws.knownFiles(ws.target), func(path string) bool { return !ws.changedSinceSeen(path) })
@@ -377,6 +381,9 @@ func (ws *watchState) reloaded(p *reloadPlan) {
 	ws.target = p.target
 	if p.added > 0 {
 		ws.incrementalCount++
+	}
+	for path := range ws.shown {
+		ws.shown[path] = nil // an earlier thunk brought it in, which is gone once the app restarts
 	}
 	for _, file := range p.files {
 		path := filepath.Clean(file.AbsPath)

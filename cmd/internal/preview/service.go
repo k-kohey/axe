@@ -260,8 +260,7 @@ func Run(opts RunOptions) error {
 	previewErr := codegen.ShowAtLaunch(ctx, dirs.Socket, thunk.dylibPath, pid)
 	reportPreviewFailure(ctx, previewErr)
 
-	ws := newWatchState(thunk, opts.PreviewSelector, indexCache, builds, opts.MaxThunkFiles, opts.PreThunkDepth)
-	ws.launched(thunk.code, previewErr)
+	ws := newWatchState(thunk, previewErr, opts.PreviewSelector, indexCache, builds, opts.MaxThunkFiles, opts.PreThunkDepth)
 
 	// Send StreamStarted event in serve mode.
 	if ew != nil {

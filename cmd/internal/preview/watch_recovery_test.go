@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-kohey/axe/internal/nethook"
 	"github.com/k-kohey/axe/internal/preview/analysis"
 	pb "github.com/k-kohey/axe/internal/preview/analysisproto"
 	"github.com/k-kohey/axe/internal/preview/build"
@@ -80,6 +81,7 @@ type watchFixture struct {
 	switches chan string
 	nexts    chan struct{}
 	rebuilds chan struct{}
+	rules    chan *nethook.Rules
 	stop     func() // stops the last loop, so that its state can be examined
 
 	mu sync.Mutex
@@ -112,7 +114,7 @@ func newWatchFixture(t *testing.T) *watchFixture {
 		typeMap:       make(map[string][]string),
 		maxThunkFiles: 32,
 		mountReply:    "OK\n",
-		switches:      make(chan string, 1), nexts: make(chan struct{}, 1), rebuilds: make(chan struct{}, 1),
+		switches:      make(chan string, 1), nexts: make(chan struct{}, 1), rebuilds: make(chan struct{}, 1), rules: make(chan *nethook.Rules, 1),
 		dirs: previewDirs{
 			ProjectDirs: build.ProjectDirs{Root: root, Build: filepath.Join(root, "build")},
 		},
@@ -136,6 +138,7 @@ func (f *watchFixture) newSession() {
 	}
 	f.t.Cleanup(func() { _ = os.RemoveAll(session) })
 	f.dirs.Thunk = filepath.Join(session, "thunk")
+	f.dirs.Loader = filepath.Join(session, "loader")
 	f.dirs.Staging = filepath.Join(session, "staging")
 	f.dirs.Socket = filepath.Join(session, "s.sock")
 	startFakeSocketCustom(f.t, f.dirs.Socket, func(conn net.Conn) {
@@ -188,7 +191,7 @@ func (f *watchFixture) record(action string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.actions = append(f.actions, action)
-	f.mounting = action == "launch"
+	f.mounting = action == "launch" && f.app.launchErr == nil
 }
 
 func (f *watchFixture) setMountReply(reply string) {
@@ -276,14 +279,14 @@ func (f *watchFixture) watch(justBuilt bool) (edit func(path, source string, wan
 	f.builds = 0
 	f.mu.Unlock()
 
-	ws = newWatchState(thunk, "0", f.cache, f.log, f.maxThunkFiles, 0)
+	ws = newWatchState(thunk, nil, "0", f.cache, f.log, f.maxThunkFiles, 0)
 	changes := make(chan string, fileChangeBuffer)
 	f.changes = append(f.changes, changes)
 	idle := make(chan error)
 	f.idle = append(f.idle, idle)
 	cfg := &eventLoopConfig{
 		sourceFile: f.source, pc: f.pc, bs: f.bs.Clone(), dirs: f.dirs, ws: ws,
-		fileChangeCh: changes, switchFileCh: f.switches, nextPreviewCh: f.nexts, forceRebuildCh: f.rebuilds, idbErrCh: idle,
+		fileChangeCh: changes, switchFileCh: f.switches, nextPreviewCh: f.nexts, forceRebuildCh: f.rebuilds, rulesCh: f.rules, idbErrCh: idle,
 		wctx: watchContext{
 			serve: true, streamID: "s", ew: protocol.NewEventWriter(&f.events),
 			build: f, toolchain: f, copier: f.copier,
@@ -678,7 +681,7 @@ func TestReload_FailureEndsCompilingPhase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ws := newWatchState(thunk, "0", f.cache, f.log, 32, 0)
+	ws := newWatchState(thunk, nil, "0", f.cache, f.log, 32, 0)
 	f.set(nil, func(string) string { return errorAt(f.hogePath, 5) })
 	wctx := watchContext{toolchain: f, serve: true, streamID: "s", ew: protocol.NewEventWriter(&f.events)}
 	job := newWatchJob(f.hogePath, f.bs, f.dirs, wctx, ws)
@@ -743,7 +746,7 @@ struct HogeView: View {
 			if err != nil {
 				t.Fatal(err)
 			}
-			ws := newWatchState(&launchThunk{target: target, code: readBaseline([]string{path})}, "0", nil, &buildLog{}, 0, 0)
+			ws := newWatchState(&launchThunk{target: target, code: readBaseline([]string{path})}, nil, "0", nil, &buildLog{}, 0, 0)
 
 			writeFixtureFile(t, filepath.Dir(path), "HogeView.swift", strings.Replace(source, tt.old, tt.new, 1))
 

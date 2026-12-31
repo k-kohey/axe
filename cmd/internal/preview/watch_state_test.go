@@ -1058,6 +1058,33 @@ func TestWatch_FailedPreviewIsRetried(t *testing.T) {
 	}
 }
 
+// New network rules restart the app with the last thunk only, so it loses what earlier ones replaced.
+func TestWatch_RelaunchForRules(t *testing.T) {
+	t.Parallel()
+	f := newWatchFixture(t)
+	f.source = f.fugaPath
+	piyo := f.addPiyo("PiyoView")
+	f.refer(f.fugaPath, "PiyoView")
+	edit, _ := f.watch(true)
+	relaunch := func() { f.rules <- nil }
+	edited := change(t, piyoSource, `"piyo"`, `"b"`)
+
+	f.setMountReply("PREVIEW_ERR:not available\n")
+	f.expect(relaunch, "launch") // and not again before a file is saved
+	f.setMountReply("OK\n")
+	edit(f.hogePath, hogeSource, "reload")
+
+	edit(piyo, edited, "reload")
+	f.expect(relaunch, "launch")
+	edit(f.hogePath, hogeSource) // the preview is up to date
+
+	f.set(errBuild, nil)
+	edit(piyo, addProperty(t, edited, "n"), "build")
+	f.expect(func() { f.nexts <- struct{}{} }, "reload") // without PiyoView
+	f.expect(relaunch, "launch")
+	edit(piyo, edited, "reload")
+}
+
 // No app runs after a failed launch, so saving any file has to try again.
 func TestWatch_FailedLaunchIsRetried(t *testing.T) {
 	t.Parallel()
@@ -1070,4 +1097,9 @@ func TestWatch_FailedLaunchIsRetried(t *testing.T) {
 	f.app.installErr = nil
 	edit(f.hogePath, broken, "build", "launch")
 	edit(f.hogePath, change(t, broken, `"a"`, `"b"`), "reload")
+
+	f.app.launchErr = errors.New("the simulator is busy")
+	f.expect(func() { f.rules <- nil }, "launch", "launch")
+	f.app.launchErr = nil
+	edit(f.fugaPath, fugaSource, "reload")
 }
