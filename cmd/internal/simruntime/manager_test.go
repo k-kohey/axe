@@ -230,6 +230,8 @@ func TestCreateSession_RestartsBrokenSimulator(t *testing.T) {
 	}{
 		{"idb cannot connect", func(mac *fakeMac) { mac.failNext("idb--udid") },
 			[]string{"idb--udid", "shutdown", "idb--boot", "idb--udid", "launch"}},
+		{"idb hangs", func(mac *fakeMac) { mac.hangNext("idb--udid") },
+			[]string{"idb--udid", "shutdown", "idb--boot", "idb--udid", "launch"}},
 		{"processes in the simulator hang", func(mac *fakeMac) { mac.hangNext("terminate") },
 			[]string{"idb--udid", "terminate", "shutdown", "idb--boot", "idb--udid", "launch"}},
 	}

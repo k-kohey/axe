@@ -19,8 +19,8 @@ import (
 )
 
 // portTimeout only has to catch an idb_companion that hangs, because one that exits is noticed at
-// once. Right after the first boot of a simulator a slow Mac needs more than 10 seconds.
-const portTimeout = time.Minute
+// once. Right after the first boot of a simulator an overloaded Mac needs more than a minute.
+const portTimeout = 3 * time.Minute
 
 // Commander abstracts exec.Command for testing.
 type Commander interface {
@@ -132,12 +132,13 @@ func DefaultCommander() Commander {
 // Start launches idb_companion for the given device UDID and returns a Companion.
 // It reads the assigned gRPC port from companion stdout.
 // If deviceSetPath is non-empty, --device-set-path is added.
-func Start(udid, deviceSetPath string) (*Companion, error) {
-	return StartWith(DefaultCommander(), udid, deviceSetPath)
+// ctx only limits the start. The companion keeps running after it ends.
+func Start(ctx context.Context, udid, deviceSetPath string) (*Companion, error) {
+	return StartWith(ctx, DefaultCommander(), udid, deviceSetPath)
 }
 
 // StartWith launches idb_companion using the given Commander.
-func StartWith(cmdr Commander, udid, deviceSetPath string) (*Companion, error) {
+func StartWith(ctx context.Context, cmdr Commander, udid, deviceSetPath string) (*Companion, error) {
 	// Without --terminate-offline the companion would outlive the simulator.
 	args := []string{"--udid", udid, "--grpc-port", "0", "--terminate-offline", "1"}
 	if deviceSetPath != "" {
@@ -168,6 +169,8 @@ func StartWith(cmdr Commander, udid, deviceSetPath string) (*Companion, error) {
 		close(portCh)
 	}()
 
+	ctx, cancel := context.WithTimeoutCause(ctx, portTimeout, fmt.Errorf("no answer within %v", portTimeout))
+	defer cancel()
 	select {
 	case port, ok := <-portCh:
 		if !ok || port == "" {
@@ -184,11 +187,11 @@ func StartWith(cmdr Commander, udid, deviceSetPath string) (*Companion, error) {
 		}
 		c.startMonitor()
 		return c, nil
-	case <-time.After(portTimeout):
+	case <-ctx.Done():
 		if proc := cmd.Process(); proc != nil {
 			_ = procgroup.KillProcess(proc)
 		}
-		return nil, fmt.Errorf("timed out waiting for idb_companion port (%v)", portTimeout)
+		return nil, fmt.Errorf("waiting for the port of idb_companion: %w", context.Cause(ctx))
 	}
 }
 

@@ -99,7 +99,7 @@ func TestStartWith_Success(t *testing.T) {
 
 	go writeToPipe(cmdr, `{"grpc_swift_port":10882,"grpc_port":10882}`+"\n")
 
-	companion, err := StartWith(cmdr, "UDID-123", "")
+	companion, err := StartWith(t.Context(), cmdr, "UDID-123", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +133,7 @@ func TestStartWith_EmptyPort(t *testing.T) {
 
 	go writeToPipe(cmdr, "\n")
 
-	_, err := StartWith(cmdr, "UDID-123", "")
+	_, err := StartWith(t.Context(), cmdr, "UDID-123", "")
 	if err == nil {
 		t.Fatal("expected error for empty port")
 	}
@@ -176,7 +176,7 @@ func TestStartWith_LogLinesBeforePort(t *testing.T) {
 		`{"grpc_swift_port":12345,"grpc_port":12345}`+"\n",
 	)
 
-	companion, err := StartWith(cmdr, "UDID-456", "")
+	companion, err := StartWith(t.Context(), cmdr, "UDID-456", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,12 +191,27 @@ func TestStartWith_NoPortJSON(t *testing.T) {
 	// Only log lines, no JSON port — then EOF.
 	go writeToPipe(cmdr, "some log line\n", "another log line\n")
 
-	_, err := StartWith(cmdr, "UDID-789", "")
+	_, err := StartWith(t.Context(), cmdr, "UDID-789", "")
 	if err == nil {
 		t.Fatal("expected error when no port JSON is output")
 	}
 	if !strings.Contains(err.Error(), "did not output a port") {
 		t.Errorf("unexpected error: %v", err)
+	}
+}
+
+func TestStart_Canceled(t *testing.T) {
+	fakeIDBCompanion(t, "sleep 30")
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+
+	started := time.Now()
+	_, err := Start(ctx, "UDID-123", "")
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("Start() error = %v, want the one of the context", err)
+	}
+	if elapsed := time.Since(started); elapsed > 10*time.Second {
+		t.Errorf("Start() returned %v after the context had ended", elapsed)
 	}
 }
 
@@ -212,7 +227,7 @@ func TestStartWith_DeviceSetPath(t *testing.T) {
 
 	go writeToPipe(cmdr, `{"grpc_swift_port":10882,"grpc_port":10882}`+"\n")
 
-	_, err := StartWith(cmdr, "UDID-123", "/tmp/axe-devices")
+	_, err := StartWith(t.Context(), cmdr, "UDID-123", "/tmp/axe-devices")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -359,7 +374,7 @@ func TestCompanionDone_ClosesOnExit(t *testing.T) {
 
 	go writeToPipe(cmdr, `{"grpc_swift_port":10882,"grpc_port":10882}`+"\n")
 
-	companion, err := StartWith(cmdr, "UDID-123", "")
+	companion, err := StartWith(t.Context(), cmdr, "UDID-123", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -391,7 +406,7 @@ func TestCompanionDone_ReportsExitError(t *testing.T) {
 
 	go writeToPipe(cmdr, `{"grpc_swift_port":10882,"grpc_port":10882}`+"\n")
 
-	companion, err := StartWith(cmdr, "UDID-123", "")
+	companion, err := StartWith(t.Context(), cmdr, "UDID-123", "")
 	if err != nil {
 		t.Fatal(err)
 	}
