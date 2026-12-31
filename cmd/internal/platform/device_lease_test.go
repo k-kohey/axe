@@ -3,6 +3,7 @@ package platform
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 )
@@ -200,6 +201,24 @@ func TestRelease_KeepsOnlyOneIdleDevice(t *testing.T) {
 		if got := runner.state(udid); got != state {
 			t.Errorf("state of %s = %s, want %s", udid, got, state)
 		}
+	}
+}
+
+func TestCleanupOrphans_ForgetsDeletedDevices(t *testing.T) {
+	runner, setPath := newFakeSimctlRunner(), t.TempDir()
+	runner.addDevice("IDLE", "axe iPhone 16 Pro (1)", testDeviceType, testRuntime, stateBooted)
+	leases := idleLeases{setPath: setPath}
+	for _, udid := range []string{"IDLE", "DELETED"} {
+		if err := leases.grant(udid, time.Now().Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pool, _ := newReusingPool(runner, setPath)
+	if err := pool.CleanupOrphans(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := leases.udids(); !slices.Equal(got, []string{"IDLE"}) {
+		t.Errorf("leases = %v, want only IDLE", got)
 	}
 }
 

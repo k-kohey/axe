@@ -304,7 +304,24 @@ func (p *DevicePool) CleanupOrphans(ctx context.Context) error {
 			slog.Warn("Failed to shutdown orphaned device", "udid", d.UDID, "err", err)
 		}
 	}
+	p.forgetDeletedDevices(devices)
 	return nil
+}
+
+// forgetDeletedDevices deletes the leases of devices that were deleted without axe.
+func (p *DevicePool) forgetDeletedDevices(existing []simDevice) {
+	for _, udid := range p.leases.udids() {
+		if slices.ContainsFunc(existing, func(d simDevice) bool { return d.UDID == udid }) {
+			continue
+		}
+		if err := p.locks.Lock(udid); err != nil {
+			continue // created after the listing
+		}
+		if err := p.leases.revoke(udid); err != nil {
+			slog.Debug("Failed to forget deleted device", "udid", udid, "err", err)
+		}
+		p.locks.Unlock(udid)
+	}
 }
 
 func (p *DevicePool) listDevices(ctx context.Context) ([]simDevice, error) {
