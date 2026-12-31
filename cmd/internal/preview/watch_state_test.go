@@ -836,6 +836,25 @@ func TestWatch_ReusedAppLacksEditOfOtherPreview(t *testing.T) {
 	f.switchTo(f.fugaPath, "build", "launch")
 }
 
+// Another stream has built the app while this one was waiting for it. An edit in that time may have
+// come too late for the compiler.
+func TestCompileLaunchThunk_EditDuringBuildOfOtherStream(t *testing.T) {
+	f := newWatchFixture(t)
+	f.refer(f.hogePath, "FugaView")
+	cfg := f.launchConfig(false)
+	writeFixtureFile(t, f.dirs.Root, "FugaView.swift", addProperty(t, fugaSource, "n"))
+	time.Sleep(10 * time.Millisecond)
+	f.appBuiltNow()
+
+	thunk, err := compileLaunchThunk(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if thunk.code.content(f.fugaPath) != nil {
+		t.Error("the edit passes for the code that the app was built from")
+	}
+}
+
 // appBuiltNow makes the app look like it was built after all current source files were saved.
 func (f *watchFixture) appBuiltNow() {
 	f.t.Helper()

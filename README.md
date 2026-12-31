@@ -259,7 +259,7 @@ Use `--affected-by` instead of file arguments to follow transitive Swift type
 dependencies in the scheme's Index Store. This compares the current working
 tree against the given revision and considers tracked Swift files. It only captures
 previews in the app's own module, not those in local packages, widgets and other targets.
-If no preview is affected, it writes nothing and succeeds.
+If no preview is affected, it succeeds, and only `--format json` writes a report, which is empty.
 
 ```bash
 axe preview report --affected-by origin/main --format json -o ./report

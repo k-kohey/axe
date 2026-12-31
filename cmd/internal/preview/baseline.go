@@ -25,8 +25,8 @@ type baseline struct {
 	// earlier session. The files that the preview depends on match it then (see
 	// compileForReusedApp), or are assumed to if the app is described by build info.
 	appBuilt time.Time
-	// unknownSince is appBuilt, or start for an app described by build info. The content of files
-	// that were modified later, and not read before, is not known.
+	// unknownSince is the earlier of start and appBuilt, or start for an app described by build
+	// info. The content of files that were modified later, and not read before, is not known.
 	unknownSince time.Time
 
 	mu sync.Mutex // of the fields below, because streams share the code of builds (see buildLog)

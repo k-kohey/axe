@@ -33,7 +33,11 @@ func Command(ctx context.Context, name string, args ...string) *exec.Cmd {
 // and closing the terminal. Processes in groups of their own do not get these signals, so axe has to
 // end them, and it has files to remove.
 func NotifyContext(parent context.Context) (context.Context, context.CancelFunc) {
-	return signal.NotifyContext(parent, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	signals := []os.Signal{syscall.SIGINT, syscall.SIGTERM}
+	if !signal.Ignored(syscall.SIGHUP) { // as it is with nohup
+		signals = append(signals, syscall.SIGHUP)
+	}
+	return signal.NotifyContext(parent, signals...)
 }
 
 // Setup configures an existing *exec.Cmd to start in its own process group.

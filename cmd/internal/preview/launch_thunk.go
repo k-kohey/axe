@@ -48,7 +48,8 @@ func compileLaunchThunk(ctx context.Context, cfg launchThunkConfig) (*launchThun
 
 	if !cfg.justBuilt {
 		cfg.code.appBuilt = appBuildTime(cfg.bs, cfg.dirs)
-		if !cfg.pc.UsesBuildInfo() {
+		// The app can also be newer than start, when another stream has just built it.
+		if cfg.code.appBuilt.Before(cfg.code.start) && !cfg.pc.UsesBuildInfo() {
 			cfg.code.unknownSince = cfg.code.appBuilt
 		}
 		thunk, err := cfg.compileForReusedApp(ctx)

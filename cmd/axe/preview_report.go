@@ -25,7 +25,7 @@ var previewReportCmd = &cobra.Command{
 	Long: `Capture screenshots for each #Preview block found in the specified Swift source files.
 
 	Use --affected-by REV without files to select the previews of the app via the Index Store.
-	If none is affected, nothing is written.
+	If none is affected, only --format json writes a report, which is empty.
 	Use --format json to write previews.json and PNG assets for CI.
 
 	When --output is a directory, each screenshot is saved as <basename>--preview-<index>.png.

@@ -22,7 +22,7 @@ func gitOutput(ctx context.Context, args ...string) (string, error) {
 	return strings.TrimSuffix(string(out), "\n"), nil
 }
 
-func affectedFiles(ctx context.Context, ref string, dirs build.ProjectDirs, preparer *build.Preparer) ([]fileBlocks, map[string][]string, error) {
+func affectedFiles(ctx context.Context, ref string, pc build.ProjectConfig, dirs build.ProjectDirs, preparer *build.Preparer) ([]fileBlocks, map[string][]string, error) {
 	root, err := gitOutput(ctx, "rev-parse", "--show-toplevel")
 	if err != nil {
 		return nil, nil, err
@@ -44,6 +44,9 @@ func affectedFiles(ctx context.Context, ref string, dirs build.ProjectDirs, prep
 		return nil, nil, err
 	}
 	indexRoot := analysis.IndexSourceRoot(root)
+	if pc.UsesBuildInfo() {
+		indexRoot = pc.ProjectRoot() // the index store can have paths relative to it
+	}
 	cache, err := analysis.LoadIndexStore(ctx, dirs.IndexStorePath(), indexRoot, result.Settings.ModuleName)
 	if err != nil {
 		return nil, nil, err
@@ -99,7 +102,7 @@ func selectAffected(ctx context.Context, root string, paths, changed []string, c
 		if !isPreviewable(path, cache, bs) {
 			continue
 		}
-		indexed = true
+		indexed = indexed || cache.FileData(path) != nil
 		data, err := os.ReadFile(path)
 		if os.IsNotExist(err) {
 			continue
