@@ -30,6 +30,7 @@ type RunOptions struct {
 	PC              ProjectConfig
 	Watch           bool
 	PreviewSelector string
+	Expr            string // Swift expression to show instead of a #Preview (oneshot only)
 	Serve           bool
 	PreferredDevice string
 	ReuseBuild      bool
@@ -121,15 +122,17 @@ func (s *sharedIndexCache) Set(c *analysis.IndexStoreCache) {
 // body-only changes can introduce new type references that the stale graph misses.
 const defaultStaleThreshold = 5
 
-// watchContext holds immutable configuration for the watch loop.
-// These values are set once during initialization and never modified.
+// watchContext holds the configuration for the watch loop. It is set once during
+// initialization, except for injection, which the event loop replaces when the
+// network rules change.
 type watchContext struct {
 	device        string // simulator device identifier for simctl
 	deviceSetPath string // custom device set path for simctl --set
 	injection     injection
-	streamID      string // protocol stream id in serve mode
-	serve         bool   // true when running in serve mode (IDE integration)
-	strict        bool   // true when members that fail in the thunk are an error
+	networkRules  *nethook.Rules // the rules at launch, whose file the loop follows
+	streamID      string         // protocol stream id in serve mode
+	serve         bool           // true when running in serve mode (IDE integration)
+	strict        bool           // true when members that fail in the thunk are an error
 	ew            *protocol.EventWriter
 
 	// Injected runners for testability.

@@ -106,8 +106,8 @@ struct FugaView: View {
 	}
 
 	// Expect 3 files: per-file for HogeView, per-file for FugaView, main.
-	if len(thunkPaths) != 3 {
-		t.Fatalf("thunkPaths count = %d, want 3", len(thunkPaths))
+	if len(thunkPaths) != 4 {
+		t.Fatalf("thunkPaths count = %d, want 4 (2 per-file + main + support)", len(thunkPaths))
 	}
 
 	// Read per-file thunks.
@@ -165,11 +165,11 @@ struct FugaView: View {
 	if strings.Contains(mainContent, `@_private(sourceFile: "FugaView.swift")`) {
 		t.Errorf("main thunk should NOT contain @_private for dependency files\n\nGot:\n%s", mainContent)
 	}
-	if !strings.Contains(mainContent, `struct _AxePreviewWrapper: View {`) {
-		t.Errorf("main thunk missing _AxePreviewWrapper\n\nGot:\n%s", mainContent)
+	if !strings.Contains(mainContent, `#Preview`) {
+		t.Errorf("main thunk missing #Preview\n\nGot:\n%s", mainContent)
 	}
-	if !strings.Contains(mainContent, `@_cdecl("axe_preview_refresh")`) {
-		t.Errorf("main thunk missing axe_preview_refresh\n\nGot:\n%s", mainContent)
+	if got := filepath.Base(thunkPaths[3]); got != "thunk_0__support.swift" {
+		t.Errorf("last thunk = %s, want the preview support", got)
 	}
 }
 
@@ -177,6 +177,9 @@ func TestGenerateThunks_SingleFile(t *testing.T) {
 	// helper: create dirs and generate thunks from a single fileThunkData.
 	generate := func(t *testing.T, srcFileName, srcContent string, ftd analysis.FileThunkData, moduleName string) (perFileContent string, mainContent string) {
 		t.Helper()
+		if !strings.Contains(srcContent, "#Preview") {
+			srcContent += "\n#Preview { EmptyView() }\n"
+		}
 		dir := t.TempDir()
 		thunkDir := filepath.Join(dir, "thunk")
 
@@ -196,8 +199,8 @@ func TestGenerateThunks_SingleFile(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		if len(thunkPaths) != 2 {
-			t.Fatalf("thunkPaths count = %d, want 2 (per-file + main)", len(thunkPaths))
+		if len(thunkPaths) != 3 {
+			t.Fatalf("thunkPaths count = %d, want 3 (per-file + main + support)", len(thunkPaths))
 		}
 
 		perFile, err := os.ReadFile(thunkPaths[0])
@@ -329,8 +332,9 @@ func TestGenerateThunks_SingleFile(t *testing.T) {
 		}
 	})
 
-	t.Run("PreviewWrapper", func(t *testing.T) {
-		srcContent := "import SwiftUI\nimport SomeTheme\n\nstruct HogeView: View {\n    var body: some View {\n        Text(\"Hello\")\n    }\n}\n\n#Preview {\n    @Previewable @State var someModel = SomeModel()\n    HogeView()\n        .environment(someModel)\n}\n"
+	t.Run("PreviewAsWritten", func(t *testing.T) {
+		preview := "#Preview(\"Dark \\\"mode\\\"\", traits: .landscapeLeft) {\n    @Previewable @State var someModel =\n        SomeModel()\n    HogeView()\n        .environment(someModel)\n}"
+		srcContent := "import SwiftUI\nimport SomeTheme\n\nstruct HogeView: View {\n    var body: some View {\n        Text(\"Hello\")\n    }\n}\n\n" + preview + "\n"
 		_, mainContent := generate(t, "HogeView.swift", srcContent,
 			analysis.FileThunkData{
 				FileName: "HogeView.swift",
@@ -350,14 +354,7 @@ func TestGenerateThunks_SingleFile(t *testing.T) {
 		)
 
 		checks := []string{
-			`struct _AxePreviewWrapper: View {`,
-			`@State var someModel = SomeModel()`,
-			`var body: some View {`,
-			`HogeView()`,
-			`.environment(someModel)`,
-			`UIHostingController(rootView: AnyView(_AxePreviewWrapper()))`,
-			`window.rootViewController = hc`,
-			`import UIKit`,
+			"\", line: 10)\n" + preview + "\n#sourceLocation()",
 			// Extra imports from target file should be in main thunk so that
 			// #Preview bodies can reference types from those modules.
 			`import SomeTheme`,
@@ -366,63 +363,6 @@ func TestGenerateThunks_SingleFile(t *testing.T) {
 			if !strings.Contains(mainContent, c) {
 				t.Errorf("main thunk missing %q\n\nGot:\n%s", c, mainContent)
 			}
-		}
-		if strings.Contains(mainContent, "DebugReplaceableView") {
-			t.Errorf("main thunk should not contain DebugReplaceableView\n\nGot:\n%s", mainContent)
-		}
-	})
-
-	t.Run("PreviewBindingConversion", func(t *testing.T) {
-		srcContent := "import SwiftUI\n\nstruct HogeView: View {\n    @Binding var isOn: Bool\n    var body: some View {\n        Toggle(\"Toggle\", isOn: $isOn)\n    }\n}\n\n#Preview {\n    @Previewable @Binding var isOn = true\n    HogeView(isOn: $isOn)\n}\n"
-		_, mainContent := generate(t, "HogeView.swift", srcContent,
-			analysis.FileThunkData{
-				FileName: "HogeView.swift",
-				Types: []analysis.TypeInfo{
-					{
-						Name:           "HogeView",
-						Kind:           "struct",
-						InheritedTypes: []string{"View"},
-						Properties: []analysis.PropertyInfo{
-							{Name: "body", TypeExpr: "some View", BodyLine: 6, Source: "        Toggle(\"Toggle\", isOn: $isOn)"},
-						},
-					},
-				},
-			},
-			"MyApp",
-		)
-
-		if !strings.Contains(mainContent, "@State var isOn = true") {
-			t.Errorf("main thunk should convert @Binding to @State\n\nGot:\n%s", mainContent)
-		}
-		if strings.Contains(mainContent, "@Binding") {
-			t.Errorf("main thunk should not contain @Binding\n\nGot:\n%s", mainContent)
-		}
-	})
-
-	t.Run("NoPreview", func(t *testing.T) {
-		srcContent := "import SwiftUI\n\nstruct HogeView: View {\n    var body: some View {\n        Text(\"Hello\")\n    }\n}\n"
-		_, mainContent := generate(t, "HogeView.swift", srcContent,
-			analysis.FileThunkData{
-				FileName: "HogeView.swift",
-				Types: []analysis.TypeInfo{
-					{
-						Name:           "HogeView",
-						Kind:           "struct",
-						InheritedTypes: []string{"View"},
-						Properties: []analysis.PropertyInfo{
-							{Name: "body", TypeExpr: "some View", BodyLine: 5, Source: "        Text(\"Hello\")"},
-						},
-					},
-				},
-			},
-			"MyApp",
-		)
-
-		if strings.Contains(mainContent, "_AxePreviewWrapper") {
-			t.Errorf("main thunk should not contain _AxePreviewWrapper without #Preview\n\nGot:\n%s", mainContent)
-		}
-		if !strings.Contains(mainContent, `@_cdecl("axe_preview_refresh")`) {
-			t.Errorf("main thunk missing axe_preview_refresh\n\nGot:\n%s", mainContent)
 		}
 	})
 
@@ -510,7 +450,7 @@ func TestGenerateThunks_SingleFile(t *testing.T) {
 
 		mainChecks := []string{
 			`@_private(sourceFile: "Views.swift") import MyApp`,
-			`struct _AxePreviewWrapper: View {`,
+			`#Preview("title") {`,
 		}
 		for _, c := range mainChecks {
 			if !strings.Contains(mainContent, c) {
@@ -670,7 +610,7 @@ func TestGenerateThunks_DuplicateBasenames(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	srcContent := "import SwiftUI\nstruct V: View { var body: some View { Text(\"Hi\") } }\n"
+	srcContent := "import SwiftUI\nstruct V: View { var body: some View { Text(\"Hi\") } }\n#Preview { V() }\n"
 	src1 := filepath.Join(dir1, "V.swift")
 	src2 := filepath.Join(dir2, "V.swift")
 	if err := os.WriteFile(src1, []byte(srcContent), 0o644); err != nil {
@@ -704,9 +644,9 @@ func TestGenerateThunks_DuplicateBasenames(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 2 per-file + 1 main = 3.
-	if len(thunkPaths) != 3 {
-		t.Fatalf("thunkPaths count = %d, want 3", len(thunkPaths))
+	// 2 per-file + main + support = 4.
+	if len(thunkPaths) != 4 {
+		t.Fatalf("thunkPaths count = %d, want 4", len(thunkPaths))
 	}
 
 	// Verify the filenames are unique.
@@ -791,8 +731,8 @@ func TestGenerateThunks_CrossModuleDependency(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if len(thunkPaths) != 3 {
-		t.Fatalf("thunkPaths count = %d, want 3", len(thunkPaths))
+	if len(thunkPaths) != 4 {
+		t.Fatalf("thunkPaths count = %d, want 4", len(thunkPaths))
 	}
 
 	// Target file thunk should import MainApp (fallback from empty ModuleName).

@@ -30,22 +30,6 @@ func (g *DependencyGraph) Len() int {
 	return len(g.all)
 }
 
-// NewDependencyGraph creates a DependencyGraph from a set of file paths.
-// All files are assigned depth 0. This is intended for testing and simple
-// construction where BFS depth information is not needed.
-func NewDependencyGraph(paths []string) *DependencyGraph {
-	g := &DependencyGraph{
-		all:   make(map[string]bool, len(paths)),
-		depth: make(map[string]int, len(paths)),
-	}
-	for _, p := range paths {
-		clean := filepath.Clean(p)
-		g.all[clean] = true
-		g.depth[clean] = 0
-	}
-	return g
-}
-
 // bfsEntry is a BFS queue element that pairs a file path with its depth.
 type bfsEntry struct {
 	path  string

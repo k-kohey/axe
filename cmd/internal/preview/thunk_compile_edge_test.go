@@ -15,7 +15,6 @@ import (
 
 	"github.com/k-kohey/axe/internal/preview/analysis"
 	pb "github.com/k-kohey/axe/internal/preview/analysisproto"
-	"github.com/k-kohey/axe/internal/preview/codegen"
 )
 
 // ============================================================
@@ -302,7 +301,7 @@ struct DiscardableView: View {
 }
 `
 
-// Edge 20: #Preview with multiple @Previewable including @Binding
+// Edge 20: #Preview with multiple @Previewable
 const fixturePreviewMixedPreviewable = `import SwiftUI
 
 struct MixedPreviewableView: View {
@@ -314,7 +313,7 @@ struct MixedPreviewableView: View {
 
 #Preview {
     @Previewable @State var count = 0
-    @Previewable @Binding var text = "hello"
+    @Previewable @State var text = "hello"
     MixedPreviewableView(text: $text)
 }
 `
@@ -749,7 +748,7 @@ struct ClassUserView: View {
 			moduleDir, cache, srcDir,
 		)
 		for _, p := range thunkPaths {
-			if strings.Contains(filepath.Base(p), "_main") {
+			if !isPerFileThunk(p) {
 				continue
 			}
 			data, err := os.ReadFile(p)
@@ -776,7 +775,7 @@ struct ClassUserView: View {
 			moduleDir, cache, srcDir,
 		)
 		for _, p := range thunkPaths {
-			if strings.Contains(filepath.Base(p), "_main") {
+			if !isPerFileThunk(p) {
 				continue
 			}
 			data, err := os.ReadFile(p)
@@ -799,7 +798,7 @@ struct ClassUserView: View {
 			moduleDir, cache, srcDir,
 		)
 		for _, p := range thunkPaths {
-			if strings.Contains(filepath.Base(p), "_main") {
+			if !isPerFileThunk(p) {
 				continue
 			}
 			data, err := os.ReadFile(p)
@@ -823,7 +822,7 @@ struct ClassUserView: View {
 			moduleDir, cache, srcDir,
 		)
 		for _, p := range thunkPaths {
-			if strings.Contains(filepath.Base(p), "_main") {
+			if !isPerFileThunk(p) {
 				continue
 			}
 			data, err := os.ReadFile(p)
@@ -847,7 +846,7 @@ struct ClassUserView: View {
 			moduleDir, cache, srcDir,
 		)
 		for _, p := range thunkPaths {
-			if strings.Contains(filepath.Base(p), "_main") {
+			if !isPerFileThunk(p) {
 				continue
 			}
 			data, err := os.ReadFile(p)
@@ -873,7 +872,7 @@ struct ClassUserView: View {
 		)
 		foundProcess := 0
 		for _, p := range thunkPaths {
-			if strings.Contains(filepath.Base(p), "_main") {
+			if !isPerFileThunk(p) {
 				continue
 			}
 			data, err := os.ReadFile(p)
@@ -909,7 +908,7 @@ struct ClassUserView: View {
 			moduleDir, cache, srcDir,
 		)
 		for _, p := range thunkPaths {
-			if strings.Contains(filepath.Base(p), "_main") {
+			if !isPerFileThunk(p) {
 				continue
 			}
 			data, err := os.ReadFile(p)
@@ -932,7 +931,7 @@ struct ClassUserView: View {
 			moduleDir, cache, srcDir,
 		)
 		for _, p := range thunkPaths {
-			if strings.Contains(filepath.Base(p), "_main") {
+			if !isPerFileThunk(p) {
 				continue
 			}
 			data, err := os.ReadFile(p)
@@ -1076,10 +1075,7 @@ func runThunkCompileTestWithPaths(t *testing.T, sdk string, sources map[string]s
 		}
 		files = append(files, file)
 	}
-	thunkPaths, err := codegen.GenerateThunks(files, compileTestModuleName, thunkDir, "", targetPath, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
+	thunkPaths = generateTestThunks(t, files, thunkDir, targetPath)
 
 	// Typecheck the generated thunks against the fixture module.
 	typecheckGeneratedThunks(t, thunkPaths, moduleDir, compileTestModuleName, sdk)

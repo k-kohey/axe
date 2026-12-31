@@ -20,6 +20,7 @@ import (
 // Immutable configuration (device, injection, etc.) lives in watchContext.
 type watchState struct {
 	reloadCounter   int
+	thunkDylib      string // matches the installed app: what it runs, or has to be launched with
 	previewSelector string
 	previewIndex    int               // current 0-based preview index
 	previewCount    int               // total number of #Preview blocks (0 = unknown)
@@ -33,9 +34,12 @@ type watchState struct {
 
 	// built is the code that the running app was built from.
 	built *baseline
-	// failed is the code of the last failed build since then, or nil. That build can have replaced
-	// modules that thunks are compiled against.
-	failed *baseline
+	// buildFailed is true when a build has failed since then. It can have replaced modules that
+	// thunks are compiled against.
+	buildFailed bool
+	// previewFailed is true when the app does not show the current preview, for example because it
+	// crashed. The cause may be outside of the source, so saving any file tries again.
+	previewFailed bool
 	// shown holds the code of the files that hot reload has changed in the app, by clean path. It
 	// is nil when the app has some of the current code of a file, but not all.
 	shown map[string][]byte
@@ -58,6 +62,7 @@ type watchState struct {
 func newWatchState(thunk *launchThunk, selector string, indexCache *sharedIndexCache, builds *buildLog, maxThunkFiles, preThunkDepth int) *watchState {
 	ws := &watchState{
 		reloadCounter: 1, // 0 was used for the initial launch
+		thunkDylib:    thunk.dylibPath,
 		indexCache:    indexCache,
 		builds:        builds,
 		maxThunkFiles: maxThunkFiles,
@@ -76,14 +81,24 @@ func newWatchState(thunk *launchThunk, selector string, indexCache *sharedIndexC
 // replaceApp records that an app that was built from code runs now.
 func (ws *watchState) replaceApp(code *baseline) {
 	ws.built = code
-	ws.failed = nil
+	ws.buildFailed = false
 	ws.shown = make(map[string][]byte)
 	ws.seen = &baseline{} // what has changed during the build is still to be shown
 }
 
+// launched records whether an app that was launched to show code shows its preview.
+func (ws *watchState) launched(code *baseline, previewErr error) {
+	ws.previewFailed = previewErr != nil
+	if ws.previewFailed {
+		ws.seen = code // the same code would fail again
+	}
+}
+
 // adopt records that the app now runs a thunk for target.
 func (ws *watchState) adopt(target *previewTarget, selector string) {
-	for _, path := range ws.sources(target) {
+	sources := ws.sources(target)
+	ws.builds.preview(target.sourceFile, sources)
+	for _, path := range sources {
 		ws.built.content(path) // remembers it, before the file can change
 	}
 	for _, path := range target.paths() {
@@ -119,7 +134,7 @@ func (ws *watchState) sources(target *previewTarget) []string {
 		paths = append(paths, target.depGraph.Files()...)
 	} else {
 		// Any file may be a dependency. Those that were reported as changed are in built.
-		paths = slices.AppendSeq(paths, maps.Keys(ws.built.files))
+		paths = append(paths, ws.built.paths()...)
 	}
 	slices.Sort(paths)
 	return slices.Compact(paths)
@@ -129,7 +144,7 @@ func (ws *watchState) sources(target *previewTarget) []string {
 func (ws *watchState) knownFiles(target *previewTarget) []string {
 	paths := ws.sources(target)
 	for _, b := range []*baseline{ws.built, ws.seen} {
-		paths = slices.AppendSeq(paths, maps.Keys(b.files))
+		paths = append(paths, b.paths()...)
 	}
 	slices.Sort(paths)
 	return slices.Compact(paths)
@@ -150,19 +165,13 @@ func (ws *watchState) outdated(path string) bool {
 	} else if ws.built.matches(path, content) {
 		return false
 	}
-	return !ws.generated(ws.target, path)
-}
-
-// generated reports whether the change of the file at path comes from a build that generates it.
-// Nobody previews a file that builds generate, so a change of the previewed one never does.
-func (ws *watchState) generated(target *previewTarget, path string) bool {
-	return path != filepath.Clean(target.sourceFile) && ws.builds.generated(path)
+	return !ws.builds.generated(path)
 }
 
 // reportGenerated tells the user which changes during the build of code are ignored.
-func (ws *watchState) reportGenerated(target *previewTarget, code *baseline) {
-	for _, path := range slices.Sorted(maps.Keys(code.files)) {
-		if code.changed(path) && ws.generated(target, path) {
+func (ws *watchState) reportGenerated(code *baseline) {
+	for _, path := range slices.Sorted(slices.Values(code.paths())) {
+		if code.changed(path) && ws.builds.generated(path) {
 			fmt.Fprintf(os.Stderr, "\n%s changed during at least %d builds in a row, so it seems to be generated. "+
 				"If you edited it, save it again to rebuild.\n", path, generatedAfter)
 		}
@@ -170,7 +179,7 @@ func (ws *watchState) reportGenerated(target *previewTarget, code *baseline) {
 }
 
 func (ws *watchState) upToDate() bool {
-	return !slices.ContainsFunc(ws.sources(ws.target), ws.outdated)
+	return !ws.previewFailed && !slices.ContainsFunc(ws.sources(ws.target), ws.outdated)
 }
 
 // relevantChanges returns those of the changed files that the loop has to react to.
@@ -192,7 +201,7 @@ func (ws *watchState) relevantChanges(paths []string) []string {
 }
 
 func (ws *watchState) changedSinceSeen(path string) bool {
-	return ws.seen.changed(path) && !ws.generated(ws.target, path)
+	return ws.seen.changed(path) && !ws.builds.generated(path)
 }
 
 // missedChanges returns the files that have changed since the loop last tried to show them. The
@@ -214,6 +223,9 @@ type reloadPlan struct {
 
 	// missing is a change that only a rebuild can bring in. files leaves it out.
 	missing error
+	// wrongModule is an error if thunks would be compiled for another memory layout than that of the
+	// running app. files must not be shown then.
+	wrongModule error
 	// rejected holds the clean paths of the files with such changes.
 	rejected []string
 }
@@ -224,8 +236,10 @@ func (ws *watchState) plan(job thunkJob, target *previewTarget, code *baseline, 
 	next := *target
 	next.files = nil
 	p := &reloadPlan{target: &next, changes: make(map[string][]byte)}
+	p.wrongModule = ws.findWrongModule(job, target)
+	p.missing = p.wrongModule
 	reject := func(path string, err error) {
-		if !ws.generated(target, path) {
+		if !ws.builds.generated(path) {
 			p.missing = err
 			p.rejected = append(p.rejected, path)
 		}
@@ -235,11 +249,8 @@ func (ws *watchState) plan(job thunkJob, target *previewTarget, code *baseline, 
 	var changed []string // that the last thunk did not replace
 	for _, path := range ws.sources(target) {
 		content := code.content(path)
-		if ws.failed != nil && !ws.built.matches(path, ws.failed.content(path)) && ws.moduleReplaced(job, path) {
-			p.missing = fmt.Errorf("the module of %s may be from a failed build", path)
-		}
 		_, replaced := ws.shown[path]
-		if !slices.Contains(tracked, path) && (replaced || !ws.built.matches(path, content)) && !ws.generated(target, path) {
+		if !slices.Contains(tracked, path) && (replaced || !ws.built.matches(path, content)) && !ws.builds.generated(path) {
 			changed = append(changed, path)
 		}
 	}
@@ -310,18 +321,32 @@ func (ws *watchState) plan(job thunkJob, target *previewTarget, code *baseline, 
 	return p
 }
 
-// moduleReplaced reports whether the last failed build may have replaced the module of the file at
-// path. A thunk would then assume another memory layout than the running app has.
-func (ws *watchState) moduleReplaced(job thunkJob, path string) bool {
-	if job.cache != nil {
-		if module := job.cache.FileModuleName(path); module != "" && module != job.bs.ModuleName {
-			return true // it was probably built before the app failed to
+// findWrongModule returns an error if a module that target depends on was compiled from code with
+// another memory layout than the running app has. Builds that failed or that another stream started
+// leave such modules behind.
+func (ws *watchState) findWrongModule(job thunkJob, target *previewTarget) error {
+	compiled := make(map[string]*baseline) // by module
+	for _, path := range ws.sources(target) {
+		module := moduleNameForSource(path, job.bs.ModuleName, job.cache)
+		code, ok := compiled[module]
+		if !ok {
+			code = ws.builds.compiled(moduleWriteTime(job.bs, module))
+			compiled[module] = code
+		}
+		if code != nil && code != ws.built && !ws.built.sameLayout(code, path) {
+			return fmt.Errorf("the module %s does not fit the running app because of %s", module, path)
 		}
 	}
-	// Xcode only replaces the module of the app when all of its code compiles, for example
-	// before a linter fails the build.
-	module := filepath.Join(job.bs.BuiltProductsDir, job.bs.ModuleName+".swiftmodule")
-	return newestEntry(module).After(ws.failed.start)
+	return nil
+}
+
+// savedDuringBuild reports whether files of the thunk were saved during the last build. Those of
+// their members that thunks cannot replace are then still to be found.
+func (ws *watchState) savedDuringBuild() bool {
+	return slices.ContainsFunc(ws.target.paths(), func(path string) bool {
+		shown, ok := ws.shown[path]
+		return ok && shown == nil
+	})
 }
 
 // makeRoom removes the least recently used files, so that count can be added without exceeding
@@ -400,7 +425,7 @@ func (ws *watchState) otherFilesChanged(ctx context.Context, sources SourceListe
 		if modified.Before(ws.built.appBuilt) || dependencies[resolveSymlinks(path)] {
 			return false
 		}
-		return modified.Before(ws.built.start) || ws.built.changed(path) && !ws.generated(ws.target, path)
+		return modified.Before(ws.built.start) || ws.built.changed(path) && !ws.builds.generated(path)
 	})
 }
 

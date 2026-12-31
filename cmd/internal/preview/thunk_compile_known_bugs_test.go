@@ -20,7 +20,6 @@ import (
 
 	"github.com/k-kohey/axe/internal/preview/analysis"
 	pb "github.com/k-kohey/axe/internal/preview/analysisproto"
-	"github.com/k-kohey/axe/internal/preview/codegen"
 )
 
 // typecheckThunks runs swiftc -typecheck and returns the error (nil if success).
@@ -108,10 +107,7 @@ func generateThunksForTest(t *testing.T, sdk string, sources map[string]string, 
 		files = append(files, file)
 	}
 
-	thunkPaths, err := codegen.GenerateThunks(files, compileTestModuleName, thunkDir, "", targetPath, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
+	thunkPaths = generateTestThunks(t, files, thunkDir, targetPath)
 	return thunkPaths, moduleDir
 }
 
@@ -119,7 +115,7 @@ func generateThunksForTest(t *testing.T, sdk string, sources map[string]string, 
 func thunkContains(t *testing.T, thunkPaths []string, substr string) bool {
 	t.Helper()
 	for _, p := range thunkPaths {
-		if strings.Contains(filepath.Base(p), "_main") {
+		if !isPerFileThunk(p) {
 			continue
 		}
 		data, err := os.ReadFile(p)
@@ -138,7 +134,7 @@ func thunkContainsCount(t *testing.T, thunkPaths []string, substr string) int {
 	t.Helper()
 	count := 0
 	for _, p := range thunkPaths {
-		if strings.Contains(filepath.Base(p), "_main") {
+		if !isPerFileThunk(p) {
 			continue
 		}
 		data, err := os.ReadFile(p)
@@ -148,59 +144,6 @@ func thunkContainsCount(t *testing.T, thunkPaths []string, substr string) int {
 		count += strings.Count(string(data), substr)
 	}
 	return count
-}
-
-// ============================================================
-// Category C: @Previewable @FocusState の型不整合
-//
-// TransformPreviewBlock() は @FocusState → @State 変換に対応済みだが、
-// @FocusState を受け取る側 (FocusFormView(focused:)) が FocusState<T> 型の
-// 引数を期待するため、@State で宣言した T 型では型が合わない。
-//
-// @Binding の場合は $x で Binding<T> を渡せるが、@FocusState には
-// 対応する projected value のパターンが異なるため単純な wrapper 置換では不十分。
-// NOTE: 本質的には #Preview の @Previewable 展開自体をコンパイラプラグインが
-// 処理するため、axe 側での完全再現は非公開仕様に依存する。
-// @FocusState を @Previewable で使用するパターンは実プロジェクトで稀であり、
-// 優先度は低い。
-// ============================================================
-
-func TestKnownBug_PreviewableFocusState(t *testing.T) {
-	sdk := simulatorSDKPath(t)
-
-	fixture := `import SwiftUI
-
-struct FocusFormView: View {
-    enum Field {
-        case email
-    }
-
-    @FocusState var focused: Field?
-
-    var body: some View {
-        TextField("Email", text: .constant(""))
-            .focused($focused, equals: .email)
-    }
-}
-
-#Preview {
-    @Previewable @FocusState var focused: FocusFormView.Field?
-    FocusFormView(focused: focused)
-}
-`
-	thunkPaths, moduleDir := generateThunksForTest(t, sdk,
-		map[string]string{"FocusFormView.swift": fixture},
-		"FocusFormView.swift",
-	)
-
-	// BUG: @FocusState → @State 変換は行われるが、FocusFormView(focused:) の
-	// 引数型が FocusState<Field?> を期待するため型不整合でコンパイルエラー。
-	// wrapper 置換だけでは解決できず、呼び出し側の引数変換も必要。
-	err := typecheckThunks(t, thunkPaths, moduleDir, compileTestModuleName, sdk)
-	if err == nil {
-		t.Fatal("Bug fixed: @Previewable @FocusState now compiles. Update this test.")
-	}
-	t.Logf("Expected compile error: %v", err)
 }
 
 // ============================================================
@@ -318,10 +261,7 @@ struct SameBaseHost: View {
 	files := []analysis.FileThunkData{fileA, fileB, fileTarget}
 
 	thunkDir := filepath.Join(t.TempDir(), "thunk")
-	thunkPaths, err := codegen.GenerateThunks(files, compileTestModuleName, thunkDir, "", srcTarget, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
+	thunkPaths := generateTestThunks(t, files, thunkDir, srcTarget)
 
 	// BUG: 両方の thunk が @_private(sourceFile: "ItemView.swift") を使用
 	// → 同名 private 型 LocalStyle が衝突してコンパイルエラー

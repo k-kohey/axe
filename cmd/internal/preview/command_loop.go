@@ -115,25 +115,13 @@ func dispatchStdinCommands(ctx context.Context, cmdCh <-chan stdinCommand, hid i
 					hid.HandleSwipe(ctx, cmd.StartX, cmd.StartY, cmd.EndX, cmd.EndY, cmd.Duration)
 				}
 			case "text":
-				select {
-				case inputCh <- &pb.Input{Event: &pb.Input_Text{Text: &pb.TextEvent{Value: cmd.Value}}}:
-				default:
-				}
+				queueInput(inputCh, &pb.Input{Event: &pb.Input_Text{Text: &pb.TextEvent{Value: cmd.Value}}})
 			case "touchDown":
-				select {
-				case inputCh <- &pb.Input{Event: &pb.Input_TouchDown{TouchDown: &pb.TouchEvent{X: cmd.X, Y: cmd.Y}}}:
-				default:
-				}
+				queueInput(inputCh, &pb.Input{Event: &pb.Input_TouchDown{TouchDown: &pb.TouchEvent{X: cmd.X, Y: cmd.Y}}})
 			case "touchMove":
-				select {
-				case inputCh <- &pb.Input{Event: &pb.Input_TouchMove{TouchMove: &pb.TouchEvent{X: cmd.X, Y: cmd.Y}}}:
-				default:
-				}
+				queueInput(inputCh, &pb.Input{Event: &pb.Input_TouchMove{TouchMove: &pb.TouchEvent{X: cmd.X, Y: cmd.Y}}})
 			case "touchUp":
-				select {
-				case inputCh <- &pb.Input{Event: &pb.Input_TouchUp{TouchUp: &pb.TouchEvent{X: cmd.X, Y: cmd.Y}}}:
-				default:
-				}
+				queueInput(inputCh, &pb.Input{Event: &pb.Input_TouchUp{TouchUp: &pb.TouchEvent{X: cmd.X, Y: cmd.Y}}})
 			}
 		}
 	}
@@ -167,10 +155,7 @@ func dispatchProtocolCommands(ctx context.Context, protoCmdCh <-chan *pb.Command
 				default:
 				}
 			case cmd.GetInput() != nil:
-				select {
-				case inputCh <- cmd.GetInput():
-				default:
-				}
+				queueInput(inputCh, cmd.GetInput())
 			default:
 				slog.Warn("Ignoring unhandled command in single-stream mode", "streamId", cmd.GetStreamId())
 			}

@@ -20,25 +20,6 @@ func terminateApp(ctx context.Context, bs *build.Settings, device, deviceSetPath
 	}
 }
 
-// resolveAppBundle locates the .app bundle in the build products directory.
-// It first checks BuiltProductsDir (configuration-specific), then falls back
-// to a glob across all configuration directories.
-func resolveAppBundle(bs *build.Settings, dirs previewDirs) (string, error) {
-	appName := bs.ModuleName + ".app"
-	srcAppPath := filepath.Join(bs.BuiltProductsDir, appName)
-
-	if _, err := os.Stat(srcAppPath); err != nil {
-		pattern := filepath.Join(dirs.Build, "Build", "Products", "*", appName)
-		matches, _ := filepath.Glob(pattern)
-		if len(matches) == 0 {
-			return "", fmt.Errorf("app bundle not found: %s", srcAppPath)
-		}
-		srcAppPath = matches[0]
-		slog.Debug("Found app bundle via glob", "path", srcAppPath)
-	}
-	return srcAppPath, nil
-}
-
 // stageAppBundle copies the .app bundle from dirs.Build to dirs.Staging
 // under LOCK_SH to protect against concurrent xcodebuild writes.
 func stageAppBundle(ctx context.Context, bs *build.Settings, dirs previewDirs, fc FileCopier) (string, error) {
@@ -48,9 +29,9 @@ func stageAppBundle(ctx context.Context, bs *build.Settings, dirs previewDirs, f
 	}
 	defer lock.RUnlock()
 
-	srcAppPath, err := resolveAppBundle(bs, dirs)
-	if err != nil {
-		return "", err
+	srcAppPath := build.FindAppBundle(bs, dirs.ProjectDirs)
+	if srcAppPath == "" {
+		return "", fmt.Errorf("app bundle not found: %s", filepath.Join(bs.BuiltProductsDir, bs.AppBundleName))
 	}
 
 	// Copy the app bundle to the session-specific staging directory so we
@@ -178,7 +159,8 @@ func rewriteEmbeddedAppExtensionBundleID(plistPath, originalBundleID, bundleID s
 
 // launchWithHotReload launches the app with the injected libraries and the
 // initial thunk dylib, plus the socket path for hot-reload communication.
-func launchWithHotReload(ctx context.Context, bs *build.Settings, inj injection, thunkPath, socketPath string, device, deviceSetPath string, ar AppRunner) error {
+// It returns the process for codegen.ShowAtLaunch.
+func launchWithHotReload(ctx context.Context, bs *build.Settings, inj injection, thunkPath, socketPath string, device, deviceSetPath string, ar AppRunner) (pid int, err error) {
 	libraries := slices.Concat(inj.libraries, []string{thunkPath})
 
 	env := map[string]string{
@@ -191,6 +173,15 @@ func launchWithHotReload(ctx context.Context, bs *build.Settings, inj injection,
 	}
 
 	return ar.Launch(ctx, device, bs.BundleID, deviceSetPath, env, nil)
+}
+
+// reportPreviewFailure tells the user of watch and serve that the preview is not shown.
+// The session goes on, because the user fixes the cause by editing the source.
+func reportPreviewFailure(ctx context.Context, err error) {
+	if err == nil || ctx.Err() != nil {
+		return
+	}
+	fmt.Fprintf(os.Stderr, "Preview failed: %v\n", err)
 }
 
 // makeWritable adds owner write permission to every file and directory under root.

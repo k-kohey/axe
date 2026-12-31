@@ -475,80 +475,26 @@ func TestSelectPreview_TitleNotFound(t *testing.T) {
 	}
 }
 
-func TestTransformPreviewBlock_NoPreviewable(t *testing.T) {
-	pb := PreviewBlock{
-		StartLine: 1,
-		Source:    "    MyView()",
+func TestFindPreview_NothingToPreview(t *testing.T) {
+	tests := []struct {
+		name, source, selector, want string
+	}{
+		{"no #Preview", "import SwiftUI\nstruct HogeView: View { var body: some View { EmptyView() } }\n", "", "no #Preview"},
+		{"PreviewProvider only", "import SwiftUI\nstruct Hoge_Previews: PreviewProvider { static var previews: some View { EmptyView() } }\n", "", "no #Preview"},
+		{"unknown title", "import SwiftUI\n#Preview(\"A\") { EmptyView() }\n", "B", `no preview with title "B"`},
 	}
-	tp := TransformPreviewBlock(pb)
-	if len(tp.Properties) != 0 {
-		t.Errorf("Properties count = %d, want 0", len(tp.Properties))
-	}
-	if !strings.Contains(tp.BodySource, "MyView()") {
-		t.Errorf("BodySource = %q, want to contain MyView()", tp.BodySource)
-	}
-}
-
-func TestTransformPreviewBlock_WithState(t *testing.T) {
-	pb := PreviewBlock{
-		StartLine: 1,
-		Source:    "    @Previewable @State var count = 0\n    HogeView(count: $count)",
-	}
-	tp := TransformPreviewBlock(pb)
-	if len(tp.Properties) != 1 {
-		t.Fatalf("Properties count = %d, want 1", len(tp.Properties))
-	}
-	if tp.Properties[0].Source != "@State var count = 0" {
-		t.Errorf("Property Source = %q, want %q", tp.Properties[0].Source, "@State var count = 0")
-	}
-	if !strings.Contains(tp.BodySource, "HogeView(count: $count)") {
-		t.Errorf("BodySource = %q, want to contain HogeView(count: $count)", tp.BodySource)
-	}
-}
-
-func TestTransformPreviewBlock_BindingToState(t *testing.T) {
-	pb := PreviewBlock{
-		StartLine: 1,
-		Source:    "    @Previewable @Binding var isOn: Bool\n    HogeView(isOn: $isOn)",
-	}
-	tp := TransformPreviewBlock(pb)
-	if len(tp.Properties) != 1 {
-		t.Fatalf("Properties count = %d, want 1", len(tp.Properties))
-	}
-	if tp.Properties[0].Source != "@State var isOn: Bool" {
-		t.Errorf("Property Source = %q, want %q", tp.Properties[0].Source, "@State var isOn: Bool")
-	}
-}
-
-func TestTransformPreviewBlock_FocusStateToState(t *testing.T) {
-	pb := PreviewBlock{
-		StartLine: 1,
-		Source:    "    @Previewable @FocusState var focused: Bool\n    HogeView(focused: $focused)",
-	}
-	tp := TransformPreviewBlock(pb)
-
-	if len(tp.Properties) != 1 {
-		t.Fatalf("Properties count = %d, want 1", len(tp.Properties))
-	}
-	if got := tp.Properties[0].Source; got != "@State var focused: Bool" {
-		t.Errorf("Property source = %q, want %q", got, "@State var focused: Bool")
-	}
-}
-
-func TestTransformPreviewBlock_MultiplePreviewables(t *testing.T) {
-	pb := PreviewBlock{
-		StartLine: 1,
-		Source:    "    @Previewable @State var name = \"World\"\n    @Previewable @State var count = 42\n    MyView(name: name, count: count)",
-	}
-	tp := TransformPreviewBlock(pb)
-	if len(tp.Properties) != 2 {
-		t.Fatalf("Properties count = %d, want 2", len(tp.Properties))
-	}
-	if tp.Properties[0].Source != "@State var name = \"World\"" {
-		t.Errorf("Properties[0].Source = %q", tp.Properties[0].Source)
-	}
-	if tp.Properties[1].Source != "@State var count = 42" {
-		t.Errorf("Properties[1].Source = %q", tp.Properties[1].Source)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			src := filepath.Join(dir, "HogeView.swift")
+			if err := os.WriteFile(src, []byte(tt.source), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			_, err := FindPreview(src, tt.selector)
+			if err == nil || !strings.Contains(err.Error(), tt.want) || !strings.Contains(err.Error(), "HogeView.swift") {
+				t.Errorf("err = %v, want one that names HogeView.swift and contains %q", err, tt.want)
+			}
+		})
 	}
 }
 

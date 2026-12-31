@@ -41,6 +41,8 @@ type stream struct {
 	ws        *watchState
 	injection injection
 
+	networkRules *nethook.Rules // the rules at launch, whose file the stream follows
+
 	// Prevents duplicate StreamStopped events.
 	stoppedOnce sync.Once
 
@@ -96,6 +98,7 @@ type StreamManager struct {
 	watcher *watch.SharedWatcher
 
 	// Network rules for every stream (set by RunServe before starting command loop, nil = none).
+	// Each stream follows changes of the file by itself, so streams share nothing that changes.
 	networkRules *nethook.Rules
 
 	// Incremental thunk configuration.
@@ -187,7 +190,7 @@ func (sm *StreamManager) handleAddStream(ctx context.Context, streamID string, a
 		switchFileCh:   make(chan string, 1),
 		nextPreviewCh:  make(chan struct{}, 1),
 		forceRebuildCh: make(chan struct{}, 1),
-		inputCh:        make(chan *pb.Input, 1),
+		inputCh:        make(chan *pb.Input, inputQueueSize),
 		fileChangeCh:   make(chan string, fileChangeBuffer),
 	}
 	sm.streams[streamID] = s
@@ -274,11 +277,7 @@ func (sm *StreamManager) handleInput(streamID string, input *pb.Input) {
 		slog.Warn("Input for unknown streamId", "streamId", streamID)
 		return
 	}
-	select {
-	case s.inputCh <- input:
-	default:
-		slog.Debug("Input command dropped (stream busy)", "streamId", streamID)
-	}
+	queueInput(s.inputCh, input)
 }
 
 // runStream executes the stream lifecycle in a goroutine with panic recovery

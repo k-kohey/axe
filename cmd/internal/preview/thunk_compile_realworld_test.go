@@ -13,7 +13,6 @@ import (
 
 	"github.com/k-kohey/axe/internal/preview/analysis"
 	pb "github.com/k-kohey/axe/internal/preview/analysisproto"
-	"github.com/k-kohey/axe/internal/preview/codegen"
 )
 
 // ============================================================
@@ -70,7 +69,7 @@ func TestRealWorld_GenericView_PropertyInThunk(t *testing.T) {
 
 	foundHeader := false
 	for _, p := range thunkPaths {
-		if strings.Contains(filepath.Base(p), "_main") {
+		if !isPerFileThunk(p) {
 			continue
 		}
 		data, err := os.ReadFile(p)
@@ -126,7 +125,7 @@ func TestRealWorld_ExtensionOnlyFile(t *testing.T) {
 
 	foundDisplayName := false
 	for _, p := range thunkPaths {
-		if strings.Contains(filepath.Base(p), "_main") {
+		if !isPerFileThunk(p) {
 			continue
 		}
 		data, err := os.ReadFile(p)
@@ -390,7 +389,7 @@ func TestRealWorld_ManyComputedProperties(t *testing.T) {
 	// Expect 12: metric1-10 + summary + body
 	count := 0
 	for _, p := range thunkPaths {
-		if strings.Contains(filepath.Base(p), "_main") {
+		if !isPerFileThunk(p) {
 			continue
 		}
 		data, err := os.ReadFile(p)
@@ -504,7 +503,7 @@ func TestRealWorld_AccessControlModifiers_AllInThunk(t *testing.T) {
 	expected := []string{"__preview__publicProp", "__preview__internalProp",
 		"__preview__fileprivateProp", "__preview__privateProp", "__preview__body"}
 	for _, p := range thunkPaths {
-		if strings.Contains(filepath.Base(p), "_main") {
+		if !isPerFileThunk(p) {
 			continue
 		}
 		data, err := os.ReadFile(p)
@@ -559,7 +558,7 @@ func TestRealWorld_ProtocolConformanceInExtension(t *testing.T) {
 
 	foundConfig := false
 	for _, p := range thunkPaths {
-		if strings.Contains(filepath.Base(p), "_main") {
+		if !isPerFileThunk(p) {
 			continue
 		}
 		data, err := os.ReadFile(p)
@@ -629,10 +628,7 @@ func TestRealWorld_VeryLongFilePath(t *testing.T) {
 	files := []analysis.FileThunkData{file}
 
 	thunkDir := filepath.Join(t.TempDir(), "thunk")
-	thunkPaths, err := codegen.GenerateThunks(files, compileTestModuleName, thunkDir, "", parsePath, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
+	thunkPaths := generateTestThunks(t, files, thunkDir, parsePath)
 	typecheckGeneratedThunks(t, thunkPaths, moduleDir, compileTestModuleName, sdk)
 }
 
@@ -776,7 +772,7 @@ func TestRealWorld_ViewBuilderProperties_InThunk(t *testing.T) {
 	foundHeader := false
 	foundFooter := false
 	for _, p := range thunkPaths {
-		if strings.Contains(filepath.Base(p), "_main") {
+		if !isPerFileThunk(p) {
 			continue
 		}
 		data, err := os.ReadFile(p)
@@ -855,7 +851,7 @@ func TestRealWorld_PrivateSomeViewComputedProperty_InThunk(t *testing.T) {
 	foundHeader := false
 	foundContent := false
 	for _, p := range thunkPaths {
-		if strings.Contains(filepath.Base(p), "_main") {
+		if !isPerFileThunk(p) {
 			continue
 		}
 		data, err := os.ReadFile(p)

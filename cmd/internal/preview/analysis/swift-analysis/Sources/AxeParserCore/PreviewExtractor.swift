@@ -15,50 +15,35 @@ final class PreviewExtractor: SyntaxVisitor {
 
   override func visit(_ node: MacroExpansionExprSyntax) -> SyntaxVisitorContinueKind {
     guard node.macroName.text == "Preview" else { return .skipChildren }
-    return handlePreviewMacro(
-      arguments: node.arguments,
-      trailingClosure: node.trailingClosure,
-      position: node.positionAfterSkippingLeadingTrivia
-    )
+    return handlePreviewMacro(node)
   }
 
   override func visit(_ node: MacroExpansionDeclSyntax) -> SyntaxVisitorContinueKind {
     guard node.macroName.text == "Preview" else { return .skipChildren }
-    return handlePreviewMacro(
-      arguments: node.arguments,
-      trailingClosure: node.trailingClosure,
-      position: node.positionAfterSkippingLeadingTrivia
-    )
+    return handlePreviewMacro(node)
   }
 
   private func handlePreviewMacro(
-    arguments: LabeledExprListSyntax,
-    trailingClosure: ClosureExprSyntax?,
-    position: AbsolutePosition
+    _ node: some FreestandingMacroExpansionSyntax
   ) -> SyntaxVisitorContinueKind {
-    let startLine = helper.lineNumber(at: position)
-
-    // Extract title from first string literal argument
     var title = ""
-    if let firstArg = arguments.first,
-      let stringLiteral = firstArg.expression.as(StringLiteralExprSyntax.self)
+    if let firstArg = node.arguments.first, firstArg.label == nil,
+      let literal = firstArg.expression.as(StringLiteralExprSyntax.self)
     {
-      title = stringLiteral.segments.map { $0.trimmedDescription }.joined()
+      // An interpolated title has no value here, so it keeps its source text.
+      title = literal.representedLiteralValue ?? literal.segments.description
     }
 
-    // Body is the trailing closure
-    if let closure = trailingClosure {
-      let bodyRange = helper.innerBodyRange(of: closure)
-      let bodySource = helper.extractLines(in: bodyRange)
+    previews.append(
+      PreviewBlock.with {
+        $0.startLine = Int32(helper.lineNumber(at: node.positionAfterSkippingLeadingTrivia))
+        $0.title = title
+        $0.source = node.trimmedDescription
+      })
 
-      previews.append(
-        PreviewBlock.with {
-          $0.startLine = Int32(startLine)
-          $0.title = title
-          $0.source = bodySource
-        })
-
-      bodyRanges.append(bodyRange)
+    let bodyArgument = node.arguments.first { $0.label?.text == "body" }
+    if let body = node.trailingClosure ?? bodyArgument?.expression.as(ClosureExprSyntax.self) {
+      bodyRanges.append(helper.innerBodyRange(of: body))
     }
 
     return .skipChildren

@@ -1,9 +1,11 @@
 package preview
 
 import (
+	"bufio"
 	"context"
 	"encoding/base64"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -28,12 +30,15 @@ type fakeSimRuntimeManager struct {
 	stopped    []string
 	shutdown   bool
 	screenshot []byte
+	screen     fakeScreen // drawn by Screenshot unless screenshot is set
 
 	frames        chan simruntime.VideoFrame
 	events        chan simruntime.Event
 	watchVideoErr error
 	createErr     error
 	installErr    error
+	failLaunches  int // number of launches that fail before one succeeds
+	launchPID     int // 0: unknown, so only the socket tells that the app launched
 }
 
 type runtimeLaunchCall struct {
@@ -94,16 +99,20 @@ func (m *fakeSimRuntimeManager) InstallApp(_ context.Context, _ string, appPath 
 	return m.installErr
 }
 
-func (m *fakeSimRuntimeManager) LaunchApp(_ context.Context, id, bundleID string, env map[string]string, args []string) error {
+func (m *fakeSimRuntimeManager) LaunchApp(_ context.Context, id, bundleID string, env map[string]string, args []string) (int, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.failLaunches > 0 {
+		m.failLaunches--
+		return 0, errors.New("launch failed")
+	}
 	m.launches = append(m.launches, runtimeLaunchCall{
 		sessionID: id,
 		bundleID:  bundleID,
 		env:       env,
 		args:      args,
 	})
-	return nil
+	return m.launchPID, nil
 }
 
 func (m *fakeSimRuntimeManager) TerminateApp(context.Context, string, string) error {
@@ -121,7 +130,7 @@ func (m *fakeSimRuntimeManager) Screenshot(context.Context, string) ([]byte, err
 	if m.screenshot != nil {
 		return m.screenshot, nil
 	}
-	return []byte("fake-png"), nil
+	return m.screen.png(), nil
 }
 
 func (m *fakeSimRuntimeManager) SubscribeEvents(context.Context, string) (<-chan simruntime.Event, error) {
@@ -557,7 +566,7 @@ func useFastSimRuntimeLauncher(t *testing.T, sm *StreamManager, bs *build.Settin
 			return
 		}
 		env := map[string]string{"SIMCTL_CHILD_AXE_PREVIEW_SOCKET_PATH": dirs.Socket}
-		if err := sm.runtime.LaunchApp(ctx, info.ID, "axe."+bs.BundleID, env, nil); err != nil {
+		if _, err := sm.runtime.LaunchApp(ctx, info.ID, "axe."+bs.BundleID, env, nil); err != nil {
 			s.sendStopped(sm.ew, "runtime_error", err.Error(), "")
 			return
 		}
@@ -576,6 +585,43 @@ func useFastSimRuntimeLauncher(t *testing.T, sm *StreamManager, bs *build.Settin
 		if err := runStreamLoop(ctx, s, sm, bs, idbErrCh); err != nil {
 			return
 		}
+	}
+}
+
+func TestStream_RemovedWhilePreviewStarts(t *testing.T) {
+	tmpDir := t.TempDir()
+	pc, bs, copier := setupSimRuntimeStreamTestProject(t, tmpDir)
+	source := filepath.Join(tmpDir, "ContentView.swift")
+	if err := os.WriteFile(source, []byte("import SwiftUI\nstruct ContentView: View { var body: some View { Text(\"Hi\") } }\n#Preview { ContentView() }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var buf syncBuffer
+	sm := NewRuntimeStreamManager(newFakeSimRuntimeManager(), protocol.NewEventWriter(&buf), pc, filepath.Join(tmpDir, "device-set"),
+		sessionPreparer(t, pc, filepath.Join(tmpDir, "build"), bs), &fakeBuildRunner{}, &sessionToolchainRunner{sdkPathResult: "/fake/sdk"},
+		&fakeAppRunner{}, copier, &errSourceLister{}, false, 32, 0)
+	dirs, err := newPreviewDirs(pc.PrimaryPath(), "SIMRUNTIME-UDID")
+	if err != nil {
+		t.Fatal(err)
+	}
+	asked, release := make(chan struct{}, 8), make(chan struct{})
+	defer close(release)
+	startFakeSocketCustom(t, dirs.Socket, func(conn net.Conn) {
+		if scanner := bufio.NewScanner(conn); scanner.Scan() {
+			asked <- struct{}{}
+			<-release // the preview never finishes loading
+		}
+	})
+
+	sm.HandleCommand(t.Context(), &pb.Command{StreamId: "a", Payload: &pb.Command_AddStream{AddStream: &pb.AddStream{File: source, DeviceType: "d", Runtime: "r"}}})
+	select {
+	case <-asked:
+	// Without prebuilt helpers, as on CI, the stream first builds the index reader.
+	case <-time.After(5 * time.Minute):
+		t.Fatalf("the preview was not requested: %s", buf.Bytes())
+	}
+	sm.HandleCommand(t.Context(), &pb.Command{StreamId: "a", Payload: &pb.Command_RemoveStream{RemoveStream: &pb.RemoveStream{}}})
+	if out := string(buf.Bytes()); !strings.Contains(out, "removed") || strings.Contains(out, "runtime_error") {
+		t.Errorf("removing the stream was reported as an error: %s", out)
 	}
 }
 
@@ -610,6 +656,7 @@ func setupSimRuntimeStreamTestProject(t *testing.T, tmpDir string) (ProjectConfi
 	}
 	bs := &build.Settings{
 		ModuleName:       "TestModule",
+		AppBundleName:    "TestModule.app",
 		BundleID:         "com.example.TestModule",
 		OriginalBundleID: "com.example.TestModule",
 		BuiltProductsDir: builtProducts,

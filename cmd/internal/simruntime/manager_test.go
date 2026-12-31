@@ -31,6 +31,7 @@ func newTestManager(t *testing.T) (*RuntimeManager, string) {
 
 func TestCreateSession_StartFailure_ReleasesDeviceLock(t *testing.T) {
 	m, setPath := newTestManager(t)
+	m.deviceSetPath = "" // Xcode's own set, whose devices are booted with simctl
 
 	_, err := m.CreateSession(context.Background(), CreateSessionRequest{
 		DeviceUDID: "FAIL-1",

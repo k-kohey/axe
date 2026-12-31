@@ -20,7 +20,7 @@ func newTestStream(id string) *stream {
 		file:          "/path/to/HogeView.swift",
 		switchFileCh:  make(chan string, 1),
 		nextPreviewCh: make(chan struct{}, 1),
-		inputCh:       make(chan *pb.Input, 1),
+		inputCh:       make(chan *pb.Input, inputQueueSize),
 		fileChangeCh:  make(chan string, 1),
 		ws:            ws,
 	}

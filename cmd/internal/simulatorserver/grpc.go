@@ -60,7 +60,7 @@ func (s *GRPCServer) InstallApp(ctx context.Context, req *simulatorv1.InstallApp
 }
 
 func (s *GRPCServer) LaunchApp(ctx context.Context, req *simulatorv1.LaunchAppRequest) (*simulatorv1.LaunchAppResponse, error) {
-	if err := s.runtime.LaunchApp(ctx, req.GetSessionId(), req.GetBundleId(), req.GetEnv(), req.GetArgs()); err != nil {
+	if _, err := s.runtime.LaunchApp(ctx, req.GetSessionId(), req.GetBundleId(), req.GetEnv(), req.GetArgs()); err != nil {
 		return nil, err
 	}
 	return &simulatorv1.LaunchAppResponse{}, nil

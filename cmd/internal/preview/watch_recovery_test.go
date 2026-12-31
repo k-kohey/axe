@@ -1,9 +1,11 @@
 package preview
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,7 +17,6 @@ import (
 	"github.com/k-kohey/axe/internal/preview/analysis"
 	pb "github.com/k-kohey/axe/internal/preview/analysisproto"
 	"github.com/k-kohey/axe/internal/preview/build"
-	"github.com/k-kohey/axe/internal/preview/previewproto"
 	"github.com/k-kohey/axe/internal/preview/protocol"
 )
 
@@ -74,8 +75,8 @@ type watchFixture struct {
 	typeMap map[string][]string
 
 	// Sources of events for the loops that watch starts.
-	changes  []chan string              // one for each loop
-	inputs   []chan *previewproto.Input // one for each loop
+	changes  []chan string // one for each loop
+	idle     []chan error  // one for each loop
 	switches chan string
 	nexts    chan struct{}
 	rebuilds chan struct{}
@@ -89,6 +90,8 @@ type watchFixture struct {
 	duringBuild func(build int) // called while a build is running, with its number
 	builds      int
 	thunk       string   // sources of the last thunk that compiled
+	mountReply  string   // of the loader when it has to show a preview ("" = the app crashes)
+	mounting    bool     // the app was launched, and has not been told to show its preview yet
 	actions     []string // "build", "launch" and "reload", in order
 }
 
@@ -108,11 +111,13 @@ func newWatchFixture(t *testing.T) *watchFixture {
 		index:         make(map[string]*pb.IndexFileData),
 		typeMap:       make(map[string][]string),
 		maxThunkFiles: 32,
+		mountReply:    "OK\n",
 		switches:      make(chan string, 1), nexts: make(chan struct{}, 1), rebuilds: make(chan struct{}, 1),
 		dirs: previewDirs{
 			ProjectDirs: build.ProjectDirs{Root: root, Build: filepath.Join(root, "build")},
 		},
 	}
+	f.writeModule(bs.ModuleName)
 	f.newSession()
 	f.app.onLaunch = func() { f.record("launch") }
 	f.hogePath = f.addView("HogeView", hogeSource, property("body", 4), property("title", 7))
@@ -133,7 +138,29 @@ func (f *watchFixture) newSession() {
 	f.dirs.Thunk = filepath.Join(session, "thunk")
 	f.dirs.Staging = filepath.Join(session, "staging")
 	f.dirs.Socket = filepath.Join(session, "s.sock")
-	startFakeSocket(f.t, f.dirs.Socket, func(string) { f.record("reload") })
+	startFakeSocketCustom(f.t, f.dirs.Socket, func(conn net.Conn) {
+		if !bufio.NewScanner(conn).Scan() {
+			return // only checks whether the loader is ready
+		}
+		f.mu.Lock()
+		afterLaunch, reply := f.mounting, f.mountReply
+		f.mounting = false
+		f.mu.Unlock()
+		if !afterLaunch {
+			f.record("reload")
+		}
+		_, _ = fmt.Fprint(conn, reply)
+	})
+}
+
+// writeModule does what a build does when it has compiled a module.
+func (f *watchFixture) writeModule(name string) {
+	f.t.Helper()
+	dir := filepath.Join(f.bs.BuiltProductsDir, name+".swiftmodule")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		f.t.Fatal(err)
+	}
+	writeFixtureFile(f.t, dir, "arm64.swiftmodule", "")
 }
 
 func property(name string, line int32) *pb.IndexMemberInfo {
@@ -161,12 +188,26 @@ func (f *watchFixture) record(action string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.actions = append(f.actions, action)
+	f.mounting = action == "launch"
+}
+
+func (f *watchFixture) setMountReply(reply string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.mountReply = reply
 }
 
 func (f *watchFixture) set(buildErr error, rejectThunk func(string) string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.buildErr, f.rejectThunk = buildErr, rejectThunk
+}
+
+// fail makes builds fail from now on, also the one that is running.
+func (f *watchFixture) fail(buildErr error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.buildErr = buildErr
 }
 
 // BuildRunner
@@ -238,11 +279,11 @@ func (f *watchFixture) watch(justBuilt bool) (edit func(path, source string, wan
 	ws = newWatchState(thunk, "0", f.cache, f.log, f.maxThunkFiles, 0)
 	changes := make(chan string, fileChangeBuffer)
 	f.changes = append(f.changes, changes)
-	inputs := make(chan *previewproto.Input)
-	f.inputs = append(f.inputs, inputs)
+	idle := make(chan error)
+	f.idle = append(f.idle, idle)
 	cfg := &eventLoopConfig{
 		sourceFile: f.source, pc: f.pc, bs: f.bs.Clone(), dirs: f.dirs, ws: ws,
-		fileChangeCh: changes, switchFileCh: f.switches, nextPreviewCh: f.nexts, forceRebuildCh: f.rebuilds, inputCh: inputs,
+		fileChangeCh: changes, switchFileCh: f.switches, nextPreviewCh: f.nexts, forceRebuildCh: f.rebuilds, idbErrCh: idle,
 		wctx: watchContext{
 			serve: true, streamID: "s", ew: protocol.NewEventWriter(&f.events),
 			build: f, toolchain: f, copier: f.copier,
@@ -303,11 +344,11 @@ func (f *watchFixture) expect(trigger func(), want ...string) {
 func (f *watchFixture) waitUntilIdle() {
 	f.t.Helper()
 	const interval = 100 * time.Millisecond
-	for _, inputs := range f.inputs {
+	for _, ch := range f.idle {
 		for idle := time.Duration(0); idle < 700*time.Millisecond; idle += interval {
 			start := time.Now()
 			select {
-			case inputs <- nil: // ignored, but received only when the loop is not busy
+			case ch <- nil: // ignored, but received only when the loop is not busy
 			case <-time.After(time.Minute):
 				f.t.Fatal("the loop is stuck")
 			}

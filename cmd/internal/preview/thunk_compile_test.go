@@ -48,6 +48,11 @@ func writeFixtureFile(t *testing.T, dir, fileName, source string) string {
 // Returns the module directory and an IndexStoreCache loaded from the built index store.
 func buildFixtureModule(t *testing.T, srcFiles []string, moduleName, sdk string) (string, *analysis.IndexStoreCache) {
 	t.Helper()
+	return buildFixtureModuleFor(t, srcFiles, moduleName, sdk, compileTestTarget)
+}
+
+func buildFixtureModuleFor(t *testing.T, srcFiles []string, moduleName, sdk, target string) (string, *analysis.IndexStoreCache) {
+	t.Helper()
 	outDir := t.TempDir()
 	indexStorePath := filepath.Join(outDir, "index-store")
 
@@ -61,7 +66,7 @@ func buildFixtureModule(t *testing.T, srcFiles []string, moduleName, sdk string)
 		"-module-name", moduleName,
 		"-parse-as-library",
 		"-sdk", sdk,
-		"-target", compileTestTarget,
+		"-target", target,
 		"-enable-testing",
 		"-Xfrontend", "-enable-implicit-dynamic",
 		"-Xfrontend", "-enable-private-imports",
@@ -121,6 +126,32 @@ func typecheckGeneratedThunks(t *testing.T, thunkPaths []string, moduleDir, modu
 		}
 		t.Errorf("thunk typecheck failed:\n%s\n\nThunk sources:\n%s", out, strings.Join(thunkSources, "\n"))
 	}
+}
+
+// generateTestThunks generates the thunks of a target file. A fixture that is not about
+// its #Preview may leave it out; an empty one is added because a thunk needs one.
+func generateTestThunks(t *testing.T, files []analysis.FileThunkData, thunkDir, targetPath string) []string {
+	t.Helper()
+	src, err := os.ReadFile(targetPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(src), "#Preview") {
+		src = append(src, "\n#Preview { EmptyView() }\n"...)
+		if err := os.WriteFile(targetPath, src, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	thunkPaths, err := codegen.GenerateThunks(files, compileTestModuleName, thunkDir, "", targetPath, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return thunkPaths
+}
+
+// isPerFileThunk reports whether path is neither the main thunk nor the preview support.
+func isPerFileThunk(path string) bool {
+	return !strings.HasPrefix(filepath.Base(path), "thunk_0__")
 }
 
 // stripPreviewBlocks removes #Preview { ... } blocks from Swift source.
@@ -221,10 +252,7 @@ func runThunkTestWithSharedModule(t *testing.T, sdk string,
 		}
 		files = append(files, file)
 	}
-	thunkPaths, err := codegen.GenerateThunks(files, compileTestModuleName, thunkDir, "", targetPath, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
+	thunkPaths = generateTestThunks(t, files, thunkDir, targetPath)
 
 	typecheckGeneratedThunks(t, thunkPaths, sharedModuleDir, compileTestModuleName, sdk)
 	return thunkPaths, thunkDir
@@ -324,7 +352,7 @@ struct StatefulView: View {
 }
 `
 
-// Case 7: @Previewable @Binding -> @State conversion.
+// Case 7: @Previewable @State passed as a binding.
 const fixturePreviewableBinding = `import SwiftUI
 
 struct BindingView: View {
@@ -335,7 +363,7 @@ struct BindingView: View {
 }
 
 #Preview {
-    @Previewable @Binding var isOn = true
+    @Previewable @State var isOn = true
     BindingView(isOn: $isOn)
 }
 `
@@ -1087,10 +1115,7 @@ func TestThunkCompilation_PathEscaping(t *testing.T) {
 
 	dirs := previewDirs{Thunk: filepath.Join(t.TempDir(), "thunk")}
 	files := []analysis.FileThunkData{file}
-	thunkPaths, err := codegen.GenerateThunks(files, compileTestModuleName, dirs.Thunk, "", srcPath, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
+	thunkPaths := generateTestThunks(t, files, dirs.Thunk, srcPath)
 
 	typecheckGeneratedThunks(t, thunkPaths, moduleDir, compileTestModuleName, sdk)
 }

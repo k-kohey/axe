@@ -131,7 +131,7 @@ func Load(path string) (*Rules, error) {
 	if err != nil {
 		return nil, fmt.Errorf("network rules %s: %w", path, err)
 	}
-	return &Rules{rules: rules}, nil
+	return &Rules{path: path, rules: rules}, nil
 }
 
 func parseRules(data []byte, baseDir string) ([]rule, error) {

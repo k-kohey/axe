@@ -193,7 +193,7 @@ func (j thunkJob) compileForNewApp(ctx context.Context, target *previewTarget, c
 			files = append(files, f)
 			continue
 		}
-		edited = append(edited, f)
+		edited = append(edited, f.Restrict(f.Members())) // without the ambiguous ones
 		if f.AbsPath == j.sourceFile {
 			files = append(files, f.Restrict(nil)) // for its #Preview
 		}
@@ -273,6 +273,15 @@ func moduleNameForSource(sourceFile, fallback string, cache *analysis.IndexStore
 	return fallback
 }
 
+// resolvePreview returns the preview to show: expr if there is one, or else the #Preview of
+// sourceFile that selector names.
+func resolvePreview(sourceFile, selector, expr string) (analysis.PreviewBlock, error) {
+	if expr != "" {
+		return analysis.ExpressionPreview(expr), nil
+	}
+	return analysis.FindPreview(sourceFile, selector)
+}
+
 // compileMainOnlyPipeline runs the lightweight "main-only" thunk pipeline.
 // It extracts imports from the source file, generates a single main thunk
 // (no per-file dynamic replacements), and compiles it into a dylib.
@@ -281,7 +290,7 @@ func compileMainOnlyPipeline(
 	sourceFile string,
 	bs *build.Settings,
 	dirs previewDirs,
-	previewSelector string,
+	preview analysis.PreviewBlock,
 	reloadCounter int,
 	tc ToolchainRunner,
 ) (string, error) {
@@ -300,7 +309,7 @@ func compileMainOnlyPipeline(
 		}
 	}
 
-	thunkPaths, err := codegen.GenerateMainOnlyThunk(moduleName, dirs.Thunk, sourceFile, previewSelector, imports, reloadCounter)
+	thunkPaths, err := codegen.GenerateMainOnlyThunk(moduleName, dirs.Thunk, sourceFile, preview, imports, reloadCounter)
 	if err != nil {
 		return "", fmt.Errorf("main-only thunk: %w", err)
 	}
@@ -316,19 +325,42 @@ func compileMainOnlyPipeline(
 }
 
 // deploy attempts hot-reload via socket, falling back to full app relaunch. message tells the user
-// that the hot reload worked.
-func deploy(ctx context.Context, dylibPath, message string, dirs previewDirs, bs *build.Settings, wctx watchContext) error {
-	if err := codegen.SendReloadCommand(ctx, dirs.Socket, dylibPath); err != nil {
-		slog.Warn("Hot-reload failed, falling back to full relaunch", "err", err)
-		terminateApp(ctx, bs, wctx.device, wctx.deviceSetPath, wctx.app)
-		if err := launchWithHotReload(ctx, bs, wctx.injection, dylibPath, dirs.Socket, wctx.device, wctx.deviceSetPath, wctx.app); err != nil {
-			return fmt.Errorf("launch: %w", err)
-		}
-		fmt.Fprintln(os.Stderr, "Preview relaunched (full restart).")
-		return nil
+// that the hot reload worked. It returns no error once the thunk is in the app. shown is false if
+// the app cannot show its preview, for example because it crashed.
+func deploy(ctx context.Context, dylibPath, message string, dirs previewDirs, bs *build.Settings, wctx watchContext, ws *watchState) (shown bool, err error) {
+	err = codegen.SendReloadCommand(ctx, dirs.Socket, dylibPath)
+	var previewErr *codegen.PreviewError
+	if errors.As(err, &previewErr) {
+		ws.thunkDylib = dylibPath
+		reportPreviewFailure(ctx, err)
+		return false, nil
 	}
+	if ctx.Err() != nil {
+		return false, ctx.Err()
+	}
+	if err != nil {
+		slog.Warn("Hot-reload failed, falling back to full relaunch", "err", err)
+		return restartApp(ctx, dylibPath, dirs, bs, wctx, ws)
+	}
+	ws.thunkDylib = dylibPath
 	fmt.Fprintln(os.Stderr, message)
-	return nil
+	return true, nil
+}
+
+// restartApp restarts the installed app with the given thunk. The results are those of deploy.
+func restartApp(ctx context.Context, dylibPath string, dirs previewDirs, bs *build.Settings, wctx watchContext, ws *watchState) (shown bool, err error) {
+	terminateApp(ctx, bs, wctx.device, wctx.deviceSetPath, wctx.app)
+	pid, err := launchWithHotReload(ctx, bs, wctx.injection, dylibPath, dirs.Socket, wctx.device, wctx.deviceSetPath, wctx.app)
+	if err != nil {
+		return false, fmt.Errorf("launch: %w", err)
+	}
+	ws.thunkDylib = dylibPath // before the preview is shown, because the app has loaded it already
+	if err := codegen.ShowAtLaunch(ctx, dirs.Socket, dylibPath, pid); err != nil {
+		reportPreviewFailure(ctx, err)
+		return false, nil
+	}
+	fmt.Fprintln(os.Stderr, "Preview relaunched (full restart).")
+	return true, nil
 }
 
 // updatePreviewCount re-parses #Preview blocks from sourceFile and updates

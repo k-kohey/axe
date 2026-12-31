@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"log/slog"
 
+	"github.com/k-kohey/axe/internal/preview/analysis"
 	"github.com/k-kohey/axe/internal/preview/build"
+	"github.com/k-kohey/axe/internal/preview/codegen"
 	pb "github.com/k-kohey/axe/internal/preview/previewproto"
 	"github.com/k-kohey/axe/internal/simruntime"
 )
@@ -28,7 +30,7 @@ func (r *simRuntimeAppRunner) Install(ctx context.Context, _ string, appPath, _ 
 	return r.manager.InstallApp(ctx, r.sessionID, appPath)
 }
 
-func (r *simRuntimeAppRunner) Launch(ctx context.Context, _ string, bundleID, _ string, env map[string]string, args []string) error {
+func (r *simRuntimeAppRunner) Launch(ctx context.Context, _ string, bundleID, _ string, env map[string]string, args []string) (int, error) {
 	return r.manager.LaunchApp(ctx, r.sessionID, bundleID, env, args)
 }
 
@@ -98,6 +100,12 @@ func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream
 		}
 	}
 
+	// Fail before the slow boot and build if there is nothing to preview.
+	if _, err := analysis.FindPreview(s.file, initialSelector); err != nil {
+		s.sendStopped(sm.ew, "build_error", err.Error(), "")
+		return
+	}
+
 	sendStatus("booting")
 	info, err := sm.runtime.CreateSession(ctx, simruntime.CreateSessionRequest{
 		DeviceType: s.deviceType,
@@ -145,19 +153,29 @@ func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream
 		return
 	}
 
-	s.injection, err = prepareInjection(ctx, s.dirs, bs.DeploymentTarget, sm.networkRules, sm.toolchain)
+	if sm.networkRules != nil {
+		// The file may have changed since serve started. If it has a mistake at this moment,
+		// the stream starts with the rules from the start of serve, which can be older than
+		// the ones that other streams kept. Fixing the mistake updates all streams.
+		s.networkRules = sm.networkRules.Latest()
+	}
+	s.injection, err = prepareInjection(ctx, s.dirs, bs.DeploymentTarget, s.networkRules, sm.toolchain)
 	if err != nil {
 		s.sendStopped(sm.ew, "build_error", err.Error(), "")
 		return
 	}
 
 	sendStatus("running")
-	if err := launchWithHotReload(ctx, bs, s.injection, thunk.dylibPath, s.dirs.Socket, info.DeviceUDID, sm.deviceSetPath, s.appRunner); err != nil {
+	pid, err := launchWithHotReload(ctx, bs, s.injection, thunk.dylibPath, s.dirs.Socket, info.DeviceUDID, sm.deviceSetPath, s.appRunner)
+	if err != nil {
 		s.sendStopped(sm.ew, "runtime_error", err.Error(), "")
 		return
 	}
+	previewErr := codegen.ShowAtLaunch(ctx, s.dirs.Socket, thunk.dylibPath, pid)
+	reportPreviewFailure(ctx, previewErr)
 
 	s.ws = newWatchState(thunk, initialSelector, sm.indexCache, sm.builds, sm.maxThunkFiles, sm.preThunkDepth)
+	s.ws.launched(thunk.code, previewErr)
 	if err := sm.ew.Send(&pb.Event{
 		StreamId: s.id,
 		Payload:  &pb.Event_StreamStarted{StreamStarted: &pb.StreamStarted{PreviewCount: int32(s.ws.previewCount)}},
