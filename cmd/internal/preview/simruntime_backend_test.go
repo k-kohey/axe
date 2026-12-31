@@ -609,7 +609,8 @@ func TestStream_RemovedWhileDegradedPreviewStarts(t *testing.T) {
 	sm.HandleCommand(t.Context(), &pb.Command{StreamId: "a", Payload: &pb.Command_AddStream{AddStream: &pb.AddStream{File: source, DeviceType: "d", Runtime: "r"}}})
 	select {
 	case <-asked:
-	case <-time.After(20 * time.Second):
+	// Without prebuilt helpers, as on CI, the stream first builds the index reader.
+	case <-time.After(5 * time.Minute):
 		t.Fatalf("the preview was not requested: %s", buf.Bytes())
 	}
 	sm.HandleCommand(t.Context(), &pb.Command{StreamId: "a", Payload: &pb.Command_RemoveStream{RemoveStream: &pb.RemoveStream{}}})
