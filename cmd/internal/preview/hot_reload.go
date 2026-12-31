@@ -303,7 +303,7 @@ func buildAndRelaunch(ctx context.Context, sourceFile, selector string, pc Proje
 		return fmt.Errorf("install: %w", err)
 	}
 
-	if err := launchWithHotReload(ctx, bs, wctx.loaderPath, dylibPath, dirs.Socket, wctx.device, wctx.deviceSetPath, wctx.app); err != nil {
+	if err := launchWithHotReload(ctx, bs, wctx.injection, dylibPath, dirs.Socket, wctx.device, wctx.deviceSetPath, wctx.app); err != nil {
 		return fmt.Errorf("launch: %w", err)
 	}
 

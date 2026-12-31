@@ -149,8 +149,8 @@ Use 'axe preview simulator list --available' to find device type and runtime ide
 
 Example:
   axe preview simulator add \
-    --device-type com.apple.CoreSimulator.SimDeviceType.iPhone-16-Pro \
-    --runtime com.apple.CoreSimulator.SimRuntime.iOS-18-2`,
+    --device-type com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro \
+    --runtime com.apple.CoreSimulator.SimRuntime.iOS-27-0`,
 	RunE: runSimulatorAdd,
 }
 

@@ -6,6 +6,7 @@ A VS Code / Cursor extension that runs `axe preview` when you open a Swift file 
 
 ## Requirements
 
+- Xcode and an iOS Simulator runtime in a [supported version](https://github.com/k-kohey/axe#supported-versions)
 - [axe CLI](https://github.com/k-kohey/axe) installed and available in your PATH (or configured via `axe.executablePath`)
 - [`idb_companion`](https://github.com/facebook/idb) — automatically installed by the axe installer, or `brew install facebook/fb/idb-companion`
 - A `.axerc` file or extension settings configured with your project/workspace and scheme
@@ -30,6 +31,8 @@ Download the `.vsix` from the [Releases](https://github.com/k-kohey/axe/releases
 ## Settings
 
 All settings are optional. When left empty, `axe` falls back to the corresponding `.axerc` values.
+
+To stub or proxy the network requests of previews, set `NETWORK_RULES=<file>` in `.axerc` (see [Network Rules](https://github.com/k-kohey/axe#network-rules)).
 
 | Setting | Description | Default |
 |---------|-------------|---------|

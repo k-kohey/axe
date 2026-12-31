@@ -94,9 +94,22 @@ Processing images is generally slower than processing text. The `axe view` comma
 
 ## Requirements
 
-- macOS (Apple Silicon)
-- Xcode (command-line tools)
+- macOS 15 or later (Apple Silicon)
+- Xcode (command-line tools), in a [supported version](#supported-versions)
 - [`idb_companion`](https://github.com/facebook/idb) — for headless simulator management
+
+### Supported Versions
+
+| | Supported major versions | As of December 2026 |
+|---|---|---|
+| Xcode | Latest two | 27, 26 |
+| iOS Simulator | Latest three. The oldest is best effort. | 27, 26, 18 (best effort) |
+
+We develop and fix axe for the latest two iOS versions. We expect the oldest one to mostly work, but a problem that occurs only there has low priority and may stay unfixed.
+
+When Apple releases a new major version, the oldest one in each row loses support, and we remove any code that exists only for it.
+
+The iOS row is about the simulator that runs the preview. Your app can have a lower deployment target.
 
 ## Install
 
@@ -208,6 +221,7 @@ These flags are shared by all `preview` subcommands:
 | `--device` | Simulator UDID to use (searches axe set first, then standard Xcode set) |
 | `--configuration` | Build configuration (e.g. `Debug`) |
 | `--build-info` | BuildInfo JSON of an app built by another build system; skips `xcodebuild` (see [Other Build Systems](#other-build-systems-buildinfo)) |
+| `--network-rules` | JSON file with rules that stub, fail or proxy the app's requests (see [Network Rules](#network-rules)) |
 
 All flags fall back to `.axerc` values when not specified.
 
@@ -269,8 +283,8 @@ axe preview simulator list --available
 
 # Add a simulator
 axe preview simulator add \
-  --device-type com.apple.CoreSimulator.SimDeviceType.iPhone-16-Pro \
-  --runtime com.apple.CoreSimulator.SimRuntime.iOS-18-2
+  --device-type com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro \
+  --runtime com.apple.CoreSimulator.SimRuntime.iOS-27-0
 
 # Set the default simulator
 axe preview simulator default <udid>
@@ -348,6 +362,8 @@ the same version in both jobs. The action installs the CLI of that release. A fu
 also works if you need an immutable reference, but the CLI is then built from source, which
 takes longer.
 
+The runner must select a [supported Xcode version](#supported-versions).
+
 <details>
 <summary>Example pull request workflow</summary>
 
@@ -419,7 +435,37 @@ PROJECT=MyApp.xcodeproj
 SCHEME=MyApp
 CONFIGURATION=Debug
 DEVICE=<simulator-udid>
+NETWORK_RULES=rules.json
 ```
+
+`NETWORK_RULES` is optional and relative to the directory you run axe in (see [Network Rules](#network-rules)).
+
+## Network Rules
+
+A preview often needs data from a server. `--network-rules` answers those requests from a file, without a change to the app's code:
+
+```json
+{
+  "rules": [
+    { "url": "https://api.example.com/users/*", "stub": { "json": { "id": 1, "name": "Hoge" } } },
+    { "url": "https://api.example.com/flaky", "fail": "timedOut" },
+    { "url": "https://api.example.com/*", "proxy": { "url": "http://127.0.0.1:8080" } }
+  ]
+}
+```
+
+```bash
+axe preview MyView.swift --network-rules rules.json
+```
+
+Set `NETWORK_RULES=rules.json` in `.axerc` to use the file without the flag.
+
+The first rule that matches a request wins. A request that matches no rule goes to the network as usual. The flag works with every way to render a preview: oneshot, `watch`, `serve` and `report`.
+
+- axe reads the file once, when it starts. After you edit the file, start `axe preview` again. Hot reload does not apply the change.
+- The rules cover `URLSession`. They do not cover background sessions, `WKWebView`, `Network.framework` or WebSockets.
+
+See the [nethook README](cmd/internal/nethook/README.md) for every field, HTTPS proxies and the full list of limits.
 
 ## Other Build Systems (BuildInfo)
 

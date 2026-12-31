@@ -3,15 +3,14 @@ package codegen
 import (
 	"bufio"
 	"context"
-	"crypto/sha256"
 	_ "embed"
 	"fmt"
 	"log/slog"
 	"net"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/k-kohey/axe/internal/simdylib"
 )
 
 // loaderSource is an Objective-C source that acts as a dylib loader injected
@@ -28,73 +27,13 @@ import (
 //go:embed loader_source/loader.m
 var loaderSource string
 
-// LoaderCacheKey computes a SHA256 cache key from the loader source,
-// SDK path, and deployment target. This ensures the cached dylib is
-// invalidated when any of these change (e.g. Xcode update).
-func LoaderCacheKey(source, sdk, deploymentTarget string) string {
-	hashInput := source + "\x00" + sdk + "\x00" + deploymentTarget
-	return fmt.Sprintf("%x", sha256.Sum256([]byte(hashInput)))
-}
-
-// CompileLoader compiles the Obj-C loader dylib for the simulator.
-// The result is cached: recompilation is skipped if the source hash matches.
+// CompileLoader builds the loader dylib into loaderDir, reusing a cached one when possible.
 func CompileLoader(ctx context.Context, loaderDir, deploymentTarget string, tc ToolchainRunner) (string, error) {
-	if err := os.MkdirAll(loaderDir, 0o755); err != nil {
-		return "", fmt.Errorf("creating loader dir: %w", err)
-	}
-
-	dylibPath := filepath.Join(loaderDir, "axe-preview-loader.dylib")
-	hashPath := filepath.Join(loaderDir, "loader.sha256")
-
-	// SDK path is needed both for cache key and compilation
-	sdk, err := tc.SDKPath(ctx, "iphonesimulator")
-	if err != nil {
-		return "", fmt.Errorf("getting simulator SDK path: %w", err)
-	}
-
-	// Check if source hash matches the cached build
-	currentHash := LoaderCacheKey(loaderSource, sdk, deploymentTarget)
-	if _, err := os.Stat(dylibPath); err == nil {
-		if cached, err := os.ReadFile(hashPath); err == nil && string(cached) == currentHash {
-			slog.Debug("Loader dylib cached, skipping compile", "path", dylibPath)
-			return dylibPath, nil
-		}
-	}
-
-	srcPath := filepath.Join(loaderDir, "loader.m")
-	if err := os.WriteFile(srcPath, []byte(loaderSource), 0o600); err != nil {
-		return "", fmt.Errorf("writing loader source: %w", err)
-	}
-
-	target := fmt.Sprintf("arm64-apple-ios%s-simulator", deploymentTarget)
-
-	compileArgs := []string{
-		"xcrun", "clang",
-		"-dynamiclib",
-		"-fobjc-arc",
-		"-target", target,
-		"-isysroot", sdk,
-		"-framework", "Foundation",
-		"-framework", "UIKit",
-		"-o", dylibPath,
-		srcPath,
-	}
-	slog.Debug("Compiling loader", "args", compileArgs)
-	if out, err := tc.CompileC(ctx, compileArgs); err != nil {
-		return "", fmt.Errorf("compiling loader: %w\n%s", err, out)
-	}
-
-	if err := tc.Codesign(ctx, dylibPath); err != nil {
-		return "", fmt.Errorf("codesigning loader: %w", err)
-	}
-
-	// Save source hash for cache invalidation
-	if err := os.WriteFile(hashPath, []byte(currentHash), 0o600); err != nil {
-		slog.Warn("Failed to write loader hash", "err", err)
-	}
-
-	slog.Debug("Loader dylib ready", "path", dylibPath)
-	return dylibPath, nil
+	return simdylib.Build(ctx, simdylib.Source{
+		Name:       "axe-preview-loader",
+		Code:       loaderSource,
+		Frameworks: []string{"Foundation", "UIKit"},
+	}, loaderDir, deploymentTarget, tc)
 }
 
 var (

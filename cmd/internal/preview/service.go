@@ -10,9 +10,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/k-kohey/axe/internal/nethook"
 	"github.com/k-kohey/axe/internal/platform"
 	"github.com/k-kohey/axe/internal/preview/build"
-	"github.com/k-kohey/axe/internal/preview/codegen"
 	pb "github.com/k-kohey/axe/internal/preview/previewproto"
 	"github.com/k-kohey/axe/internal/preview/protocol"
 	"github.com/k-kohey/axe/internal/preview/runner"
@@ -233,7 +233,7 @@ func Run(opts RunOptions) error {
 		return err
 	}
 
-	loaderPath, err := codegen.CompileLoader(ctx, dirs.Loader, bs.DeploymentTarget, tc)
+	inj, err := prepareInjection(ctx, dirs, bs.DeploymentTarget, opts.NetworkRules, tc)
 	if err != nil {
 		sendStopped("build_error", err.Error(), "")
 		return err
@@ -241,7 +241,7 @@ func Run(opts RunOptions) error {
 
 	sendStatus("running")
 	done = step.begin("Launching app...")
-	err = launchWithHotReload(ctx, bs, loaderPath, thunk.dylibPath, dirs.Socket, device, deviceSetPath, runtimeApp)
+	err = launchWithHotReload(ctx, bs, inj, thunk.dylibPath, dirs.Socket, device, deviceSetPath, runtimeApp)
 	done()
 	if err != nil {
 		sendStopped("runtime_error", err.Error(), "")
@@ -269,7 +269,7 @@ func Run(opts RunOptions) error {
 	wctx := watchContext{
 		device:        device,
 		deviceSetPath: deviceSetPath,
-		loaderPath:    loaderPath,
+		injection:     inj,
 		streamID:      defaultStreamID,
 		serve:         opts.Serve,
 		strict:        opts.Strict,
@@ -318,6 +318,7 @@ func runOneshot(ctx context.Context, opts RunOptions, br BuildRunner, tc Toolcha
 		NoHeadless:       opts.NoHeadless,
 		Preparer:         opts.Preparer,
 		ReuseBuild:       opts.ReuseBuild,
+		NetworkRules:     opts.NetworkRules,
 		BuildRunner:      br,
 		Toolchain:        tc,
 		AppRunner:        ar,
@@ -349,14 +350,14 @@ func runOneshot(ctx context.Context, opts RunOptions, br BuildRunner, tc Toolcha
 // RunServe is the multi-stream entry point for serve mode.
 // It reads AddStream/RemoveStream commands from stdin and manages
 // multiple preview streams concurrently via StreamManager.
-func RunServe(pc ProjectConfig, strict bool, maxThunkFiles, preThunkDepth int) error {
+func RunServe(pc ProjectConfig, rules *nethook.Rules, strict bool, maxThunkFiles, preThunkDepth int) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 
-	return runServeWithDeps(ctx, pc, strict, maxThunkFiles, preThunkDepth, defaultServeDeps())
+	return runServeWithDeps(ctx, pc, rules, strict, maxThunkFiles, preThunkDepth, defaultServeDeps())
 }
 
-func runServeWithDeps(ctx context.Context, pc ProjectConfig, strict bool, maxThunkFiles, preThunkDepth int, deps serveDeps) error {
+func runServeWithDeps(ctx context.Context, pc ProjectConfig, rules *nethook.Rules, strict bool, maxThunkFiles, preThunkDepth int, deps serveDeps) error {
 	ew := protocol.NewEventWriter(deps.out)
 
 	// Advertise the protocol version to the extension.
@@ -390,6 +391,7 @@ func runServeWithDeps(ctx context.Context, pc ProjectConfig, strict bool, maxThu
 	preparer := build.NewPreparer(pc, projDirs, true, br)
 
 	sm := NewRuntimeStreamManager(runtime, ew, pc, deviceSetPath, preparer, br, tc, ar, fc, sl, strict, maxThunkFiles, preThunkDepth)
+	sm.networkRules = rules
 
 	// Start shared file watcher for all streams.
 	watcher, err := deps.newWatcher(ctx, pc.ProjectRoot(), sl)

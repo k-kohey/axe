@@ -13,7 +13,7 @@ import (
 )
 
 // watchState holds mutable state for the watch loop, protected by a mutex.
-// Immutable configuration (device, loaderPath, etc.) lives in watchContext.
+// Immutable configuration (device, injection, etc.) lives in watchContext.
 type watchState struct {
 	mu              sync.Mutex
 	reloadCounter   int
