@@ -43,7 +43,7 @@ func TestRunServeWithDepsUsesRuntimeManagerAndShutsItDown(t *testing.T) {
 		runners: func() (BuildRunner, ToolchainRunner, AppRunner, FileCopier, SourceLister) {
 			return nopRunners()
 		},
-		newRuntime: func(deviceSetPath string) (simruntime.Manager, error) {
+		newRuntime: func(_ context.Context, deviceSetPath string) (simruntime.Manager, error) {
 			gotDeviceSetPath = deviceSetPath
 			return runtime, nil
 		},

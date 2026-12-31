@@ -24,7 +24,8 @@ var previewReportCmd = &cobra.Command{
 	Short: "Capture screenshots of all #Preview blocks in the given Swift files",
 	Long: `Capture screenshots for each #Preview block found in the specified Swift source files.
 
-	Use --affected-by REV without files to select previews via the Index Store.
+	Use --affected-by REV without files to select the previews of the app via the Index Store.
+	If none is affected, nothing is written.
 	Use --format json to write previews.json and PNG assets for CI.
 
 	When --output is a directory, each screenshot is saved as <basename>--preview-<index>.png.
@@ -82,7 +83,7 @@ var previewReportCmd = &cobra.Command{
 }
 
 func init() {
-	previewReportCmd.Flags().StringVarP(&reportOutput, "output", "o", "", "output path (png: directory or file, md: directory)")
+	previewReportCmd.Flags().StringVarP(&reportOutput, "output", "o", "", "output path (png: directory or file, other formats: directory)")
 	previewReportCmd.Flags().DurationVar(&reportWait, "wait", 10*time.Second, "rendering delay before screenshot capture")
 	previewReportCmd.Flags().StringVar(&reportFormat, "format", "png", "output format: png, md, html, or json")
 	previewReportCmd.Flags().IntVarP(&reportConcurrency, "concurrency", "j", 0,
@@ -91,7 +92,7 @@ func init() {
 		"skip xcodebuild and reuse artifacts from a previous build (later source changes are not shown)")
 	previewReportCmd.Flags().StringVar(&reportAffected, "affected-by", "", "capture previews affected by changes since a Git revision (instead of file arguments)")
 	previewReportCmd.Flags().StringVar(&reportBaseline, "baseline", "", "compare against a JSON report directory; list only changed or new previews (json only)")
-	// Screenshots are compared with each other, so nothing a previous run left may show in them.
+	// Screenshots are compared with each other, so they start from the same state as far as possible.
 	addFreshFlag(previewReportCmd, &reportFresh, true)
 	previewCmd.AddCommand(previewReportCmd)
 }

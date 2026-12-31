@@ -142,9 +142,16 @@ func (p *DevicePool) AcquireUDID(ctx context.Context, udid string) (AcquiredDevi
 		return AcquiredDevice{}, err
 	}
 	for _, d := range devices {
-		if d.UDID == udid {
-			return p.take(ctx, d)
+		if d.UDID != udid {
+			continue
 		}
+		device, err := p.take(ctx, d)
+		// Without this, GarbageCollect could take a device that is only used by its UDID for an
+		// unused one. It never collects devices without the file, like those that the user added.
+		if _, metaErr := p.readMetaFile(udid); err == nil && metaErr == nil {
+			p.writeMetaFile(udid)
+		}
+		return device, err
 	}
 	p.locks.Unlock(udid)
 	return AcquiredDevice{}, fmt.Errorf("simulator %s not found in %s", udid, p.deviceSetPath)

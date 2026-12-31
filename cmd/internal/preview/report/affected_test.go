@@ -13,6 +13,7 @@ import (
 
 	"github.com/k-kohey/axe/internal/preview/analysis"
 	pb "github.com/k-kohey/axe/internal/preview/analysisproto"
+	"github.com/k-kohey/axe/internal/preview/build"
 )
 
 func TestSelectAffected(t *testing.T) {
@@ -36,12 +37,22 @@ func TestSelectAffected(t *testing.T) {
 	files[card].ReferencedTypeNames = []string{"Child"}
 	files[child].ModuleName = "Library"
 	cache := analysis.NewIndexStoreCache(files, types)
-	blocks, causes, err := selectAffected(context.Background(), root, paths, []string{paths[2]}, cache, "App")
+	blocks, causes, err := selectAffected(context.Background(), root, paths, []string{paths[2]}, cache, &build.Settings{ModuleName: "App"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(blocks) != 2 || blocks[0].file != parent || blocks[1].file != card || len(causes[parent]) != 1 || causes[parent][0] != paths[2] {
 		t.Fatalf("unexpected selection: %v %v", blocks, causes)
+	}
+
+	// Build info names the files of the app, whose modules do not have to be called like it.
+	bs := &build.Settings{ModuleName: "HogeApp", SourceModules: map[string]string{parent: "App", card: "App", child: "Library"}}
+	blocks, _, err = selectAffected(context.Background(), root, paths, []string{paths[2]}, cache, bs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(blocks) != 3 || blocks[2].file != child {
+		t.Fatalf("unexpected selection with build info: %v", blocks)
 	}
 }
 

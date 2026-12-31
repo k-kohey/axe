@@ -5,11 +5,13 @@ on:
     branches:
       - main
     paths:
+      - "action/**"
       - "cmd/**"
       - "vscode-extension/**"
       - ".github/workflows/check.yml"
   pull_request:
     paths:
+      - "action/**"
       - "cmd/**"
       - "vscode-extension/**"
       - ".github/workflows/check.yml"
@@ -40,6 +42,8 @@ jobs:
       - run: mise run proto
 
       - run: mise check
+
+      - run: mise run test:action
 
       - name: Verify no formatting changes
         run: git diff --exit-code

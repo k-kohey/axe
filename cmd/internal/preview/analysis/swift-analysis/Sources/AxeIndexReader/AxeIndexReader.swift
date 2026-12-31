@@ -16,8 +16,12 @@ struct AxeIndexReader: ParsableCommand {
   @Option(name: .long, help: "Project source root to filter files")
   var sourceRoot: String? = nil
 
+  @Option(name: .long, help: "Module to prefer for files that several modules compile")
+  var appModule: String? = nil
+
   func run() throws {
-    let result = try readIndexStore(indexStorePath: indexStorePath, sourceRoot: sourceRoot)
+    let result = try readIndexStore(
+      indexStorePath: indexStorePath, sourceRoot: sourceRoot, appModule: appModule)
 
     let json = try result.jsonString()
     print(json)
@@ -84,7 +88,7 @@ private struct FileAccumulator {
 /// The newest unit can be the wrong one after switching back to a configuration or scheme that
 /// uses the same module name, because a build does not touch units that are up to date.
 private func currentUnits(
-  in store: IndexStore, indexStorePath: String, sourceRoot: String?
+  in store: IndexStore, indexStorePath: String, sourceRoot: String?, appModule: String?
 ) -> [(unit: UnitReader, recordName: String)] {
   // Compare real paths: one store can mix spellings of the same directory, such as /tmp and
   // /private/tmp for the app and its local packages.
@@ -113,7 +117,10 @@ private func currentUnits(
     let date =
       (try? unitFile.resourceValues(forKeys: [.contentModificationDateKey]))?
       .contentModificationDate ?? .distantPast
-    let key = [resolvedMain, unit.moduleName, platform(ofTarget: unit.target)]
+    // The first unit of a file decides its module. An app and its widget can share a file, and only
+    // the module of the app exists in the process that shows the preview.
+    let rank = unit.moduleName == appModule ? "0" : "1"
+    let key = [resolvedMain, rank, unit.moduleName, platform(ofTarget: unit.target)]
     if let known = newest[key], known.date >= date { continue }
     newest[key] = (unit, recordName, date)
   }
@@ -133,7 +140,7 @@ private func platform(ofTarget target: String) -> String {
 /// members, references, and definitions. Also includes the type→file map
 /// for backward compatibility with dependency resolution.
 func readIndexStore(
-  indexStorePath: String, sourceRoot: String?
+  indexStorePath: String, sourceRoot: String?, appModule: String?
 ) throws -> IndexStoreResult {
   let store: IndexStore
   do {
@@ -156,7 +163,7 @@ func readIndexStore(
   var nesting = TypeNesting()
 
   for (unit, recordName) in currentUnits(
-    in: store, indexStorePath: indexStorePath, sourceRoot: sourceRoot)
+    in: store, indexStorePath: indexStorePath, sourceRoot: sourceRoot, appModule: appModule)
   {
     let mainFile = unit.mainFile
     let recordReader: RecordReader

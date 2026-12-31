@@ -12,11 +12,9 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/k-kohey/axe/internal/nethook"
@@ -25,6 +23,7 @@ import (
 	"github.com/k-kohey/axe/internal/preview/analysis"
 	"github.com/k-kohey/axe/internal/preview/build"
 	"github.com/k-kohey/axe/internal/preview/codegen"
+	"github.com/k-kohey/axe/internal/procgroup"
 	"github.com/k-kohey/axe/internal/storehook"
 )
 
@@ -275,7 +274,7 @@ func runReportDocument(
 // Build and Boot in parallel.
 func createReportSession(ctx context.Context, opts ReportOptions, preparer *build.Preparer) (*preview.PreviewSession, error) {
 	simctl := &platform.RealSimctlRunner{}
-	device, setPath, isExternal, err := platform.ResolveAxeSimulator(simctl, opts.Device)
+	device, setPath, isExternal, err := platform.ResolveAxeSimulator(ctx, simctl, opts.Device)
 	if err != nil {
 		return nil, fmt.Errorf("resolving simulator: %w", err)
 	}
@@ -352,7 +351,7 @@ func captureWithSession(ctx context.Context, sess *preview.PreviewSession,
 // captureLoop creates a single session and iterates all preview blocks,
 // capturing screenshots and calling onCapture with the resulting PNG data.
 func captureLoop(opts ReportOptions, blocks []fileBlocks, preparer *build.Preparer, onCapture func(file string, index int, pb analysis.PreviewBlock, png []byte) error) error {
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	ctx, stop := procgroup.NotifyContext(context.Background())
 	defer stop()
 
 	sess, err := createReportSession(ctx, opts, preparer)
@@ -389,7 +388,7 @@ func isPermanent(err error) bool {
 // capturing screenshots with retries and continuing past individual errors.
 // Used by runReportDocument (MD/HTML) to produce partial reports.
 func captureLoopPartial(opts ReportOptions, blocks []fileBlocks, preparer *build.Preparer) captureResult {
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	ctx, stop := procgroup.NotifyContext(context.Background())
 	defer stop()
 
 	sess, err := createReportSession(ctx, opts, preparer)

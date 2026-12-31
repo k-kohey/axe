@@ -29,15 +29,15 @@ func TestIndexReaderCommandRunsInSourceRoot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := indexReaderCommand(context.Background(), "/bin/reader", "/idx", root)
+	cmd := indexReaderCommand(context.Background(), "/bin/reader", "/idx", root, "Hoge")
 	if cmd.Dir != root {
 		t.Errorf("Dir = %q, want %q", cmd.Dir, root)
 	}
-	if want := []string{"/bin/reader", "/idx", "--source-root", root}; !slices.Equal(cmd.Args, want) {
+	if want := []string{"/bin/reader", "/idx", "--source-root", root, "--app-module", "Hoge"}; !slices.Equal(cmd.Args, want) {
 		t.Errorf("Args = %v, want %v", cmd.Args, want)
 	}
 
-	cmd = indexReaderCommand(context.Background(), "/bin/reader", "/idx", "")
+	cmd = indexReaderCommand(context.Background(), "/bin/reader", "/idx", "", "")
 	if cmd.Dir != "" {
 		t.Errorf("Dir without sourceRoot = %q, want empty", cmd.Dir)
 	}
@@ -96,7 +96,7 @@ struct Stored {
     var wrappedBelow = 1
 }
 `)
-	cache, err := LoadIndexStore(t.Context(), store, filepath.Dir(path))
+	cache, err := LoadIndexStore(t.Context(), store, filepath.Dir(path), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,13 +123,30 @@ func TestLoadIndexStore_ProjectBehindSymlink(t *testing.T) {
 	if err := os.Symlink(filepath.Dir(path), link); err != nil {
 		t.Fatal(err)
 	}
-	cache, err := LoadIndexStore(t.Context(), store, link)
+	cache, err := LoadIndexStore(t.Context(), store, link, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, spelling := range []string{path, filepath.Join(link, "Hoge.swift")} {
 		if got := cache.FileModuleName(spelling); got != "Hoge" {
 			t.Errorf("FileModuleName(%q) = %q, want Hoge", spelling, got)
+		}
+	}
+}
+
+// Only the module of the app exists in the process that shows the preview.
+func TestLoadIndexStore_PrefersTheAppForSharedFiles(t *testing.T) {
+	path, store := indexSource(t, "struct Hoge {}\n")
+	for _, module := range []string{"AWidget", "ZWidget"} {
+		indexFile(t, store, path, "-module-name", module)
+	}
+	for _, app := range []string{"Hoge", "ZWidget"} {
+		cache, err := LoadIndexStore(t.Context(), store, filepath.Dir(path), app)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := cache.FileModuleName(path); got != app {
+			t.Errorf("module = %q, want that of the app %q", got, app)
 		}
 	}
 }
@@ -147,7 +164,7 @@ func TestLoadIndexStore_IgnoresStaleUnits(t *testing.T) {
 
 	// Without a source root, which would hide the deleted file: Foundation resolves the path of the
 	// temporary directory differently for files that do not exist.
-	cache, err := LoadIndexStore(t.Context(), store, "")
+	cache, err := LoadIndexStore(t.Context(), store, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,7 +210,7 @@ struct Hoge {
 	writeTemp(t, filepath.Dir(path), "Hoge.swift", source)
 	indexFile(t, store, path, append(flags, "arm64-apple-ios18.0-simulator")...)
 
-	cache, err := LoadIndexStore(t.Context(), store, filepath.Dir(path))
+	cache, err := LoadIndexStore(t.Context(), store, filepath.Dir(path), "")
 	if err != nil {
 		t.Fatal(err)
 	}

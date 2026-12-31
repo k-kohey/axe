@@ -630,6 +630,37 @@ func TestDevicePool_GC_ExpiredButLocked(t *testing.T) {
 	}
 }
 
+// Oneshot and watch take the device by its UDID.
+func TestDevicePool_GC_KeepsDeviceThatAcquireUDIDUsed(t *testing.T) {
+	runner, setPath := newFakeSimctlRunner(), t.TempDir()
+	pool := NewDevicePool(runner, setPath, nil)
+	old, err := json.Marshal(deviceMeta{LastUsed: time.Now().Add(-15 * 24 * time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(setPath, "A.meta.json"), old, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, udid := range []string{"A", "ADDED-BY-USER"} {
+		runner.addDevice(udid, "axe iPhone 16 Pro (1)", testDeviceType, testRuntime, stateShutdown)
+		if _, err := pool.AcquireUDID(t.Context(), udid); err != nil {
+			t.Fatal(err)
+		}
+		if err := pool.Release(t.Context(), udid, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	pool.GarbageCollect(t.Context())
+
+	if runner.deleteCalls != 0 {
+		t.Errorf("deleteCalls = %d, want 0", runner.deleteCalls)
+	}
+	if _, err := pool.readMetaFile("ADDED-BY-USER"); err == nil {
+		t.Error("a simulator that the user added would be collected one day")
+	}
+}
+
 func TestDevicePool_GC_Recent(t *testing.T) {
 	runner := newFakeSimctlRunner()
 	setPath := t.TempDir()

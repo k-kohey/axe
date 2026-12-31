@@ -6,8 +6,6 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"os/signal"
-	"syscall"
 	"time"
 
 	"github.com/k-kohey/axe/internal/nethook"
@@ -17,6 +15,7 @@ import (
 	"github.com/k-kohey/axe/internal/preview/protocol"
 	"github.com/k-kohey/axe/internal/preview/runner"
 	"github.com/k-kohey/axe/internal/preview/watch"
+	"github.com/k-kohey/axe/internal/procgroup"
 	"github.com/k-kohey/axe/internal/simruntime"
 	"github.com/k-kohey/axe/internal/storehook"
 )
@@ -25,7 +24,7 @@ type serveDeps struct {
 	in         io.Reader
 	out        io.Writer
 	runners    func() (BuildRunner, ToolchainRunner, AppRunner, FileCopier, SourceLister)
-	newRuntime func(deviceSetPath string) (simruntime.Manager, error)
+	newRuntime func(ctx context.Context, deviceSetPath string) (simruntime.Manager, error)
 	newWatcher func(context.Context, string, SourceLister) (*watch.SharedWatcher, error)
 }
 
@@ -34,8 +33,8 @@ func defaultServeDeps(reuse *platform.Reuse) serveDeps {
 		in:      os.Stdin,
 		out:     os.Stdout,
 		runners: defaultRunners,
-		newRuntime: func(deviceSetPath string) (simruntime.Manager, error) {
-			return simruntime.New(simruntime.WithDeviceSetPath(deviceSetPath), simruntime.WithReuse(reuse))
+		newRuntime: func(ctx context.Context, deviceSetPath string) (simruntime.Manager, error) {
+			return simruntime.New(ctx, simruntime.WithDeviceSetPath(deviceSetPath), simruntime.WithReuse(reuse))
 		},
 		newWatcher: func(ctx context.Context, watchRoot string, sl SourceLister) (*watch.SharedWatcher, error) {
 			return watch.NewSharedWatcher(ctx, watchRoot, sl)
@@ -70,7 +69,7 @@ func defaultRunners() (BuildRunner, ToolchainRunner, AppRunner, FileCopier, Sour
 func Run(opts RunOptions) error {
 	// Set up signal-based context early so that long-running operations
 	// (build with lock, compileThunk, etc.) can be cancelled via Ctrl+C.
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	ctx, stop := procgroup.NotifyContext(context.Background())
 	defer stop()
 
 	// In serve mode, create an EventWriter to send JSON Lines to stdout.
@@ -132,7 +131,7 @@ func Run(opts RunOptions) error {
 		deviceSetPath = opts.DeviceSetPath
 	} else {
 		done = step.begin("Resolving simulator...")
-		device, deviceSetPath, isExternalDevice, err = platform.ResolveAxeSimulator(simctl, opts.PreferredDevice)
+		device, deviceSetPath, isExternalDevice, err = platform.ResolveAxeSimulator(ctx, simctl, opts.PreferredDevice)
 		done()
 		if err != nil {
 			sendStopped("resource_error", err.Error(), "")
@@ -192,6 +191,7 @@ func Run(opts RunOptions) error {
 	sendStatus("booting")
 	done = step.begin("Creating simulator session...")
 	runtime, err := simruntime.New(
+		ctx,
 		simruntime.WithDeviceSetPath(deviceSetPath),
 		simruntime.WithSkipOrphanCleanup(deviceSetPath == ""),
 		simruntime.WithReuse(opts.Reuse),
@@ -313,7 +313,7 @@ func runOneshot(ctx context.Context, opts RunOptions, br BuildRunner, tc Toolcha
 	} else {
 		done := step.begin("Resolving simulator...")
 		var err error
-		device, deviceSetPath, isExternalDevice, err = platform.ResolveAxeSimulator(simctl, opts.PreferredDevice)
+		device, deviceSetPath, isExternalDevice, err = platform.ResolveAxeSimulator(ctx, simctl, opts.PreferredDevice)
 		done()
 		if err != nil {
 			return err
@@ -366,7 +366,7 @@ func runOneshot(ctx context.Context, opts RunOptions, br BuildRunner, tc Toolcha
 // multiple preview streams concurrently via StreamManager.
 // A nil reuse gives every stream a fresh simulator.
 func RunServe(pc ProjectConfig, rules *nethook.Rules, values *storehook.Values, reuse *platform.Reuse, strict bool, maxThunkFiles, preThunkDepth int) error {
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	ctx, stop := procgroup.NotifyContext(context.Background())
 	defer stop()
 
 	return runServeWithDeps(ctx, pc, rules, values, strict, maxThunkFiles, preThunkDepth, defaultServeDeps(reuse))
@@ -392,7 +392,7 @@ func runServeWithDeps(ctx context.Context, pc ProjectConfig, rules *nethook.Rule
 		return fmt.Errorf("creating device set directory: %w", err)
 	}
 
-	runtime, err := deps.newRuntime(deviceSetPath)
+	runtime, err := deps.newRuntime(ctx, deviceSetPath)
 	if err != nil {
 		return fmt.Errorf("creating simulator runtime: %w", err)
 	}
@@ -431,7 +431,7 @@ func runServeWithDeps(ctx context.Context, pc ProjectConfig, rules *nethook.Rule
 // (dynamic replacement and private imports) without launching a simulator
 // or compiling thunks. Useful for pre-warming the build cache.
 func RunBuild(pc ProjectConfig) error {
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	ctx, stop := procgroup.NotifyContext(context.Background())
 	defer stop()
 
 	if pc.UsesBuildInfo() {

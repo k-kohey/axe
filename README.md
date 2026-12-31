@@ -30,7 +30,7 @@ axe preview serve [flags]
 
 See how a pull request changes your UI without checking it out. The axe action posts screenshots as review comments on the diff.
 
-It finds the `#Preview` blocks affected by the changed Swift files, including through their dependencies, and captures them. With `compare-with-base: true` it also captures them at the merge base, posts Before/After screenshots, and comments only on the ones that are new or look different.
+It finds the `#Preview` blocks of the app affected by the changed Swift files, including through their dependencies, and captures them. With `compare-with-base: true` it also captures them at the merge base, posts Before/After screenshots, and comments only on the ones that are new or look different.
 
 Add the action to a macOS job of a `pull_request` workflow:
 
@@ -151,6 +151,7 @@ The `preview` command has several subcommands:
 | `axe preview watch <file>` | Watch for file changes and hot-reload |
 | `axe preview serve` | Run as multi-stream IDE backend (JSON Lines protocol) |
 | `axe preview report` | Capture screenshots of all `#Preview` blocks |
+| `axe preview build` | Only build the app for previews, for example to fill the cache |
 | `axe preview defaults` | Read and write the UserDefaults of a running preview (see [UserDefaults and Keychain](#userdefaults-and-keychain)) |
 | `axe preview keychain` | Read and write the keychain items of a running preview (see [UserDefaults and Keychain](#userdefaults-and-keychain)) |
 | `axe preview simulator` | Manage simulators for preview |
@@ -248,7 +249,7 @@ These flags are shared by all `preview` subcommands:
 | `--network-rules` | JSON file with rules that stub, fail or proxy the app's requests (see [Network Rules](#network-rules)) |
 | `--stored-values` | JSON file with UserDefaults and keychain items that the app starts with, such as a login session (see [UserDefaults and Keychain](#userdefaults-and-keychain)) |
 
-All flags fall back to `.axerc` values when not specified.
+When a flag is not specified, axe uses the value in [`.axerc`](#configuration-axerc). For the project, a single `.xcworkspace` or `.xcodeproj` in the current directory comes before `.axerc`.
 
 #### `axe preview report`
 
@@ -256,7 +257,9 @@ Capture `#Preview` blocks as screenshots (`png`), Markdown (`md`), HTML (`html`)
 
 Use `--affected-by` instead of file arguments to follow transitive Swift type
 dependencies in the scheme's Index Store. This compares the current working
-tree against the given revision and considers tracked Swift files.
+tree against the given revision and considers tracked Swift files. It only captures
+previews in the app's own module, not those in local packages, widgets and other targets.
+If no preview is affected, it writes nothing and succeeds.
 
 ```bash
 axe preview report --affected-by origin/main --format json -o ./report
@@ -296,7 +299,7 @@ The project build is reused automatically after the first capture.
 | `--reuse-build` | Skip xcodebuild and reuse previous build artifacts. Apart from the `#Preview` block itself, later changes to the source are not shown |
 | `--affected-by` | Capture the previews affected by changes since a Git revision, instead of file arguments |
 | `--baseline` | Directory of an earlier JSON report. Lists only new or visually changed previews (`--format json` only) |
-| `--fresh` | On by default, so that no screenshot depends on what ran before. `--fresh=false` starts sooner by reusing a running simulator (see [Simulator Management](#simulator-management)) |
+| `--fresh` | On by default: boots the simulator and installs the app again. What earlier runs of the app stored, such as UserDefaults, stays. `--fresh=false` starts sooner by reusing a running simulator (see [Simulator Management](#simulator-management)) |
 
 Project flags (`--project`, `--scheme`, etc.) are shared with the parent `preview` command.
 
@@ -338,11 +341,13 @@ Inspect the UIKit view hierarchy of a running app on a simulator.
 axe view [0xADDRESS] [flags]
 ```
 
+The app is the one of `--app` or of `APP_NAME` in `.axerc`. `axe ps` lists the names of the running apps.
+
 **Tree mode** (default):
 
 ```bash
 # Full view hierarchy
-axe view
+axe view --app MyApp
 
 # Frontmost view controller only
 axe view --frontmost
@@ -386,7 +391,8 @@ axe view -i
 
 Axe captures the previews that the changed Swift files affect, including changes to
 dependencies of a preview, and posts the images on the changed lines. Asset-only changes
-are not detected.
+are not detected. Previews outside of the app's own module, such as those in local packages
+and widgets, are not captured.
 
 | Input | Description |
 |---|---|
@@ -397,15 +403,20 @@ By default, axe builds only the PR head, so it also posts previews that look the
 With `compare-with-base: true`:
 
 - Axe also captures the merge base and skips previews with identical images. It matches previews
-  by file, title and occurrence. Dynamic content can cause false positives.
+  by file, title and occurrence. Dynamic content can cause false positives, and so can
+  UserDefaults that the app stored while the merge base was captured.
 - The job takes longer, because it builds and captures twice. The second build reuses the first one
   and compiles only what the pull request changes.
 - Both revisions must build with the same scheme and relative project path. Axe checks out the merge
   base in the workspace and then switches back. This fails if an earlier step of the job modified a
   file that the pull request also changes.
+- The job fails if a preview cannot be captured at the merge base, for example because the pull
+  request fixes its crash.
 - Axe does not repeat earlier steps for the merge base. If one of them generates the Xcode project,
   the merge base does not build when the pull request adds or removes files that the project lists.
   Submodules stay at the commit of the PR head.
+
+Use the action once per workflow run. A second use, for another scheme, would publish to the same branch.
 
 PNGs remain in Git history on a new `axe-previews/pr-<number>-<run>-<attempt>`
 branch per publication. Only capture content suitable for the repository’s audience.
@@ -420,7 +431,11 @@ installs the CLI of that release. A full commit SHA also works if you need an im
 reference, but the CLI is then built from source, which takes longer.
 
 The runner must select a [supported Xcode version](#supported-versions). A self-hosted runner
-also needs `python3` and the [GitHub CLI](https://cli.github.com).
+also needs `python3`, the [GitHub CLI](https://cli.github.com) and `idb_companion` or
+[Homebrew](https://brew.sh) to install it. Building the CLI from source needs Go and Homebrew.
+
+With `v0.0.16`, a workflow had one job to capture and another one to post. There is no `mode` input
+and no `captured` output anymore: replace both jobs by the one below.
 
 <details>
 <summary>Example pull request workflow</summary>
@@ -464,7 +479,7 @@ A VS Code / Cursor extension that runs `axe preview` automatically when you open
 
 Download the `.vsix` from the [Releases](https://github.com/k-kohey/axe/releases) page:
 
-- **VS Code**: `code --install-extension axe-swiftui-preview-<version>.vsix`
+- **VS Code**: `code --install-extension axe-extension-<version>.vsix`
 - **Cursor**: `Cmd+Shift+P` > "Install from VSIX..."
 
 See [vscode-extension/README.md](vscode-extension/README.md) for configuration and development details.
@@ -480,9 +495,10 @@ CONFIGURATION=Debug
 DEVICE=<simulator-udid>
 NETWORK_RULES=rules.json
 STORED_VALUES=signed-in.json
+APP_NAME=MyApp
 ```
 
-`NETWORK_RULES` (see [Network Rules](#network-rules)) and `STORED_VALUES` (see [UserDefaults and Keychain](#userdefaults-and-keychain)) are optional and relative to the directory you run axe in.
+`APP_NAME` is the app that `axe view` inspects. `BUILD_INFO` replaces the project and the scheme (see [Other Build Systems](#other-build-systems-buildinfo)). `NETWORK_RULES` (see [Network Rules](#network-rules)) and `STORED_VALUES` (see [UserDefaults and Keychain](#userdefaults-and-keychain)) are optional and relative to the directory you run axe in.
 
 ## Network Rules
 
@@ -578,7 +594,7 @@ These values stay on the simulator too. Use `delete` to get rid of them.
 - `@AppStorage` and other observers show a new value at once. A view that reads a value only once needs `--relaunch`, which restarts the app.
 - `keychain set` and `delete` always restart the app, because iOS does not tell an app that a keychain item has changed. `--relaunch=false` leaves that out. A restart resets the app's state, such as scroll position and `@State` values.
 - `set` takes the value as an argument or from standard input. An argument stays in the shell history and shows up in the list of processes, so pass a real secret as `< token.txt`.
-- If a value makes the preview crash, set another one or delete it. The commands start a crashed app again.
+- If a value makes the preview crash, set another one or delete it. The commands start a crashed app again. If the app already crashes in `App.init`, start the preview again with `--stored-values` and `"value": null` for the key.
 - With several previews running, pass `--device <UDID>`. Without it the command lists them.
 
 ### Limits

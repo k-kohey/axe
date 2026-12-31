@@ -212,7 +212,7 @@ func serveOneStream(t *testing.T, h hooks, edits ...func()) []runtimeLaunchCall 
 					"PRODUCT_BUNDLE_IDENTIFIER = com.example.TestModule\nIPHONEOS_DEPLOYMENT_TARGET = 17.0\n")}
 				return br, &sessionToolchainRunner{sdkPathResult: "/fake/sdk"}, &fakeAppRunner{}, copier, &errSourceLister{}
 			},
-			newRuntime: func(string) (simruntime.Manager, error) { return runtime, nil },
+			newRuntime: func(context.Context, string) (simruntime.Manager, error) { return runtime, nil },
 			newWatcher: defaultServeDeps(nil).newWatcher,
 		})
 	}()

@@ -105,7 +105,7 @@ var previewKeychainSetCmd = &cobra.Command{
 			return err
 		}
 		// The content may be a secret, so it is not repeated.
-		return changeApp(cmd, keychainRelaunch, fmt.Sprintf("Set %s.", describeItem(item)), func(ctx context.Context, app storehook.App) error {
+		return changeApp(cmd, keychainRelaunch, fmt.Sprintf("Set %s", describeItem(item)), func(ctx context.Context, app storehook.App) error {
 			return app.SetPassword(ctx, item, content)
 		})
 	},
@@ -117,7 +117,7 @@ var previewKeychainDeleteCmd = &cobra.Command{
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		item := keychainItem(args[0])
-		return changeApp(cmd, keychainRelaunch, fmt.Sprintf("Deleted %s.", describeItem(item)), func(ctx context.Context, app storehook.App) error {
+		return changeApp(cmd, keychainRelaunch, fmt.Sprintf("Deleted %s", describeItem(item)), func(ctx context.Context, app storehook.App) error {
 			return describeKeychainError(app.DeletePassword(ctx, item), item)
 		})
 	},

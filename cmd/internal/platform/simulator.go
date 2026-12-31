@@ -100,13 +100,13 @@ func ensureAxeDeviceSet() (string, error) {
 // A proper fix would hold the lock from the selection on, which means to move the selection
 // into the runtime session. The current behavior is acceptable for typical usage since
 // duplicate creation is harmless and same-device collision is unlikely in practice.
-func ResolveAxeSimulator(simctl SimctlRunner, preferredUDID string) (udid, deviceSetPath string, isExternal bool, err error) {
+func ResolveAxeSimulator(ctx context.Context, simctl SimctlRunner, preferredUDID string) (udid, deviceSetPath string, isExternal bool, err error) {
 	deviceSetPath, err = ensureAxeDeviceSet()
 	if err != nil {
 		return "", "", false, err
 	}
 
-	listCtx, listCancel := simctlContext()
+	listCtx, listCancel := context.WithTimeout(ctx, simctlTimeout)
 	defer listCancel()
 	devices, err := simctl.ListDevices(listCtx, deviceSetPath)
 	if err != nil {
@@ -123,7 +123,7 @@ func ResolveAxeSimulator(simctl SimctlRunner, preferredUDID string) (udid, devic
 		}
 
 		// Fallback: search the standard Xcode simulator set.
-		stdCtx, stdCancel := simctlContext()
+		stdCtx, stdCancel := context.WithTimeout(ctx, simctlTimeout)
 		defer stdCancel()
 		stdJSON, listErr := simctl.ListAllDevices(stdCtx, true)
 		if listErr != nil {
@@ -163,13 +163,13 @@ func ResolveAxeSimulator(simctl SimctlRunner, preferredUDID string) (udid, devic
 	}
 
 	// Priority 4: auto-create from the latest iPhone.
-	source, runtime, err := findLatestIPhone(simctl)
+	source, runtime, err := findLatestIPhone(ctx, simctl)
 	if err != nil {
 		return "", "", false, fmt.Errorf("finding latest iPhone: %w", err)
 	}
 
 	slog.Info("Creating simulator in axe device set", "source", source.Name, "deviceType", source.DeviceTypeIdentifier, "runtime", runtime)
-	createCtx, createCancel := simctlContext()
+	createCtx, createCancel := context.WithTimeout(ctx, simctlTimeout)
 	defer createCancel()
 	createdUDID, err := simctl.Create(createCtx, "axe "+source.Name+" (1)", source.DeviceTypeIdentifier, runtime, deviceSetPath)
 	if err != nil {
@@ -204,8 +204,8 @@ func selectAvailableSimulator(devices []simDevice, defaultUDID string, isUnused 
 
 // FindDefaultDeviceSpec returns the device type and runtime identifiers
 // for the latest available iPhone. Used by DevicePool.Acquire in report mode.
-func FindDefaultDeviceSpec(simctl SimctlRunner) (deviceType, runtime string, err error) {
-	dev, rt, err := findLatestIPhone(simctl)
+func FindDefaultDeviceSpec(ctx context.Context, simctl SimctlRunner) (deviceType, runtime string, err error) {
+	dev, rt, err := findLatestIPhone(ctx, simctl)
 	if err != nil {
 		return "", "", err
 	}
@@ -216,8 +216,8 @@ func FindDefaultDeviceSpec(simctl SimctlRunner) (deviceType, runtime string, err
 // without booting it. The selection prefers the highest iOS version and, among
 // devices on the same version, the lexicographically largest name.
 // Returns the device and its runtime key (e.g. "com.apple.CoreSimulator.SimRuntime.iOS-18-2").
-func findLatestIPhone(simctl SimctlRunner) (simDevice, string, error) {
-	ctx, cancel := simctlContext()
+func findLatestIPhone(ctx context.Context, simctl SimctlRunner) (simDevice, string, error) {
+	ctx, cancel := context.WithTimeout(ctx, simctlTimeout)
 	defer cancel()
 
 	out, err := simctl.ListAllDevices(ctx, true)

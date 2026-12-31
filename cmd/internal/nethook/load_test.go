@@ -82,6 +82,8 @@ func TestLoadNamesTheRuleAndFieldThatIsWrong(t *testing.T) {
 		{"url with a space", inSecondRule(`"url": "https://api.example.com/a b", "fail": "timedOut"`), []string{"rules[1]", "url", "a b"}},
 		{"url with non-ASCII text", inSecondRule(`"url": "https://api.example.com/猫", "fail": "timedOut"`), []string{"rules[1]", "url", "猫"}},
 		{"url with a fragment", inSecondRule(`"url": "https://api.example.com/a#b", "fail": "timedOut"`), []string{"rules[1]", "url", "a#b"}},
+		{"any method", inSecondRule(`"url": "*", "method": "*", "fail": "timedOut"`), []string{"rules[1]", "method", "leave it out"}},
+		{"two methods", inSecondRule(`"url": "*", "method": "GET,POST", "fail": "timedOut"`), []string{"rules[1]", "method", "GET,POST"}},
 
 		{"no action", inSecondRule(`"url": "*"`), []string{"rules[1]", "exactly one of", "got 0"}},
 		{"two actions", inSecondRule(`"url": "*", "stub": {}, "fail": "timedOut"`), []string{"rules[1]", "exactly one of", "got 2"}},

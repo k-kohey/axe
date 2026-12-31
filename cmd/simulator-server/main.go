@@ -7,11 +7,10 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/signal"
 	"sync"
-	"syscall"
 	"time"
 
+	"github.com/k-kohey/axe/internal/procgroup"
 	"github.com/k-kohey/axe/internal/simruntime"
 	"github.com/k-kohey/axe/internal/simulatorserver"
 	simulatorv1 "github.com/k-kohey/axe/pkg/simulatorapi/v1"
@@ -35,11 +34,14 @@ func main() {
 	}
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level})))
 
+	ctx, stop := procgroup.NotifyContext(context.Background())
+	defer stop()
+
 	opts := []simruntime.Option{}
 	if *deviceSetPath != "" {
 		opts = append(opts, simruntime.WithDeviceSetPath(*deviceSetPath))
 	}
-	runtime, err := simruntime.New(opts...)
+	runtime, err := simruntime.New(ctx, opts...)
 	if err != nil {
 		slog.Error("failed to initialize runtime", "err", err)
 		os.Exit(1)
@@ -58,9 +60,6 @@ func main() {
 		Handler:           simulatorserver.NewHTTPServer(runtime, version).Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 
 	var wg sync.WaitGroup
 	wg.Add(2)

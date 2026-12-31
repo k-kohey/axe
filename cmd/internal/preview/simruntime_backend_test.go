@@ -38,6 +38,7 @@ type fakeSimRuntimeManager struct {
 	createErr     error
 	installErr    error
 	failLaunches  int // number of launches that fail before one succeeds
+	onStop        func()
 	launchPID     int // 0: unknown, so only the socket tells that the app launched
 }
 
@@ -90,6 +91,9 @@ func (m *fakeSimRuntimeManager) StopSession(_ context.Context, id string) error 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.stopped = append(m.stopped, id)
+	if m.onStop != nil {
+		m.onStop()
+	}
 	return nil
 }
 

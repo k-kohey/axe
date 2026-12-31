@@ -110,8 +110,9 @@ func isUnder(root, path string) bool {
 
 // LoadIndexStore invokes the extended axe-index-reader and caches all data. The paths of files
 // under sourceRoot start with sourceRoot as given, so they can be compared with source file paths.
-func LoadIndexStore(ctx context.Context, indexStorePath, sourceRoot string) (*IndexStoreCache, error) {
-	result, err := readIndexStore(ctx, indexStorePath, sourceRoot)
+// Files that several modules compile count as part of appModule if it is one of them.
+func LoadIndexStore(ctx context.Context, indexStorePath, sourceRoot, appModule string) (*IndexStoreCache, error) {
+	result, err := readIndexStore(ctx, indexStorePath, sourceRoot, appModule)
 	if err != nil {
 		return nil, err
 	}
