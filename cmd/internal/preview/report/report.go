@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/k-kohey/axe/internal/nethook"
 	"github.com/k-kohey/axe/internal/platform"
 	"github.com/k-kohey/axe/internal/preview"
 	"github.com/k-kohey/axe/internal/preview/analysis"
@@ -34,8 +35,9 @@ type ReportOptions struct {
 	Format               string        // png, md, html, or json
 	PC                   build.ProjectConfig
 	Device               string
-	Concurrency          int  // 0 = auto, 1 = sequential (existing path)
-	ReuseBuild           bool // skip xcodebuild and reuse artifacts from a previous build
+	Concurrency          int            // 0 = auto, 1 = sequential (existing path)
+	ReuseBuild           bool           // skip xcodebuild and reuse artifacts from a previous build
+	NetworkRules         *nethook.Rules // nil leaves the app's network traffic alone
 }
 
 const (
@@ -281,6 +283,7 @@ func createReportSession(ctx context.Context, opts ReportOptions, preparer *buil
 		IsExternalDevice: isExternal,
 		Preparer:         preparer,
 		ReuseBuild:       opts.ReuseBuild,
+		NetworkRules:     opts.NetworkRules,
 		BuildRunner:      br,
 		Toolchain:        tc,
 		AppRunner:        ar,

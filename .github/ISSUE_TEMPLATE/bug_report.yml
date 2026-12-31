@@ -59,6 +59,7 @@ body:
         - VSCode Extension version:
         - macOS version:
         - Xcode version:
+        - iOS Simulator version:
     validations:
       required: true
 

@@ -290,7 +290,7 @@ func deploy(ctx context.Context, dylibPath, message string, dirs previewDirs, bs
 	if err := codegen.SendReloadCommand(ctx, dirs.Socket, dylibPath); err != nil {
 		slog.Warn("Hot-reload failed, falling back to full relaunch", "err", err)
 		terminateApp(ctx, bs, wctx.device, wctx.deviceSetPath, wctx.app)
-		if err := launchWithHotReload(ctx, bs, wctx.loaderPath, dylibPath, dirs.Socket, wctx.device, wctx.deviceSetPath, wctx.app); err != nil {
+		if err := launchWithHotReload(ctx, bs, wctx.injection, dylibPath, dirs.Socket, wctx.device, wctx.deviceSetPath, wctx.app); err != nil {
 			return fmt.Errorf("launch: %w", err)
 		}
 		fmt.Fprintln(os.Stderr, "Preview relaunched (full restart).")

@@ -327,7 +327,7 @@ func relaunch(ctx context.Context, rebuilt *rebuiltPreview, code *baseline, sele
 	if _, err := installApp(ctx, bs, dirs, wctx.device, wctx.deviceSetPath, wctx.app, wctx.copier); err != nil {
 		return fmt.Errorf("install: %w", err)
 	}
-	if err := launchWithHotReload(ctx, bs, wctx.loaderPath, rebuilt.dylibPath, dirs.Socket, wctx.device, wctx.deviceSetPath, wctx.app); err != nil {
+	if err := launchWithHotReload(ctx, bs, wctx.injection, rebuilt.dylibPath, dirs.Socket, wctx.device, wctx.deviceSetPath, wctx.app); err != nil {
 		return fmt.Errorf("launch: %w", err)
 	}
 

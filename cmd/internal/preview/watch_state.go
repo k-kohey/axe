@@ -16,7 +16,7 @@ import (
 )
 
 // watchState holds mutable state for the watch loop. Only the goroutine of the loop may use it.
-// Immutable configuration (device, loaderPath, etc.) lives in watchContext.
+// Immutable configuration (device, injection, etc.) lives in watchContext.
 type watchState struct {
 	reloadCounter   int
 	previewSelector string
