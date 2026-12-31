@@ -104,7 +104,7 @@ func TestHotReload_KeepsBodiesInTheirMembers(t *testing.T) {
 			if got := bodiesByMember(target.files); !maps.Equal(got, tt.built) {
 				t.Errorf("after the build = %v\nwant %v", got, tt.built)
 			}
-			ws := newWatchState(&launchThunk{target: target, code: readBaseline([]string{path})}, "0", nil, &buildLog{}, 0, 0)
+			ws := newWatchState(&launchThunk{target: target, code: readBaseline([]string{path})}, nil, "0", nil, &buildLog{}, 0, 0)
 			writeFixtureFile(t, filepath.Dir(path), filepath.Base(path), "import SwiftUI\n"+tt.edited+fixturePreview)
 			analysis.ResetCache()
 			plan := ws.plan(job, target, ws.readCode(target), false)

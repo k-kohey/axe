@@ -366,7 +366,7 @@ func TestThunkUsesLanguageFeaturesOfModule(t *testing.T) {
 // fetchedSettings returns what axe makes of xcodebuild's build settings.
 func fetchedSettings(t *testing.T, settings string) *build.Settings {
 	t.Helper()
-	const required = "PRODUCT_MODULE_NAME = Hoge\nPRODUCT_BUNDLE_IDENTIFIER = com.example.Hoge\nIPHONEOS_DEPLOYMENT_TARGET = 17.0\n"
+	const required = "TARGET_NAME = Hoge\nPRODUCT_MODULE_NAME = Hoge\nFULL_PRODUCT_NAME = Hoge.app\nPRODUCT_BUNDLE_IDENTIFIER = com.example.Hoge\nIPHONEOS_DEPLOYMENT_TARGET = 17.0\n"
 	runner := &fakeBuildRunner{fetchOutput: []byte(required + settings)}
 	bs, err := build.FetchSettings(t.Context(), ProjectConfig{Project: "/tmp/Hoge.xcodeproj", Scheme: "Hoge"}, build.ProjectDirs{Build: t.TempDir()}, runner)
 	if err != nil {

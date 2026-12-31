@@ -35,7 +35,7 @@ Use `axe preview` in these cases:
 - You need one specific preview from a file that contains multiple `#Preview` blocks. Select it with `--preview <title|index>`.
 - The file has no `#Preview`, or you need other arguments than its `#Preview` uses. Pass a Swift expression with `--expr` instead of editing the file.
 
-Note: oneshot mode captures immediately after the app signals readiness, with no rendering delay. This may result in a blank screenshot for views that require time to render.
+Note: oneshot mode captures as soon as the screen stops changing, and after 3 seconds at the latest. A view that needs longer, for example because it loads data, may be captured too early. Use `axe preview report` with `--wait` for it.
 
 ```bash
 axe preview <path/to/File.swift> > <output.png>
@@ -46,20 +46,20 @@ axe preview <path/to/File.swift> --expr '@Previewable @State var isOn = true; Ho
 ## Options
 
 - `--wait <duration>` — Rendering delay before screenshot capture (default 10s, `report` only). Reduce for simple views, increase for complex ones.
-- `--reuse-build` — Skip xcodebuild and reuse artifacts from a previous build. Useful when capturing multiple previews in succession or when only the View source changed.
+- `--reuse-build` — Skip xcodebuild and reuse artifacts from a previous build. Useful when capturing multiple previews in succession. Do not use it after the source has changed: apart from the `#Preview` block itself, it shows the code of the previous build.
 - `--preview <title|index>` — Select a specific preview by title or index (oneshot only).
 - `--expr <swift expression>` — Show a SwiftUI `View`, `UIView` or `UIViewController` without a `#Preview` (oneshot only, not together with `--preview`). The expression can use the imports and the private types of the source file. Use `.constant(...)` for a binding, or `@Previewable @State` if the view has to change the value. The app may target an iOS version older than 17. Provide every environment object that the view reads, or the preview crashes as the app would.
 - `--network-rules <file.json>` — Stub, fail or proxy the app's `URLSession` requests. Use it when the View shows a spinner or an error because it loads data from a server. See "Network Rules" in the axe README for the format.
 
 ## Notes
 
-- If the command fails, read `$ERR_LOG` and report the error to the user. Common causes:
+- If the command fails, read its error output and report the error to the user. Common causes:
   - The file does not contain a `#Preview` block (use `--expr`)
   - The `--expr` expression does not compile: the compiler error names `--expr:<line>`
   - Missing `.axerc` or `--scheme` not specified
   - `axe` or `idb_companion` not installed
 - The screenshot reflects the current state of the source code on disk. If the user has unsaved edits, remind them to save first.
-- Clean up generated screenshot and log files after they are no longer needed.
+- Clean up generated screenshots after they are no longer needed.
 
 ## Prerequisites
 

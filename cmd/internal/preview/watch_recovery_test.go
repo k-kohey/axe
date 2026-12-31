@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-kohey/axe/internal/nethook"
 	"github.com/k-kohey/axe/internal/preview/analysis"
 	pb "github.com/k-kohey/axe/internal/preview/analysisproto"
 	"github.com/k-kohey/axe/internal/preview/build"
@@ -80,6 +81,7 @@ type watchFixture struct {
 	switches chan string
 	nexts    chan struct{}
 	rebuilds chan struct{}
+	rules    chan *nethook.Rules
 	stop     func() // stops the last loop, so that its state can be examined
 
 	mu sync.Mutex
@@ -112,7 +114,7 @@ func newWatchFixture(t *testing.T) *watchFixture {
 		typeMap:       make(map[string][]string),
 		maxThunkFiles: 32,
 		mountReply:    "OK\n",
-		switches:      make(chan string, 1), nexts: make(chan struct{}, 1), rebuilds: make(chan struct{}, 1),
+		switches:      make(chan string, 1), nexts: make(chan struct{}, 1), rebuilds: make(chan struct{}, 1), rules: make(chan *nethook.Rules, 1),
 		dirs: previewDirs{
 			ProjectDirs: build.ProjectDirs{Root: root, Build: filepath.Join(root, "build")},
 		},
@@ -136,6 +138,7 @@ func (f *watchFixture) newSession() {
 	}
 	f.t.Cleanup(func() { _ = os.RemoveAll(session) })
 	f.dirs.Thunk = filepath.Join(session, "thunk")
+	f.dirs.Loader = filepath.Join(session, "loader")
 	f.dirs.Staging = filepath.Join(session, "staging")
 	f.dirs.Socket = filepath.Join(session, "s.sock")
 	startFakeSocketCustom(f.t, f.dirs.Socket, func(conn net.Conn) {
@@ -188,7 +191,7 @@ func (f *watchFixture) record(action string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.actions = append(f.actions, action)
-	f.mounting = action == "launch"
+	f.mounting = action == "launch" && f.app.launchErr == nil
 }
 
 func (f *watchFixture) setMountReply(reply string) {
@@ -276,14 +279,14 @@ func (f *watchFixture) watch(justBuilt bool) (edit func(path, source string, wan
 	f.builds = 0
 	f.mu.Unlock()
 
-	ws = newWatchState(thunk, "0", f.cache, f.log, f.maxThunkFiles, 0)
+	ws = newWatchState(thunk, nil, "0", f.cache, f.log, f.maxThunkFiles, 0)
 	changes := make(chan string, fileChangeBuffer)
 	f.changes = append(f.changes, changes)
 	idle := make(chan error)
 	f.idle = append(f.idle, idle)
 	cfg := &eventLoopConfig{
 		sourceFile: f.source, pc: f.pc, bs: f.bs.Clone(), dirs: f.dirs, ws: ws,
-		fileChangeCh: changes, switchFileCh: f.switches, nextPreviewCh: f.nexts, forceRebuildCh: f.rebuilds, idbErrCh: idle,
+		fileChangeCh: changes, switchFileCh: f.switches, nextPreviewCh: f.nexts, forceRebuildCh: f.rebuilds, rulesCh: f.rules, idbErrCh: idle,
 		wctx: watchContext{
 			serve: true, streamID: "s", ew: protocol.NewEventWriter(&f.events),
 			build: f, toolchain: f, copier: f.copier,
@@ -406,7 +409,8 @@ func TestCompileLaunchThunk(t *testing.T) {
 	errThunk := func(string) string { return "error: something is wrong\n" }
 	tests := []struct {
 		name      string
-		source    string // of HogeView.swift ("" = as it was built)
+		source    string // of HogeView.swift when the app was built ("" = hogeSource)
+		edited    string // of HogeView.swift after that ("" = no edit)
 		justBuilt bool
 		buildInfo bool
 		strict    bool
@@ -419,6 +423,18 @@ func TestCompileLaunchThunk(t *testing.T) {
 		wantErr     string
 	}{
 		{name: "reused app matches the source", wantMembers: 2},
+		{
+			name: "reused app lacks an edit that thunks do not contain", edited: addProperty(t, hogeSource, "n"),
+			wantActions: []string{"build"}, wantMembers: 2,
+		},
+		{
+			name: "edit that thunks do not contain is broken", edited: addProperty(t, hogeSource, "n"), buildErr: errBuild,
+			wantActions: []string{"build"}, wantMembers: 0, wantStale: true,
+		},
+		{
+			name: "edit without a rebuild", edited: addProperty(t, hogeSource, "n"), buildInfo: true,
+			wantMembers: 2,
+		},
 		{
 			name: "reused app may contain another declaration", source: ambiguousTitle,
 			wantActions: []string{"build"}, wantMembers: 1,
@@ -493,6 +509,10 @@ func TestCompileLaunchThunk(t *testing.T) {
 			if tt.source != "" {
 				writeFixtureFile(t, f.dirs.Root, "HogeView.swift", tt.source)
 			}
+			f.appBuiltNow()
+			if tt.edited != "" {
+				writeFixtureFile(t, f.dirs.Root, "HogeView.swift", tt.edited)
+			}
 			var reject func(string) string
 			if tt.reject != nil {
 				reject = tt.reject(f)
@@ -522,6 +542,21 @@ func TestCompileLaunchThunk(t *testing.T) {
 				t.Errorf("appStale = %v, want %v", thunk.appStale, tt.wantStale)
 			}
 		})
+	}
+}
+
+// The app shows a dependency as it was built, until an edit brings it into a thunk.
+func TestCompileLaunchThunk_ReusedAppLacksEditOfDependency(t *testing.T) {
+	f := newWatchFixture(t)
+	f.refer(f.hogePath, "FugaView")
+	f.appBuiltNow()
+	writeFixtureFile(t, f.dirs.Root, "FugaView.swift", addProperty(t, fugaSource, "n"))
+
+	if _, err := compileLaunchThunk(t.Context(), f.launchConfig(false)); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"build"}; !slices.Equal(f.actions, want) {
+		t.Errorf("actions = %v, want %v", f.actions, want)
 	}
 }
 
@@ -678,7 +713,7 @@ func TestReload_FailureEndsCompilingPhase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ws := newWatchState(thunk, "0", f.cache, f.log, 32, 0)
+	ws := newWatchState(thunk, nil, "0", f.cache, f.log, 32, 0)
 	f.set(nil, func(string) string { return errorAt(f.hogePath, 5) })
 	wctx := watchContext{toolchain: f, serve: true, streamID: "s", ew: protocol.NewEventWriter(&f.events)}
 	job := newWatchJob(f.hogePath, f.bs, f.dirs, wctx, ws)
@@ -743,7 +778,7 @@ struct HogeView: View {
 			if err != nil {
 				t.Fatal(err)
 			}
-			ws := newWatchState(&launchThunk{target: target, code: readBaseline([]string{path})}, "0", nil, &buildLog{}, 0, 0)
+			ws := newWatchState(&launchThunk{target: target, code: readBaseline([]string{path})}, nil, "0", nil, &buildLog{}, 0, 0)
 
 			writeFixtureFile(t, filepath.Dir(path), "HogeView.swift", strings.Replace(source, tt.old, tt.new, 1))
 

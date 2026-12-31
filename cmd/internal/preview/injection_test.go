@@ -266,7 +266,7 @@ func TestChangedRulesRelaunchThePreview(t *testing.T) {
 
 			// The app shows the result of a hot reload when the rules change.
 			startFakeWatchSocket(t, s.dirs.Socket)
-			if _, err := deploy(t.Context(), "/thunks/thunk_1.dylib", hotReloadedMessage, s.dirs, bs, watchContext{}, s.ws); err != nil {
+			if err := deploy(t.Context(), "/thunks/thunk_1.dylib", hotReloadedMessage, s.dirs, bs, watchContext{}, s.ws); err != nil {
 				t.Fatal(err)
 			}
 
@@ -368,7 +368,7 @@ func TestThunkAfterAFailedDeploy(t *testing.T) {
 	before := s.ws.thunkDylib
 	runtime.failLaunches = 1
 
-	_, err := deploy(t.Context(), "/thunks/thunk_1.dylib", hotReloadedMessage, s.dirs, bs, watchContext{app: s.appRunner}, s.ws)
+	err := deploy(t.Context(), "/thunks/thunk_1.dylib", hotReloadedMessage, s.dirs, bs, watchContext{app: s.appRunner}, s.ws)
 	if err == nil {
 		t.Fatal("deploy succeeded, want the error of the launch")
 	}
@@ -392,19 +392,6 @@ func TestChangedRulesSurviveAFailedLaunch(t *testing.T) {
 	<-done
 	if plan := planIn(t, takeLaunches(runtime)[0].env); !strings.Contains(plan, "invalid/two") {
 		t.Errorf("plan = %s, want the new rule", plan)
-	}
-}
-
-// There is no app anymore, so any save has to bring it back, not only one that changes code.
-func TestChangedRulesThatNeverLaunchAreNotUpToDate(t *testing.T) {
-	_, rules := writeTestRules(t, "https://hoge.invalid/one")
-	s, sm, bs, runtime := launchedStream(t, rules)
-	runtime.failLaunches = 2
-	wctx := newStreamWatchContext(s, sm)
-
-	applyRules(t.Context(), rules, bs, s.dirs, &wctx, s.ws)
-	if s.ws.upToDate() {
-		t.Error("the preview counts as up to date without an app")
 	}
 }
 

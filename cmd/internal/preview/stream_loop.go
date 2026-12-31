@@ -170,13 +170,12 @@ func applyRules(ctx context.Context, rules *nethook.Rules, bs *build.Settings, d
 	inj, err := prepareInjection(ctx, dirs, bs.DeploymentTarget, rules, wctx.toolchain)
 	if err == nil {
 		wctx.injection = inj
-		var shown bool
-		shown, err = restartApp(ctx, ws.thunkDylib, dirs, bs, *wctx, ws)
+		thunk := ws.thunkDylib
+		err = relaunch(ctx, thunk, dirs, bs, *wctx, ws)
 		if err != nil && ctx.Err() == nil {
 			slog.Warn("Relaunch failed, trying once more", "err", err)
-			shown, err = restartApp(ctx, ws.thunkDylib, dirs, bs, *wctx, ws)
+			err = relaunch(ctx, thunk, dirs, bs, *wctx, ws)
 		}
-		ws.previewFailed = !shown
 	}
 	if err != nil && ctx.Err() == nil {
 		slog.Warn("Failed to apply the network rules", "err", err)

@@ -174,8 +174,7 @@ func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream
 	previewErr := codegen.ShowAtLaunch(ctx, s.dirs.Socket, thunk.dylibPath, pid)
 	reportPreviewFailure(ctx, previewErr)
 
-	s.ws = newWatchState(thunk, initialSelector, sm.indexCache, sm.builds, sm.maxThunkFiles, sm.preThunkDepth)
-	s.ws.launched(thunk.code, previewErr)
+	s.ws = newWatchState(thunk, previewErr, initialSelector, sm.indexCache, sm.builds, sm.maxThunkFiles, sm.preThunkDepth)
 	if err := sm.ew.Send(&pb.Event{
 		StreamId: s.id,
 		Payload:  &pb.Event_StreamStarted{StreamStarted: &pb.StreamStarted{PreviewCount: int32(s.ws.previewCount)}},

@@ -50,12 +50,12 @@ func TestDeploy(t *testing.T) {
 			})
 
 			app := &fakeAppRunner{onLaunch: func() { launches++ }}
-			ws := &watchState{thunkDylib: "/tmp/thunk_0.dylib"}
-			shown, err := deploy(t.Context(), "/tmp/thunk_1.dylib", hotReloadedMessage, dirs, &build.Settings{}, watchContext{app: app}, ws)
+			ws := newTestWatchState(nil)
+			err = deploy(t.Context(), "/tmp/thunk_1.dylib", hotReloadedMessage, dirs, &build.Settings{}, watchContext{app: app}, ws)
 			if err != nil {
 				t.Errorf("deploy() = %v, want no error because the thunk is in the app", err)
 			}
-			if shown != tt.wantShown {
+			if shown := !ws.previewFailed; shown != tt.wantShown {
 				t.Errorf("shown = %v, want %v", shown, tt.wantShown)
 			}
 			if ws.thunkDylib != "/tmp/thunk_1.dylib" {

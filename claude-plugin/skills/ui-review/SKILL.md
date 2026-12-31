@@ -23,7 +23,7 @@ axe preview report <path/to/File.swift> --output <output.png>
 
 If the file has multiple `#Preview` blocks, `--output file.png` will fail (it requires exactly one preview). In that case:
 - Use a directory as `--output` to capture all, then review each
-- Or fall back to `axe preview --preview <title|index>` (oneshot, no render wait)
+- Or fall back to `axe preview --preview <title|index>` (oneshot, waits at most 3 seconds for the view to settle)
 
 Read the captured image with the Read tool.
 

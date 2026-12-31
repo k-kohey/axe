@@ -12,7 +12,6 @@ import (
 
 	"github.com/k-kohey/axe/internal/preview/analysis"
 	"github.com/k-kohey/axe/internal/preview/build"
-	"github.com/k-kohey/axe/internal/preview/codegen"
 	pb "github.com/k-kohey/axe/internal/preview/previewproto"
 	"github.com/k-kohey/axe/internal/preview/watch"
 )
@@ -171,12 +170,10 @@ func reload(ctx context.Context, job thunkJob, plan *reloadPlan, wctx watchConte
 	if plan.added > 0 {
 		message = "Preview incrementally reloaded."
 	}
-	shown, err := deploy(ctx, dylibPath, message, job.dirs, job.bs, wctx, ws)
-	if err != nil {
+	if err := deploy(ctx, dylibPath, message, job.dirs, job.bs, wctx, ws); err != nil {
 		return err
 	}
 	ws.reloaded(plan)
-	ws.previewFailed = !shown
 	cleanOldDylibs(job.dirs.Thunk, job.counter-1)
 	return nil
 }
@@ -243,20 +240,18 @@ func switchFile(ctx context.Context, newSourceFile string, pc ProjectConfig, bs 
 		var rebuilt *rebuiltPreview
 		rebuilt, code, buildErr = rebuildPreview(ctx, newSourceFile, selector, target, pc, bs, dirs, wctx, ws)
 		if buildErr == nil {
-			return relaunch(ctx, rebuilt, code, selector, bs, dirs, wctx, ws)
+			return launchRebuilt(ctx, rebuilt, code, selector, bs, dirs, wctx, ws)
 		}
 		if err != nil || plan.wrongModule != nil || ctx.Err() != nil {
 			return buildErr
 		}
 	}
 
-	shown, err := deploy(ctx, dylibPath, hotReloadedMessage, dirs, bs, wctx, ws)
-	if err != nil {
+	if err := deploy(ctx, dylibPath, hotReloadedMessage, dirs, bs, wctx, ws); err != nil {
 		return err
 	}
 	ws.adopt(plan.target, selector)
 	ws.reloaded(plan)
-	ws.previewFailed = !shown
 	ws.seen = code
 	cleanOldDylibs(dirs.Thunk, job.counter-1)
 	switch {
@@ -285,7 +280,7 @@ func rebuildAndRelaunch(ctx context.Context, sourceFile string, pc ProjectConfig
 	rebuilt, code, err := rebuildPreview(ctx, sourceFile, selector, ws.target, pc, bs, dirs, wctx, ws)
 	ws.seen = code
 	if err == nil {
-		err = relaunch(ctx, rebuilt, code, selector, bs, dirs, wctx, ws)
+		err = launchRebuilt(ctx, rebuilt, code, selector, bs, dirs, wctx, ws)
 	}
 	if err != nil {
 		slog.Warn("Rebuild error", "err", err)
@@ -335,8 +330,8 @@ func rebuildPreview(ctx context.Context, sourceFile, selector string, target *pr
 	return rebuilt, code, nil
 }
 
-// relaunch replaces the running app with a new build of code.
-func relaunch(ctx context.Context, rebuilt *rebuiltPreview, code *baseline, selector string, bs *build.Settings, dirs previewDirs, wctx watchContext, ws *watchState) error {
+// launchRebuilt replaces the running app with a new build of code.
+func launchRebuilt(ctx context.Context, rebuilt *rebuiltPreview, code *baseline, selector string, bs *build.Settings, dirs previewDirs, wctx watchContext, ws *watchState) error {
 	// Until the new app runs there is none, so if this fails, the next change has to try again.
 	ws.replaceApp(&baseline{})
 	ws.seen = code
@@ -347,22 +342,14 @@ func relaunch(ctx context.Context, rebuilt *rebuiltPreview, code *baseline, sele
 	if _, err := installApp(ctx, bs, dirs, wctx.device, wctx.deviceSetPath, wctx.app, wctx.copier); err != nil {
 		return fmt.Errorf("install: %w", err)
 	}
-	ws.thunkDylib = rebuilt.dylibPath // only this one matches the installed app, even if the launch fails
-	pid, err := launchWithHotReload(ctx, bs, wctx.injection, rebuilt.dylibPath, dirs.Socket, wctx.device, wctx.deviceSetPath, wctx.app)
-	if err != nil {
-		return fmt.Errorf("launch: %w", err)
+	ws.thunkDylib = rebuilt.dylibPath // the only one that matches the installed app, even if the launch fails
+	if err := launchPreview(ctx, rebuilt.dylibPath, "Preview rebuilt and relaunched.", dirs, bs, wctx, ws); err != nil {
+		return err
 	}
-	previewErr := codegen.ShowAtLaunch(ctx, dirs.Socket, rebuilt.dylibPath, pid)
-	reportPreviewFailure(ctx, previewErr)
 
 	ws.replaceApp(code)
 	ws.adopt(rebuilt.target, selector)
-	ws.launched(code, previewErr)
 	cleanOldDylibs(dirs.Thunk, rebuilt.counter-1)
-
-	if previewErr == nil {
-		fmt.Fprintln(os.Stderr, "Preview rebuilt and relaunched.")
-	}
 	return nil
 }
 
