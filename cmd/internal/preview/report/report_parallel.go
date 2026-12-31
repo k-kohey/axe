@@ -220,7 +220,7 @@ func runParallelCapture(ctx context.Context, opts ReportOptions, blocks []fileBl
 				}
 
 				if fileErr != nil {
-					if job.retryCount < captureMaxRetries-1 {
+					if job.retryCount < captureMaxRetries-1 && !isPermanent(fileErr) {
 						job.retryCount++
 						slog.Warn("file capture failed, retrying",
 							"file", filepath.Base(job.fb.file),

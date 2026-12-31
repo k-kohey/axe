@@ -50,18 +50,5 @@ type FileThunkData struct {
 type PreviewBlock struct {
 	StartLine int
 	Title     string // e.g. "Dark Mode", empty for unnamed
-	Source    string
-}
-
-// PreviewableProperty holds a single @Previewable declaration
-// extracted from a #Preview block, with the @Previewable prefix removed.
-type PreviewableProperty struct {
-	Source string // e.g. "@State var modelData = ModelData()"
-}
-
-// TransformedPreview holds the result of transforming a #Preview block:
-// @Previewable lines become wrapper struct properties, the rest becomes body source.
-type TransformedPreview struct {
-	Properties []PreviewableProperty
-	BodySource string
+	Source    string // the whole macro as written, with its attributes and arguments
 }

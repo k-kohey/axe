@@ -1,6 +1,7 @@
 package preview
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"fmt"
@@ -9,11 +10,10 @@ import (
 	"image/draw"
 	"image/png"
 	"net"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -34,29 +34,20 @@ type fakeScreen struct {
 	// opening holds where the app is in the next screenshots. After the last one it
 	// fills the screen.
 	opening []image.Rectangle
-	// windowless is how many ShowLaunchFrame commands come before the app has a window.
-	windowless int
 	// lingering is how many screenshots still show the frame after it was removed.
 	lingering int
 
-	framed   bool
-	commands []string
+	framed bool
 }
 
 // handle answers a launch frame command and reports whether command was one.
 func (s *fakeScreen) handle(conn net.Conn, command string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.commands = append(s.commands, filepath.Base(command))
 	switch command {
-	case "axe:show-launch-frame":
-		if s.windowless > 0 {
-			s.windowless--
-			_, _ = fmt.Fprintf(conn, "ERR:no window\n")
-			return true
-		}
+	case "SHOW_LAUNCH_FRAME":
 		s.framed = true
-	case "axe:hide-launch-frame":
+	case "HIDE_LAUNCH_FRAME":
 		s.framed = false
 	default:
 		return false
@@ -96,29 +87,14 @@ func drawScreen(app image.Rectangle, framed bool) *image.RGBA {
 	return img
 }
 
-// startSessionWithScreen returns a session whose app opens as screen says, and a source file.
-func startSessionWithScreen(t *testing.T, setup func(*fakeScreen)) (*PreviewSession, *fakeScreen, string) {
+// startSessionWithScreen returns a session whose app opens as setup says, and a source file.
+func startSessionWithScreen(t *testing.T, setup func(*fakeScreen)) (sess *PreviewSession, sourceFile string) {
 	t.Helper()
-	cfg := setupSessionTest(t)
-	copier := cfg.Copier.(*sessionFileCopier)
-	products := filepath.Dir(copier.src)
-	buildDir := filepath.Dir(filepath.Dir(filepath.Dir(products)))
-	cfg.Preparer = sessionPreparer(t, cfg.PC, buildDir, copier.bs)
-
-	sess, err := NewPreviewSession(t.Context(), cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
+	sess, cfg, sourceFile := newTestSession(t)
 	t.Cleanup(sess.Close)
-	screen := &cfg.RuntimeManager.(*fakeSimRuntimeManager).screen
-	setup(screen)
+	setup(&cfg.RuntimeManager.(*fakeSimRuntimeManager).screen)
 	startFakeSocket(t, sess)
-
-	source := filepath.Join(t.TempDir(), "HogeView.swift")
-	if err := os.WriteFile(source, []byte("import SwiftUI\nstruct HogeView: View { var body: some View { Text(\"\") } }\n#Preview { HogeView() }\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return sess, screen, source
+	return sess, sourceFile
 }
 
 func TestCapturePreview_ScreenshotAfterLaunchAnimation(t *testing.T) {
@@ -142,7 +118,7 @@ func TestCapturePreview_ScreenshotAfterLaunchAnimation(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			sess, _, source := startSessionWithScreen(t, tt.setup)
+			sess, source := startSessionWithScreen(t, tt.setup)
 			if err := sess.CapturePreview(t.Context(), CaptureRequest{SourceFile: source, PreviewSelector: "0"}); err != nil {
 				t.Fatal(err)
 			}
@@ -170,7 +146,7 @@ func TestCapturePreview_ScreenshotAfterLaunchAnimation(t *testing.T) {
 func TestCapturePreview_AppInWindow(t *testing.T) {
 	t.Parallel()
 
-	sess, _, source := startSessionWithScreen(t, func(s *fakeScreen) {
+	sess, source := startSessionWithScreen(t, func(s *fakeScreen) {
 		s.opening = slices.Repeat([]image.Rectangle{image.Rect(10, 10, 50, 110)}, 1000)
 	})
 	if err := sess.CapturePreview(t.Context(), CaptureRequest{SourceFile: source, PreviewSelector: "0"}); err != nil {
@@ -182,7 +158,7 @@ func TestCapturePreview_AppInWindow(t *testing.T) {
 func TestCapturePreview_AppNeverAppears(t *testing.T) {
 	t.Parallel()
 
-	sess, _, source := startSessionWithScreen(t, func(s *fakeScreen) {
+	sess, source := startSessionWithScreen(t, func(s *fakeScreen) {
 		s.opening = make([]image.Rectangle, 10_000)
 	})
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
@@ -193,19 +169,40 @@ func TestCapturePreview_AppNeverAppears(t *testing.T) {
 	}
 }
 
-// The loader mounts the preview in the window, so the window must exist first.
-func TestCapturePreview_MountsAfterWindowExists(t *testing.T) {
+// An app that crashes while it opens must be reported at once, and launched again next time.
+func TestCapturePreview_AppCrashesDuringLaunchAnimation(t *testing.T) {
 	t.Parallel()
 
-	sess, screen, source := startSessionWithScreen(t, func(s *fakeScreen) { s.windowless = 2 })
+	sess, cfg, source := newTestSession(t)
+	defer sess.Close()
+	var crashed atomic.Bool
+	startFakeSocketCustom(t, sess.dirs.Socket, func(conn net.Conn) {
+		scanner := bufio.NewScanner(conn)
+		if !scanner.Scan() {
+			return // WaitForReady
+		}
+		if strings.HasSuffix(scanner.Text(), ".dylib") {
+			_, _ = fmt.Fprintf(conn, "OK\n")
+			crashed.Store(true)
+		}
+		// After that nothing is answered.
+	})
+
+	start := time.Now()
+	err := sess.CapturePreview(t.Context(), CaptureRequest{SourceFile: source, PreviewSelector: "0"})
+	if !crashed.Load() || err == nil || !strings.Contains(err.Error(), "did not survive") {
+		t.Fatalf("error = %v, want the crash", err)
+	}
+	if waited := time.Since(start); waited >= launchTimeout {
+		t.Errorf("the crash was reported after %v", waited)
+	}
+
+	startFakeSocket(t, sess)
 	if err := sess.CapturePreview(t.Context(), CaptureRequest{SourceFile: source, PreviewSelector: "0"}); err != nil {
 		t.Fatal(err)
 	}
-	screen.mu.Lock()
-	defer screen.mu.Unlock()
-	const show = "axe:show-launch-frame"
-	if len(screen.commands) < 4 || !slices.Equal(screen.commands[:3], []string{show, show, show}) || !strings.HasSuffix(screen.commands[3], ".dylib") {
-		t.Errorf("commands = %v, want three attempts to show the frame before the dylib", screen.commands)
+	if got := len(cfg.RuntimeManager.(*fakeSimRuntimeManager).launches); got != 2 {
+		t.Errorf("launches = %d, want 2 because the app was gone", got)
 	}
 }
 

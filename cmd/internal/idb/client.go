@@ -2,7 +2,9 @@ package idb
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 
 	pb "github.com/k-kohey/axe/internal/idb/idbproto"
 	"google.golang.org/grpc"
@@ -117,6 +119,38 @@ func (c *Client) VideoStream(ctx context.Context, fps int) (<-chan []byte, error
 	return frameCh, nil
 }
 
+// sendHID sends one event. A stream that idb_companion has closed only fails with io.EOF here;
+// the reason (e.g. that it does not support the selected Xcode) is in the stream's status.
+func sendHID(stream pb.CompanionService_HidClient, event *pb.HIDEvent) error {
+	err := stream.Send(event)
+	if errors.Is(err, io.EOF) {
+		if _, status := stream.CloseAndRecv(); status != nil {
+			return status
+		}
+	}
+	return err
+}
+
+func touchEvent(x, y float64, direction pb.HIDEvent_HIDDirection) *pb.HIDEvent {
+	return pressEvent(&pb.HIDEvent_HIDPressAction{
+		Action: &pb.HIDEvent_HIDPressAction_Touch{
+			Touch: &pb.HIDEvent_HIDTouch{Point: &pb.Point{X: x, Y: y}},
+		},
+	}, direction)
+}
+
+func keyEvent(keycode uint64, direction pb.HIDEvent_HIDDirection) *pb.HIDEvent {
+	return pressEvent(&pb.HIDEvent_HIDPressAction{
+		Action: &pb.HIDEvent_HIDPressAction_Key{Key: &pb.HIDEvent_HIDKey{Keycode: keycode}},
+	}, direction)
+}
+
+func pressEvent(action *pb.HIDEvent_HIDPressAction, direction pb.HIDEvent_HIDDirection) *pb.HIDEvent {
+	return &pb.HIDEvent{
+		Event: &pb.HIDEvent_Press{Press: &pb.HIDEvent_HIDPress{Action: action, Direction: direction}},
+	}
+}
+
 // Tap sends a tap event at the given pixel coordinates.
 func (c *Client) Tap(ctx context.Context, x, y float64) error {
 	stream, err := c.client.Hid(ctx)
@@ -124,37 +158,13 @@ func (c *Client) Tap(ctx context.Context, x, y float64) error {
 		return fmt.Errorf("opening HID stream: %w", err)
 	}
 
-	point := &pb.Point{X: x, Y: y}
-
 	// Press down
-	if err := stream.Send(&pb.HIDEvent{
-		Event: &pb.HIDEvent_Press{
-			Press: &pb.HIDEvent_HIDPress{
-				Action: &pb.HIDEvent_HIDPressAction{
-					Action: &pb.HIDEvent_HIDPressAction_Touch{
-						Touch: &pb.HIDEvent_HIDTouch{Point: point},
-					},
-				},
-				Direction: pb.HIDEvent_DOWN,
-			},
-		},
-	}); err != nil {
+	if err := sendHID(stream, touchEvent(x, y, pb.HIDEvent_DOWN)); err != nil {
 		return fmt.Errorf("HID press down: %w", err)
 	}
 
 	// Press up
-	if err := stream.Send(&pb.HIDEvent{
-		Event: &pb.HIDEvent_Press{
-			Press: &pb.HIDEvent_HIDPress{
-				Action: &pb.HIDEvent_HIDPressAction{
-					Action: &pb.HIDEvent_HIDPressAction_Touch{
-						Touch: &pb.HIDEvent_HIDTouch{Point: point},
-					},
-				},
-				Direction: pb.HIDEvent_UP,
-			},
-		},
-	}); err != nil {
+	if err := sendHID(stream, touchEvent(x, y, pb.HIDEvent_UP)); err != nil {
 		return fmt.Errorf("HID press up: %w", err)
 	}
 
@@ -169,7 +179,7 @@ func (c *Client) Swipe(ctx context.Context, startX, startY, endX, endY float64, 
 		return fmt.Errorf("opening HID stream: %w", err)
 	}
 
-	if err := stream.Send(&pb.HIDEvent{
+	if err := sendHID(stream, &pb.HIDEvent{
 		Event: &pb.HIDEvent_Swipe{
 			Swipe: &pb.HIDEvent_HIDSwipe{
 				Start:    &pb.Point{X: startX, Y: startY},
@@ -185,48 +195,32 @@ func (c *Client) Swipe(ctx context.Context, startX, startY, endX, endY float64, 
 	return err
 }
 
-// Text types the given text on the simulator by sending individual key events.
-// Each character is sent as a separate HID key press/release pair.
+// Text types the given text on the simulator, as on a US keyboard.
 func (c *Client) Text(ctx context.Context, text string) error {
+	var events []*pb.HIDEvent
+	for _, ch := range text {
+		key, shift, ok := keyFor(ch)
+		if !ok {
+			return fmt.Errorf("cannot type %q: only the characters of a US keyboard are supported", ch)
+		}
+		if shift {
+			events = append(events, keyEvent(keyLeftShift, pb.HIDEvent_DOWN))
+		}
+		events = append(events, keyEvent(key, pb.HIDEvent_DOWN), keyEvent(key, pb.HIDEvent_UP))
+		if shift {
+			events = append(events, keyEvent(keyLeftShift, pb.HIDEvent_UP))
+		}
+	}
+
 	stream, err := c.client.Hid(ctx)
 	if err != nil {
 		return fmt.Errorf("opening HID stream: %w", err)
 	}
-
-	for _, ch := range text {
-		keycode := uint64(ch)
-		// Press down
-		if err := stream.Send(&pb.HIDEvent{
-			Event: &pb.HIDEvent_Press{
-				Press: &pb.HIDEvent_HIDPress{
-					Action: &pb.HIDEvent_HIDPressAction{
-						Action: &pb.HIDEvent_HIDPressAction_Key{
-							Key: &pb.HIDEvent_HIDKey{Keycode: keycode},
-						},
-					},
-					Direction: pb.HIDEvent_DOWN,
-				},
-			},
-		}); err != nil {
-			return fmt.Errorf("HID key down: %w", err)
-		}
-		// Press up
-		if err := stream.Send(&pb.HIDEvent{
-			Event: &pb.HIDEvent_Press{
-				Press: &pb.HIDEvent_HIDPress{
-					Action: &pb.HIDEvent_HIDPressAction{
-						Action: &pb.HIDEvent_HIDPressAction_Key{
-							Key: &pb.HIDEvent_HIDKey{Keycode: keycode},
-						},
-					},
-					Direction: pb.HIDEvent_UP,
-				},
-			},
-		}); err != nil {
-			return fmt.Errorf("HID key up: %w", err)
+	for _, event := range events {
+		if err := sendHID(stream, event); err != nil {
+			return fmt.Errorf("HID key: %w", err)
 		}
 	}
-
 	_, err = stream.CloseAndRecv()
 	return err
 }
@@ -244,18 +238,7 @@ func (c *Client) OpenHIDStream(ctx context.Context) (pb.CompanionService_HidClie
 
 // TouchDown sends a finger-down event on an open HID stream.
 func (c *Client) TouchDown(stream pb.CompanionService_HidClient, x, y float64) error {
-	if err := stream.Send(&pb.HIDEvent{
-		Event: &pb.HIDEvent_Press{
-			Press: &pb.HIDEvent_HIDPress{
-				Action: &pb.HIDEvent_HIDPressAction{
-					Action: &pb.HIDEvent_HIDPressAction_Touch{
-						Touch: &pb.HIDEvent_HIDTouch{Point: &pb.Point{X: x, Y: y}},
-					},
-				},
-				Direction: pb.HIDEvent_DOWN,
-			},
-		},
-	}); err != nil {
+	if err := sendHID(stream, touchEvent(x, y, pb.HIDEvent_DOWN)); err != nil {
 		return fmt.Errorf("HID touch down: %w", err)
 	}
 	return nil
@@ -265,18 +248,7 @@ func (c *Client) TouchDown(stream pb.CompanionService_HidClient, x, y float64) e
 // idb's HID proto only has DOWN/UP directions; a continuous DOWN on the same
 // stream is interpreted as touchesMoved by idb_companion.
 func (c *Client) TouchMove(stream pb.CompanionService_HidClient, x, y float64) error {
-	if err := stream.Send(&pb.HIDEvent{
-		Event: &pb.HIDEvent_Press{
-			Press: &pb.HIDEvent_HIDPress{
-				Action: &pb.HIDEvent_HIDPressAction{
-					Action: &pb.HIDEvent_HIDPressAction_Touch{
-						Touch: &pb.HIDEvent_HIDTouch{Point: &pb.Point{X: x, Y: y}},
-					},
-				},
-				Direction: pb.HIDEvent_DOWN,
-			},
-		},
-	}); err != nil {
+	if err := sendHID(stream, touchEvent(x, y, pb.HIDEvent_DOWN)); err != nil {
 		return fmt.Errorf("HID touch move: %w", err)
 	}
 	return nil
@@ -284,18 +256,7 @@ func (c *Client) TouchMove(stream pb.CompanionService_HidClient, x, y float64) e
 
 // TouchUp sends a finger-up event and closes the HID stream.
 func (c *Client) TouchUp(stream pb.CompanionService_HidClient, x, y float64) error {
-	if err := stream.Send(&pb.HIDEvent{
-		Event: &pb.HIDEvent_Press{
-			Press: &pb.HIDEvent_HIDPress{
-				Action: &pb.HIDEvent_HIDPressAction{
-					Action: &pb.HIDEvent_HIDPressAction_Touch{
-						Touch: &pb.HIDEvent_HIDTouch{Point: &pb.Point{X: x, Y: y}},
-					},
-				},
-				Direction: pb.HIDEvent_UP,
-			},
-		},
-	}); err != nil {
+	if err := sendHID(stream, touchEvent(x, y, pb.HIDEvent_UP)); err != nil {
 		return fmt.Errorf("HID touch up: %w", err)
 	}
 	_, err := stream.CloseAndRecv()

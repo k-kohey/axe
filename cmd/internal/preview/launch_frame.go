@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	// launchTimeout limits each wait for the app to open. It normally takes about a second.
+	// launchTimeout limits each wait for the screen. It normally takes about a second.
 	launchTimeout = 30 * time.Second
 	// launchPollInterval is the pause between two looks at the app.
 	launchPollInterval = 50 * time.Millisecond
@@ -24,45 +24,37 @@ const (
 	windowedAppDelay = time.Second
 )
 
-// waitForWindow blocks until the app has a window that the preview can be mounted in.
-func (s *PreviewSession) waitForWindow(ctx context.Context) error {
-	err := pollUntil(ctx, func(ctx context.Context) (bool, error) {
-		err := codegen.ShowLaunchFrame(ctx, s.dirs.Socket)
-		return err == nil, err
-	})
-	if err != nil {
-		return fmt.Errorf("waiting for the app to open a window: %w", err)
-	}
-	return nil
-}
-
 // waitForLaunchAnimation blocks until the app has reached its final place on the screen.
-// The loader answers while the system still animates the app from its icon, and the app
-// becomes active before the animation ends. So the only reliable source is the screen:
-// the loader draws a frame around the app, and screenshots tell where it is.
+// The app can show the preview and be active while the system still animates it from its
+// icon, and under load that animation can stand still for a while. So the only reliable
+// source is the screen: the loader draws a frame around the app, and screenshots tell
+// where it is.
 func (s *PreviewSession) waitForLaunchAnimation(ctx context.Context) error {
 	var settled launchFrame
 	var unchangedSince time.Time
-	err := pollUntil(ctx, func(ctx context.Context) (bool, error) {
-		// Drawn again each time, because mounting the preview covers the frame, and the
-		// loader does that once more when the app becomes active.
+	err := pollUntil(ctx, func(ctx context.Context) (pending, err error) {
+		// Drawn again each time, because a sheet of the preview or a late change of the
+		// app's own UI can cover it.
 		if err := codegen.ShowLaunchFrame(ctx, s.dirs.Socket); err != nil {
-			return false, err
+			if gone := s.checkAppAlive(ctx); gone != nil {
+				return nil, gone
+			}
+			return nil, err
 		}
 		frame, err := s.findLaunchFrame(ctx)
 		if err != nil {
-			return false, err
+			return nil, err
 		}
 		if frame != settled {
 			settled, unchangedSince = frame, time.Now()
 		}
-		if frame.pixels == 0 {
-			return false, errors.New("the app is not visible")
+		switch {
+		case frame.pixels == 0:
+			return errors.New("the app is not visible"), nil
+		case !frame.fillsScreen && time.Since(unchangedSince) < windowedAppDelay:
+			return errors.New("the app is still moving"), nil
 		}
-		if frame.fillsScreen {
-			return true, nil
-		}
-		return time.Since(unchangedSince) >= windowedAppDelay, errors.New("the app is still moving")
+		return nil, nil
 	})
 	if err != nil {
 		return fmt.Errorf("waiting for the app to appear on the screen: %w", err)
@@ -72,9 +64,12 @@ func (s *PreviewSession) waitForLaunchAnimation(ctx context.Context) error {
 	if err := codegen.HideLaunchFrame(ctx, s.dirs.Socket); err != nil {
 		return fmt.Errorf("removing the launch frame: %w", err)
 	}
-	err = pollUntil(ctx, func(ctx context.Context) (bool, error) {
+	err = pollUntil(ctx, func(ctx context.Context) (pending, err error) {
 		frame, err := s.findLaunchFrame(ctx)
-		return err == nil && frame != settled, err
+		if err == nil && frame == settled {
+			pending = errors.New("the frame is still visible")
+		}
+		return pending, err
 	})
 	if err != nil {
 		return fmt.Errorf("waiting for the launch frame to disappear: %w", err)
@@ -82,19 +77,28 @@ func (s *PreviewSession) waitForLaunchAnimation(ctx context.Context) error {
 	return nil
 }
 
-// pollUntil calls check until it reports true. After launchTimeout it returns an error
-// that includes the last one of check.
-func pollUntil(ctx context.Context, check func(context.Context) (bool, error)) error {
+// pollUntil calls check until it reports neither an error nor something that is pending.
+// An error ends the wait at once. After launchTimeout, pollUntil returns what was pending.
+func pollUntil(ctx context.Context, check func(context.Context) (pending, err error)) error {
 	ctx, cancel := context.WithTimeout(ctx, launchTimeout)
 	defer cancel()
+	var last error
 	for {
-		done, err := check(ctx)
-		if done {
+		pending, err := check(ctx)
+		if err == nil && pending == nil {
 			return nil
+		}
+		if pending != nil {
+			last = pending
+		}
+		if ctx.Err() != nil {
+			return errors.Join(ctx.Err(), last)
+		}
+		if err != nil {
+			return err
 		}
 		select {
 		case <-ctx.Done():
-			return errors.Join(ctx.Err(), err)
 		case <-time.After(launchPollInterval):
 		}
 	}
@@ -109,7 +113,7 @@ type launchFrame struct {
 }
 
 func (s *PreviewSession) findLaunchFrame(ctx context.Context) (launchFrame, error) {
-	data, err := s.Screenshot(ctx)
+	data, err := s.captureScreen(ctx)
 	if err != nil {
 		return launchFrame{}, err
 	}
