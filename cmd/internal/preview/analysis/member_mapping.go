@@ -62,9 +62,10 @@ func groupIndexedMembers(index *pb.IndexFileData) map[memberKey][]*pb.IndexMembe
 //
 // The file can be newer than the build, so its lines may have moved. They are only compared where
 // nothing else tells members apart, and not at all if other members show that they have moved.
-// That leaves one way to pick the wrong branch of an #if: the file has no computed member or
-// method behind the edit except in such branches, and the edit moved them by exactly the
-// distance between two of them.
+// That leaves two ways to pick the wrong branch of an #if:
+//   - The file has no computed member or method behind the edit except in such branches, and the
+//     edit moved them by exactly the distance between two of them.
+//   - The index describes another configuration than the build, see currentUnits in the index reader.
 func mapMembers(index *pb.IndexFileData, members []*pb.MemberSource) (built, ambiguous map[int]bool) {
 	declared := make(map[memberKey][]int)
 	for i, m := range members {

@@ -74,6 +74,61 @@ private struct FileAccumulator {
 
 // MARK: - Core logic
 
+/// Returns the units that describe the current source files, with the names of their records.
+///
+/// Builds never remove units. The store keeps those of deleted files, and those of build settings
+/// that are no longer used, such as another architecture. So a file has to exist, and only its
+/// newest unit counts. But one build can compile a file several times, for different modules or for
+/// different platforms, such as a package that an app shares with its watch app.
+///
+/// The newest unit can be the wrong one after switching back to a configuration or scheme that
+/// uses the same module name, because a build does not touch units that are up to date.
+private func currentUnits(
+  in store: IndexStore, indexStorePath: String, sourceRoot: String?
+) -> [(unit: UnitReader, recordName: String)] {
+  // Compare real paths: one store can mix spellings of the same directory, such as /tmp and
+  // /private/tmp for the app and its local packages.
+  let resolvedRoot: String? = sourceRoot.map {
+    URL(fileURLWithPath: $0).resolvingSymlinksInPath().path
+  }
+  // The library does not expose the time of a unit. "v5" is the only format that it reads.
+  let unitsDirectory = URL(fileURLWithPath: indexStorePath).appendingPathComponent("v5/units")
+
+  var newest: [[String]: (unit: UnitReader, recordName: String, date: Date)] = [:]
+  for unit in store.units {
+    // Skip system units (SDK frameworks, toolchain modules).
+    if unit.isSystem { continue }
+
+    let mainFile = unit.mainFile
+    guard !mainFile.isEmpty else { continue }
+
+    // If sourceRoot is specified, only include files under it.
+    let resolvedMain = URL(fileURLWithPath: mainFile).resolvingSymlinksInPath().path
+    if let resolvedRoot, !resolvedMain.hasPrefix(resolvedRoot) { continue }
+
+    guard FileManager.default.fileExists(atPath: resolvedMain) else { continue }
+    guard let recordName = unit.recordName else { continue }
+
+    let unitFile = unitsDirectory.appendingPathComponent(unit.name)
+    let date =
+      (try? unitFile.resourceValues(forKeys: [.contentModificationDateKey]))?
+      .contentModificationDate ?? .distantPast
+    let key = [resolvedMain, unit.moduleName, platform(ofTarget: unit.target)]
+    if let known = newest[key], known.date >= date { continue }
+    newest[key] = (unit, recordName, date)
+  }
+  // Sorted, because the first definition of a type name wins in the type → file map.
+  return newest.sorted { $0.key.lexicographicallyPrecedes($1.key) }
+    .map { ($0.value.unit, $0.value.recordName) }
+}
+
+/// Returns a target triple without architecture and version: "arm64-apple-ios17.0-simulator" is
+/// "apple-ios-simulator".
+private func platform(ofTarget target: String) -> String {
+  target.split(separator: "-").dropFirst().joined(separator: "-")
+    .filter { !$0.isNumber && $0 != "." }
+}
+
 /// Reads the Index Store and returns rich per-file data including types,
 /// members, references, and definitions. Also includes the type→file map
 /// for backward compatibility with dependency resolution.
@@ -85,12 +140,6 @@ func readIndexStore(
     store = try IndexStore(path: indexStorePath)
   } catch {
     throw ValidationError("Failed to open index store at \(indexStorePath): \(error)")
-  }
-
-  // Compare real paths: one store can mix spellings of the same directory, such as /tmp and
-  // /private/tmp for the app and its local packages.
-  let resolvedRoot: String? = sourceRoot.map {
-    URL(fileURLWithPath: $0).resolvingSymlinksInPath().path
   }
 
   let typeKinds: Set<SymbolKind> = [.struct, .class, .enum]
@@ -106,21 +155,10 @@ func readIndexStore(
   var getterPositions: [String: (line: Int, column: Int)] = [:]  // property USR → position
   var nesting = TypeNesting()
 
-  for unit in store.units {
-    // Skip system units (SDK frameworks, toolchain modules).
-    if unit.isSystem { continue }
-
+  for (unit, recordName) in currentUnits(
+    in: store, indexStorePath: indexStorePath, sourceRoot: sourceRoot)
+  {
     let mainFile = unit.mainFile
-    guard !mainFile.isEmpty else { continue }
-
-    // If sourceRoot is specified, only include files under it.
-    if let root = resolvedRoot {
-      let resolvedMain = URL(fileURLWithPath: mainFile).resolvingSymlinksInPath().path
-      guard resolvedMain.hasPrefix(root) else { continue }
-    }
-
-    guard let recordName = unit.recordName else { continue }
-
     let recordReader: RecordReader
     do {
       recordReader = try RecordReader(indexStore: store, recordName: recordName)

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // simFakeSimctlRunner is a SimctlRunner fake for testing ResolveAxeSimulator.
@@ -159,19 +160,21 @@ func TestSelectLatestIPhone_MalformedJSON(t *testing.T) {
 }
 
 func TestSelectAvailableSimulator(t *testing.T) {
+	isShutdown := func(d simDevice) bool { return d.State == stateShutdown }
+
 	t.Run("all booted returns empty", func(t *testing.T) {
 		devices := []simDevice{
 			{UDID: "A", State: "Booted"},
 			{UDID: "B", State: "Booted"},
 		}
-		udid, ok := selectAvailableSimulator(devices, "")
+		udid, ok := selectAvailableSimulator(devices, "", isShutdown)
 		if ok || udid != "" {
 			t.Errorf("expected (\"\", false), got (%q, %v)", udid, ok)
 		}
 	})
 
 	t.Run("empty devices returns empty", func(t *testing.T) {
-		udid, ok := selectAvailableSimulator(nil, "")
+		udid, ok := selectAvailableSimulator(nil, "", isShutdown)
 		if ok || udid != "" {
 			t.Errorf("expected (\"\", false), got (%q, %v)", udid, ok)
 		}
@@ -182,7 +185,7 @@ func TestSelectAvailableSimulator(t *testing.T) {
 			{UDID: "A", State: "Shutdown"},
 			{UDID: "B", State: "Shutdown"},
 		}
-		udid, ok := selectAvailableSimulator(devices, "B")
+		udid, ok := selectAvailableSimulator(devices, "B", isShutdown)
 		if !ok || udid != "B" {
 			t.Errorf("expected (\"B\", true), got (%q, %v)", udid, ok)
 		}
@@ -193,7 +196,7 @@ func TestSelectAvailableSimulator(t *testing.T) {
 			{UDID: "A", State: "Booted"},
 			{UDID: "B", State: "Shutdown"},
 		}
-		udid, ok := selectAvailableSimulator(devices, "A")
+		udid, ok := selectAvailableSimulator(devices, "A", isShutdown)
 		if !ok || udid != "B" {
 			t.Errorf("expected (\"B\", true), got (%q, %v)", udid, ok)
 		}
@@ -205,7 +208,7 @@ func TestSelectAvailableSimulator(t *testing.T) {
 			{UDID: "B", State: "Shutdown"},
 			{UDID: "C", State: "Shutdown"},
 		}
-		udid, ok := selectAvailableSimulator(devices, "MISSING")
+		udid, ok := selectAvailableSimulator(devices, "MISSING", isShutdown)
 		if !ok || udid != "B" {
 			t.Errorf("expected (\"B\", true), got (%q, %v)", udid, ok)
 		}
@@ -216,7 +219,7 @@ func TestSelectAvailableSimulator(t *testing.T) {
 			{UDID: "A", State: "Booted"},
 			{UDID: "B", State: "Shutdown"},
 		}
-		udid, ok := selectAvailableSimulator(devices, "")
+		udid, ok := selectAvailableSimulator(devices, "", isShutdown)
 		if !ok || udid != "B" {
 			t.Errorf("expected (\"B\", true), got (%q, %v)", udid, ok)
 		}
@@ -227,7 +230,7 @@ func TestSelectAvailableSimulator(t *testing.T) {
 			{UDID: "A", State: "Booted"},
 			{UDID: "B", State: "Booted"},
 		}
-		udid, ok := selectAvailableSimulator(devices, "A")
+		udid, ok := selectAvailableSimulator(devices, "A", isShutdown)
 		if ok || udid != "" {
 			t.Errorf("expected (\"\", false), got (%q, %v)", udid, ok)
 		}
@@ -260,6 +263,7 @@ func TestParseIOSVersion(t *testing.T) {
 }
 
 func TestResolveAxeSimulator_PreferredUDID(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	runner := &simFakeSimctlRunner{
 		devices: []simDevice{
 			{Name: "axe iPhone 16 Pro (1)", UDID: "AAA", State: "Shutdown"},
@@ -280,6 +284,7 @@ func TestResolveAxeSimulator_PreferredUDID(t *testing.T) {
 }
 
 func TestResolveAxeSimulator_PreferredUDID_NotFound(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	runner := &simFakeSimctlRunner{
 		devices: []simDevice{
 			{Name: "axe iPhone 16 Pro (1)", UDID: "AAA", State: "Shutdown"},
@@ -292,7 +297,20 @@ func TestResolveAxeSimulator_PreferredUDID_NotFound(t *testing.T) {
 	}
 }
 
-func TestResolveAxeSimulator_AutoSelectShutdown(t *testing.T) {
+func TestResolveAxeSimulator_SkipsLockedDevice(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	setPath, err := AxeDeviceSetPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(setPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	locks := NewDeviceLocks(setPath)
+	if err := locks.Lock("AAA"); err != nil {
+		t.Fatal(err)
+	}
+	defer locks.Unlock("AAA")
 	runner := &simFakeSimctlRunner{
 		devices: []simDevice{
 			{Name: "axe iPhone 16 Pro (1)", UDID: "AAA", State: "Booted"},
@@ -305,14 +323,64 @@ func TestResolveAxeSimulator_AutoSelectShutdown(t *testing.T) {
 		t.Fatalf("ResolveAxeSimulator: %v", err)
 	}
 	if udid != "BBB" {
-		t.Errorf("expected BBB (shutdown), got %s", udid)
+		t.Errorf("expected BBB (not locked), got %s", udid)
 	}
 	if isExternal {
 		t.Error("expected isExternal=false for auto-selected axe device")
 	}
 }
 
+func TestResolveAxeSimulator_AutoSelectIdle(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	setPath, err := AxeDeviceSetPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(setPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	leases, locks := idleLeases{setPath: setPath}, NewDeviceLocks(setPath)
+	runner := &simFakeSimctlRunner{devices: []simDevice{
+		{Name: "axe iPhone 16 Pro (1)", UDID: "IN-USE", State: stateBooted},
+		{Name: "axe iPhone 16 Pro (2)", UDID: "IDLE", State: stateBooted},
+		{Name: "axe iPhone 16 Pro (3)", UDID: "OFF", State: stateShutdown},
+	}}
+	if err := locks.Lock("IN-USE"); err != nil {
+		t.Fatal(err)
+	}
+	defer locks.Unlock("IN-USE")
+
+	resolve := func(want string) {
+		t.Helper()
+		udid, _, _, err := ResolveAxeSimulator(runner, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if udid != want {
+			t.Errorf("ResolveAxeSimulator() = %s, want %s", udid, want)
+		}
+	}
+
+	// A crashed axe left it.
+	resolve("IDLE")
+	// The choice is the same whether its time is over or not.
+	for _, until := range []time.Time{time.Now().Add(time.Minute), time.Now().Add(-time.Minute)} {
+		if err := leases.grant("IDLE", until); err != nil {
+			t.Fatal(err)
+		}
+		resolve("IDLE")
+	}
+	// Another process has it for a moment to shut it down.
+	runner.devices[1].State = stateShuttingDown
+	if err := locks.Lock("IDLE"); err != nil {
+		t.Fatal(err)
+	}
+	defer locks.Unlock("IDLE")
+	resolve("IDLE")
+}
+
 func TestResolveAxeSimulator_AutoCreate(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	runner := &simFakeSimctlRunner{
 		devices: []simDevice{},
 		allDevicesJSON: []byte(`{
@@ -339,6 +407,7 @@ func TestResolveAxeSimulator_AutoCreate(t *testing.T) {
 }
 
 func TestResolveAxeSimulator_CreateError(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	runner := &simFakeSimctlRunner{
 		devices: []simDevice{},
 		allDevicesJSON: []byte(`{
@@ -445,6 +514,7 @@ func TestParseDevicesJSON_MalformedJSON(t *testing.T) {
 }
 
 func TestResolveAxeSimulator_PreferredUDID_FallbackToStandardSet(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	runner := &simFakeSimctlRunner{
 		// axe set has no matching device
 		devices: []simDevice{
@@ -477,6 +547,7 @@ func TestResolveAxeSimulator_PreferredUDID_FallbackToStandardSet(t *testing.T) {
 }
 
 func TestResolveAxeSimulator_PreferredUDID_NotFoundAnywhere(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	runner := &simFakeSimctlRunner{
 		devices: []simDevice{
 			{Name: "axe iPhone 16 Pro (1)", UDID: "AAA", State: "Shutdown"},

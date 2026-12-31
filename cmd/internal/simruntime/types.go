@@ -115,6 +115,7 @@ type Manager interface {
 	GetSession(id string) (*SessionInfo, error)
 	StopSession(ctx context.Context, id string) error
 	InstallApp(ctx context.Context, id, appPath string) error
+	StartOver(ctx context.Context, id string) (bool, error)
 	// LaunchApp starts a new process of the app, ending a running one. It returns the process
 	// id, or 0 if that is unknown.
 	LaunchApp(ctx context.Context, id, bundleID string, env map[string]string, args []string) (pid int, err error)

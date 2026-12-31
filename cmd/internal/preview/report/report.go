@@ -36,9 +36,10 @@ type ReportOptions struct {
 	Format               string        // png, md, html, or json
 	PC                   build.ProjectConfig
 	Device               string
-	Concurrency          int            // 0 = auto, 1 = sequential (existing path)
-	ReuseBuild           bool           // skip xcodebuild and reuse artifacts from a previous build
-	NetworkRules         *nethook.Rules // nil leaves the app's network traffic alone
+	Concurrency          int             // 0 = auto, 1 = sequential (existing path)
+	ReuseBuild           bool            // skip xcodebuild and reuse artifacts from a previous build
+	NetworkRules         *nethook.Rules  // nil leaves the app's network traffic alone
+	Reuse                *platform.Reuse // nil starts with fresh simulators and shuts them down
 }
 
 const (
@@ -285,6 +286,7 @@ func createReportSession(ctx context.Context, opts ReportOptions, preparer *buil
 		Preparer:         preparer,
 		ReuseBuild:       opts.ReuseBuild,
 		NetworkRules:     opts.NetworkRules,
+		Reuse:            opts.Reuse,
 		BuildRunner:      br,
 		Toolchain:        tc,
 		AppRunner:        ar,

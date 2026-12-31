@@ -13,7 +13,6 @@ import (
 	"github.com/k-kohey/axe/internal/nethook"
 	"github.com/k-kohey/axe/internal/platform"
 	"github.com/k-kohey/axe/internal/preview/build"
-	"github.com/k-kohey/axe/internal/preview/codegen"
 	pb "github.com/k-kohey/axe/internal/preview/previewproto"
 	"github.com/k-kohey/axe/internal/preview/protocol"
 	"github.com/k-kohey/axe/internal/preview/runner"
@@ -29,13 +28,13 @@ type serveDeps struct {
 	newWatcher func(context.Context, string, SourceLister) (*watch.SharedWatcher, error)
 }
 
-func defaultServeDeps() serveDeps {
+func defaultServeDeps(reuse *platform.Reuse) serveDeps {
 	return serveDeps{
 		in:      os.Stdin,
 		out:     os.Stdout,
 		runners: defaultRunners,
 		newRuntime: func(deviceSetPath string) (simruntime.Manager, error) {
-			return simruntime.New(simruntime.WithDeviceSetPath(deviceSetPath))
+			return simruntime.New(simruntime.WithDeviceSetPath(deviceSetPath), simruntime.WithReuse(reuse))
 		},
 		newWatcher: func(ctx context.Context, watchRoot string, sl SourceLister) (*watch.SharedWatcher, error) {
 			return watch.NewSharedWatcher(ctx, watchRoot, sl)
@@ -194,6 +193,7 @@ func Run(opts RunOptions) error {
 	runtime, err := simruntime.New(
 		simruntime.WithDeviceSetPath(deviceSetPath),
 		simruntime.WithSkipOrphanCleanup(deviceSetPath == ""),
+		simruntime.WithReuse(opts.Reuse),
 	)
 	if err != nil {
 		done()
@@ -222,7 +222,6 @@ func Run(opts RunOptions) error {
 		}
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cleanupCancel()
-		terminateApp(cleanupCtx, bs, device, deviceSetPath, ar)
 		if err := os.Remove(dirs.Socket); err != nil && !os.IsNotExist(err) {
 			slog.Debug("Failed to remove socket", "path", dirs.Socket, "err", err)
 		}
@@ -251,13 +250,12 @@ func Run(opts RunOptions) error {
 
 	sendStatus(resultPhase(thunk.appStale))
 	done = step.begin("Launching app...")
-	pid, err := launchWithHotReload(ctx, bs, inj, thunk.dylibPath, dirs.Socket, device, deviceSetPath, runtimeApp)
+	launched, previewErr := showPreview(ctx, bs, inj, thunk.dylibPath, dirs.Socket, device, deviceSetPath, runtimeApp)
 	done()
-	if err != nil {
-		sendStopped("runtime_error", err.Error(), "")
-		return err
+	if !launched {
+		sendStopped("runtime_error", previewErr.Error(), "")
+		return previewErr
 	}
-	previewErr := codegen.ShowAtLaunch(ctx, dirs.Socket, thunk.dylibPath, pid)
 	reportPreviewFailure(ctx, previewErr)
 
 	ws := newWatchState(thunk, previewErr, opts.PreviewSelector, indexCache, builds, opts.MaxThunkFiles, opts.PreThunkDepth)
@@ -332,6 +330,7 @@ func runOneshot(ctx context.Context, opts RunOptions, br BuildRunner, tc Toolcha
 		Preparer:         opts.Preparer,
 		ReuseBuild:       opts.ReuseBuild,
 		NetworkRules:     opts.NetworkRules,
+		Reuse:            opts.Reuse,
 		BuildRunner:      br,
 		Toolchain:        tc,
 		AppRunner:        ar,
@@ -364,11 +363,12 @@ func runOneshot(ctx context.Context, opts RunOptions, br BuildRunner, tc Toolcha
 // RunServe is the multi-stream entry point for serve mode.
 // It reads AddStream/RemoveStream commands from stdin and manages
 // multiple preview streams concurrently via StreamManager.
-func RunServe(pc ProjectConfig, rules *nethook.Rules, strict bool, maxThunkFiles, preThunkDepth int) error {
+// A nil reuse gives every stream a fresh simulator.
+func RunServe(pc ProjectConfig, rules *nethook.Rules, reuse *platform.Reuse, strict bool, maxThunkFiles, preThunkDepth int) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 
-	return runServeWithDeps(ctx, pc, rules, strict, maxThunkFiles, preThunkDepth, defaultServeDeps())
+	return runServeWithDeps(ctx, pc, rules, strict, maxThunkFiles, preThunkDepth, defaultServeDeps(reuse))
 }
 
 func runServeWithDeps(ctx context.Context, pc ProjectConfig, rules *nethook.Rules, strict bool, maxThunkFiles, preThunkDepth int, deps serveDeps) error {

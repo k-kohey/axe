@@ -196,7 +196,7 @@ func Add(simctl SimctlRunner, deviceType, runtime string, setDefault bool, store
 }
 
 // Remove deletes a simulator from the axe device set.
-// Returns an error if the simulator is currently booted.
+// Returns an error if a session uses the simulator.
 func Remove(simctl SimctlRunner, udid string, store *ConfigStore) error {
 	deviceSetPath, err := AxeDeviceSetPath()
 	if err != nil {
@@ -221,12 +221,14 @@ func Remove(simctl SimctlRunner, udid string, store *ConfigStore) error {
 	if found == nil {
 		return fmt.Errorf("simulator %s not found in axe device set", udid)
 	}
-	if found.State == "Booted" {
-		return fmt.Errorf("simulator %s (%s) is currently booted; shut it down first", udid, found.Name)
-	}
-
 	deleteCtx, deleteCancel := simctlContext()
 	defer deleteCancel()
+	if found.State != stateShutdown {
+		// A device that was left running for the next preview may go. One in use may not.
+		if err := NewDevicePool(simctl, deviceSetPath, nil).stopUnused(deleteCtx, udid, true); err != nil {
+			return fmt.Errorf("cannot shut down simulator %s (%s): %w", udid, found.Name, err)
+		}
+	}
 	if err := simctl.Delete(deleteCtx, udid, deviceSetPath); err != nil {
 		return err
 	}

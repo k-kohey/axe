@@ -98,6 +98,11 @@ func (r *App) Launch(ctx context.Context, device, bundleID, deviceSetPath string
 	return platform.LaunchedPID(out, bundleID), nil
 }
 
+// StartOver does nothing: App never reuses anything.
+func (r *App) StartOver(context.Context) (bool, error) {
+	return false, nil
+}
+
 // --- FileCopy ---
 
 // FileCopy executes real file copy commands.

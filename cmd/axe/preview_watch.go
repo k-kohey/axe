@@ -9,6 +9,7 @@ var (
 	watchReuseBuild    bool
 	watchStrict        bool
 	watchHeadless      bool
+	watchFresh         bool
 	watchMaxThunkFiles int
 	watchPreThunkDepth int
 )
@@ -25,7 +26,7 @@ var previewWatchCmd = &cobra.Command{
 	Requires idb_companion (install via: brew install facebook/fb/idb-companion).`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		return runWatchLogic(args[0], watchSelector, watchReuseBuild, watchStrict, !watchHeadless, watchMaxThunkFiles, watchPreThunkDepth)
+		return runWatchLogic(args[0], watchSelector, watchReuseBuild, watchStrict, !watchHeadless, watchFresh, watchMaxThunkFiles, watchPreThunkDepth)
 	},
 }
 
@@ -36,5 +37,6 @@ func init() {
 	previewWatchCmd.Flags().BoolVar(&watchHeadless, "headless", false, "run simulator headlessly without a display window")
 	previewWatchCmd.Flags().IntVar(&watchMaxThunkFiles, "max-thunk-files", 32, "maximum number of tracked files for incremental thunk generation")
 	previewWatchCmd.Flags().IntVar(&watchPreThunkDepth, "pre-thunk-depth", 0, "dependency depth for initial thunk generation (0=target only, 1=direct deps)")
+	addFreshFlag(previewWatchCmd, &watchFresh, isCI())
 	previewCmd.AddCommand(previewWatchCmd)
 }

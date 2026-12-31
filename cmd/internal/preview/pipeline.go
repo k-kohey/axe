@@ -367,11 +367,10 @@ func relaunch(ctx context.Context, dylibPath string, dirs previewDirs, bs *build
 // prints message when the preview is shown. Like deploy, it returns nil once the thunk is in the app.
 func launchPreview(ctx context.Context, dylibPath, message string, dirs previewDirs, bs *build.Settings, wctx watchContext, ws *watchState) error {
 	ws.previewFailed = true // until the app shows it
-	pid, err := launchWithHotReload(ctx, bs, wctx.injection, dylibPath, dirs.Socket, wctx.device, wctx.deviceSetPath, wctx.app)
-	if err != nil {
-		return fmt.Errorf("launch: %w", err)
+	launched, previewErr := showPreview(ctx, bs, wctx.injection, dylibPath, dirs.Socket, wctx.device, wctx.deviceSetPath, wctx.app)
+	if !launched {
+		return previewErr
 	}
-	previewErr := codegen.ShowAtLaunch(ctx, dirs.Socket, dylibPath, pid)
 	ws.runs(dylibPath, previewErr)
 	reportPreviewFailure(ctx, previewErr)
 	if previewErr == nil {

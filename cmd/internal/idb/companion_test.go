@@ -1,8 +1,11 @@
 package idb
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -118,6 +121,9 @@ func TestStartWith_Success(t *testing.T) {
 	if !strings.Contains(args, "--grpc-port 0") {
 		t.Errorf("expected --grpc-port 0 in args: %s", args)
 	}
+	if !strings.Contains(args, "--terminate-offline 1") {
+		t.Errorf("expected --terminate-offline 1 in args: %s", args)
+	}
 }
 
 func TestStartWith_EmptyPort(t *testing.T) {
@@ -215,84 +221,79 @@ func TestStartWith_DeviceSetPath(t *testing.T) {
 	}
 }
 
-func TestBootWith_Success(t *testing.T) {
-	cmdr := newFakeCommander()
-
-	go writeToPipe(cmdr, `{"state":"Booted","udid":"ABCD-1234"}`+"\n")
-
-	companion, err := BootWith(cmdr, "ABCD-1234", "/tmp/axe-devices")
-	if err != nil {
+// fakeIDBCompanion puts a script named idb_companion into the PATH. It writes its
+// arguments to the returned file and then runs body.
+func fakeIDBCompanion(t *testing.T, body string) (argsFile string) {
+	t.Helper()
+	dir := t.TempDir()
+	argsFile = filepath.Join(dir, "args")
+	script := "#!/bin/sh\necho \"$*\" > '" + argsFile + "'\n" + body + "\n"
+	if err := os.WriteFile(filepath.Join(dir, "idb_companion"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if companion == nil {
-		t.Fatal("expected non-nil companion")
-	}
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	return argsFile
+}
 
-	args := strings.Join(cmdr.lastArgs, " ")
-	if !strings.Contains(args, "--boot ABCD-1234") {
-		t.Errorf("expected --boot ABCD-1234 in args: %s", args)
+func TestBoot(t *testing.T) {
+	tests := []struct {
+		name          string
+		deviceSetPath string
+		body          string
+		wantArgs      string
+		wantErr       string
+	}{
+		{
+			name:          "device set",
+			deviceSetPath: "/tmp/axe-devices",
+			body:          `echo "some log line"; echo '{"state":"Booted","udid":"ABCD-1234"}'`,
+			wantArgs:      "--boot ABCD-1234 --device-set-path /tmp/axe-devices",
+		},
+		{
+			name:     "Xcode's own set",
+			body:     `echo '{"state":"Booted","udid":"ABCD-1234"}'`,
+			wantArgs: "--boot ABCD-1234",
+		},
+		{
+			name:     "other state",
+			body:     `echo '{"state":"Creating"}'`,
+			wantArgs: "--boot ABCD-1234",
+			wantErr:  "did not report Booted state",
+		},
+		{
+			name:     "failure",
+			body:     "echo noise >&2; exit 3",
+			wantArgs: "--boot ABCD-1234",
+			wantErr:  "exit status 3",
+		},
 	}
-	if strings.Contains(args, "--headless") {
-		t.Errorf("non-headless boot should not include --headless in args: %s", args)
-	}
-	if !strings.Contains(args, "--device-set-path /tmp/axe-devices") {
-		t.Errorf("expected --device-set-path in args: %s", args)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			argsFile := fakeIDBCompanion(t, tt.body)
+
+			err := Boot(t.Context(), "ABCD-1234", tt.deviceSetPath)
+			if tt.wantErr == "" && err != nil {
+				t.Fatal(err)
+			}
+			if tt.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErr)) {
+				t.Errorf("Boot() error = %v, want %q", err, tt.wantErr)
+			}
+			// --headless would shut the simulator down together with idb_companion.
+			args, _ := os.ReadFile(argsFile)
+			if got := strings.TrimSpace(string(args)); got != tt.wantArgs {
+				t.Errorf("args = %q, want %q", got, tt.wantArgs)
+			}
+		})
 	}
 }
 
-func TestBootHeadlessWith_Success(t *testing.T) {
-	cmdr := newFakeCommander()
+func TestBoot_Canceled(t *testing.T) {
+	fakeIDBCompanion(t, "sleep 30")
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
 
-	go writeToPipe(cmdr, `{"state":"Booted","udid":"ABCD-1234"}`+"\n")
-
-	companion, err := BootHeadlessWith(cmdr, "ABCD-1234", "/tmp/axe-devices")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if companion == nil {
-		t.Fatal("expected non-nil companion")
-	}
-
-	args := strings.Join(cmdr.lastArgs, " ")
-	if !strings.Contains(args, "--boot ABCD-1234") {
-		t.Errorf("expected --boot ABCD-1234 in args: %s", args)
-	}
-	if !strings.Contains(args, "--headless 1") {
-		t.Errorf("expected --headless 1 in args: %s", args)
-	}
-	if !strings.Contains(args, "--device-set-path /tmp/axe-devices") {
-		t.Errorf("expected --device-set-path in args: %s", args)
-	}
-}
-
-func TestBootHeadlessWith_NoBootedState(t *testing.T) {
-	cmdr := newFakeCommander()
-
-	// JSON without "state":"Booted" — then EOF.
-	go writeToPipe(cmdr, `{"state":"Creating"}`+"\n")
-
-	_, err := BootHeadlessWith(cmdr, "ABCD-1234", "")
-	if err == nil {
-		t.Fatal("expected error when no Booted state is reported")
-	}
-	if !strings.Contains(err.Error(), "did not report Booted state") {
-		t.Errorf("unexpected error: %v", err)
-	}
-}
-
-func TestBootHeadlessWith_EmptyDeviceSetPath(t *testing.T) {
-	cmdr := newFakeCommander()
-
-	go writeToPipe(cmdr, `{"state":"Booted","udid":"XYZ"}`+"\n")
-
-	_, err := BootHeadlessWith(cmdr, "XYZ", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	args := strings.Join(cmdr.lastArgs, " ")
-	if strings.Contains(args, "--device-set-path") {
-		t.Errorf("should not include --device-set-path when empty: %s", args)
+	if err := Boot(ctx, "ABCD-1234", ""); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("Boot() error = %v, want %v", err, context.DeadlineExceeded)
 	}
 }
 
@@ -320,9 +321,9 @@ func newBlockingFakeCommander() (*fakeCommander, chan error) {
 func TestCompanionDone_ClosesOnExit(t *testing.T) {
 	cmdr, waitCh := newBlockingFakeCommander()
 
-	go writeToPipe(cmdr, `{"state":"Booted","udid":"TEST"}`+"\n")
+	go writeToPipe(cmdr, `{"grpc_swift_port":10882,"grpc_port":10882}`+"\n")
 
-	companion, err := BootHeadlessWith(cmdr, "TEST", "")
+	companion, err := StartWith(cmdr, "UDID-123", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -352,9 +353,9 @@ func TestCompanionDone_ClosesOnExit(t *testing.T) {
 func TestCompanionDone_ReportsExitError(t *testing.T) {
 	cmdr, waitCh := newBlockingFakeCommander()
 
-	go writeToPipe(cmdr, `{"state":"Booted","udid":"TEST"}`+"\n")
+	go writeToPipe(cmdr, `{"grpc_swift_port":10882,"grpc_port":10882}`+"\n")
 
-	companion, err := BootHeadlessWith(cmdr, "TEST", "")
+	companion, err := StartWith(cmdr, "UDID-123", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -366,30 +367,5 @@ func TestCompanionDone_ReportsExitError(t *testing.T) {
 	<-companion.Done()
 	if companion.Err() == nil || companion.Err().Error() != "signal: killed" {
 		t.Errorf("expected crash error, got %v", companion.Err())
-	}
-}
-
-func TestStartWith_DoneClosesOnExit(t *testing.T) {
-	cmdr, waitCh := newBlockingFakeCommander()
-
-	go writeToPipe(cmdr, `{"grpc_swift_port":10882,"grpc_port":10882}`+"\n")
-
-	companion, err := StartWith(cmdr, "UDID-123", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	select {
-	case <-companion.Done():
-		t.Fatal("Done() should not be closed while process is running")
-	default:
-	}
-
-	waitCh <- nil
-
-	select {
-	case <-companion.Done():
-	case <-time.After(2 * time.Second):
-		t.Fatal("Done() did not close after process exited")
 	}
 }

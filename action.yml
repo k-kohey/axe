@@ -7,6 +7,9 @@ inputs:
     description: Path to the Xcode workspace
   scheme:
     description: Xcode scheme (defaults to .axerc)
+  compare-with-base:
+    description: Also build the merge base, to post Before/After images and skip previews that look the same
+    default: 'false'
 runs:
   using: composite
   steps:
@@ -20,6 +23,7 @@ runs:
         PROJECT: ${{ inputs.project }}
         WORKSPACE: ${{ inputs.workspace }}
         SCHEME: ${{ inputs.scheme }}
+        COMPARE: ${{ inputs.compare-with-base == 'true' }}
       run: python3 -I "$GITHUB_ACTION_PATH/action/review.py" capture
     # A step of its own keeps the token out of the environment of the build. That is not full
     # isolation: code that runs in the build can still tamper with later steps of the job. Only
@@ -28,4 +32,5 @@ runs:
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
+        COMPARE: ${{ inputs.compare-with-base == 'true' }}
       run: python3 -I "$GITHUB_ACTION_PATH/action/review.py" comment

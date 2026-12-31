@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -18,6 +19,13 @@ import (
 func simctlContext() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), 30*time.Second)
 }
+
+// Device states as simctl prints them.
+const (
+	stateBooted       = "Booted"
+	stateShutdown     = "Shutdown"
+	stateShuttingDown = "Shutting Down"
+)
 
 type simDevice struct {
 	Name                 string `json:"name"`
@@ -64,9 +72,13 @@ func ensureAxeDeviceSet() (string, error) {
 //
 // Resolution priority:
 //  1. preferredUDID (from --device flag) — search axe set first, then standard set
-//  2. config.json defaultSimulator — Shutdown only; skip if Booted or absent
-//  3. First Shutdown device in the axe set
+//  2. config.json defaultSimulator — if no session uses it
+//  3. First unused device in the axe set
 //  4. Auto-create from the latest available iPhone
+//
+// A device is unused if no session holds its lock. Whether it runs does not matter, be it
+// because it was left running or because axe crashed: otherwise the preview would change
+// its device type depending on what ran before.
 //
 // When a device is found in the standard set (isExternal=true), deviceSetPath is
 // returned as "" so that downstream simctl commands target the default set.
@@ -74,20 +86,16 @@ func ensureAxeDeviceSet() (string, error) {
 // using them in other workflows (e.g. Xcode).
 //
 // NOTE: Race condition with concurrent processes
-// This function is not protected by a lock. When multiple axe preview processes
-// start simultaneously, the following races may occur:
-//   - Two processes both see a Shutdown device and select it before either boots it.
-//     The later boot will fail or the app will be overwritten on the same simulator.
-//   - Two processes both reach priority 4, finding no Shutdown devices, and each
+// The device is locked only when the session starts (DevicePool.AcquireUDID), not here. When
+// multiple axe preview processes start simultaneously, the following races may occur:
+//   - Two processes both select the same unused device. The later one fails with an error
+//     that says that the simulator is in use.
+//   - Two processes both reach priority 4, finding no unused devices, and each
 //     creates a new simulator. This results in duplicate devices but both work correctly.
 //
-// A proper fix would require either:
-//
-//	(A) Holding a file lock that spans selection through boot (simctl boot), or
-//	(B) A claim-file mechanism (e.g. devices/<udid>/.axe-claimed) checked before selection.
-//
-// Both add complexity and startup latency; the current behavior is acceptable for typical
-// usage since duplicate creation is harmless and same-device collision is unlikely in practice.
+// A proper fix would hold the lock from the selection on, which means to move the selection
+// into the runtime session. The current behavior is acceptable for typical usage since
+// duplicate creation is harmless and same-device collision is unlikely in practice.
 func ResolveAxeSimulator(simctl SimctlRunner, preferredUDID string) (udid, deviceSetPath string, isExternal bool, err error) {
 	deviceSetPath, err = ensureAxeDeviceSet()
 	if err != nil {
@@ -133,14 +141,19 @@ func ResolveAxeSimulator(simctl SimctlRunner, preferredUDID string) (udid, devic
 		return "", "", false, fmt.Errorf("simulator %s not found in axe device set or standard Xcode simulator set. Run 'axe preview simulator list' or 'xcrun simctl list devices' to see available devices", preferredUDID)
 	}
 
-	// Priority 2-3: pick a Shutdown simulator (config default preferred, then any).
+	// Priority 2-3: pick an unused simulator (config default preferred, then any).
 	var defaultUDID string
 	store, storeErr := NewConfigStore()
 	if storeErr == nil {
 		defaultUDID, _ = store.GetDefault()
 	}
 
-	if selected, ok := selectAvailableSimulator(devices, defaultUDID); ok {
+	locks := NewDeviceLocks(deviceSetPath)
+	isUnused := func(d simDevice) bool {
+		// A device that is shutting down is about to become unused; the session waits for it.
+		return d.State == stateShuttingDown || !locks.IsHeld(d.UDID)
+	}
+	if selected, ok := selectAvailableSimulator(devices, defaultUDID, isUnused); ok {
 		slog.Info("Using simulator", "udid", selected)
 		return selected, deviceSetPath, false, nil
 	}
@@ -161,33 +174,26 @@ func ResolveAxeSimulator(simctl SimctlRunner, preferredUDID string) (udid, devic
 	return createdUDID, deviceSetPath, false, nil
 }
 
-// selectAvailableSimulator picks a Shutdown simulator from devices.
-// defaultUDID is tried first; if it is Booted or absent, other Shutdown devices
-// are checked. Returns ("", false) if no Shutdown device is available.
-func selectAvailableSimulator(devices []simDevice, defaultUDID string) (string, bool) {
-	// Prefer the configured default if it is Shutdown.
+// selectAvailableSimulator picks an unused simulator from devices.
+// defaultUDID is tried first; if it is in use or absent, the other devices
+// are checked. Returns ("", false) if every device is in use.
+func selectAvailableSimulator(devices []simDevice, defaultUDID string, isUnused func(simDevice) bool) (string, bool) {
+	// Prefer the configured default if it is unused.
 	if defaultUDID != "" {
-		found := false
-		for _, d := range devices {
-			if d.UDID == defaultUDID {
-				found = true
-				if d.State == "Shutdown" {
-					return d.UDID, true
-				}
-				slog.Warn("Default simulator is in use, selecting another", "udid", defaultUDID, "state", d.State)
-				break
-			}
-		}
-		if !found {
+		i := slices.IndexFunc(devices, func(d simDevice) bool { return d.UDID == defaultUDID })
+		switch {
+		case i < 0:
 			slog.Warn("Default simulator not found in device set, falling back to auto-select", "udid", defaultUDID)
+		case isUnused(devices[i]):
+			return defaultUDID, true
+		default:
+			slog.Warn("Default simulator is in use, selecting another", "udid", defaultUDID, "state", devices[i].State)
 		}
 	}
 
-	// Fall back to the first Shutdown device.
-	for _, d := range devices {
-		if d.State == "Shutdown" {
-			return d.UDID, true
-		}
+	// Fall back to the first unused device.
+	if i := slices.IndexFunc(devices, isUnused); i >= 0 {
+		return devices[i].UDID, true
 	}
 	return "", false
 }

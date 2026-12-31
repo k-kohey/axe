@@ -117,7 +117,7 @@ func TestDevicePool_CleanupOrphans_SkipsDeviceLockedBySingleSession(t *testing.T
 	}
 	defer session.Unlock("SINGLE-1")
 
-	pool := NewDevicePool(runner, setPath)
+	pool := NewDevicePool(runner, setPath, nil)
 	if err := pool.CleanupOrphans(context.Background()); err != nil {
 		t.Fatalf("CleanupOrphans: %v", err)
 	}

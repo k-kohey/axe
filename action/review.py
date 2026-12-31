@@ -1,5 +1,6 @@
-"""Capture affected SwiftUI previews and publish visual changes on a PR."""
+"""Capture affected SwiftUI previews and post them on a PR."""
 import base64
+from contextlib import contextmanager
 import hashlib
 import html
 import json
@@ -21,7 +22,28 @@ def api(endpoint, method="GET", **data):
     return json.loads(subprocess.check_output(args + ["--input", "-"], input=json.dumps(data).encode()))
 
 
-def capture(pr, directory):
+@contextmanager
+def checked_out(revision):
+    """Switch the checkout itself to revision. Xcode would build a copy at another path from scratch."""
+    def read(*args):
+        return subprocess.check_output(["git", *args], text=True).strip()
+
+    original = read("rev-parse", "--abbrev-ref", "HEAD")
+    if original == "HEAD":  # detached
+        original = read("rev-parse", "HEAD")
+    changes = read("stash", "create")
+    # Git would replace ignored files without a warning, such as a generated project that revision still tracks.
+    subprocess.run(["git", "checkout", "--no-overwrite-ignore", "--detach", revision], check=True)
+    try:
+        yield
+    finally:
+        # --force: the build can change tracked files, such as Package.resolved.
+        subprocess.run(["git", "checkout", "--force", original, "--"], check=True)
+        if changes:
+            subprocess.run(["git", "stash", "apply", changes], check=True)
+
+
+def capture(pr, directory, compare):
     temp = directory.parent
     head = pr["head"]["sha"]
     base = subprocess.check_output(
@@ -34,18 +56,18 @@ def capture(pr, directory):
         if env.get(flag.upper()):
             args.append(f"--{flag}={env[flag.upper()]}")
 
-    worktree = temp / "axe-base"
     before, after = temp / "axe-before", temp / "axe-after"
-    # --force: a self-hosted runner deletes the directory between jobs, but Git still has it registered.
-    subprocess.run(["git", "worktree", "add", "--force", "--detach", str(worktree), base], check=True)
-    subprocess.run(args + ["--affected-by", head, "-o", str(before)], cwd=worktree, check=True)
-    subprocess.run(args + ["--affected-by", base, "--baseline", str(before), "-o", str(after)],
-                   check=True)
+    baseline = []
+    if compare:
+        with checked_out(base):
+            subprocess.run(args + ["--affected-by", head, "-o", str(before)], check=True)
+        baseline = ["--baseline", str(before)]
+    subprocess.run(args + ["--affected-by", base, *baseline, "-o", str(after)], check=True)
     entries = json.loads((after / "previews.json").read_text())
     if not entries:
-        print("No visual changes")
+        print("No previews to post")
         return
-    # Keep only changed pairs, under predictable names independent of PR paths.
+    # Use predictable names independent of PR paths.
     directory.mkdir()
     for i, entry in enumerate(entries):
         for field, source in (("image", after), ("before", before)):
@@ -83,7 +105,9 @@ def screenshots(directory, files):
         name = source if source in files else next(
             (path for path in entry["causes"] if path in files), None)
         if not name:
-            raise ValueError("No changed source for preview")
+            # An earlier step of the job changed a file that the PR does not change.
+            print(f"Skipping {source!r}: not affected by the files of the pull request")
+            continue
         anchor = anchor_line(files[name], line if name == source else 0)
         pair = []
         for field in ("before", "image"):
@@ -116,7 +140,7 @@ def publish(images, number, sha):
     return commit["sha"]
 
 
-def comment(pr, files, directory):
+def comment(pr, files, directory, compare):
     number, sha = pr["number"], pr["head"]["sha"]
     current = subprocess.check_output(
         ["gh", "api", f"repos/{env['GITHUB_REPOSITORY']}/pulls/{number}", "--jq", ".head.sha"],
@@ -141,10 +165,13 @@ def comment(pr, files, directory):
         for source, line, pair in entries:
             label = html.escape(source).replace(chr(96), "&#96;").replace("\n", " ")
             body.append(f"\n<code>{label}#L{line}</code>\n")
-            body.append("| Before | After |\n| --- | --- |")
             cells = [f'<img src="{base}/{index}.png?raw=true" width="320" />' for index in pair]
+            if not compare:
+                body += cells
+                continue
             if len(cells) == 1:
                 cells.insert(0, "No baseline")
+            body.append("| Before | After |\n| --- | --- |")
             body.append("| " + " | ".join(cells) + " |")
         position = dict(line=anchor, side="RIGHT") if anchor else dict(subject_type="file")
         api(endpoint, "POST", commit_id=sha, path=name, body="\n".join(body), **position)
@@ -157,12 +184,13 @@ def main(command):
     if pr["head"]["repo"]["full_name"] != env["GITHUB_REPOSITORY"]:
         raise ValueError("Fork PRs are unsupported")
     directory = Path(env["RUNNER_TEMP"]).resolve() / "axe-report"
+    compare = env["COMPARE"] == "true"
     if command == "capture":
-        capture(pr, directory)
+        capture(pr, directory, compare)
     elif command == "comment":
         files = {f["filename"]: f.get("patch", "") for f in api(f"pulls/{pr['number']}/files")
                  if f["status"] != "removed" and f["filename"].endswith(".swift")}
-        comment(pr, files, directory)
+        comment(pr, files, directory, compare)
     else:
         raise ValueError(f"Unknown command: {command}")
 

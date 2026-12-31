@@ -1,20 +1,22 @@
 package platform
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"sync"
 	"syscall"
+	"time"
 )
 
 // DeviceLocks tracks which simulators in a device set are in use by a live
 // process. A session holds an exclusive flock on <set>/<udid>.lock for as long
 // as it uses the device. The OS releases the flock on process exit (including
 // SIGKILL), so a Booted device whose lock is not held has no controlling
-// process and can be cleaned up as an orphan. Pool sessions and single-device
-// sessions take the same lock.
+// process. It can be cleaned up as an orphan, unless it was left running on
+// purpose (see idleLeases).
 //
 // An empty setPath denotes Xcode's own device set, which axe never cleans up;
 // locks there are no-ops.
@@ -62,6 +64,23 @@ func (l *DeviceLocks) Lock(udid string) error {
 	return nil
 }
 
+// LockWithin is Lock, but gives the current holder some time to finish. axe processes hold
+// the lock of an unused device for a moment while they shut it down.
+func (l *DeviceLocks) LockWithin(ctx context.Context, udid string, wait time.Duration) error {
+	deadline := time.Now().Add(wait)
+	for {
+		err := l.Lock(udid)
+		if err == nil || time.Now().After(deadline) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
 // Unlock releases the flock taken by Lock. The lock file stays on disk: if it
 // were unlinked, a process that already opened the old file could lock that
 // inode while another locks a newly created file for the same UDID. The file
@@ -90,10 +109,10 @@ func (l *DeviceLocks) IsHeld(udid string) bool {
 	if l.isXcodeDeviceSet() {
 		return true
 	}
-	f, err := os.OpenFile(l.path(udid), os.O_CREATE|os.O_RDWR, 0o600)
+	f, err := os.OpenFile(l.path(udid), os.O_RDWR, 0o600)
 	if err != nil {
-		// Can't open lock file → treat as held (safe default).
-		return true
+		// A device that was never locked has no file. Any other error → treat as held (safe default).
+		return !os.IsNotExist(err)
 	}
 	defer func() { _ = f.Close() }()
 
