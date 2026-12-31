@@ -2,10 +2,13 @@ package preview
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
+	"github.com/k-kohey/axe/internal/preview/build"
 	pb "github.com/k-kohey/axe/internal/preview/previewproto"
+	"github.com/k-kohey/axe/internal/preview/protocol"
 )
 
 func moveInput(x float64) *pb.Input {
@@ -66,5 +69,51 @@ func TestForwardInput_KeepsOrderAndStops(t *testing.T) {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("forwardInput did not stop")
+	}
+}
+
+// blockingBuild is a build that runs until its context is done.
+type blockingBuild struct {
+	fakeBuildRunner
+	started chan struct{}
+}
+
+func (b *blockingBuild) Build(ctx context.Context, _ []string) ([]byte, error) {
+	close(b.started)
+	<-ctx.Done()
+	return nil, errors.New("canceled")
+}
+
+func TestStreamLoop_ForwardsInputDuringRebuild(t *testing.T) {
+	pc, _, _ := setupSimRuntimeStreamTestProject(t, t.TempDir())
+	dirs, err := newPreviewDirs(pc.PrimaryPath(), "SIMRUNTIME-UDID")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hid := &recordingInputHandler{inputs: make(chan *pb.Input, 1)}
+	s := newTestStream("a")
+	s.forceRebuildCh = make(chan struct{}, 1)
+	s.hid = hid
+	s.dirs = dirs
+	rebuild := &blockingBuild{started: make(chan struct{})}
+	sm := newTestStreamManagerWithRunners(protocol.NewEventWriter(&syncBuffer{}))
+	sm.pc = pc
+	sm.build = rebuild
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = runStreamLoop(ctx, s, sm, &build.Settings{}, nil)
+	}()
+	defer func() { cancel(); <-done }()
+
+	s.forceRebuildCh <- struct{}{}
+	<-rebuild.started
+	queueInput(s.inputCh, moveInput(1))
+	select {
+	case <-hid.inputs:
+	case <-time.After(5 * time.Second):
+		t.Error("input waits for the rebuild")
 	}
 }

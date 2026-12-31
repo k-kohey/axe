@@ -255,6 +255,9 @@ func (s *PreviewSession) pictureOfApp(ctx context.Context, capture func(context.
 		return nil, err
 	}
 	if err := codegen.Ping(ctx, s.dirs.Socket); err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		s.appLaunched = false
 		return nil, fmt.Errorf("the app did not survive the preview: %w", err)
 	}

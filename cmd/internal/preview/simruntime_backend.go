@@ -168,7 +168,7 @@ func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream
 		return
 	}
 	if err := waitForPreview(ctx, s.dirs.Socket, dylibPath); err != nil {
-		if s.degraded {
+		if s.degraded && ctx.Err() == nil {
 			s.sendStopped(sm.ew, "runtime_error", err.Error(), "")
 			return
 		}
