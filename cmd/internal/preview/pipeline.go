@@ -2,10 +2,13 @@ package preview
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/k-kohey/axe/internal/preview/analysis"
 	"github.com/k-kohey/axe/internal/preview/build"
@@ -13,12 +16,12 @@ import (
 )
 
 // parseTrackedFiles parses all tracked files and builds fileThunkData slices.
-// sourceFile is treated specially: parseSourceFile is used instead of parseDependencyFile.
+// sourceFile is treated specially: parseSourceFile is used instead of parseDependencyFile,
+// and it is kept even without members to replace, because the thunk still shows its #Preview.
 // All parse errors (including sourceFile) are skipped with a debug log (lenient mode).
 // This is intentional: hot-reload triggers while the user is editing, so syntax errors
 // in the source file are expected and should not be fatal.
-// Callers that need stricter behavior (Run, switchFile) should check the result
-// for sourceFile presence after calling this function.
+// Callers that need stricter behavior should use resolveTarget.
 func parseTrackedFiles(sourceFile string, trackedFiles []string, cache *analysis.IndexStoreCache) []analysis.FileThunkData {
 	var files []analysis.FileThunkData
 	for _, tf := range trackedFiles {
@@ -34,7 +37,7 @@ func parseTrackedFiles(sourceFile string, trackedFiles []string, cache *analysis
 			slog.Debug("Skipping tracked file", "path", tf, "err", err)
 			continue
 		}
-		if len(types) == 0 {
+		if len(types) == 0 && tf != sourceFile {
 			continue
 		}
 		var moduleName string
@@ -53,113 +56,197 @@ func parseTrackedFiles(sourceFile string, trackedFiles []string, cache *analysis
 	return files
 }
 
-// hasFile reports whether files contains an entry for the given absolute path.
-func hasFile(files []analysis.FileThunkData, absPath string) bool {
-	for _, f := range files {
-		if f.AbsPath == absPath {
-			return true
-		}
-	}
-	return false
+// previewTarget is a source file with everything a thunk for its preview replaces.
+type previewTarget struct {
+	sourceFile string
+	depGraph   *analysis.DependencyGraph // nil = dependencies are unknown
+	files      []analysis.FileThunkData  // sourceFile and the dependencies with members to replace
+
+	// snapshots holds the code of files as it was when the target was resolved, by clean path.
+	snapshots map[string]analysis.Snapshot
 }
 
-// parseAndFilterTrackedFiles parses tracked files and syncs the trackedFiles
-// list to match. Files that were excluded (e.g. no types found) are removed
-// from trackedFiles so that changes to them trigger a full rebuild via the
-// untracked dependency path.
-//
-// Returns the filtered files, the synced trackedFiles list, and an error if
-// the sourceFile could not be parsed.
-func parseAndFilterTrackedFiles(sourceFile string, trackedFiles []string, cache *analysis.IndexStoreCache) (
-	[]analysis.FileThunkData, []string, error,
-) {
-	files := parseTrackedFiles(sourceFile, trackedFiles, cache)
-	if !hasFile(files, sourceFile) {
-		return nil, nil, fmt.Errorf("no types found in %s", sourceFile)
-	}
-
-	// Sync trackedFiles with the files that survived parsing.
-	keptPaths := make(map[string]bool, len(files))
-	for _, f := range files {
-		keptPaths[f.AbsPath] = true
-	}
-	var filtered []string
-	for _, tf := range trackedFiles {
-		if keptPaths[tf] {
-			filtered = append(filtered, tf)
+// resolveTarget collects sourceFile and its dependencies up to depth. Dependencies without
+// anything to replace are left out, so that changes to them trigger a rebuild.
+func resolveTarget(ctx context.Context, sourceFile string, depth int, cache *analysis.IndexStoreCache) (*previewTarget, error) {
+	graph, _, err := analysis.ResolveTransitiveDependencies(ctx, sourceFile, cache)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
 		}
+		slog.Warn("Failed to resolve dependencies, proceeding with target only", "err", err)
 	}
-	return files, filtered, nil
+	paths := []string{sourceFile}
+	if graph != nil {
+		paths = append(paths, graph.DepsUpTo(depth)...)
+	}
+	if _, _, err := analysis.SourceFile(sourceFile, cache); err != nil {
+		return nil, fmt.Errorf("parsing %s: %w", sourceFile, err)
+	}
+	if cache != nil && cache.FileData(sourceFile) == nil {
+		slog.Warn("Source file is not in the Index Store, so every edit will rebuild the app", "path", sourceFile)
+	}
+	files := parseTrackedFiles(sourceFile, paths, cache)
+	target := &previewTarget{sourceFile: sourceFile, depGraph: graph, files: files}
+	target.snapshots = takeSnapshots(target.paths())
+	slog.Debug("Resolved preview target", "source", sourceFile, "files", len(files))
+	return target, nil
 }
 
-// compilePipeline runs the parse → thunk → compile pipeline and returns the
-// resulting dylib path.
-//
-// Contract:
-//   - parseTrackedFiles may return empty results (nil). compilePipeline
-//     treats this as an error because thunk generation requires at least one type.
-//   - Callers that need different empty-result handling (e.g. rebuildAndRelaunch's
-//     sourceFile-only fallback) should call parseTrackedFiles directly.
-func compilePipeline(
-	ctx context.Context,
-	sourceFile string,
-	trackedFiles []string,
-	cache *analysis.IndexStoreCache,
-	bs *build.Settings,
-	dirs previewDirs,
-	previewSelector string,
-	counter int,
-	tc ToolchainRunner,
-) (string, error) {
-	files := parseTrackedFiles(sourceFile, trackedFiles, cache)
+func (t *previewTarget) paths() []string {
+	paths := make([]string, len(t.files))
+	for i, f := range t.files {
+		paths[i] = f.AbsPath
+	}
+	return paths
+}
+
+// takeSnapshots captures the given files by clean path. Files that cannot be parsed are left
+// out, which makes any later version of them count as changed.
+func takeSnapshots(paths []string) map[string]analysis.Snapshot {
+	snapshots := make(map[string]analysis.Snapshot, len(paths))
+	for _, path := range paths {
+		snapshot, err := analysis.TakeSnapshot(path)
+		if err != nil {
+			slog.Debug("Failed to take snapshot", "path", path, "err", err)
+			continue
+		}
+		snapshots[filepath.Clean(path)] = snapshot
+	}
+	return snapshots
+}
+
+// thunkJob holds what it takes to compile thunks for a preview, apart from the replaced files.
+type thunkJob struct {
+	sourceFile string
+	selector   string
+	counter    int
+	cache      *analysis.IndexStoreCache
+	bs         *build.Settings
+	dirs       previewDirs
+	toolchain  ToolchainRunner
+	strict     bool // fail instead of excluding members
+
+	reportAllErrors bool
+}
+
+// compile generates a thunk that replaces the members in files and returns its dylib path.
+func (j thunkJob) compile(ctx context.Context, files []analysis.FileThunkData) (string, error) {
 	if len(files) == 0 {
 		return "", fmt.Errorf("no types found in tracked files")
 	}
 
-	moduleName := moduleNameForSettings(sourceFile, bs, cache)
-	thunkPaths, err := codegen.GenerateThunks(files, moduleName, dirs.Thunk, previewSelector, sourceFile, counter)
+	moduleName := moduleNameForSettings(j.sourceFile, j.bs, j.cache)
+	thunkPaths, err := codegen.GenerateThunks(files, moduleName, j.dirs.Thunk, j.selector, j.sourceFile, j.counter)
 	if err != nil {
 		return "", fmt.Errorf("thunk: %w", err)
 	}
 
-	compileCfg := compileConfigFromSettings(bs)
-	compileCfg.ModuleName = moduleName
-	dylibPath, err := codegen.CompileThunk(ctx, thunkPaths, compileCfg, dirs.Thunk, dirs.Build, counter, sourceFile, tc)
+	cfg := compileConfigFromSettings(j.bs)
+	cfg.ModuleName = moduleName
+	cfg.ReportAllErrors = j.reportAllErrors
+	dylibPath, err := codegen.CompileThunk(ctx, thunkPaths, cfg, j.dirs.Thunk, j.dirs.Build, j.counter, j.sourceFile, j.toolchain)
 	if err != nil {
 		return "", fmt.Errorf("compile: %w", err)
 	}
-
 	return dylibPath, nil
 }
 
-func compileFullThunkFiles(
-	ctx context.Context,
-	sourceFile string,
-	files []analysis.FileThunkData,
-	cache *analysis.IndexStoreCache,
-	bs *build.Settings,
-	dirs previewDirs,
-	previewSelector string,
-	counter int,
-	tc ToolchainRunner,
-) (string, error) {
-	if len(files) == 0 {
-		return "", fmt.Errorf("no types found in tracked files")
+// maxExclusionRounds limits how often compileExcludingFailures retries. One round is not
+// enough because swiftc only runs its later checks once a file type-checks.
+const maxExclusionRounds = 3
+
+// compileExcludingFailures compiles like compile, but leaves out members the compiler rejects.
+// It returns the files with the members that were kept.
+//
+// A thunk cannot express every valid declaration, and swiftc compiles all members together, so
+// without this a single one of them would take hot reload away from the whole preview. Only use
+// it when the app was built from the same source: otherwise the errors are more likely the
+// user's, and should be reported instead.
+func (j thunkJob) compileExcludingFailures(ctx context.Context, files []analysis.FileThunkData) (string, []analysis.FileThunkData, error) {
+	j.reportAllErrors = !j.strict
+	dylibPath, err := j.compile(ctx, files)
+	if err == nil || j.strict {
+		return dylibPath, files, err
 	}
 
-	moduleName := moduleNameForSettings(sourceFile, bs, cache)
-	thunkPaths, err := codegen.GenerateThunks(files, moduleName, dirs.Thunk, previewSelector, sourceFile, counter)
-	if err != nil {
-		return "", fmt.Errorf("thunk: %w", err)
+	firstErr := err
+	kept := files
+	for range maxExclusionRounds {
+		var compileErr *codegen.CompileError
+		if ctx.Err() != nil || !errors.As(err, &compileErr) {
+			return "", nil, err
+		}
+		slog.Debug("Thunk does not compile, excluding the failing members", "err", err)
+		failing := compileErr.FailingMembers(kept, j.dirs.Thunk, j.counter)
+		if len(failing) == 0 {
+			break
+		}
+		kept = excludeMembers(kept, failing, j.sourceFile)
+		if dylibPath, err = j.compile(ctx, kept); err == nil {
+			reportExcluded(files, kept)
+			return dylibPath, kept, nil
+		}
 	}
 
-	compileCfg := compileConfigFromSettings(bs)
-	compileCfg.ModuleName = moduleName
-	dylibPath, err := codegen.CompileThunk(ctx, thunkPaths, compileCfg, dirs.Thunk, dirs.Build, counter, sourceFile, tc)
-	if err != nil {
-		return "", fmt.Errorf("compile: %w", err)
+	// The errors cannot be pinned on members. Replace nothing: the preview still shows, and
+	// edits outside of #Preview are picked up by rebuilding.
+	kept = nil
+	for _, f := range files {
+		if f.AbsPath == j.sourceFile {
+			kept = append(kept, f.Restrict(nil))
+		}
 	}
-	return dylibPath, nil
+	if dylibPath, err = j.compile(ctx, kept); err != nil {
+		slog.Debug("Thunk does not compile without replacements either", "err", err)
+		return "", nil, firstErr
+	}
+	reportExcluded(files, kept)
+	return dylibPath, kept, nil
+}
+
+// excludeMembers returns files without the failing members (Replacement.Member values by
+// AbsPath). Dependencies that have no members left are dropped.
+func excludeMembers(files []analysis.FileThunkData, failing map[string]map[int]bool, sourceFile string) []analysis.FileThunkData {
+	var kept []analysis.FileThunkData
+	for _, f := range files {
+		members := f.Members()
+		maps.DeleteFunc(members, func(m int, _ bool) bool { return failing[f.AbsPath][m] })
+		f = f.Restrict(members)
+		if len(f.Types) > 0 || f.AbsPath == sourceFile {
+			kept = append(kept, f)
+		}
+	}
+	return kept
+}
+
+// reportExcluded tells the user which members of files are missing in kept.
+func reportExcluded(files, kept []analysis.FileThunkData) {
+	keptMembers := make(map[string]map[int]bool, len(kept))
+	for _, f := range kept {
+		keptMembers[f.AbsPath] = f.Members()
+	}
+	var excluded []string
+	for _, f := range files {
+		describe := func(typeName, member string, r analysis.Replacement) {
+			if !keptMembers[f.AbsPath][r.Member] {
+				excluded = append(excluded, fmt.Sprintf("  %s.%s (%s:%d)", typeName, member, f.FileName, r.Line))
+			}
+		}
+		for _, t := range f.Types {
+			for _, p := range t.Properties {
+				describe(t.Name, p.Name, p.Replacement)
+			}
+			for _, m := range t.Methods {
+				describe(t.Name, m.Selector, m.Replacement)
+			}
+		}
+	}
+	if len(excluded) == 0 {
+		return
+	}
+	fmt.Fprintf(os.Stderr, "\nThese members cannot be hot-reloaded; editing them rebuilds the app instead (-v shows why):\n%s\n",
+		strings.Join(excluded, "\n"))
 }
 
 // moduleNameForSettings prefers the module recorded in build info, then the index store;

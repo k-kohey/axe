@@ -63,10 +63,13 @@ func FetchSettings(ctx context.Context, pc ProjectConfig, dirs ProjectDirs, r Ru
 	}
 
 	keys := map[string]string{
-		"PRODUCT_MODULE_NAME":        "",
-		"PRODUCT_BUNDLE_IDENTIFIER":  "",
-		"IPHONEOS_DEPLOYMENT_TARGET": "",
-		"SWIFT_VERSION":              "",
+		"PRODUCT_MODULE_NAME":                 "",
+		"PRODUCT_BUNDLE_IDENTIFIER":           "",
+		"IPHONEOS_DEPLOYMENT_TARGET":          "",
+		"SWIFT_VERSION":                       "",
+		"SWIFT_ACTIVE_COMPILATION_CONDITIONS": "",
+		"SWIFT_ENABLE_BARE_SLASH_REGEX":       "",
+		"OTHER_SWIFT_FLAGS":                   "",
 	}
 
 	scanner := bufio.NewScanner(strings.NewReader(string(out)))
@@ -93,6 +96,15 @@ func FetchSettings(ctx context.Context, pc ProjectConfig, dirs ProjectDirs, r Ru
 		BuiltProductsDir: builtProductsDir,
 		DeploymentTarget: keys["IPHONEOS_DEPLOYMENT_TARGET"],
 		SwiftVersion:     keys["SWIFT_VERSION"],
+	}
+
+	for condition := range strings.FieldsSeq(keys["SWIFT_ACTIVE_COMPILATION_CONDITIONS"]) {
+		s.SwiftFlags = append(s.SwiftFlags, "-D", condition)
+	}
+	s.SwiftFlags = append(s.SwiftFlags, parsingFlags(strings.Fields(keys["OTHER_SWIFT_FLAGS"]))...)
+	// On by default, and xcodebuild does not list it unless the project sets it.
+	if keys["SWIFT_ENABLE_BARE_SLASH_REGEX"] != "NO" {
+		s.SwiftFlags = append(s.SwiftFlags, "-enable-bare-slash-regex")
 	}
 
 	if s.ModuleName == "" {

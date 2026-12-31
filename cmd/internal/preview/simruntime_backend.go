@@ -3,12 +3,9 @@ package preview
 import (
 	"context"
 	"encoding/base64"
-	"errors"
 	"fmt"
 	"log/slog"
-	"path/filepath"
 
-	"github.com/k-kohey/axe/internal/preview/analysis"
 	"github.com/k-kohey/axe/internal/preview/build"
 	"github.com/k-kohey/axe/internal/preview/codegen"
 	pb "github.com/k-kohey/axe/internal/preview/previewproto"
@@ -135,12 +132,11 @@ func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream
 		sendStatus("reusing_build")
 	}
 
-	depGraph, trackedFiles, dylibPath, degraded, err := sm.compileInitialThunk(ctx, s, bs, prepared.Built, sendStatus)
+	thunk, err := compileLaunchThunk(ctx, sm.launchThunkConfig(s, bs, prepared.Built, sendStatus))
 	if err != nil {
 		s.sendStopped(sm.ew, "build_error", err.Error(), "")
 		return
 	}
-	s.degraded = degraded
 
 	sendStatus("installing")
 	terminateApp(ctx, bs, info.DeviceUDID, sm.deviceSetPath, s.appRunner)
@@ -157,18 +153,15 @@ func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream
 	s.loaderPath = loaderPath
 
 	sendStatus("running")
-	if err := launchWithHotReload(ctx, bs, loaderPath, dylibPath, s.dirs.Socket, info.DeviceUDID, sm.deviceSetPath, s.appRunner); err != nil {
+	if err := launchWithHotReload(ctx, bs, loaderPath, thunk.dylibPath, s.dirs.Socket, info.DeviceUDID, sm.deviceSetPath, s.appRunner); err != nil {
 		s.sendStopped(sm.ew, "runtime_error", err.Error(), "")
 		return
 	}
 
-	previewCount := 0
-	if blocks, parseErr := analysis.PreviewBlocks(s.file); parseErr == nil {
-		previewCount = len(blocks)
-	}
+	s.ws = newWatchState(thunk, initialSelector, sm.indexCache, sm.maxThunkFiles, sm.preThunkDepth)
 	if err := sm.ew.Send(&pb.Event{
 		StreamId: s.id,
-		Payload:  &pb.Event_StreamStarted{StreamStarted: &pb.StreamStarted{PreviewCount: int32(previewCount)}},
+		Payload:  &pb.Event_StreamStarted{StreamStarted: &pb.StreamStarted{PreviewCount: int32(s.ws.previewCount)}},
 	}); err != nil {
 		slog.Warn("Failed to send StreamStarted", "streamId", s.id, "err", err)
 	}
@@ -176,33 +169,6 @@ func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream
 	idbErrCh := make(chan error, 1)
 	go relaySimRuntimeVideo(ctx, sm.runtime, info.ID, sm.ew, s.id, info.DeviceUDID, s.file, idbErrCh)
 	go relaySimRuntimeEvents(ctx, sm.runtime, info.ID, idbErrCh)
-
-	if s.degraded {
-		sendStatus("degraded")
-		if err := runDegradedStreamLoop(ctx, s, sm, idbErrCh); err != nil {
-			slog.Info("Degraded stream loop exited", "streamId", s.id, "err", err)
-		}
-		return
-	}
-
-	initialLastUsed := make(map[string]int64, len(trackedFiles))
-	for i, f := range trackedFiles {
-		initialLastUsed[filepath.Clean(f)] = int64(i + 1)
-	}
-	s.ws = &watchState{
-		reloadCounter:   1,
-		previewSelector: "0",
-		previewIndex:    0,
-		previewCount:    previewCount,
-		skeletonMap:     buildSkeletonMap(trackedFiles),
-		trackedFiles:    trackedFiles,
-		depGraph:        depGraph,
-		indexCache:      sm.indexCache,
-		maxThunkFiles:   sm.maxThunkFiles,
-		preThunkDepth:   sm.preThunkDepth,
-		usageTick:       int64(len(trackedFiles)),
-		lastUsed:        initialLastUsed,
-	}
 
 	if sm.watcher != nil {
 		sm.watcher.AddListener(s.id, s.fileChangeCh)
@@ -213,71 +179,24 @@ func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream
 	}
 }
 
-func (sm *StreamManager) compileInitialThunk(ctx context.Context, s *stream, bs *build.Settings, builtThisLaunch bool, sendStatus func(string)) (*analysis.DependencyGraph, []string, string, bool, error) {
-	var depGraph *analysis.DependencyGraph
-	var trackedFiles []string
+// initialSelector is the preview a stream starts with.
+const initialSelector = "0"
 
-	compileAttempt := func() (string, error) {
-		sendStatus("compiling_thunk")
-		projectRoot := sm.pc.ProjectRoot()
-		cache, cacheErr := analysis.LoadIndexStore(ctx, s.dirs.IndexStorePath(), projectRoot)
-		if cacheErr != nil && ctx.Err() == nil {
-			slog.Warn("Index store cache unavailable for stream", "streamId", s.id, "err", cacheErr)
-		}
-		sm.indexCache.Set(cache)
-
-		dg, _, err := analysis.ResolveTransitiveDependencies(ctx, s.file, sm.indexCache.Get())
-		if err != nil && ctx.Err() == nil {
-			slog.Warn("Failed to resolve dependencies, proceeding with target only", "streamId", s.id, "err", err)
-		}
-		tf := []string{s.file}
-		if dg != nil {
-			tf = append(tf, dg.DepsUpTo(sm.preThunkDepth)...)
-		}
-
-		files, filtered, err := parseAndFilterTrackedFiles(s.file, tf, sm.indexCache.Get())
-		if err != nil {
-			return "", err
-		}
-		dylibPath, err := compileFullThunkFiles(ctx, s.file, files, sm.indexCache.Get(), bs, s.dirs, "0", 0, sm.toolchain)
-		if err != nil {
-			return "", err
-		}
-		depGraph = dg
-		trackedFiles = filtered
-		return dylibPath, nil
+func (sm *StreamManager) launchThunkConfig(s *stream, bs *build.Settings, justBuilt bool, onStatus func(string)) launchThunkConfig {
+	return launchThunkConfig{
+		sourceFile:    s.file,
+		selector:      initialSelector,
+		pc:            sm.pc,
+		bs:            bs,
+		dirs:          s.dirs,
+		indexCache:    sm.indexCache,
+		preThunkDepth: sm.preThunkDepth,
+		strict:        sm.strict,
+		build:         sm.build,
+		toolchain:     sm.toolchain,
+		justBuilt:     justBuilt,
+		onStatus:      onStatus,
 	}
-
-	strategy := NewCompileStrategy(true, true, false, sm.strict)
-	result, err := ExecuteCompileStrategy(ctx, strategy, map[CompileMode]CompileFunc{
-		CompileModeFull: func(context.Context) (string, error) {
-			dylibPath, err := compileAttempt()
-			if err != nil && !builtThisLaunch {
-				slog.Info("Optimistic launch failed; rebuilding and retrying once", "streamId", s.id, "err", err)
-				sendStatus("building")
-				if buildErr := build.Run(ctx, sm.pc, s.dirs.ProjectDirs, sm.build); buildErr != nil {
-					if errors.Is(buildErr, build.ErrRebuildUnsupported) {
-						// The app is not xcodebuild's to rebuild; keep the compile error.
-						return "", err
-					}
-					return "", fmt.Errorf("build failed: %w", buildErr)
-				}
-				build.ExtractCompilerPaths(ctx, bs, s.dirs.ProjectDirs)
-				dylibPath, err = compileAttempt()
-			}
-			return dylibPath, err
-		},
-		CompileModeMainOnly: func(context.Context) (string, error) {
-			return compileMainOnlyPipeline(ctx, s.file, bs, s.dirs, "0", 0, sm.toolchain)
-		},
-	})
-	if err != nil {
-		return nil, nil, "", false, err
-	}
-	if trackedFiles == nil {
-		trackedFiles = []string{s.file}
-	}
-	return depGraph, trackedFiles, result.DylibPath, result.Degraded, nil
 }
 
 func relaySimRuntimeVideo(ctx context.Context, manager simruntime.Manager, sessionID string, ew eventSender, streamID, device, file string, errCh chan<- error) {

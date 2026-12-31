@@ -253,6 +253,18 @@ public struct Axe_Analysis_MemberSource: Sendable {
 
   public var source: String = String()
 
+  /// Attributes and modifiers a replacement must repeat to match the declaration
+  /// (e.g. "@available(iOS 18, *) mutating").
+  public var modifiers: String = String()
+
+  /// Attributes of the enclosing declarations that an extension replacing this
+  /// member must repeat (e.g. "@available(iOS 18, *)").
+  public var contextAttributes: String = String()
+
+  /// Generic requirements of the enclosing extensions, without the "where" keyword
+  /// (e.g. "Content == Text").
+  public var contextRequirements: String = String()
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -593,7 +605,7 @@ extension Axe_Analysis_PreviewBlock: SwiftProtobuf.Message, SwiftProtobuf._Messa
 
 extension Axe_Analysis_MemberSource: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".MemberSource"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}type_name\0\u{1}line\0\u{1}kind\0\u{1}name\0\u{3}type_expr\0\u{1}signature\0\u{1}selector\0\u{3}body_line\0\u{1}source\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}type_name\0\u{1}line\0\u{1}kind\0\u{1}name\0\u{3}type_expr\0\u{1}signature\0\u{1}selector\0\u{3}body_line\0\u{1}source\0\u{1}modifiers\0\u{3}context_attributes\0\u{3}context_requirements\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -610,6 +622,9 @@ extension Axe_Analysis_MemberSource: SwiftProtobuf.Message, SwiftProtobuf._Messa
       case 7: try { try decoder.decodeSingularStringField(value: &self.selector) }()
       case 8: try { try decoder.decodeSingularInt32Field(value: &self.bodyLine) }()
       case 9: try { try decoder.decodeSingularStringField(value: &self.source) }()
+      case 10: try { try decoder.decodeSingularStringField(value: &self.modifiers) }()
+      case 11: try { try decoder.decodeSingularStringField(value: &self.contextAttributes) }()
+      case 12: try { try decoder.decodeSingularStringField(value: &self.contextRequirements) }()
       default: break
       }
     }
@@ -643,6 +658,15 @@ extension Axe_Analysis_MemberSource: SwiftProtobuf.Message, SwiftProtobuf._Messa
     if !self.source.isEmpty {
       try visitor.visitSingularStringField(value: self.source, fieldNumber: 9)
     }
+    if !self.modifiers.isEmpty {
+      try visitor.visitSingularStringField(value: self.modifiers, fieldNumber: 10)
+    }
+    if !self.contextAttributes.isEmpty {
+      try visitor.visitSingularStringField(value: self.contextAttributes, fieldNumber: 11)
+    }
+    if !self.contextRequirements.isEmpty {
+      try visitor.visitSingularStringField(value: self.contextRequirements, fieldNumber: 12)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -656,6 +680,9 @@ extension Axe_Analysis_MemberSource: SwiftProtobuf.Message, SwiftProtobuf._Messa
     if lhs.selector != rhs.selector {return false}
     if lhs.bodyLine != rhs.bodyLine {return false}
     if lhs.source != rhs.source {return false}
+    if lhs.modifiers != rhs.modifiers {return false}
+    if lhs.contextAttributes != rhs.contextAttributes {return false}
+    if lhs.contextRequirements != rhs.contextRequirements {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

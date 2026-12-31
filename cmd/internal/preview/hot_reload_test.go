@@ -87,151 +87,6 @@ func TestReloadMultiFile_SendsCompilingStatusInServeMode(t *testing.T) {
 	}
 }
 
-func TestClassifyChange_BodyOnly(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "V.swift")
-
-	base := `import SwiftUI
-
-struct V: View {
-    var body: some View {
-        Text("Hello")
-    }
-}
-`
-	if err := os.WriteFile(path, []byte(base), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	prevSkeleton, err := analysis.Skeleton(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Change only the body content.
-	modified := `import SwiftUI
-
-struct V: View {
-    var body: some View {
-        Text("World")
-            .bold()
-    }
-}
-`
-	if err := os.WriteFile(path, []byte(modified), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	strategy, newSkeleton := classifyChange(path, prevSkeleton)
-	if strategy != strategyHotReload {
-		t.Errorf("expected strategyHotReload, got %d", strategy)
-	}
-	if newSkeleton != prevSkeleton {
-		t.Errorf("skeleton should not change for body-only edit")
-	}
-}
-
-func TestClassifyChange_StoredPropertyAdded(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "V.swift")
-
-	base := `import SwiftUI
-
-struct V: View {
-    var body: some View {
-        Text("Hello")
-    }
-}
-`
-	if err := os.WriteFile(path, []byte(base), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	prevSkeleton, err := analysis.Skeleton(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Add a stored property → structural change.
-	modified := `import SwiftUI
-
-struct V: View {
-    @State var count = 0
-
-    var body: some View {
-        Text("Hello")
-    }
-}
-`
-	if err := os.WriteFile(path, []byte(modified), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	strategy, newSkeleton := classifyChange(path, prevSkeleton)
-	if strategy != strategyRebuild {
-		t.Errorf("expected strategyRebuild, got %d", strategy)
-	}
-	if newSkeleton == prevSkeleton {
-		t.Errorf("skeleton should differ for structural change")
-	}
-}
-
-func TestClassifyChange_FileUnreadable(t *testing.T) {
-	strategy, newSkeleton := classifyChange("/nonexistent/path.swift", "abc")
-	if strategy != strategyRebuild {
-		t.Errorf("expected strategyRebuild for unreadable file, got %d", strategy)
-	}
-	if newSkeleton != "" {
-		t.Errorf("expected empty skeleton for unreadable file, got %q", newSkeleton)
-	}
-}
-
-func TestClassifyChange_PreviewBodyOnly(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "V.swift")
-
-	base := `import SwiftUI
-
-struct V: View {
-    var body: some View {
-        Text("Hello")
-    }
-}
-
-#Preview {
-    V()
-}
-`
-	if err := os.WriteFile(path, []byte(base), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	prevSkeleton, err := analysis.Skeleton(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Change only the #Preview body.
-	modified := `import SwiftUI
-
-struct V: View {
-    var body: some View {
-        Text("Hello")
-    }
-}
-
-#Preview {
-    V()
-        .preferredColorScheme(.dark)
-}
-`
-	if err := os.WriteFile(path, []byte(modified), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	strategy, _ := classifyChange(path, prevSkeleton)
-	if strategy != strategyHotReload {
-		t.Errorf("expected strategyHotReload for #Preview body change, got %d", strategy)
-	}
-}
-
 func TestSwitchFile_NonexistentPath(t *testing.T) {
 	ws := &watchState{}
 	pc, _ := NewProjectConfig("dummy.xcodeproj", "", "Scheme", "")
@@ -453,45 +308,6 @@ func TestReadStdinCommands_NonServeMode(t *testing.T) {
 	_ = w.Close()
 }
 
-func TestClassifyChange_ImportAdded(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "V.swift")
-
-	base := `import SwiftUI
-
-struct V: View {
-    var body: some View {
-        Text("Hello")
-    }
-}
-`
-	if err := os.WriteFile(path, []byte(base), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	prevSkeleton, err := analysis.Skeleton(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	modified := `import SwiftUI
-import MapKit
-
-struct V: View {
-    var body: some View {
-        Text("Hello")
-    }
-}
-`
-	if err := os.WriteFile(path, []byte(modified), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	strategy, _ := classifyChange(path, prevSkeleton)
-	if strategy != strategyRebuild {
-		t.Errorf("expected strategyRebuild for import addition, got %d", strategy)
-	}
-}
-
 func TestEvictLRU(t *testing.T) {
 	t.Run("no eviction needed", func(t *testing.T) {
 		tracked := []string{"/src/Target.swift", "/src/A.swift", "/src/B.swift"}
@@ -622,7 +438,6 @@ func TestTryIncrementalReload_StaleThreshold(t *testing.T) {
 func TestTryIncrementalReload_NilDepGraph(t *testing.T) {
 	ws := &watchState{
 		trackedFiles: []string{"/src/Target.swift"},
-		skeletonMap:  map[string]string{"/src/Target.swift": "h1"},
 		depGraph:     nil,
 	}
 	result := tryIncrementalReload(
@@ -643,7 +458,6 @@ func TestTryIncrementalReload_NilDepGraph(t *testing.T) {
 func TestTryIncrementalReload_AllFilesAlreadyTracked(t *testing.T) {
 	ws := &watchState{
 		trackedFiles: []string{"/src/Target.swift", "/src/A.swift"},
-		skeletonMap:  map[string]string{"/src/Target.swift": "h1", "/src/A.swift": "h2"},
 		depGraph:     analysis.NewDependencyGraph([]string{"/src/Target.swift", "/src/A.swift"}),
 		lastUsed:     make(map[string]int64),
 	}
@@ -665,7 +479,6 @@ func TestTryIncrementalReload_AllFilesAlreadyTracked(t *testing.T) {
 func TestTryIncrementalReload_OutsideDepGraph(t *testing.T) {
 	ws := &watchState{
 		trackedFiles: []string{"/src/Target.swift"},
-		skeletonMap:  map[string]string{"/src/Target.swift": "h1"},
 		depGraph:     analysis.NewDependencyGraph([]string{"/src/Target.swift", "/src/A.swift"}),
 		lastUsed:     make(map[string]int64),
 	}

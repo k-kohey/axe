@@ -25,7 +25,6 @@ func newTestStream(id string) *stream {
 			previewSelector: "0",
 			previewIndex:    0,
 			previewCount:    3,
-			skeletonMap:     make(map[string]string),
 			trackedFiles:    []string{"/path/to/HogeView.swift"},
 		},
 	}

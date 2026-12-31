@@ -58,6 +58,15 @@ message MemberSource {
   string selector = 7;
   int32 body_line = 8;
   string source = 9;
+  // Attributes and modifiers a replacement must repeat to match the declaration
+  // (e.g. "@available(iOS 18, *) mutating").
+  string modifiers = 10;
+  // Attributes of the enclosing declarations that an extension replacing this
+  // member must repeat (e.g. "@available(iOS 18, *)").
+  string context_attributes = 11;
+  // Generic requirements of the enclosing extensions, without the "where" keyword
+  // (e.g. "Content == Text").
+  string context_requirements = 12;
 }
 
 message ParseResult {

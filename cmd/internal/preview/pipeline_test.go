@@ -5,6 +5,7 @@ import (
 	"github.com/k-kohey/axe/internal/preview/build"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -77,7 +78,7 @@ func TestModuleNameForSourceFallsBack(t *testing.T) {
 	}
 }
 
-func TestCompileFullThunkFilesUsesSourceModule(t *testing.T) {
+func TestThunkJobUsesSourceModule(t *testing.T) {
 	dir := t.TempDir()
 	sourcePath := filepath.Join(dir, "FeatureView.swift")
 	if err := os.WriteFile(sourcePath, []byte(`import SwiftUI
@@ -115,7 +116,8 @@ struct FeatureView: View {
 	}
 	tc := &fakeToolchainRunner{sdkPathResult: "/fake/sdk"}
 
-	if _, err := compileFullThunkFiles(context.Background(), sourcePath, files, cache, bs, dirs, "0", 0, tc); err != nil {
+	job := thunkJob{sourceFile: sourcePath, selector: "0", cache: cache, bs: bs, dirs: dirs, toolchain: tc}
+	if _, err := job.compile(context.Background(), files); err != nil {
 		t.Fatal(err)
 	}
 
@@ -385,27 +387,9 @@ struct Model {
 	}
 }
 
-func TestHasFile(t *testing.T) {
-	files := []analysis.FileThunkData{
-		{AbsPath: "/a/B.swift"},
-		{AbsPath: "/a/C.swift"},
-	}
-
-	if !hasFile(files, "/a/B.swift") {
-		t.Error("hasFile should return true for existing path")
-	}
-	if hasFile(files, "/a/D.swift") {
-		t.Error("hasFile should return false for missing path")
-	}
-	if hasFile(nil, "/a/B.swift") {
-		t.Error("hasFile should return false for nil slice")
-	}
-}
-
-func TestParseAndFilterTrackedFiles_SourceMissing(t *testing.T) {
+func TestResolveTarget_SourceWithoutViewOrPreview(t *testing.T) {
 	dir := t.TempDir()
 
-	// Source file without View (parseSourceFile will fail → skipped).
 	sourcePath := filepath.Join(dir, "NoView.swift")
 	if err := os.WriteFile(sourcePath, []byte(`import Foundation
 
@@ -426,47 +410,13 @@ struct Model {
 		},
 	})
 
-	_, _, err := parseAndFilterTrackedFiles(sourcePath, []string{sourcePath}, cache)
+	_, err := resolveTarget(context.Background(), sourcePath, 0, cache)
 	if err == nil {
-		t.Fatal("expected error when sourceFile is not in results")
+		t.Fatal("expected error for a file that has nothing to preview")
 	}
-}
-
-func TestCompilePipeline_EmptyParseResult(t *testing.T) {
-	dir := t.TempDir()
-
-	// Source file without any View type → parseTrackedFiles returns empty.
-	sourcePath := filepath.Join(dir, "NoView.swift")
-	if err := os.WriteFile(sourcePath, []byte(`import Foundation
-
-struct Model {
-    var name: String
-}
-`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	analysis.ResetCache()
-
-	// No View type in cache.
-	cache := buildTestCache(map[string]*pb.IndexFileData{
-		sourcePath: {
-			Types: []*pb.IndexTypeInfo{
-				{Name: "Model", Kind: pb.TypeKind_TYPE_KIND_STRUCT, AccessLevel: "internal"},
-			},
-		},
-	})
-
-	bs := &build.Settings{ModuleName: "TestModule"}
-	dirs := previewDirs{Thunk: dir}
-
-	tc := &fakeToolchainRunner{sdkPathResult: "/fake/sdk"}
-	_, err := compilePipeline(context.Background(), sourcePath, []string{sourcePath}, cache, bs, dirs, "0", 0, tc)
-	if err == nil {
-		t.Fatal("expected error for empty parse result, got nil")
-	}
-	expected := "no types found in tracked files"
-	if err.Error() != expected {
-		t.Errorf("expected %q, got %q", expected, err.Error())
+	// The cause is reported, so that a broken setup does not look like a problem of the file.
+	if _, _, cause := analysis.SourceFile(sourcePath, cache); !strings.Contains(err.Error(), cause.Error()) {
+		t.Errorf("error %q does not include the cause %q", err, cause)
 	}
 }
 
@@ -614,7 +564,7 @@ struct V: View {
 	}
 }
 
-func TestParseAndFilterTrackedFiles_NoCollision(t *testing.T) {
+func TestResolveTarget_SourceAndDependency(t *testing.T) {
 	dir := t.TempDir()
 
 	sourcePath := filepath.Join(dir, "MainView.swift")
@@ -642,8 +592,9 @@ struct HelperView: View {
 	}
 	analysis.ResetCache()
 
-	cache := buildTestCache(map[string]*pb.IndexFileData{
+	cache := analysis.NewIndexStoreCache(map[string]*pb.IndexFileData{
 		sourcePath: {
+			ReferencedTypeNames: []string{"HelperView"},
 			Types: []*pb.IndexTypeInfo{
 				{
 					Name: "MainView", Kind: pb.TypeKind_TYPE_KIND_STRUCT, AccessLevel: "internal",
@@ -665,18 +616,18 @@ struct HelperView: View {
 				},
 			},
 		},
-	})
+	}, map[string][]string{"HelperView": {depPath}})
 
-	files, tracked, err := parseAndFilterTrackedFiles(sourcePath, []string{sourcePath, depPath}, cache)
+	target, err := resolveTarget(context.Background(), sourcePath, 1, cache)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if len(files) != 2 {
-		t.Fatalf("files count = %d, want 2", len(files))
+	if got, want := target.paths(), []string{sourcePath, depPath}; !slices.Equal(got, want) {
+		t.Fatalf("paths = %v, want %v", got, want)
 	}
-	if len(tracked) != 2 {
-		t.Errorf("tracked count = %d, want 2", len(tracked))
+	if len(target.snapshots) != 2 {
+		t.Errorf("snapshot count = %d, want 2", len(target.snapshots))
 	}
 }
 

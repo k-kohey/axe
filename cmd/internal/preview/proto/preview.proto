@@ -99,7 +99,7 @@ message StreamStopped {
 
 // StreamStatus reports progress during stream initialization.
 message StreamStatus {
-  string phase = 1;  // "booting", "building", "installing", "running", "degraded"
+  string phase = 1;  // "booting", "building", "compiling_thunk", "installing", "running"
 }
 
 // ProtocolError reports a protocol-level error (e.g. invalid command JSON).

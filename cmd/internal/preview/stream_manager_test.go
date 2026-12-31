@@ -928,7 +928,7 @@ func waitForStreamCount(t *testing.T, sm *StreamManager, n int, timeout time.Dur
 	}
 }
 
-func TestDegradedStreamLoop_RejectsCommands(t *testing.T) {
+func TestStreamLoop_ExitsOnRuntimeError(t *testing.T) {
 	t.Parallel()
 
 	var buf syncBuffer
@@ -936,69 +936,8 @@ func TestDegradedStreamLoop_RejectsCommands(t *testing.T) {
 	sm := newTestStreamManagerWithRunners(ew)
 
 	s := &stream{
-		id:             "degraded-1",
-		degraded:       true,
-		switchFileCh:   make(chan string, 1),
-		nextPreviewCh:  make(chan struct{}, 1),
-		forceRebuildCh: make(chan struct{}, 1),
-		inputCh:        make(chan *pb.Input, 1),
-		fileChangeCh:   make(chan string, 1),
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	idbErrCh := make(chan error, 1)
-
-	// Start degraded loop in a goroutine.
-	loopDone := make(chan error, 1)
-	go func() {
-		loopDone <- runDegradedStreamLoop(ctx, s, sm, idbErrCh)
-	}()
-
-	// Send commands that should be rejected.
-	s.switchFileCh <- "/new/file.swift"
-	s.nextPreviewCh <- struct{}{}
-	s.forceRebuildCh <- struct{}{}
-
-	// Wait for all 3 rejection events.
-	waitForEvents(t, &buf, 3, 2*time.Second)
-
-	// Cancel context to stop the loop.
-	cancel()
-
-	select {
-	case err := <-loopDone:
-		if err != nil {
-			t.Fatalf("degraded loop returned unexpected error: %v", err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for degraded loop to exit")
-	}
-
-	events := collectEvents(t, &buf)
-	if len(events) != 3 {
-		t.Fatalf("expected 3 rejection events, got %d", len(events))
-	}
-	for i, e := range events {
-		if e.StreamStatus == nil {
-			t.Errorf("event %d: expected StreamStatus, got %+v", i, e)
-			continue
-		}
-		if phase, _ := e.StreamStatus["phase"].(string); phase != "degraded" {
-			t.Errorf("event %d: phase = %q, want \"degraded\"", i, phase)
-		}
-	}
-}
-
-func TestDegradedStreamLoop_ExitsOnRuntimeError(t *testing.T) {
-	t.Parallel()
-
-	var buf syncBuffer
-	ew := protocol.NewEventWriter(&buf)
-	sm := newTestStreamManagerWithRunners(ew)
-
-	s := &stream{
-		id:             "degraded-runtime-error",
-		degraded:       true,
+		id:             "runtime-error",
+		ws:             &watchState{},
 		switchFileCh:   make(chan string, 1),
 		nextPreviewCh:  make(chan struct{}, 1),
 		forceRebuildCh: make(chan struct{}, 1),
@@ -1011,7 +950,7 @@ func TestDegradedStreamLoop_ExitsOnRuntimeError(t *testing.T) {
 
 	loopDone := make(chan error, 1)
 	go func() {
-		loopDone <- runDegradedStreamLoop(ctx, s, sm, idbErrCh)
+		loopDone <- runStreamLoop(ctx, s, sm, &build.Settings{}, idbErrCh)
 	}()
 
 	idbErrCh <- fmt.Errorf("runtime stream failed")
@@ -1022,7 +961,7 @@ func TestDegradedStreamLoop_ExitsOnRuntimeError(t *testing.T) {
 			t.Fatal("expected error on runtime failure, got nil")
 		}
 	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for degraded loop to exit on runtime failure")
+		t.Fatal("timed out waiting for the loop to exit on runtime failure")
 	}
 
 	// Verify StreamStopped was sent.

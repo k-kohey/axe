@@ -171,11 +171,13 @@ axe preview watch <source-file.swift> [flags]
 
 Watch the source file for changes and hot-reload the preview. Body-only changes are hot-reloaded without rebuilding; structural changes trigger a full rebuild automatically. When an untracked dependency file changes, axe attempts an incremental reload (adding the file to the tracked set) before falling back to a full rebuild.
 
+Errors do not end the session. When the source does not build, the last successful build stays on screen and the next change to a Swift file retries the build. When single members cannot be hot-reloaded, axe lists them and rebuilds the app when you edit them; everything else is still hot-reloaded.
+
 | Flag | Description |
 |---|---|
 | `--preview` | Select a `#Preview` block by title or index |
 | `--reuse-build` | Skip xcodebuild and reuse previous build artifacts |
-| `--strict` | Require full thunk compilation (no degraded fallback) |
+| `--strict` | Fail instead of excluding code that cannot be hot-reloaded |
 | `--headless` | Run simulator headlessly without a display window |
 | `--max-thunk-files` | Maximum number of tracked files for incremental thunk generation (default `32`, `0` = unlimited) |
 | `--pre-thunk-depth` | Dependency depth for initial thunk generation (`0` = target only, `1` = direct deps; default `0`) |
@@ -190,7 +192,7 @@ Run as a multi-stream IDE backend. Streams are managed via JSON Lines commands o
 
 | Flag | Description |
 |---|---|
-| `--strict` | Require full thunk compilation (no degraded fallback) |
+| `--strict` | Fail instead of excluding code that cannot be hot-reloaded |
 | `--max-thunk-files` | Maximum number of tracked files for incremental thunk generation (default `32`, `0` = unlimited) |
 | `--pre-thunk-depth` | Dependency depth for initial thunk generation (`0` = target only, `1` = direct deps; default `0`) |
 
@@ -444,14 +446,14 @@ Point axe at the file with `--build-info <file>` or `BUILD_INFO=<file>` in `.axe
 }
 ```
 
-`schemaVersion` (`1`), `appBundlePath` and `appBundleId` (the simulator app that links the module) are required, and `swiftcArguments` must include an iOS simulator `-target`; `module` owns the previewed `sourceFiles`, and the rest is optional. axe reads `-target`, `-swift-version` and `-Xcc -fmodule-map-file=` from `swiftcArguments`, and takes `-I` / `-F` paths from `moduleSearchPaths` / `frameworkSearchPaths`. Relative paths (including those in the index store) are resolved against the project root (the directory of `--project`/`--workspace`, or the current directory); absolute paths are used as is. The producer must build the app with `-Xfrontend -enable-implicit-dynamic -Xfrontend -enable-private-imports` on the module, which axe otherwise adds through `xcodebuild`. Read-only build outputs are fine: axe stages a writable copy of the app.
+`schemaVersion` (`1`), `appBundlePath` and `appBundleId` (the simulator app that links the module) are required, and `swiftcArguments` must include an iOS simulator `-target`; `module` owns the previewed `sourceFiles`, and the rest is optional. axe reads `-target`, `-swift-version`, `-D`, `-enable-bare-slash-regex` and `-Xcc -fmodule-map-file=` from `swiftcArguments`, and takes `-I` / `-F` paths from `moduleSearchPaths` / `frameworkSearchPaths`. Relative paths (including those in the index store) are resolved against the project root (the directory of `--project`/`--workspace`, or the current directory); absolute paths are used as is. The producer must build the app with `-Xfrontend -enable-implicit-dynamic -Xfrontend -enable-private-imports` on the module, which axe otherwise adds through `xcodebuild`. Read-only build outputs are fine: axe stages a writable copy of the app.
 
 ## Known Issues
 
 ### Hot Reload (`preview watch`)
 
 - **Stored properties cannot be hot-reloaded**: `let`, `@State`, `@Published` etc. change memory layout and automatically trigger a full rebuild. Computed properties and methods are hot-reloaded.
-- **Generic/static/class methods and initializers are not hot-reloaded**.
+- **Generic/static/class methods and initializers are not hot-reloaded**: Editing them triggers a full rebuild.
 - **Without the Index Store, only direct (1-level) dependencies are watched**: Transitive dependency detection relies on the Index Store that `xcodebuild` generates. If the Index Store is unavailable (e.g. before the first build or after deleting DerivedData), axe falls back to 1-level resolution — changes to indirect dependencies will not trigger hot-reload until the next build regenerates the Index Store.
 
 ### Source Parsing

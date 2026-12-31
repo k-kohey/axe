@@ -72,6 +72,36 @@ func TestFetchSettings_ParsesAllFields(t *testing.T) {
 	}
 }
 
+func TestFetchSettings_SwiftFlags(t *testing.T) {
+	t.Parallel()
+
+	const required = "PRODUCT_MODULE_NAME = TestModule\nPRODUCT_BUNDLE_IDENTIFIER = com.example.TestModule\nIPHONEOS_DEPLOYMENT_TARGET = 17.0\n"
+	tests := []struct {
+		name     string
+		settings string
+		want     []string
+	}{
+		{"defaults", "", []string{"-enable-bare-slash-regex"}},
+		{
+			"custom", "SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG HOGE\nOTHER_SWIFT_FLAGS = -DFUGA -Xfrontend -debug\nSWIFT_ENABLE_BARE_SLASH_REGEX = NO\n",
+			[]string{"-D", "DEBUG", "-D", "HOGE", "-DFUGA"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := &fakeRunner{fetchOutput: []byte(required + tt.settings)}
+			pc := ProjectConfig{Project: "/tmp/TestProject.xcodeproj", Scheme: "TestScheme"}
+			bs, err := FetchSettings(context.Background(), pc, ProjectDirs{Build: t.TempDir()}, r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(bs.SwiftFlags, tt.want) {
+				t.Errorf("SwiftFlags = %v, want %v", bs.SwiftFlags, tt.want)
+			}
+		})
+	}
+}
+
 func TestFetchSettings_BuiltProductsDir(t *testing.T) {
 	t.Parallel()
 

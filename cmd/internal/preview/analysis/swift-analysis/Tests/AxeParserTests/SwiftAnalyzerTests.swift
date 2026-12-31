@@ -643,3 +643,98 @@ struct CrashRegressionTests {
     #expect(result.previews[0].source.contains("HogeView()"))
   }
 }
+
+@Suite("MemberSource extraction — replacement context")
+struct ReplacementContextTests {
+  @Test("Modifiers and attributes the replacement must repeat are kept")
+  func modifiers() {
+    let source = """
+      struct Hoge {
+          @discardableResult public mutating func bump() -> Int { 1 }
+          @available(
+              iOS 18, *
+          )
+          private var fuga: Int { 1 }
+          @Sendable @MainActor func load() async {}
+      }
+      """
+    let members = SwiftAnalyzer(source: source).analyze().memberSources
+
+    #expect(
+      members.map(\.modifiers) == ["mutating", "@available(iOS 18, *)", "@Sendable"])
+  }
+
+  @Test("Availability and requirements of enclosing declarations are kept")
+  func enclosingContext() {
+    let source = """
+      @available(iOS 17, *)
+      extension Card where Content == Text, Footer: View {
+          @available(iOS 18, *)
+          struct Badge {
+              var title: String { "a" }
+          }
+      }
+      struct Plain {
+          var title: String { "b" }
+      }
+      """
+    let members = SwiftAnalyzer(source: source).analyze().memberSources
+
+    #expect(members[0].typeName == "Card.Badge")
+    #expect(members[0].contextAttributes == "@available(iOS 17, *) @available(iOS 18, *)")
+    #expect(members[0].contextRequirements == "Content == Text, Footer: View")
+    #expect(members[1].contextAttributes.isEmpty)
+    #expect(members[1].contextRequirements.isEmpty)
+  }
+
+  @Test("A method's where clause is part of its signature")
+  func methodWhereClause() {
+    let source = """
+      struct Box<T> {
+          func same(_ other: T) -> Bool where T: Equatable { true }
+      }
+      """
+    let members = SwiftAnalyzer(source: source).analyze().memberSources
+
+    #expect(members[0].signature == "(_ other: T) -> Bool where T: Equatable")
+  }
+
+  @Test("Code sharing a line with the braces is part of the body")
+  func codeOnBraceLines() {
+    let source = """
+      enum Hoge {
+          case a
+          var title: String { switch self {
+              case .a: "a"
+          } }
+      }
+      """
+    let member = SwiftAnalyzer(source: source).analyze().memberSources[0]
+
+    #expect(member.bodyLine == 3)
+    #expect(member.source == "switch self {\n        case .a: \"a\"\n    }")
+  }
+
+  @Test("Declarations local to a body are not members")
+  func localDeclarationsIgnored() {
+    let source = """
+      struct Hoge {
+          lazy var stored: Int = {
+              func local() -> Int { 1 }
+              return local()
+          }()
+          var title: String {
+              struct Local { var text: String { "a" } }
+              func helper() -> String { Local().text }
+              return helper()
+          }
+      }
+      func free() {
+          struct Inner { var x: Int { 1 } }
+      }
+      """
+    let members = SwiftAnalyzer(source: source).analyze().memberSources
+
+    #expect(members.map(\.name) == ["title"])
+  }
+}

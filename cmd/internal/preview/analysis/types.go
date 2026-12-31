@@ -6,6 +6,7 @@ type PropertyInfo struct {
 	TypeExpr string // "some View", "Color", etc.
 	BodyLine int
 	Source   string
+	Replacement
 }
 
 // MethodInfo describes a method (func) inside a Swift type.
@@ -15,6 +16,27 @@ type MethodInfo struct {
 	Signature string // "(name: String) -> String" — ( から { の直前まで
 	BodyLine  int
 	Source    string
+	Replacement
+}
+
+// Replacement is what a thunk needs besides the body to declare a replacement that matches
+// the original member.
+type Replacement struct {
+	// Member is the position of the member among the file's parsed members. It identifies the
+	// member across edits as long as the file's skeleton stays the same.
+	Member int
+	// Line is the line of the member's var/func keyword (0 = unknown).
+	Line int
+	// Modifiers are the attributes and modifiers to repeat, e.g. "@available(iOS 18, *) mutating".
+	Modifiers string
+	// Context describes the extension the replacement has to be declared in.
+	Context ExtensionContext
+}
+
+// ExtensionContext is what an extension has to repeat from the declarations enclosing a member.
+type ExtensionContext struct {
+	Attributes   string // e.g. "@available(iOS 18, *)"
+	Requirements string // generic requirements without "where", e.g. "Content == Text"
 }
 
 // TypeInfo describes a Swift type parsed from a source file.
@@ -44,6 +66,46 @@ type FileThunkData struct {
 	Types      []TypeInfo // types with computed properties/methods
 	Imports    []string   // non-SwiftUI imports
 	ModuleName string     // Swift module this file belongs to (e.g. "DSComponents"); empty = main module
+}
+
+// Members returns the Replacement.Member of every member in the file.
+func (f FileThunkData) Members() map[int]bool {
+	members := make(map[int]bool)
+	for _, t := range f.Types {
+		for _, p := range t.Properties {
+			members[p.Member] = true
+		}
+		for _, m := range t.Methods {
+			members[m.Member] = true
+		}
+	}
+	return members
+}
+
+// Restrict returns the file with only the given members (Replacement.Member values).
+// Types without any remaining member are dropped.
+func (f FileThunkData) Restrict(members map[int]bool) FileThunkData {
+	var types []TypeInfo
+	for _, t := range f.Types {
+		var properties []PropertyInfo
+		for _, p := range t.Properties {
+			if members[p.Member] {
+				properties = append(properties, p)
+			}
+		}
+		var methods []MethodInfo
+		for _, m := range t.Methods {
+			if members[m.Member] {
+				methods = append(methods, m)
+			}
+		}
+		if len(properties) > 0 || len(methods) > 0 {
+			t.Properties, t.Methods = properties, methods
+			types = append(types, t)
+		}
+	}
+	f.Types = types
+	return f
 }
 
 // PreviewBlock describes a #Preview { ... } block in the source.

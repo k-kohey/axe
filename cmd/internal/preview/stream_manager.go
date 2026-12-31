@@ -26,10 +26,6 @@ type stream struct {
 	cancel           context.CancelFunc
 	done             chan struct{} // closed when stream goroutine exits
 
-	// degraded is true when the stream launched using main-only thunk fallback.
-	// Hot-reload is not available in this mode.
-	degraded bool
-
 	// Per-stream command channels (buffered size 1).
 	switchFileCh   chan string
 	nextPreviewCh  chan struct{}
@@ -76,7 +72,7 @@ type StreamManager struct {
 	runtime simruntime.Manager
 	ew      *protocol.EventWriter
 
-	// strict mode disables degraded fallback.
+	// strict makes members that fail in the thunk an error instead of excluding them.
 	strict bool
 
 	// Shared project configuration.

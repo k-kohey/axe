@@ -472,18 +472,27 @@ func (x *PreviewBlock) GetSource() string {
 }
 
 type MemberSource struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	TypeName      string                 `protobuf:"bytes,1,opt,name=type_name,json=typeName,proto3" json:"type_name,omitempty"`
-	Line          int32                  `protobuf:"varint,2,opt,name=line,proto3" json:"line,omitempty"`
-	Kind          MemberSourceKind       `protobuf:"varint,3,opt,name=kind,proto3,enum=axe.analysis.MemberSourceKind" json:"kind,omitempty"`
-	Name          string                 `protobuf:"bytes,4,opt,name=name,proto3" json:"name,omitempty"`
-	TypeExpr      string                 `protobuf:"bytes,5,opt,name=type_expr,json=typeExpr,proto3" json:"type_expr,omitempty"`
-	Signature     string                 `protobuf:"bytes,6,opt,name=signature,proto3" json:"signature,omitempty"`
-	Selector      string                 `protobuf:"bytes,7,opt,name=selector,proto3" json:"selector,omitempty"`
-	BodyLine      int32                  `protobuf:"varint,8,opt,name=body_line,json=bodyLine,proto3" json:"body_line,omitempty"`
-	Source        string                 `protobuf:"bytes,9,opt,name=source,proto3" json:"source,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	TypeName  string                 `protobuf:"bytes,1,opt,name=type_name,json=typeName,proto3" json:"type_name,omitempty"`
+	Line      int32                  `protobuf:"varint,2,opt,name=line,proto3" json:"line,omitempty"`
+	Kind      MemberSourceKind       `protobuf:"varint,3,opt,name=kind,proto3,enum=axe.analysis.MemberSourceKind" json:"kind,omitempty"`
+	Name      string                 `protobuf:"bytes,4,opt,name=name,proto3" json:"name,omitempty"`
+	TypeExpr  string                 `protobuf:"bytes,5,opt,name=type_expr,json=typeExpr,proto3" json:"type_expr,omitempty"`
+	Signature string                 `protobuf:"bytes,6,opt,name=signature,proto3" json:"signature,omitempty"`
+	Selector  string                 `protobuf:"bytes,7,opt,name=selector,proto3" json:"selector,omitempty"`
+	BodyLine  int32                  `protobuf:"varint,8,opt,name=body_line,json=bodyLine,proto3" json:"body_line,omitempty"`
+	Source    string                 `protobuf:"bytes,9,opt,name=source,proto3" json:"source,omitempty"`
+	// Attributes and modifiers a replacement must repeat to match the declaration
+	// (e.g. "@available(iOS 18, *) mutating").
+	Modifiers string `protobuf:"bytes,10,opt,name=modifiers,proto3" json:"modifiers,omitempty"`
+	// Attributes of the enclosing declarations that an extension replacing this
+	// member must repeat (e.g. "@available(iOS 18, *)").
+	ContextAttributes string `protobuf:"bytes,11,opt,name=context_attributes,json=contextAttributes,proto3" json:"context_attributes,omitempty"`
+	// Generic requirements of the enclosing extensions, without the "where" keyword
+	// (e.g. "Content == Text").
+	ContextRequirements string `protobuf:"bytes,12,opt,name=context_requirements,json=contextRequirements,proto3" json:"context_requirements,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *MemberSource) Reset() {
@@ -575,6 +584,27 @@ func (x *MemberSource) GetBodyLine() int32 {
 func (x *MemberSource) GetSource() string {
 	if x != nil {
 		return x.Source
+	}
+	return ""
+}
+
+func (x *MemberSource) GetModifiers() string {
+	if x != nil {
+		return x.Modifiers
+	}
+	return ""
+}
+
+func (x *MemberSource) GetContextAttributes() string {
+	if x != nil {
+		return x.ContextAttributes
+	}
+	return ""
+}
+
+func (x *MemberSource) GetContextRequirements() string {
+	if x != nil {
+		return x.ContextRequirements
 	}
 	return ""
 }
@@ -1051,7 +1081,7 @@ const file_analysis_proto_rawDesc = "" +
 	"\n" +
 	"start_line\x18\x01 \x01(\x05R\tstartLine\x12\x14\n" +
 	"\x05title\x18\x02 \x01(\tR\x05title\x12\x16\n" +
-	"\x06source\x18\x03 \x01(\tR\x06source\"\x93\x02\n" +
+	"\x06source\x18\x03 \x01(\tR\x06source\"\x93\x03\n" +
 	"\fMemberSource\x12\x1b\n" +
 	"\ttype_name\x18\x01 \x01(\tR\btypeName\x12\x12\n" +
 	"\x04line\x18\x02 \x01(\x05R\x04line\x122\n" +
@@ -1061,7 +1091,11 @@ const file_analysis_proto_rawDesc = "" +
 	"\tsignature\x18\x06 \x01(\tR\tsignature\x12\x1a\n" +
 	"\bselector\x18\a \x01(\tR\bselector\x12\x1b\n" +
 	"\tbody_line\x18\b \x01(\x05R\bbodyLine\x12\x16\n" +
-	"\x06source\x18\t \x01(\tR\x06source\"\xfd\x02\n" +
+	"\x06source\x18\t \x01(\tR\x06source\x12\x1c\n" +
+	"\tmodifiers\x18\n" +
+	" \x01(\tR\tmodifiers\x12-\n" +
+	"\x12context_attributes\x18\v \x01(\tR\x11contextAttributes\x121\n" +
+	"\x14context_requirements\x18\f \x01(\tR\x13contextRequirements\"\xfd\x02\n" +
 	"\vParseResult\x12\x18\n" +
 	"\aimports\x18\x02 \x03(\tR\aimports\x126\n" +
 	"\bpreviews\x18\x03 \x03(\v2\x1a.axe.analysis.PreviewBlockR\bpreviews\x12#\n" +

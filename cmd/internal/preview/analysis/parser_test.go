@@ -1363,6 +1363,12 @@ func writeTemp(t *testing.T, dir, name, content string) string {
 	return path
 }
 
+// skeletonOf returns the part of the file's snapshot that covers everything but bodies.
+func skeletonOf(path string) (string, error) {
+	s, err := TakeSnapshot(path)
+	return s.skeleton, err
+}
+
 func TestComputeSkeleton_BodyOnlyChange(t *testing.T) {
 	dir := t.TempDir()
 
@@ -1392,13 +1398,13 @@ struct MyView: View {
 }
 `
 	path := writeTemp(t, dir, "MyView.swift", base)
-	hash1, err := Skeleton(path)
+	hash1, err := skeletonOf(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	writeTemp(t, dir, "MyView.swift", modified)
-	hash2, err := Skeleton(path)
+	hash2, err := skeletonOf(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1429,13 +1435,13 @@ struct MyView: View {
 }
 `
 	path := writeTemp(t, dir, "MyView.swift", base)
-	hash1, err := Skeleton(path)
+	hash1, err := skeletonOf(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	writeTemp(t, dir, "MyView.swift", modified)
-	hash2, err := Skeleton(path)
+	hash2, err := skeletonOf(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1467,13 +1473,13 @@ struct MyView: View {
 }
 `
 	path := writeTemp(t, dir, "MyView.swift", base)
-	hash1, err := Skeleton(path)
+	hash1, err := skeletonOf(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	writeTemp(t, dir, "MyView.swift", modified)
-	hash2, err := Skeleton(path)
+	hash2, err := skeletonOf(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1509,13 +1515,13 @@ struct MyView: View {
 }
 `
 	path := writeTemp(t, dir, "MyView.swift", base)
-	hash1, err := Skeleton(path)
+	hash1, err := skeletonOf(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	writeTemp(t, dir, "MyView.swift", modified)
-	hash2, err := Skeleton(path)
+	hash2, err := skeletonOf(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1554,13 +1560,13 @@ struct MyView: View {
 }
 `
 	path := writeTemp(t, dir, "MyView.swift", base)
-	hash1, err := Skeleton(path)
+	hash1, err := skeletonOf(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	writeTemp(t, dir, "MyView.swift", modified)
-	hash2, err := Skeleton(path)
+	hash2, err := skeletonOf(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1603,13 +1609,13 @@ struct MyView: View {
 }
 `
 	path := writeTemp(t, dir, "MyView.swift", base)
-	hash1, err := Skeleton(path)
+	hash1, err := skeletonOf(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	writeTemp(t, dir, "MyView.swift", modified)
-	hash2, err := Skeleton(path)
+	hash2, err := skeletonOf(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1647,13 +1653,13 @@ struct MyView: View {
 }
 `
 	path := writeTemp(t, dir, "MyView.swift", base)
-	hash1, err := Skeleton(path)
+	hash1, err := skeletonOf(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	writeTemp(t, dir, "MyView.swift", modified)
-	hash2, err := Skeleton(path)
+	hash2, err := skeletonOf(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1691,13 +1697,13 @@ struct MyView: View {
 }
 `
 	path := writeTemp(t, dir, "MyView.swift", base)
-	hash1, err := Skeleton(path)
+	hash1, err := skeletonOf(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	writeTemp(t, dir, "MyView.swift", modified)
-	hash2, err := Skeleton(path)
+	hash2, err := skeletonOf(path)
 	if err != nil {
 		t.Fatal(err)
 	}

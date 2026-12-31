@@ -19,28 +19,44 @@ var thunkFuncMap = template.FuncMap{
 		s = strings.ReplaceAll(s, `"`, `\"`)
 		return s
 	},
+	"replacementName": replacementName,
+}
+
+// replacementName names the declaration that replaces member. Names that need backticks
+// (`default`) keep them around the whole identifier.
+func replacementName(member string) string {
+	const prefix = "__preview__"
+	if escaped, ok := strings.CutPrefix(member, "`"); ok {
+		return "`" + prefix + escaped
+	}
+	return prefix + member
 }
 
 // PerFileThunkTmpl generates a per-file thunk that imports only its own source file
 // via @_private(sourceFile:). This scoping prevents private type name collisions
 // across files because each thunk only sees the private types from its own file.
+//
+// Declarations and bodies are mapped to their original lines, so that compiler errors point
+// at the user's code and can be traced back to a member (see CompileError.FailingMembers).
 var PerFileThunkTmpl = template.Must(template.New("perFileThunk").Funcs(thunkFuncMap).Parse(
 	`@_private(sourceFile: "{{ .FileName | escapeSwiftString }}") import {{ .ModuleName }}
 import SwiftUI
 {{ range .ExtraImports }}{{ . }}
 {{ end }}
-{{ $filePath := .AbsPath }}{{ range .Types }}extension {{ .Name }} {
-{{ range .Properties }}    @_dynamicReplacement(for: {{ .Name }}) private var __preview__{{ .Name }}: {{ .TypeExpr }} {
+{{ $filePath := .AbsPath }}{{ range .Extensions }}{{ with .Context.Attributes }}{{ . }}
+{{ end }}extension {{ .TypeName }} {{ with .Context.Requirements }}where {{ . }} {{ end }}{
+{{ range .Properties }}{{ if .Line }}#sourceLocation(file: "{{ $filePath | escapeSwiftString }}", line: {{ .Line }})
+{{ end }}    @_dynamicReplacement(for: {{ .Name }}) {{ with .Modifiers }}{{ . }} {{ end }}private var {{ .Name | replacementName }}: {{ .TypeExpr }} {
         #sourceLocation(file: "{{ $filePath | escapeSwiftString }}", line: {{ .BodyLine }})
 {{ .Source }}
-        #sourceLocation()
     }
-{{ end }}{{ range .Methods }}    @_dynamicReplacement(for: {{ .Selector }})
-    private func __preview__{{ .Name }}{{ .Signature }} {
+#sourceLocation()
+{{ end }}{{ range .Methods }}{{ if .Line }}#sourceLocation(file: "{{ $filePath | escapeSwiftString }}", line: {{ .Line }})
+{{ end }}    @_dynamicReplacement(for: {{ .Selector }}) {{ with .Modifiers }}{{ . }} {{ end }}private func {{ .Name | replacementName }}{{ .Signature }} {
         #sourceLocation(file: "{{ $filePath | escapeSwiftString }}", line: {{ .BodyLine }})
 {{ .Source }}
-        #sourceLocation()
     }
+#sourceLocation()
 {{ end }}}
 {{ end }}`))
 
@@ -85,7 +101,42 @@ type PerFileThunkData struct {
 	AbsPath      string
 	ModuleName   string
 	ExtraImports []string
-	Types        []analysis.TypeInfo
+	Extensions   []ThunkExtension
+}
+
+// ThunkExtension is one extension in a per-file thunk. A type needs several when its members
+// were declared under different constraints or availability.
+type ThunkExtension struct {
+	TypeName   string
+	Context    analysis.ExtensionContext
+	Properties []analysis.PropertyInfo
+	Methods    []analysis.MethodInfo
+}
+
+// extensionsFor groups the members of types by the extension they have to be replaced in.
+func extensionsFor(types []analysis.TypeInfo) []ThunkExtension {
+	var extensions []ThunkExtension
+	for _, t := range types {
+		position := make(map[analysis.ExtensionContext]int)
+		extension := func(c analysis.ExtensionContext) *ThunkExtension {
+			i, ok := position[c]
+			if !ok {
+				i = len(extensions)
+				position[c] = i
+				extensions = append(extensions, ThunkExtension{TypeName: t.Name, Context: c})
+			}
+			return &extensions[i]
+		}
+		for _, p := range t.Properties {
+			e := extension(p.Context)
+			e.Properties = append(e.Properties, p)
+		}
+		for _, m := range t.Methods {
+			e := extension(m.Context)
+			e.Methods = append(e.Methods, m)
+		}
+	}
+	return extensions
 }
 
 // MainThunkData holds the data used to render the main thunk template.
@@ -121,35 +172,16 @@ func GenerateThunks(
 	// Clean up old thunk files from the current cycle prefix.
 	cleanOldThunkFiles(thunkDir, reloadCounter)
 
-	// Track basename usage to handle duplicate file names.
-	baseNameCount := make(map[string]int)
-	for _, f := range files {
-		base := strings.TrimSuffix(filepath.Base(f.AbsPath), filepath.Ext(f.AbsPath))
-		baseNameCount[base]++
-	}
-	for base, count := range baseNameCount {
-		if count > 1 {
-			slog.Warn("Duplicate Swift basenames detected; @_private(sourceFile:) may bind ambiguously", "basename", base, "count", count)
+	perFilePaths := PerFileThunkPaths(files, thunkDir, reloadCounter)
+	var generated []string
+	for i, f := range files {
+		if perFilePaths[i] == "" {
+			continue // nothing to replace
 		}
-	}
-	baseNameSeen := make(map[string]int)
-
-	// Generate per-file thunks.
-	for _, f := range files {
-		base := strings.TrimSuffix(filepath.Base(f.AbsPath), filepath.Ext(f.AbsPath))
-
-		// Handle duplicate basenames by appending an index.
-		fileName := base
-		if baseNameCount[base] > 1 {
-			idx := baseNameSeen[base]
-			baseNameSeen[base]++
-			if idx > 0 {
-				fileName = fmt.Sprintf("%s_%d", base, idx)
-			}
+		if HasBaseNameCollision(f.AbsPath, generated) {
+			slog.Warn("Duplicate Swift basenames detected; @_private(sourceFile:) may bind ambiguously", "file", f.AbsPath)
 		}
-
-		thunkFileName := fmt.Sprintf("thunk_%d_%s.swift", reloadCounter, fileName)
-		thunkPath := filepath.Join(thunkDir, thunkFileName)
+		generated = append(generated, f.AbsPath)
 
 		// Use per-file module name from index store if available.
 		// Falls back to the main module name when the file's module is unknown
@@ -164,14 +196,14 @@ func GenerateThunks(
 			AbsPath:      f.AbsPath,
 			ModuleName:   fileModuleName,
 			ExtraImports: f.Imports,
-			Types:        f.Types,
+			Extensions:   extensionsFor(f.Types),
 		}
 
-		if err := writeTemplate(thunkPath, PerFileThunkTmpl, td); err != nil {
+		if err := writeTemplate(perFilePaths[i], PerFileThunkTmpl, td); err != nil {
 			return nil, fmt.Errorf("generating per-file thunk for %s: %w", f.FileName, err)
 		}
 
-		thunkPaths = append(thunkPaths, thunkPath)
+		thunkPaths = append(thunkPaths, perFilePaths[i])
 	}
 
 	// Collect imports from all files because the preview body may reference
@@ -209,10 +241,32 @@ func GenerateThunks(
 	return thunkPaths, nil
 }
 
+// PerFileThunkPaths returns where GenerateThunks writes the thunk of each file, in the order
+// of files. The path is empty for files without members to replace, which get no thunk.
+func PerFileThunkPaths(files []analysis.FileThunkData, thunkDir string, reloadCounter int) []string {
+	paths := make([]string, len(files))
+	seen := make(map[string]int)
+	for i, f := range files {
+		if len(f.Types) == 0 {
+			continue
+		}
+		base := strings.TrimSuffix(filepath.Base(f.AbsPath), filepath.Ext(f.AbsPath))
+		// Compare case-insensitively: the default macOS file system would otherwise write
+		// ItemView.swift and itemView.swift to the same thunk file.
+		key := strings.ToLower(base)
+		n := seen[key]
+		seen[key]++
+		if n > 0 {
+			base = fmt.Sprintf("%s_%d", base, n)
+		}
+		paths[i] = filepath.Join(thunkDir, fmt.Sprintf("thunk_%d_%s.swift", reloadCounter, base))
+	}
+	return paths
+}
+
 // GenerateMainOnlyThunk generates a single main thunk file without per-file
-// dynamic replacements. This is the "degraded" / "lightweight" thunk that only
-// contains the preview wrapper and refresh entry point. It is used when full
-// thunk compilation fails or is not requested.
+// dynamic replacements. It only contains the preview wrapper and refresh entry
+// point, and is used when a preview is captured once.
 //
 // Returns the list of generated thunk paths (always a single main thunk).
 func GenerateMainOnlyThunk(

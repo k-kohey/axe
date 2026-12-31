@@ -29,15 +29,16 @@ struct SourceTextHelper {
   }
 
   /// Given left and right brace tokens, return the range of content between them.
-  /// For multi-line bodies, returns inner lines (excluding brace lines).
+  /// For multi-line bodies, returns the inner lines. The brace lines are only included
+  /// when they hold code themselves (e.g. `var title: String { switch self {`).
   /// For single-line bodies (braces on same line), returns the content between braces.
   func innerRange(leftBrace: TokenSyntax, rightBrace: TokenSyntax) -> Range<String.Index> {
     let afterLeftBrace = utf8Index(leftBrace.endPositionBeforeTrailingTrivia.utf8Offset)
     let rightBracePos = utf8Index(rightBrace.positionAfterSkippingLeadingTrivia.utf8Offset)
 
     // Check if braces are on the same line (single-line body).
-    let bodyStart = nextLineStart(after: afterLeftBrace)
-    let bodyEnd = lineStart(at: rightBracePos)
+    var bodyStart = nextLineStart(after: afterLeftBrace)
+    var bodyEnd = lineStart(at: rightBracePos)
 
     if bodyStart >= bodyEnd {
       // Single-line: extract content between { and } (trimming the space after {).
@@ -50,6 +51,13 @@ struct SourceTextHelper {
         end = source.index(before: end)
       }
       return start..<end
+    }
+
+    if let first = leftBrace.nextToken(viewMode: .sourceAccurate) {
+      bodyStart = min(bodyStart, utf8Index(first.positionAfterSkippingLeadingTrivia.utf8Offset))
+    }
+    if let last = rightBrace.previousToken(viewMode: .sourceAccurate) {
+      bodyEnd = max(bodyEnd, utf8Index(last.endPositionBeforeTrailingTrivia.utf8Offset))
     }
     return bodyStart..<bodyEnd
   }

@@ -3,6 +3,7 @@ package build
 import (
 	"maps"
 	"path/filepath"
+	"strings"
 )
 
 // Settings holds values extracted from xcodebuild -showBuildSettings,
@@ -14,6 +15,10 @@ type Settings struct {
 	BuiltProductsDir string
 	DeploymentTarget string
 	SwiftVersion     string
+
+	// SwiftFlags are the swiftc flags that decide how the module's source is parsed
+	// (compilation conditions, optional syntax). Thunks repeat that source, so they need them too.
+	SwiftFlags []string
 
 	// Fields below are populated by ExtractCompilerPaths after build.
 	ExtraIncludePaths   []string // additional -I paths (SPM C module headers)
@@ -44,9 +49,31 @@ func (s *Settings) ModuleForSource(sourceFile string) string {
 // to avoid data races on the mutable slice fields.
 func (s *Settings) Clone() *Settings {
 	c := *s
+	c.SwiftFlags = append([]string(nil), s.SwiftFlags...)
 	c.ExtraIncludePaths = append([]string(nil), s.ExtraIncludePaths...)
 	c.ExtraFrameworkPaths = append([]string(nil), s.ExtraFrameworkPaths...)
 	c.ExtraModuleMapFiles = append([]string(nil), s.ExtraModuleMapFiles...)
 	c.SourceModules = maps.Clone(s.SourceModules)
 	return &c
+}
+
+// parsingFlags picks the flags that belong in Settings.SwiftFlags out of swiftc arguments.
+func parsingFlags(args []string) []string {
+	const bareSlashRegex = "-enable-bare-slash-regex"
+	var flags []string
+	for i, arg := range args {
+		next := ""
+		if i+1 < len(args) {
+			next = args[i+1]
+		}
+		switch {
+		case arg == "-D" && next != "":
+			flags = append(flags, "-D", next)
+		case strings.HasPrefix(arg, "-D") && arg != "-D":
+			flags = append(flags, arg)
+		case arg == bareSlashRegex, arg == "-enable-upcoming-feature" && next == "BareSlashRegexLiterals":
+			flags = append(flags, bareSlashRegex)
+		}
+	}
+	return flags
 }

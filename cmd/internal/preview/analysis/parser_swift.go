@@ -123,6 +123,7 @@ type parserTypeMemberKey struct {
 }
 
 type parserIndexes struct {
+	position       map[*pb.MemberSource]int // index in the file's member list
 	byLineKind     map[parserMemberLineKey][]*pb.MemberSource
 	byTypeAndBase  map[parserTypeMemberKey][]*pb.MemberSource
 	byShortAndBase map[parserTypeMemberKey][]*pb.MemberSource
@@ -130,12 +131,14 @@ type parserIndexes struct {
 
 func buildParserIndexes(parserResult *pb.ParseResult) parserIndexes {
 	idx := parserIndexes{
+		position:       make(map[*pb.MemberSource]int, len(parserResult.GetMemberSources())),
 		byLineKind:     make(map[parserMemberLineKey][]*pb.MemberSource, len(parserResult.GetMemberSources())),
 		byTypeAndBase:  make(map[parserTypeMemberKey][]*pb.MemberSource, len(parserResult.GetMemberSources())),
 		byShortAndBase: make(map[parserTypeMemberKey][]*pb.MemberSource, len(parserResult.GetMemberSources())),
 	}
 
-	for _, ms := range parserResult.GetMemberSources() {
+	for i, ms := range parserResult.GetMemberSources() {
+		idx.position[ms] = i
 		kind := ms.GetKind()
 		base := parserMemberBaseName(ms)
 
@@ -158,6 +161,18 @@ func buildParserIndexes(parserResult *pb.ParseResult) parserIndexes {
 	}
 
 	return idx
+}
+
+func (idx parserIndexes) replacement(ms *pb.MemberSource) Replacement {
+	return Replacement{
+		Member:    idx.position[ms],
+		Line:      int(ms.GetLine()),
+		Modifiers: ms.GetModifiers(),
+		Context: ExtensionContext{
+			Attributes:   ms.GetContextAttributes(),
+			Requirements: ms.GetContextRequirements(),
+		},
+	}
 }
 
 // combineWithIndexStore combines Index Store member metadata with parser source text
@@ -196,6 +211,8 @@ func combineWithIndexStore(indexData *pb.IndexFileData, parserResult *pb.ParseRe
 					TypeExpr: ms.GetTypeExpr(),
 					BodyLine: int(ms.GetBodyLine()),
 					Source:   ms.GetSource(),
+
+					Replacement: indexes.replacement(ms),
 				})
 
 			case pb.MemberKind_MEMBER_KIND_INSTANCE_METHOD:
@@ -213,6 +230,8 @@ func combineWithIndexStore(indexData *pb.IndexFileData, parserResult *pb.ParseRe
 					Signature: ms.GetSignature(),
 					BodyLine:  int(ms.GetBodyLine()),
 					Source:    ms.GetSource(),
+
+					Replacement: indexes.replacement(ms),
 				})
 
 			default:
@@ -291,7 +310,9 @@ func memberSourceKindForIndexMember(kind pb.MemberKind) (pb.MemberSourceKind, bo
 	}
 }
 
-func parserMemberBaseName(ms *pb.MemberSource) string { return ms.GetName() }
+// parserMemberBaseName returns the member's name as the Index Store spells it. The parser keeps
+// the backticks of escaped identifiers (`default`) because generated code needs them.
+func parserMemberBaseName(ms *pb.MemberSource) string { return strings.Trim(ms.GetName(), "`") }
 
 func indexMemberBaseName(idxMember *pb.IndexMemberInfo) string {
 	name := idxMember.GetName()
@@ -374,13 +395,7 @@ func pickMemberCandidate(
 		return byBase[0]
 	}
 
-	for _, ms := range filtered {
-		if shortTypeName(ms.GetTypeName()) == shortTypeName(indexTypeName) {
-			used[ms] = struct{}{}
-			return ms
-		}
-	}
-
+	// A member with another name only means that lines moved since the index was written.
 	return nil
 }
 
@@ -439,14 +454,38 @@ func PreviewBlocks(path string) ([]PreviewBlock, error) {
 	return blocks, nil
 }
 
-// Skeleton computes a SHA-256 hash of the source file with body regions
-// stripped out. Uses the swift-syntax AST for accurate body detection.
-func Skeleton(path string) (string, error) {
+// Snapshot captures the code of a source file, split by whether hot reload can update it.
+// The zero value matches no file.
+type Snapshot struct {
+	skeleton string   // hash of everything outside of member and #Preview bodies
+	bodies   []string // body of each member, indexed by Replacement.Member
+}
+
+// TakeSnapshot captures the current code of a source file.
+func TakeSnapshot(path string) (Snapshot, error) {
 	result, err := swiftParse(path)
 	if err != nil {
-		return "", fmt.Errorf("computing skeleton: %w", err)
+		return Snapshot{}, fmt.Errorf("taking snapshot: %w", err)
 	}
-	return result.GetSkeletonHash(), nil
+	s := Snapshot{skeleton: result.GetSkeletonHash()}
+	for _, ms := range result.GetMemberSources() {
+		s.bodies = append(s.bodies, ms.GetSource())
+	}
+	return s, nil
+}
+
+// DiffersOnlyIn reports whether s and old are the same apart from the bodies of the given
+// members (Replacement.Member values) and #Preview bodies.
+func (s Snapshot) DiffersOnlyIn(members map[int]bool, old Snapshot) bool {
+	if s.skeleton != old.skeleton || len(s.bodies) != len(old.bodies) {
+		return false
+	}
+	for i, body := range s.bodies {
+		if !members[i] && body != old.bodies[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // SourceImports extracts import statements from a Swift source file.
