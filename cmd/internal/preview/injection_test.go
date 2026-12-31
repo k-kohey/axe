@@ -2,9 +2,11 @@ package preview
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -294,6 +296,58 @@ func TestSessionStoresValuesAtEveryLaunch(t *testing.T) {
 
 	sess.Close()
 	assertNoCopyOfValues(t, launches[0])
+}
+
+func TestCheckValues(t *testing.T) {
+	answer := func(content string) func(net.Conn) {
+		return func(conn net.Conn) {
+			_, _ = io.Copy(io.Discard, conn)
+			_, _ = io.WriteString(conn, content)
+		}
+	}
+	const response = `<plist version="1.0"><dict>%s</dict></plist>`
+	tests := []struct {
+		name string
+		app  func(net.Conn) // nil if there is none
+		want string         // in the error, or "" for none
+	}{
+		{"everything is stored", answer(fmt.Sprintf(response, "")), ""},
+		{"something is not", answer(fmt.Sprintf(response, "<key>error</key><string>keychain[0]: denied</string>")), "keychain[0]: denied"},
+		// A crash is reported as such elsewhere, not as a problem with the values.
+		{"the app has crashed", nil, ""},
+		{"the app crashes meanwhile", func(net.Conn) {}, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir, err := os.MkdirTemp("", "axe") // t.TempDir is too long for a socket
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.RemoveAll(dir) })
+			socket := filepath.Join(dir, "s")
+			if tt.app != nil {
+				listener, err := net.Listen("unix", socket)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = listener.Close() })
+				go func() {
+					if conn, err := listener.Accept(); err == nil {
+						tt.app(conn)
+						_ = conn.Close()
+					}
+				}()
+			}
+
+			err = injection{storage: &hookedStorage{socket: socket, values: true}}.checkValues(t.Context())
+			if tt.want == "" && err != nil {
+				t.Errorf("checkValues() = %v, want no error", err)
+			}
+			if tt.want != "" && (!errors.Is(err, errStoredValues) || !strings.Contains(err.Error(), tt.want)) {
+				t.Errorf("checkValues() = %v, want %q", err, tt.want)
+			}
+		})
+	}
 }
 
 // assertNoCopyOfValues checks that the file with the values, which may be secrets, is gone.

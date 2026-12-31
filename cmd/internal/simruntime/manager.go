@@ -32,6 +32,9 @@ var (
 
 	// terminateTimeout limits the attempt to end an app that may not even run.
 	terminateTimeout = 10 * time.Second
+
+	// writeDefaultsTimeout is longer than launchd takes to start cfprefsd again.
+	writeDefaultsTimeout = 30 * time.Second
 )
 
 const shutdownTimeout = 30 * time.Second
@@ -346,9 +349,12 @@ func (m *RuntimeManager) StartOver(ctx context.Context, id string) (bool, error)
 		return false, nil
 	}
 	if s.reusesDevice() {
+		// This also writes the defaults, as every shutdown does.
 		if err := m.restartDevice(ctx, s); err != nil {
 			return true, fmt.Errorf("restarting simulator: %w", err)
 		}
+	} else {
+		m.writeDefaults(ctx, s)
 	}
 	if reusedApp != "" {
 		if err := m.simctlInstall(ctx, s.deviceUDID, reusedApp); err != nil {
@@ -553,36 +559,69 @@ func (m *RuntimeManager) installApp(ctx context.Context, s *Session, path string
 	if err != nil {
 		return err
 	}
-	if m.reuse != nil && m.isInstalled(ctx, s.deviceUDID, path) {
+	installed := m.installedApp(ctx, s.deviceUDID, path)
+	if m.reuse != nil && installed != "" && isSameApp(path, installed) {
 		slog.Info("App is already installed", "udid", s.deviceUDID, "app", path)
 		s.setReusedAppPath(path)
 		return nil
 	}
 	s.setReusedAppPath("")
+	if installed != "" {
+		m.writeDefaults(ctx, s)
+	}
 	return m.simctlInstall(ctx, s.deviceUDID, path)
 }
 
-// isInstalled compares the app with the files on the simulator. A record of what was
-// installed would be cheaper, but could be wrong: apps of different checkouts share a
-// bundle ID, and other tools can install apps too.
-func (m *RuntimeManager) isInstalled(ctx context.Context, udid, path string) bool {
+// installedApp returns where the simulator has the installed version of the app at path, or
+// "" if there is none.
+func (m *RuntimeManager) installedApp(ctx context.Context, udid, path string) string {
 	bundleID, err := bundleIDFromApp(path)
 	if err != nil {
 		slog.Debug("Cannot tell whether the app is installed", "app", path, "err", err)
-		return false
+		return ""
 	}
 	ctx, cancel := context.WithTimeout(ctx, reusedTimeout)
 	defer cancel()
 	out, err := m.simctlCommand(ctx, "get_app_container", udid, bundleID, "app").Output()
 	if err != nil {
 		slog.Debug("App is not installed yet", "bundleID", bundleID, "err", err)
-		return false
+		return ""
 	}
-	same, err := sameBundle(path, strings.TrimSpace(string(out)))
+	return strings.TrimSpace(string(out))
+}
+
+// isSameApp compares the app with the files on the simulator. A record of what was
+// installed would be cheaper, but could be wrong: apps of different checkouts share a
+// bundle ID, and other tools can install apps too.
+func isSameApp(path, installed string) bool {
+	same, err := sameBundle(path, installed)
 	if err != nil {
-		slog.Debug("Cannot compare the app with the installed one", "bundleID", bundleID, "err", err)
+		slog.Debug("Cannot compare the app with the installed one", "app", path, "installed", installed, "err", err)
 	}
 	return same
+}
+
+// writeDefaults makes the simulator write the UserDefaults of its apps to disk. iOS leaves up
+// to ten seconds between two writes, and installing an app again only keeps what is on disk.
+// So without this, a rebuild could undo what the app or the user has just stored.
+func (m *RuntimeManager) writeDefaults(ctx context.Context, s *Session) {
+	if !s.reusesDevice() && s.info().BundleID == "" {
+		return // no app has run since the boot
+	}
+	ctx, cancel := context.WithTimeout(ctx, writeDefaultsTimeout)
+	defer cancel()
+	for _, command := range [][]string{
+		// cfprefsd holds the values, and writes them before it ends.
+		{"launchctl", "kill", "SIGTERM", "system/com.apple.cfprefsd.xpc.daemon"},
+		// It answers again once launchd has replaced the old process, which has written by then.
+		{"defaults", "read", "-g", "AppleLocale"},
+	} {
+		out, err := m.simctlCommand(ctx, append([]string{"spawn", s.deviceUDID}, command...)...).CombinedOutput()
+		if err != nil {
+			slog.Debug("The latest UserDefaults may get lost", "udid", s.deviceUDID, "command", command, "err", err, "output", string(out))
+			return
+		}
+	}
 }
 
 func (m *RuntimeManager) simctlInstall(ctx context.Context, udid, path string) error {

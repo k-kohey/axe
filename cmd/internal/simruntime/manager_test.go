@@ -57,6 +57,7 @@ func newFakeMac(t *testing.T) *fakeMac {
 	mac.script("xcrun", fmt.Sprintf(`
 shift
 [ "$1" = --set ] && shift 2
+[ "$1" = spawn ] && set -- "spawn-$3"
 echo "$1" >> calls
 if [ -f "fail-$1" ]; then rm "fail-$1"; echo "$1 failed" >&2; exit 1; fi
 if [ -f "hang-$1" ]; then rm "hang-$1"; sleep 60; fi
@@ -215,11 +216,33 @@ func TestSession_WithReuse(t *testing.T) {
 	run("same app", true, app,
 		[]string{"idb--udid", "terminate", "launch"}, []string{"terminate"})
 	run("app of the same size from another checkout", true, mac.app("v2"),
-		[]string{"idb--udid", "terminate", "install", "launch"}, []string{"terminate"})
+		[]string{"idb--udid", "terminate", "spawn-launchctl", "spawn-defaults", "install", "launch"}, []string{"terminate"})
 	run("fresh", false, mac.app("v2"),
 		[]string{"shutdown", "idb--boot", "idb--udid", "install", "launch"}, []string{"terminate", "shutdown"})
 	run("simulator is off, app is the same", true, mac.app("v2"),
 		[]string{"idb--boot", "idb--udid", "launch"}, []string{"terminate"})
+}
+
+// Installing an app again only keeps the UserDefaults that are on disk.
+func TestInstallApp_WritesDefaultsBeforeItReplacesAnApp(t *testing.T) {
+	for _, reuse := range []bool{true, false} {
+		mac := newFakeMac(t)
+		m := mac.manager(reuse)
+		defer m.Shutdown(t.Context())
+		id := mac.start(m, mac.app("v1"))
+		mac.expectCalls("first installation", "idb--boot", "idb--udid", "install", "launch")
+
+		install := func(when, app string, want ...string) {
+			t.Helper()
+			if err := m.InstallApp(t.Context(), id, app); err != nil {
+				t.Fatal(err)
+			}
+			mac.expectCalls(when, want...)
+		}
+		install("rebuild", mac.app("v2"), "spawn-launchctl", "spawn-defaults", "install")
+		mac.failNext("spawn-launchctl")
+		install("rebuild without cfprefsd", mac.app("v3"), "spawn-launchctl", "install")
+	}
 }
 
 func TestCreateSession_RestartsBrokenSimulator(t *testing.T) {
@@ -361,7 +384,7 @@ func TestStartOver(t *testing.T) {
 	if again, err := third.StartOver(t.Context(), id); err != nil || !again {
 		t.Errorf("StartOver() after a launch = %v, %v; want true", again, err)
 	}
-	mac.expectCalls("after a launch", "install")
+	mac.expectCalls("after a launch", "spawn-launchctl", "spawn-defaults", "install")
 }
 
 func TestStopSession_ShutsDownSimulatorThatDoesNotRespond(t *testing.T) {

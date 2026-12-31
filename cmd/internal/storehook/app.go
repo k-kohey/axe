@@ -16,6 +16,10 @@ import (
 var (
 	// ErrNotRunning means that no app listens on the socket.
 	ErrNotRunning = errors.New("the app is not running")
+
+	// ErrEnded means that the app ended while it had the request. It may have acted on it.
+	ErrEnded = errors.New("the app ended before it answered")
+
 	// ErrNotFound means that the app has no such key or keychain item.
 	ErrNotFound = errors.New("not found")
 )
@@ -166,7 +170,7 @@ func (a App) call(ctx context.Context, request map[string]any) (any, error) {
 		NotFound bool   `plist:"notFound"`
 	}
 	if len(answer) == 0 {
-		return nil, errors.New("the app ended before it answered")
+		return nil, ErrEnded
 	}
 	if _, err := plist.Unmarshal(answer, &response); err != nil {
 		return nil, fmt.Errorf("decoding the answer of the app: %w", err)
@@ -194,14 +198,21 @@ func (a App) exchange(ctx context.Context, request []byte) ([]byte, error) {
 	defer stop()
 
 	if _, err := conn.Write(request); err != nil {
-		return nil, fmt.Errorf("sending the request to the app: %w", err)
+		return nil, connectionError("sending the request to the app", err)
 	}
 	if err := conn.(*net.UnixConn).CloseWrite(); err != nil {
-		return nil, fmt.Errorf("sending the request to the app: %w", err)
+		return nil, connectionError("sending the request to the app", err)
 	}
 	answer, err := io.ReadAll(conn)
 	if err != nil {
-		return nil, fmt.Errorf("reading the answer of the app: %w", err)
+		return nil, connectionError("reading the answer of the app", err)
 	}
 	return answer, nil
+}
+
+func connectionError(doing string, err error) error {
+	if errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ENOTCONN) {
+		return ErrEnded
+	}
+	return fmt.Errorf("%s: %w", doing, err)
 }

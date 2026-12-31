@@ -3,6 +3,7 @@ package storehook_test
 import (
 	"context"
 	"errors"
+	"io"
 	"math"
 	"net"
 	"os"
@@ -236,6 +237,43 @@ func TestAppThatIsNotRunning(t *testing.T) {
 	never := storehook.App{Socket: filepath.Join(t.TempDir(), "s")}
 	if _, err := never.Defaults(ctx, ""); !errors.Is(err, storehook.ErrNotRunning) {
 		t.Errorf("without an app: %v, want ErrNotRunning", err)
+	}
+}
+
+func TestAppThatEndsDuringARequest(t *testing.T) {
+	t.Parallel()
+	tests := map[string]func(net.Conn){
+		"before it reads":    func(net.Conn) {},
+		"before it answered": func(conn net.Conn) { _, _ = io.Copy(io.Discard, conn) },
+	}
+	for name, serve := range tests {
+		dir, err := os.MkdirTemp("", "axe") // t.TempDir is too long for a socket
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(dir) })
+		socket := filepath.Join(dir, "s")
+		listener, err := net.Listen("unix", socket)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = listener.Close() })
+		go func() {
+			for {
+				conn, err := listener.Accept()
+				if err != nil {
+					return
+				}
+				serve(conn)
+				_ = conn.Close()
+			}
+		}()
+		app := storehook.App{Socket: socket}
+		for range 20 { // because it depends on the moment which call fails
+			if err := app.SetDefault(timeout(t), "", "a", strings.Repeat("x", 100_000)); !errors.Is(err, storehook.ErrEnded) {
+				t.Errorf("%s: %v, want ErrEnded", name, err)
+			}
+		}
 	}
 }
 
