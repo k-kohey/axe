@@ -309,7 +309,7 @@ func init() {
 	previewCmd.Flags().StringVar(&previewSelector, "preview", "", "select preview by title or index (e.g. --preview \"Dark Mode\" or --preview 1)")
 	previewCmd.Flags().StringVar(&previewExpr, "expr", "", "show a Swift expression instead of a #Preview (e.g. --expr 'HogeView(title: \"a\")')")
 	previewCmd.MarkFlagsMutuallyExclusive("preview", "expr")
-	previewCmd.Flags().BoolVar(&previewReuseBuild, "reuse-build", false, "skip xcodebuild and reuse artifacts from a previous build")
+	previewCmd.Flags().BoolVar(&previewReuseBuild, "reuse-build", false, "skip xcodebuild and reuse artifacts from a previous build (later source changes are not shown)")
 	// There is only one way to compile thunks now. The flag remains so that scripts keep working.
 	previewCmd.Flags().Bool("full-thunk", false, "")
 	_ = previewCmd.Flags().MarkDeprecated("full-thunk", "it has no effect anymore")

@@ -57,7 +57,7 @@ Provide a summary of all captured previews, noting:
 
 - Use `--affected-by <git revision>` instead of files to capture every preview that depends on a changed Swift file, not only those in the changed files
 - Use `-j <n>` to control parallel simulator count for faster capture
-- Use `--reuse-build` to skip rebuilding if the project was recently built
+- Use `--reuse-build` to skip rebuilding if no source file has changed since the last build
 - Replace `--format md` with `--format html` for an interactive HTML report with lightbox
 
 ## Use Cases

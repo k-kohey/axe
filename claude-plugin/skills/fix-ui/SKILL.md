@@ -60,11 +60,13 @@ Make targeted edits to the SwiftUI source file to address the identified differe
 
 ### 7. Re-capture and verify
 
-Capture a new preview after the edits. Use `--reuse-build` to skip rebuilding since only the View source changed:
+Capture a new preview after the edits:
 
 ```bash
-axe preview report "$0" --output <output.png> --reuse-build
+axe preview report "$0" --output <output.png>
 ```
+
+Do not use `--reuse-build` here. It shows the app as it was last built, without the edits.
 
 Read the new image and compare against the design.
 
