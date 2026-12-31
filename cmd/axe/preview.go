@@ -1,11 +1,13 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
 	"path/filepath"
 
+	"github.com/k-kohey/axe/internal/nethook"
 	"github.com/k-kohey/axe/internal/platform"
 	"github.com/k-kohey/axe/internal/preview"
 	"github.com/spf13/cobra"
@@ -19,6 +21,7 @@ var (
 	previewConfiguration string
 	previewDevice        string
 	previewBuildInfo     string
+	previewNetworkRules  string
 )
 
 // Oneshot-specific flags.
@@ -40,6 +43,10 @@ var previewCmd = &cobra.Command{
 	  1. --project / --workspace flags (highest priority)
 	  2. Auto-detection: a single .xcworkspace or .xcodeproj in the current directory
 	  3. PROJECT / WORKSPACE in .axerc
+
+	--network-rules (or NETWORK_RULES in .axerc) names a JSON file that stubs, fails or
+	proxies the app's URLSession requests without changing its code. The file is read once
+	at startup, so restart the command after editing it.
 
 	By default the command runs in oneshot mode: build, launch, capture a screenshot
 	to stdout (PNG), then clean up and exit. Exit 0 on success, exit 1 on failure.
@@ -83,9 +90,23 @@ func previewPreamble() (preview.ProjectConfig, error) {
 	return pc, nil
 }
 
+// loadNetworkRules reads the file named by --network-rules or, when the flag is
+// not set, by NETWORK_RULES in .axerc. It returns nil when neither is set.
+func loadNetworkRules() (*nethook.Rules, error) {
+	path := cmp.Or(previewNetworkRules, platform.ReadRC()["NETWORK_RULES"])
+	if path == "" {
+		return nil, nil
+	}
+	return nethook.Load(path)
+}
+
 // runOneshotLogic executes a single preview capture (PNG to stdout).
 func runOneshotLogic(sourceArg string) error {
 	pc, err := previewPreamble()
+	if err != nil {
+		return err
+	}
+	rules, err := loadNetworkRules()
 	if err != nil {
 		return err
 	}
@@ -101,6 +122,7 @@ func runOneshotLogic(sourceArg string) error {
 		PreferredDevice: previewDevice,
 		ReuseBuild:      previewReuseBuild,
 		FullThunk:       previewFullThunk,
+		NetworkRules:    rules,
 	}
 	opts.OnScreenshot = func(_ context.Context, data []byte) error {
 		_, err = os.Stdout.Write(data)
@@ -131,6 +153,10 @@ func runWatchLogic(sourceArg, selector string, reuseBuild, strict, noHeadless bo
 	if err != nil {
 		return err
 	}
+	rules, err := loadNetworkRules()
+	if err != nil {
+		return err
+	}
 	sourceFile, err := resolveSourceFile(sourceArg)
 	if err != nil {
 		return err
@@ -147,6 +173,7 @@ func runWatchLogic(sourceArg, selector string, reuseBuild, strict, noHeadless bo
 		NoHeadless:      noHeadless,
 		MaxThunkFiles:   maxThunkFiles,
 		PreThunkDepth:   preThunkDepth,
+		NetworkRules:    rules,
 	})
 }
 
@@ -159,7 +186,11 @@ func runServeLogic(strict bool, maxThunkFiles, preThunkDepth int) error {
 	if err != nil {
 		return err
 	}
-	return preview.RunServe(pc, strict, maxThunkFiles, preThunkDepth)
+	rules, err := loadNetworkRules()
+	if err != nil {
+		return err
+	}
+	return preview.RunServe(pc, rules, strict, maxThunkFiles, preThunkDepth)
 }
 
 // resolveProjectConfig resolves project settings using the following priority:
@@ -258,6 +289,7 @@ func init() {
 	previewCmd.PersistentFlags().StringVar(&previewConfiguration, "configuration", "", "build configuration (e.g. Debug, Release)")
 	previewCmd.PersistentFlags().StringVar(&previewDevice, "device", "", "simulator UDID to use for preview (overrides .axerc DEVICE and global default)")
 	previewCmd.PersistentFlags().StringVar(&previewBuildInfo, "build-info", "", "BuildInfo JSON describing an already built app; skips xcodebuild (overrides .axerc BUILD_INFO)")
+	previewCmd.PersistentFlags().StringVar(&previewNetworkRules, "network-rules", "", "JSON file with rules that stub, fail or proxy the app's URLSession requests (overrides .axerc NETWORK_RULES)")
 
 	// Oneshot-specific flags.
 	previewCmd.Flags().StringVar(&previewSelector, "preview", "", "select preview by title or index (e.g. --preview \"Dark Mode\" or --preview 1)")

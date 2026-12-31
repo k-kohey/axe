@@ -43,6 +43,7 @@ axe preview <path/to/File.swift> > <output.png>
 - `--wait <duration>` — Rendering delay before screenshot capture (default 10s, `report` only). Reduce for simple views, increase for complex ones.
 - `--reuse-build` — Skip xcodebuild and reuse artifacts from a previous build. Useful when capturing multiple previews in succession or when only the View source changed.
 - `--preview <title|index>` — Select a specific preview by title or index (oneshot only).
+- `--network-rules <file.json>` — Stub, fail or proxy the app's `URLSession` requests. Use it when the View shows a spinner or an error because it loads data from a server. See "Network Rules" in the axe README for the format.
 
 ## Notes
 

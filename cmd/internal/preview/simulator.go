@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/k-kohey/axe/internal/preview/build"
@@ -176,15 +177,18 @@ func rewriteEmbeddedAppExtensionBundleID(plistPath, originalBundleID, bundleID s
 	}
 }
 
-// launchWithHotReload launches the app with both the loader dylib and the
-// initial thunk dylib injected, plus the socket path for hot-reload communication.
-func launchWithHotReload(ctx context.Context, bs *build.Settings, loaderPath, thunkPath, socketPath string, device, deviceSetPath string, ar AppRunner) error {
-	insertLibs := loaderPath + ":" + thunkPath
+// launchWithHotReload launches the app with the injected libraries and the
+// initial thunk dylib, plus the socket path for hot-reload communication.
+func launchWithHotReload(ctx context.Context, bs *build.Settings, inj injection, thunkPath, socketPath string, device, deviceSetPath string, ar AppRunner) error {
+	libraries := slices.Concat(inj.libraries, []string{thunkPath})
 
 	env := map[string]string{
-		"SIMCTL_CHILD_DYLD_INSERT_LIBRARIES":   insertLibs,
+		"SIMCTL_CHILD_DYLD_INSERT_LIBRARIES":   strings.Join(libraries, ":"),
 		"SIMCTL_CHILD_AXE_PREVIEW_SOCKET_PATH": socketPath,
 		"SIMCTL_CHILD_SWIFTUI_VIEW_DEBUG":      "287",
+	}
+	for name, value := range inj.env {
+		env["SIMCTL_CHILD_"+name] = value
 	}
 
 	return ar.Launch(ctx, device, bs.BundleID, deviceSetPath, env, nil)

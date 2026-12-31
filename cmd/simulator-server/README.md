@@ -91,8 +91,8 @@ Create a session and install/launch an `.app` bundle:
 curl -X POST http://127.0.0.1:3977/v1/sessions \
   -H 'content-type: application/json' \
   -d '{
-    "deviceType": "com.apple.CoreSimulator.SimDeviceType.iPhone-16-Pro",
-    "runtime": "com.apple.CoreSimulator.SimRuntime.iOS-18-2",
+    "deviceType": "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro",
+    "runtime": "com.apple.CoreSimulator.SimRuntime.iOS-27-0",
     "appBundle": {
       "path": "/path/to/My.app"
     }
@@ -108,8 +108,8 @@ Launch an already installed app:
 curl -X POST http://127.0.0.1:3977/v1/sessions \
   -H 'content-type: application/json' \
   -d '{
-    "deviceType": "com.apple.CoreSimulator.SimDeviceType.iPhone-16-Pro",
-    "runtime": "com.apple.CoreSimulator.SimRuntime.iOS-18-2",
+    "deviceType": "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro",
+    "runtime": "com.apple.CoreSimulator.SimRuntime.iOS-27-0",
     "installedApp": {
       "bundleId": "com.example.MyApp"
     }

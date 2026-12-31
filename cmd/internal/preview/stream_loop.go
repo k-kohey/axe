@@ -169,7 +169,7 @@ func runStreamLoop(ctx context.Context, s *stream, sm *StreamManager,
 	wctx := watchContext{
 		device:        s.deviceUDID,
 		deviceSetPath: sm.deviceSetPath,
-		loaderPath:    s.loaderPath,
+		injection:     s.injection,
 		streamID:      s.id,
 		serve:         true,
 		ew:            sm.ew,

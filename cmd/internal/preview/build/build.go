@@ -150,11 +150,21 @@ func Run(ctx context.Context, pc ProjectConfig, dirs ProjectDirs, r Runner) erro
 	return nil
 }
 
-// ExtractCompilerPaths reads the swiftc response file (.resp) generated
-// during the xcodebuild build and extracts -I, -F, and -fmodule-map-file=
-// flags. These are required so that the thunk compilation can resolve
-// transitive SPM dependencies (C module headers, framework bundles, and
-// generated ObjC module maps) that xcodebuild manages internally.
+// ExtractCompilerPaths collects the -I, -F, and -fmodule-map-file= paths that
+// xcodebuild used, from the files it leaves in the intermediates directory.
+// These are required so that the thunk compilation can resolve transitive SPM
+// dependencies (C module headers, framework bundles, and generated ObjC module
+// maps) that xcodebuild manages internally.
+//
+// Every supported Xcode can produce either file:
+//   - arguments-*.resp: the compiler arguments exceeded swift-driver's limit
+//     (64 KB in Swift 6.2, 512 KB since Swift 6.3).
+//   - *-dependencies-*.json: explicitly built modules are enabled (the default).
+//
+// The response file is preferred because it holds the exact flags; the manifest
+// only lists module maps, from which the search paths are inferred. A project that
+// sets SWIFT_ENABLE_EXPLICIT_MODULES=NO and stays below the limit has neither, so
+// no extra paths are found.
 func ExtractCompilerPaths(ctx context.Context, s *Settings, dirs ProjectDirs) {
 	// Clear previously extracted paths so that re-extraction after a rebuild
 	// produces fresh results (idempotent).
@@ -190,9 +200,6 @@ func ExtractCompilerPaths(ctx context.Context, s *Settings, dirs ProjectDirs) {
 
 	slog.Debug("No swiftc response file found", "pattern", respPattern)
 
-	// Xcode 26 no longer emits arguments-*.resp for Swift compilation in some
-	// configurations. Fall back to the explicit dependency manifest that now
-	// contains clang module map paths for SPM packages and SDK overlays.
 	depsPattern := filepath.Join(
 		dirs.Build, "Build", "Intermediates.noindex",
 		"*", "*", s.ModuleName+".build", "Objects-normal", "arm64", "*-dependencies-*.json",
