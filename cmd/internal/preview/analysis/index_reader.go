@@ -45,26 +45,24 @@ func xcodeToolchainLibPath() string {
 }
 
 // indexReaderCommand builds the axe-index-reader command. The reader resolves relative paths
-// recorded in the index store against its working directory, so it runs in sourceRoot, the
-// base LoadIndexStore uses to absolutize them. Both paths must be absolute.
-func indexReaderCommand(ctx context.Context, binPath, indexStorePath, sourceRoot, appModule string) *exec.Cmd {
+// recorded in the index store against its working directory, so it runs in the directory that
+// LoadIndexStore uses to absolutize them.
+func indexReaderCommand(ctx context.Context, binPath, indexStorePath string, scope IndexStoreScope) *exec.Cmd {
 	args := []string{indexStorePath}
-	if sourceRoot != "" {
-		args = append(args, "--source-root", sourceRoot)
+	if scope.SourceRoot != "" {
+		args = append(args, "--source-root", scope.SourceRoot)
 	}
-	if appModule != "" {
-		args = append(args, "--app-module", appModule)
+	if scope.AppModule != "" {
+		args = append(args, "--app-module", scope.AppModule)
 	}
 	cmd := procgroup.Command(ctx, binPath, args...)
-	cmd.Dir = sourceRoot
+	cmd.Dir = scope.workingDir()
 	return cmd
 }
 
 // readIndexStore invokes axe-index-reader on the given index store path
 // and returns the full IndexStoreResult with per-file data and type→file map.
-// sourceRoot, if non-empty, limits results to files under that directory. Files that several
-// modules compile count as part of appModule if it is one of them.
-func readIndexStore(ctx context.Context, indexStorePath, sourceRoot, appModule string) (*pb.IndexStoreResult, error) {
+func readIndexStore(ctx context.Context, indexStorePath string, scope IndexStoreScope) (*pb.IndexStoreResult, error) {
 	binPath, err := ensureIndexReader()
 	if err != nil {
 		return nil, fmt.Errorf("ensuring index reader: %w", err)
@@ -73,7 +71,7 @@ func readIndexStore(ctx context.Context, indexStorePath, sourceRoot, appModule s
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 
-	cmd := indexReaderCommand(ctx, binPath, indexStorePath, sourceRoot, appModule)
+	cmd := indexReaderCommand(ctx, binPath, indexStorePath, scope)
 	if libPath := xcodeToolchainLibPath(); libPath != "" {
 		if existing := os.Getenv("DYLD_LIBRARY_PATH"); existing != "" {
 			libPath = libPath + ":" + existing

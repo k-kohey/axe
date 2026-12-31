@@ -5,10 +5,8 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -56,21 +54,21 @@ func newFakeMac(t *testing.T) *fakeMac {
 
 	mac := &fakeMac{t: t, dir: t.TempDir(), setPath: t.TempDir()}
 	mac.write("state", "Shutdown")
+	mac.write(defaultsOnDisk+testBundleID+".plist", defaultsFile("old"))
+	mac.write(defaultsInMemory+testBundleID, defaultsFile("old"))
 	mac.script("xcrun", fmt.Sprintf(`
 shift
 [ "$1" = --set ] && shift 2
-[ "$1" = spawn ] && set -- "$3-$4"
+[ "$1" = spawn ] && set -- "$3-$4" "$5" "$6"
 echo "$1" >> calls
 if [ -f "fail-$1" ]; then rm "fail-$1"; echo "$1 failed" >&2; exit 1; fi
 if [ -f "hang-$1" ]; then rm "hang-$1"; sleep 60; fi
 case "$1" in
 list) printf '{"devices":{"%s":[{"udid":"%s","name":"axe iPhone 16 Pro (1)","state":"%%s","deviceTypeIdentifier":"%s"}]}}' "$(cat state)" ;;
 shutdown) printf Shutdown > state ;;
-launchctl-print) if [ -f cfprefsd ]; then printf 'service = {\n\tpid = %%s\n}\n' "$(cat cfprefsd)"; fi ;;
-launchctl-kill) (sleep 0.3; kill "$(cat cfprefsd)") >/dev/null 2>&1 & ;;
-install) [ -f cfprefsd ] && kill -0 "$(cat cfprefsd)" 2>/dev/null && echo "too-early" >> calls
-	rm -rf installed; cp -R "$3" installed ;;
-get_app_container) [ -d installed ] && echo "$PWD/installed" ;;
+defaults-export) if [ -f "memory/$2" ] && [ "$SIMCTL_CHILD_CFFIXED_USER_HOME" = "$PWD/data" ]; then cp "memory/$2" "$3"; fi ;;
+install) rm -rf installed; cp -R "$3" installed ;;
+get_app_container) [ -d installed ] && if [ "$4" = data ]; then echo "$PWD/data"; else echo "$PWD/installed"; fi ;;
 esac`, testRuntime, testUDID, testDeviceType))
 	mac.script("idb_companion", fmt.Sprintf(`
 echo "idb$1" >> calls
@@ -94,9 +92,32 @@ func (f *fakeMac) script(name, body string) {
 
 func (f *fakeMac) write(name, content string) {
 	f.t.Helper()
-	if err := os.WriteFile(filepath.Join(f.dir, name), []byte(content), 0o644); err != nil {
+	path := filepath.Join(f.dir, name)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		f.t.Fatal(err)
 	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f *fakeMac) read(name string) string {
+	f.t.Helper()
+	data, err := os.ReadFile(filepath.Join(f.dir, name))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return string(data)
+}
+
+// The UserDefaults of the app, one file per domain. iOS writes what it has in memory later.
+const (
+	defaultsOnDisk   = "data/Library/Preferences/"
+	defaultsInMemory = "memory/"
+)
+
+func defaultsFile(value string) string {
+	return `<plist version="1.0"><dict><key>hoge</key><string>` + value + `</string></dict></plist>`
 }
 
 // failNext makes the next call of a simctl or idb command fail.
@@ -108,26 +129,6 @@ func (f *fakeMac) hangNext(command string) {
 	reused, terminate := reusedTimeout, terminateTimeout
 	reusedTimeout, terminateTimeout = 5*time.Second, 2*time.Second
 	f.t.Cleanup(func() { reusedTimeout, terminateTimeout = reused, terminate })
-}
-
-// startCfprefsd starts a process that stands for the one that holds the UserDefaults. Installing
-// an app while it runs is recorded as a call.
-func (f *fakeMac) startCfprefsd() {
-	f.t.Helper()
-	cmd := exec.Command("sleep", "60")
-	if err := cmd.Start(); err != nil {
-		f.t.Fatal(err)
-	}
-	go func() { _ = cmd.Wait() }()
-	f.t.Cleanup(func() { _ = cmd.Process.Kill() })
-	f.write("cfprefsd", strconv.Itoa(cmd.Process.Pid))
-}
-
-func (f *fakeMac) stopCfprefsd() {
-	f.t.Helper()
-	if err := os.Remove(filepath.Join(f.dir, "cfprefsd")); err != nil {
-		f.t.Fatal(err)
-	}
 }
 
 // calls returns the commands since the last time that change something.
@@ -241,7 +242,7 @@ func TestSession_WithReuse(t *testing.T) {
 	run("same app", true, app,
 		[]string{"idb--udid", "terminate", "launch"}, []string{"terminate"})
 	run("app of the same size from another checkout", true, mac.app("v2"),
-		[]string{"idb--udid", "terminate", "launchctl-print", "install", "launch"}, []string{"terminate"})
+		[]string{"idb--udid", "terminate", "defaults-export", "install", "launch"}, []string{"terminate"})
 	run("fresh", false, mac.app("v2"),
 		[]string{"shutdown", "idb--boot", "idb--udid", "install", "launch"}, []string{"terminate", "shutdown"})
 	run("simulator is off, app is the same", true, mac.app("v2"),
@@ -250,6 +251,7 @@ func TestSession_WithReuse(t *testing.T) {
 
 // Installing an app again only keeps the UserDefaults that are on disk.
 func TestInstallApp_WritesDefaultsBeforeItReplacesAnApp(t *testing.T) {
+	const suite, other = "hoge.suite", "other"
 	for _, reuse := range []bool{true, false} {
 		mac := newFakeMac(t)
 		m := mac.manager(reuse)
@@ -264,12 +266,51 @@ func TestInstallApp_WritesDefaultsBeforeItReplacesAnApp(t *testing.T) {
 			}
 			mac.expectCalls(when, want...)
 		}
-		mac.startCfprefsd()
-		install("rebuild", mac.app("v2"), "launchctl-print", "launchctl-kill", "install")
-		mac.stopCfprefsd()
-		install("rebuild without cfprefsd", mac.app("v3"), "launchctl-print", "install")
-		mac.failNext("launchctl-print")
-		install("rebuild after an error", mac.app("v4"), "launchctl-print", "install")
+		expectOnDisk := func(when, domain, want string) {
+			t.Helper()
+			if got := mac.read(defaultsOnDisk + domain + ".plist"); got != want {
+				t.Errorf("%s: %s has %s, want %s", when, domain, got, want)
+			}
+		}
+
+		mac.write(defaultsInMemory+testBundleID, defaultsFile("new"))
+		mac.write(defaultsOnDisk+suite+".plist", defaultsFile("old"))
+		mac.write(defaultsInMemory+suite, defaultsFile("new"))
+		const array = `<plist version="1.0"><array/></plist>`
+		mac.write(defaultsOnDisk+other+".plist", array)
+		mac.write(defaultsOnDisk+".GlobalPreferences.plist", defaultsFile("old"))
+		install("rebuild", mac.app("v2"), "defaults-export", "defaults-export", "install")
+		expectOnDisk("rebuild", testBundleID, defaultsFile("new"))
+		expectOnDisk("rebuild", suite, defaultsFile("new"))
+		expectOnDisk("rebuild", other, array) // not UserDefaults
+		if left, _ := filepath.Glob(filepath.Join(mac.dir, defaultsOnDisk, "*.axe")); len(left) > 0 {
+			t.Errorf("left behind: %v", left)
+		}
+
+		for _, name := range []string{suite, other} {
+			if err := os.Remove(filepath.Join(mac.dir, defaultsOnDisk, name+".plist")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		mac.failNext("defaults-export")
+		install("rebuild after an error", mac.app("v3"), "defaults-export", "install")
+		expectOnDisk("rebuild after an error", testBundleID, defaultsFile("new"))
+
+		const empty = `<plist version="1.0"><dict/></plist>`
+		mac.write(defaultsInMemory+testBundleID, empty)
+		install("rebuild when the domain is not found", mac.app("v4"), "defaults-export", "install")
+		expectOnDisk("rebuild when the domain is not found", testBundleID, defaultsFile("new"))
+		mac.write(defaultsOnDisk+testBundleID+".plist", empty) // the command makes iOS do this
+		install("rebuild after the last value was deleted", mac.app("v5"), "defaults-export", "install")
+		expectOnDisk("rebuild after the last value was deleted", testBundleID, empty)
+		mac.write(defaultsOnDisk+testBundleID+".plist", defaultsFile("new"))
+
+		// `defaults export` succeeds even if it cannot write the file.
+		if err := os.Remove(filepath.Join(mac.dir, defaultsInMemory, testBundleID)); err != nil {
+			t.Fatal(err)
+		}
+		install("rebuild without an exported file", mac.app("v6"), "defaults-export", "install")
+		expectOnDisk("rebuild without an exported file", testBundleID, defaultsFile("new"))
 	}
 }
 
@@ -289,7 +330,7 @@ func TestInstallApp_RestartsBrokenSimulator(t *testing.T) {
 			second := mac.manager(true)
 			defer second.Shutdown(t.Context())
 			mac.start(second, mac.app("v2"))
-			mac.expectCalls("start", "idb--udid", "terminate", "launchctl-print", "install",
+			mac.expectCalls("start", "idb--udid", "terminate", "defaults-export", "install",
 				"shutdown", "idb--boot", "idb--udid", "install", "launch")
 		})
 	}
@@ -305,7 +346,7 @@ func TestInstallApp_ReportsAppThatCannotBeInstalled(t *testing.T) {
 	if err := m.InstallApp(t.Context(), id, mac.app("v2")); err == nil {
 		t.Error("InstallApp succeeded")
 	}
-	mac.expectCalls("installation in a session that works", "launchctl-print", "install")
+	mac.expectCalls("installation in a session that works", "defaults-export", "install")
 }
 
 func TestCreateSession_RestartsBrokenSimulator(t *testing.T) {
@@ -447,7 +488,7 @@ func TestStartOver(t *testing.T) {
 	if again, err := third.StartOver(t.Context(), id); err != nil || !again {
 		t.Errorf("StartOver() after a launch = %v, %v; want true", again, err)
 	}
-	mac.expectCalls("after a launch", "launchctl-print", "install")
+	mac.expectCalls("after a launch", "defaults-export", "install")
 }
 
 func TestStopSession_ShutsDownSimulatorThatDoesNotRespond(t *testing.T) {
@@ -509,5 +550,5 @@ func TestSession_XcodeDeviceSet(t *testing.T) {
 
 	// It has kept running, so the app of the last session may have stored something.
 	mac.start(m, mac.app("v2"))
-	mac.expectCalls("next session", "boot", "idb--udid", "launchctl-print", "install", "launch")
+	mac.expectCalls("next session", "boot", "idb--udid", "defaults-export", "install", "launch")
 }

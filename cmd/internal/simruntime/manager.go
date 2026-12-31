@@ -7,20 +7,20 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
-	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/k-kohey/axe/internal/idb"
 	"github.com/k-kohey/axe/internal/platform"
 	"github.com/k-kohey/axe/internal/procgroup"
+	"golang.org/x/sync/errgroup"
+	"howett.net/plist"
 )
 
 const bootRetryDelay = 2 * time.Second
@@ -356,8 +356,8 @@ func (m *RuntimeManager) StartOver(ctx context.Context, id string) (bool, error)
 		if err := m.restartDevice(ctx, s); err != nil {
 			return true, fmt.Errorf("restarting simulator: %w", err)
 		}
-	} else {
-		m.writeDefaults(ctx, s)
+	} else if bundleID, err := bundleIDFromApp(reusedApp); err == nil {
+		m.writeDefaults(ctx, s, bundleID)
 	}
 	if reusedApp != "" {
 		if err := m.simctlInstall(ctx, s.deviceUDID, reusedApp); err != nil {
@@ -562,7 +562,11 @@ func (m *RuntimeManager) installApp(ctx context.Context, s *Session, path string
 	if err != nil {
 		return err
 	}
-	installed := m.installedApp(ctx, s.deviceUDID, path)
+	bundleID, err := bundleIDFromApp(path)
+	if err != nil {
+		return err
+	}
+	installed := m.installedApp(ctx, s.deviceUDID, bundleID)
 	if m.reuse != nil && installed != "" && isSameApp(path, installed) {
 		slog.Info("App is already installed", "udid", s.deviceUDID, "app", path)
 		s.setReusedAppPath(path)
@@ -570,7 +574,7 @@ func (m *RuntimeManager) installApp(ctx context.Context, s *Session, path string
 	}
 	s.setReusedAppPath("")
 	if installed != "" {
-		m.writeDefaults(ctx, s)
+		m.writeDefaults(ctx, s, bundleID)
 	}
 	if !s.reusesDevice() || s.info().BundleID != "" {
 		return m.simctlInstall(ctx, s.deviceUDID, path)
@@ -590,22 +594,27 @@ func (m *RuntimeManager) installApp(ctx context.Context, s *Session, path string
 	return m.simctlInstall(ctx, s.deviceUDID, path)
 }
 
-// installedApp returns where the simulator has the installed version of the app at path, or
-// "" if there is none.
-func (m *RuntimeManager) installedApp(ctx context.Context, udid, path string) string {
-	bundleID, err := bundleIDFromApp(path)
-	if err != nil {
-		slog.Debug("Cannot tell whether the app is installed", "app", path, "err", err)
-		return ""
-	}
-	ctx, cancel := context.WithTimeout(ctx, reusedTimeout)
-	defer cancel()
-	out, err := m.simctlCommand(ctx, "get_app_container", udid, bundleID, "app").Output()
+// installedApp returns where the simulator has the installed version of the app, or "" if there
+// is none.
+func (m *RuntimeManager) installedApp(ctx context.Context, udid, bundleID string) string {
+	path, err := m.appContainer(ctx, udid, bundleID, "app")
 	if err != nil {
 		slog.Debug("App is not installed yet", "bundleID", bundleID, "err", err)
 		return ""
 	}
-	return strings.TrimSpace(string(out))
+	return path
+}
+
+// appContainer returns the directory of an installed app that holds the app itself ("app") or
+// its files ("data").
+func (m *RuntimeManager) appContainer(ctx context.Context, udid, bundleID, kind string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, reusedTimeout)
+	defer cancel()
+	out, err := m.simctlCommand(ctx, "get_app_container", udid, bundleID, kind).Output()
+	if err != nil {
+		return "", fmt.Errorf("simctl get_app_container: %w", err)
+	}
+	return strings.TrimSpace(string(out)), nil
 }
 
 // isSameApp compares the app with the files on the simulator. A record of what was
@@ -619,61 +628,86 @@ func isSameApp(path, installed string) bool {
 	return same
 }
 
-// writeDefaults makes the simulator write the UserDefaults of its apps to disk. iOS leaves up
-// to ten seconds between two writes, and installing an app again only keeps what is on disk.
-// So without this, a rebuild could undo what the app or the user has just stored.
-func (m *RuntimeManager) writeDefaults(ctx context.Context, s *Session) {
+// writeDefaults makes sure that the UserDefaults of the app are on disk. iOS leaves up to ten
+// seconds between two writes, and installing an app again only keeps what is on disk. So without
+// this, a rebuild could undo what the app or the user has just stored.
+//
+// Ending cfprefsd, the process that holds the UserDefaults, is not enough: it writes them when it
+// ends, but not those that it is about to write at that moment. So this asks it for them instead.
+// The containers of app groups stay in place during an installation, so they need no help.
+func (m *RuntimeManager) writeDefaults(ctx context.Context, s *Session, bundleID string) {
 	// Only of axe's own simulators is it known when they were booted.
 	if m.deviceSetPath != "" && !s.reusesDevice() && s.info().BundleID == "" {
 		return // no app has run since the boot
 	}
 	ctx, cancel := context.WithTimeout(ctx, writeDefaultsTimeout)
 	defer cancel()
-	if err := m.endCfprefsd(ctx, s.deviceUDID); err != nil {
+	if err := m.exportDefaults(ctx, s.deviceUDID, bundleID); err != nil {
 		slog.Warn("The latest UserDefaults of the app may get lost", "udid", s.deviceUDID, "err", err)
 	}
 }
 
-// endCfprefsd ends the process of the simulator that holds the UserDefaults, which writes them
-// first. launchd starts it again when it is needed.
-func (m *RuntimeManager) endCfprefsd(ctx context.Context, udid string) error {
-	const service = "system/com.apple.cfprefsd.xpc.daemon"
-	launchctl := func(args ...string) (string, error) {
-		out, err := m.simctlCommand(ctx, append([]string{"spawn", udid, "launchctl"}, args...)...).CombinedOutput()
-		if err != nil {
-			return "", fmt.Errorf("launchctl %s: %w\n%s", args[0], err, out)
-		}
-		return string(out), nil
-	}
-	description, err := launchctl("print", service)
+// exportDefaults replaces the files with the UserDefaults of the app by what iOS has in memory.
+// What the app stores afterwards is lost, so it should not run anymore.
+func (m *RuntimeManager) exportDefaults(ctx context.Context, udid, bundleID string) error {
+	container, err := m.appContainer(ctx, udid, bundleID, "data")
 	if err != nil {
 		return err
 	}
-	match := servicePID.FindStringSubmatch(description)
-	if match == nil {
-		return nil // it does not run, so it has written everything
-	}
-	pid, err := strconv.Atoi(match[1])
-	if err != nil {
+	// iOS writes the first value of a suite at once, so every suite has a file.
+	directory := filepath.Join(container, "Library", "Preferences")
+	entries, err := os.ReadDir(directory)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	if _, err := launchctl("kill", "SIGTERM", service); err != nil {
-		return err
-	}
-	// launchctl does not wait for the end of the process. Processes of simulators are ordinary
-	// processes of the Mac.
-	for syscall.Kill(pid, 0) == nil {
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("cfprefsd has not ended: %w", ctx.Err())
-		case <-time.After(10 * time.Millisecond):
+	var g errgroup.Group // one failure does not keep the other files from being replaced
+	g.SetLimit(4)
+	for _, entry := range entries {
+		// The names of files that belong to no app, like .GlobalPreferences.plist, start with a dot.
+		if name := entry.Name(); entry.Type().IsRegular() && filepath.Ext(name) == ".plist" && name[0] != '.' {
+			g.Go(func() error {
+				return m.exportDefaultsFile(ctx, udid, container, filepath.Join(directory, entry.Name()))
+			})
 		}
 	}
-	return nil
+	return g.Wait()
 }
 
-// servicePID finds the process ID in what `launchctl print` tells about a running service.
-var servicePID = regexp.MustCompile(`(?m)^\s*pid = (\d+)$`)
+func (m *RuntimeManager) exportDefaultsFile(ctx context.Context, udid, container, file string) error {
+	if _, err := readDefaults(file); err != nil {
+		slog.Debug("Not a file with UserDefaults", "path", file, "err", err)
+		return nil
+	}
+	exported := file + ".axe"
+	defer func() { _ = os.Remove(exported) }()
+	domain := strings.TrimSuffix(filepath.Base(file), ".plist")
+	cmd := m.simctlCommand(ctx, "spawn", udid, "defaults", "export", domain, exported)
+	// The home directory decides whose domain it is. Only since iOS 27 is there an option for it.
+	cmd.Env = append(os.Environ(), "SIMCTL_CHILD_CFFIXED_USER_HOME="+container)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("defaults export %s: %w\n%s", domain, err, out)
+	}
+	latest, err := readDefaults(exported)
+	if err != nil {
+		return fmt.Errorf("defaults export %s: %w", domain, err) // it also succeeds without writing the file
+	}
+	// The command makes iOS write the values too. So if they are still there, the command has not
+	// found the domain, which must not delete them.
+	if stored, err := readDefaults(file); len(latest) == 0 && (err != nil || len(stored) > 0) {
+		return fmt.Errorf("defaults export %s has not found the values in %s", domain, file)
+	}
+	return os.Rename(exported, file)
+}
+
+func readDefaults(file string) (map[string]any, error) {
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return nil, err
+	}
+	var values map[string]any
+	_, err = plist.Unmarshal(data, &values)
+	return values, err
+}
 
 func (m *RuntimeManager) simctlInstall(ctx context.Context, udid, path string) error {
 	out, err := m.simctlCommand(ctx, "install", udid, path).CombinedOutput()

@@ -37,7 +37,7 @@ func buildEditableFixture(t *testing.T, source string, moduleFlags ...string) (t
 	}
 	// Not ctx: the first use builds axe-index-reader, which can take minutes. Reading the store
 	// has its own timeout.
-	cache, err := analysis.LoadIndexStore(t.Context(), index, dir, "")
+	cache, err := analysis.LoadIndexStore(t.Context(), index, analysis.IndexStoreScope{SourceRoot: dir})
 	if err != nil {
 		t.Fatal(err)
 	}
