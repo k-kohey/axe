@@ -141,7 +141,7 @@ func TestServeLaunchInjectsNetworkRules(t *testing.T) {
 				in:  in,
 				out: &syncBuffer{},
 				runners: func() (BuildRunner, ToolchainRunner, AppRunner, FileCopier, SourceLister) {
-					br := &fakeBuildRunner{fetchOutput: []byte("PRODUCT_MODULE_NAME = TestModule\n" +
+					br := &fakeBuildRunner{fetchOutput: []byte("TARGET_NAME = TestModule\nPRODUCT_MODULE_NAME = TestModule\nFULL_PRODUCT_NAME = TestModule.app\n" +
 						"PRODUCT_BUNDLE_IDENTIFIER = com.example.TestModule\nIPHONEOS_DEPLOYMENT_TARGET = 17.0\n")}
 					return br, &sessionToolchainRunner{sdkPathResult: "/fake/sdk"}, &fakeAppRunner{}, copier, &errSourceLister{}
 				},

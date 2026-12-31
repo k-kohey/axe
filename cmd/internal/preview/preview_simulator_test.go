@@ -125,6 +125,7 @@ func TestStageAppBundle_Success(t *testing.T) {
 
 	bs := &build.Settings{
 		ModuleName:       "TestModule",
+		AppBundleName:    "TestModule.app",
 		BuiltProductsDir: productsDir,
 	}
 	stagingDir := filepath.Join(t.TempDir(), "staging")
@@ -161,6 +162,7 @@ func TestStageAppBundle_AppNotFound(t *testing.T) {
 	tmpDir := t.TempDir()
 	bs := &build.Settings{
 		ModuleName:       "NoSuchModule",
+		AppBundleName:    "NoSuchModule.app",
 		BuiltProductsDir: filepath.Join(tmpDir, "Build", "Products", "Debug-iphonesimulator"),
 	}
 	dirs := previewDirs{
@@ -190,6 +192,7 @@ func TestStageAppBundle_CopyError(t *testing.T) {
 
 	bs := &build.Settings{
 		ModuleName:       "TestModule",
+		AppBundleName:    "TestModule.app",
 		BuiltProductsDir: productsDir,
 	}
 	dirs := previewDirs{
@@ -221,6 +224,7 @@ func TestInstallApp_Success(t *testing.T) {
 
 	bs := &build.Settings{
 		ModuleName:       "TestModule",
+		AppBundleName:    "TestModule.app",
 		BundleID:         "axe.com.example.TestModule",
 		BuiltProductsDir: productsDir,
 	}
@@ -261,6 +265,7 @@ func TestInstallApp_InstallError(t *testing.T) {
 
 	bs := &build.Settings{
 		ModuleName:       "TestModule",
+		AppBundleName:    "TestModule.app",
 		BundleID:         "axe.com.example.TestModule",
 		BuiltProductsDir: productsDir,
 	}
@@ -287,6 +292,7 @@ func TestInstallApp_StageError(t *testing.T) {
 	// No app bundle exists -> stageAppBundle will fail.
 	bs := &build.Settings{
 		ModuleName:       "MissingModule",
+		AppBundleName:    "MissingModule.app",
 		BuiltProductsDir: filepath.Join(tmpDir, "Build", "Products", "Debug-iphonesimulator"),
 	}
 	dirs := previewDirs{

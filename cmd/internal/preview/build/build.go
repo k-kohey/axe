@@ -1,7 +1,6 @@
 package build
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -64,23 +63,7 @@ func FetchSettings(ctx context.Context, pc ProjectConfig, dirs ProjectDirs, r Ru
 		return nil, fmt.Errorf("xcodebuild -showBuildSettings failed: %w\n%s", err, out)
 	}
 
-	keys := map[string]string{
-		"PRODUCT_MODULE_NAME":        "",
-		"PRODUCT_BUNDLE_IDENTIFIER":  "",
-		"IPHONEOS_DEPLOYMENT_TARGET": "",
-		"SWIFT_VERSION":              "",
-	}
-
-	scanner := bufio.NewScanner(strings.NewReader(string(out)))
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		for k := range keys {
-			prefix := k + " = "
-			if after, ok := strings.CutPrefix(line, prefix); ok {
-				keys[k] = strings.TrimSpace(after)
-			}
-		}
-	}
+	keys := appBuildSettings(string(out))
 
 	config := pc.Configuration
 	if config == "" {
@@ -89,7 +72,9 @@ func FetchSettings(ctx context.Context, pc ProjectConfig, dirs ProjectDirs, r Ru
 	builtProductsDir := filepath.Join(dirs.Build, "Build", "Products", config+"-iphonesimulator")
 
 	s := &Settings{
+		TargetName:       keys["TARGET_NAME"],
 		ModuleName:       keys["PRODUCT_MODULE_NAME"],
+		AppBundleName:    keys["FULL_PRODUCT_NAME"],
 		BundleID:         "axe." + keys["PRODUCT_BUNDLE_IDENTIFIER"],
 		OriginalBundleID: keys["PRODUCT_BUNDLE_IDENTIFIER"],
 		BuiltProductsDir: builtProductsDir,
@@ -97,8 +82,14 @@ func FetchSettings(ctx context.Context, pc ProjectConfig, dirs ProjectDirs, r Ru
 		SwiftVersion:     keys["SWIFT_VERSION"],
 	}
 
+	if s.TargetName == "" {
+		return nil, fmt.Errorf("TARGET_NAME not found in build settings")
+	}
 	if s.ModuleName == "" {
 		return nil, fmt.Errorf("PRODUCT_MODULE_NAME not found in build settings")
+	}
+	if s.AppBundleName == "" {
+		return nil, fmt.Errorf("FULL_PRODUCT_NAME not found in build settings")
 	}
 	if s.OriginalBundleID == "" {
 		return nil, fmt.Errorf("PRODUCT_BUNDLE_IDENTIFIER not found in build settings")
@@ -108,13 +99,50 @@ func FetchSettings(ctx context.Context, pc ProjectConfig, dirs ProjectDirs, r Ru
 	}
 
 	slog.Debug("Build settings",
+		"targetName", s.TargetName,
 		"module", s.ModuleName,
+		"app", s.AppBundleName,
 		"bundle", s.BundleID,
 		"products", s.BuiltProductsDir,
 		"target", s.DeploymentTarget,
 		"swiftVersion", s.SwiftVersion,
 	)
 	return s, nil
+}
+
+// appBuildSettings parses the output of "xcodebuild -showBuildSettings" and returns the
+// settings of the target that builds the app. xcodebuild prints one section per target of
+// the scheme, and a section can lack keys, e.g. an aggregate target has no product. So
+// the sections must not be merged. Without an app, the last target with a product is used.
+func appBuildSettings(out string) map[string]string {
+	current := map[string]string{}
+	sections := []map[string]string{current}
+	// Not a bufio.Scanner: it stops at a line over 64 KB, and a value such as
+	// OTHER_SWIFT_FLAGS has no length limit.
+	for line := range strings.SplitSeq(out, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "Build settings for action ") {
+			current = map[string]string{}
+			sections = append(sections, current)
+		} else if key, value, ok := strings.Cut(line, " = "); ok {
+			current[key] = strings.TrimSpace(value)
+		}
+	}
+
+	best := sections[0]
+	for _, section := range sections[1:] {
+		product := section["FULL_PRODUCT_NAME"]
+		if isApp(product) || product != "" && !isApp(best["FULL_PRODUCT_NAME"]) {
+			best = section
+		}
+	}
+	return best
+}
+
+// isApp reports whether product is an app. A scheme can also build a framework or a
+// library, which cannot host a preview.
+func isApp(product string) bool {
+	return filepath.Ext(product) == ".app"
 }
 
 // ErrRebuildUnsupported is returned by Run when the app is described by build info:
@@ -204,12 +232,18 @@ func ExtractCompilerPaths(ctx context.Context, s *Settings, dirs ProjectDirs) {
 	}
 }
 
+// escapeGlob makes filepath.Glob match name literally. Unlike a module name, the name
+// of a target or product can contain special characters, e.g. "Hoge [Dev]".
+func escapeGlob(name string) string {
+	return strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`).Replace(name)
+}
+
 // objectsDirPattern returns a glob pattern for the directory with the per-target files.
 func objectsDirPattern(s *Settings, dirs ProjectDirs) string {
 	pattern := func(config string) string {
 		return filepath.Join(
 			dirs.Build, "Build", "Intermediates.noindex",
-			"*", config, s.ModuleName+".build", "Objects-normal", "arm64",
+			"*", config, escapeGlob(s.TargetName)+".build", "Objects-normal", "arm64",
 		)
 	}
 	// The intermediates use the same <config>-iphonesimulator name as the products.
@@ -494,12 +528,24 @@ func collectModuleMapSearchPaths(c *pathCollector, moduleMapPath, content string
 // HasPreviousBuild checks whether a .app bundle exists in the build products
 // directory, indicating that a previous build can be reused.
 func HasPreviousBuild(s *Settings, dirs ProjectDirs) bool {
-	appName := s.ModuleName + ".app"
-	primaryPath := filepath.Join(s.BuiltProductsDir, appName)
-	if _, err := os.Stat(primaryPath); err == nil {
-		return true
+	return FindAppBundle(s, dirs) != ""
+}
+
+// FindAppBundle returns the path of the built .app bundle, or "" if there is none.
+// It first checks BuiltProductsDir (configuration-specific), then falls back
+// to a glob across all configuration directories.
+func FindAppBundle(s *Settings, dirs ProjectDirs) string {
+	if !isApp(s.AppBundleName) {
+		return ""
 	}
-	pattern := filepath.Join(dirs.Build, "Build", "Products", "*", appName)
-	matches, _ := filepath.Glob(pattern)
-	return len(matches) > 0
+	path := filepath.Join(s.BuiltProductsDir, s.AppBundleName)
+	if _, err := os.Stat(path); err == nil {
+		return path
+	}
+	matches, _ := filepath.Glob(filepath.Join(dirs.Build, "Build", "Products", "*", escapeGlob(s.AppBundleName)))
+	if len(matches) == 0 {
+		return ""
+	}
+	slog.Debug("Found app bundle via glob", "path", matches[0])
+	return matches[0]
 }

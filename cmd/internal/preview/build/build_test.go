@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -40,11 +41,13 @@ func (f *fakeRunner) Build(_ context.Context, args []string) ([]byte, error) {
 func TestFetchSettings_ParsesAllFields(t *testing.T) {
 	t.Parallel()
 
-	output := `Build settings for action build and target TestModule:
+	output := `Build settings for action build and target Test-Module:
+    FULL_PRODUCT_NAME = Test Module.app
     PRODUCT_MODULE_NAME = TestModule
     PRODUCT_BUNDLE_IDENTIFIER = com.example.TestModule
     IPHONEOS_DEPLOYMENT_TARGET = 17.0
     SWIFT_VERSION = 5.0
+    TARGET_NAME = Test-Module
     OTHER_SETTING = ignored
 `
 	r := &fakeRunner{fetchOutput: []byte(output)}
@@ -56,8 +59,14 @@ func TestFetchSettings_ParsesAllFields(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
+	if bs.TargetName != "Test-Module" {
+		t.Errorf("TargetName = %q, want %q", bs.TargetName, "Test-Module")
+	}
 	if bs.ModuleName != "TestModule" {
 		t.Errorf("ModuleName = %q, want %q", bs.ModuleName, "TestModule")
+	}
+	if bs.AppBundleName != "Test Module.app" {
+		t.Errorf("AppBundleName = %q, want %q", bs.AppBundleName, "Test Module.app")
 	}
 	if bs.OriginalBundleID != "com.example.TestModule" {
 		t.Errorf("OriginalBundleID = %q, want %q", bs.OriginalBundleID, "com.example.TestModule")
@@ -97,12 +106,7 @@ func TestFetchSettings_BuiltProductsDir(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			output := `    PRODUCT_MODULE_NAME = TestModule
-    PRODUCT_BUNDLE_IDENTIFIER = com.example.TestModule
-    IPHONEOS_DEPLOYMENT_TARGET = 17.0
-    SWIFT_VERSION = 5.0
-`
-			r := &fakeRunner{fetchOutput: []byte(output)}
+			r := &fakeRunner{fetchOutput: []byte(validOutput)}
 			pc := ProjectConfig{
 				Project:       "/tmp/TestProject.xcodeproj",
 				Scheme:        "TestScheme",
@@ -125,39 +129,23 @@ func TestFetchSettings_BuiltProductsDir(t *testing.T) {
 func TestFetchSettings_MissingFields(t *testing.T) {
 	t.Parallel()
 
-	tests := []struct {
-		name      string
-		output    string
-		wantError string
-	}{
-		{
-			name: "missing module name",
-			output: `    PRODUCT_BUNDLE_IDENTIFIER = com.example.TestModule
-    IPHONEOS_DEPLOYMENT_TARGET = 17.0
-`,
-			wantError: "PRODUCT_MODULE_NAME not found",
-		},
-		{
-			name: "missing bundle ID",
-			output: `    PRODUCT_MODULE_NAME = TestModule
-    IPHONEOS_DEPLOYMENT_TARGET = 17.0
-`,
-			wantError: "PRODUCT_BUNDLE_IDENTIFIER not found",
-		},
-		{
-			name: "missing deployment target",
-			output: `    PRODUCT_MODULE_NAME = TestModule
-    PRODUCT_BUNDLE_IDENTIFIER = com.example.TestModule
-`,
-			wantError: "IPHONEOS_DEPLOYMENT_TARGET not found",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
+	for _, key := range []string{
+		"TARGET_NAME",
+		"PRODUCT_MODULE_NAME",
+		"FULL_PRODUCT_NAME",
+		"PRODUCT_BUNDLE_IDENTIFIER",
+		"IPHONEOS_DEPLOYMENT_TARGET",
+	} {
+		t.Run(key, func(t *testing.T) {
 			t.Parallel()
 
-			r := &fakeRunner{fetchOutput: []byte(tt.output)}
+			var output strings.Builder
+			for line := range strings.Lines(validOutput) {
+				if !strings.Contains(line, key+" = ") {
+					output.WriteString(line)
+				}
+			}
+			r := &fakeRunner{fetchOutput: []byte(output.String())}
 			pc := ProjectConfig{Project: "/tmp/TestProject.xcodeproj", Scheme: "TestScheme"}
 			dirs := ProjectDirs{Build: t.TempDir()}
 
@@ -165,8 +153,75 @@ func TestFetchSettings_MissingFields(t *testing.T) {
 			if err == nil {
 				t.Fatal("expected error, got nil")
 			}
-			if !strings.Contains(err.Error(), tt.wantError) {
-				t.Errorf("error = %q, want to contain %q", err.Error(), tt.wantError)
+			if want := key + " not found"; !strings.Contains(err.Error(), want) {
+				t.Errorf("error = %q, want to contain %q", err.Error(), want)
+			}
+		})
+	}
+}
+
+// xcodebuild prints each value on one line, whatever its length, and sorts the
+// settings by name. So a long OTHER_* value comes before the PRODUCT_* ones.
+func TestFetchSettings_LongLine(t *testing.T) {
+	t.Parallel()
+
+	output := "    OTHER_SWIFT_FLAGS = " + strings.Repeat("-DHOGE ", 100_000) + "\n" + validOutput
+	r := &fakeRunner{fetchOutput: []byte(output)}
+	pc := ProjectConfig{Project: "/tmp/TestProject.xcodeproj", Scheme: "TestScheme"}
+	dirs := ProjectDirs{Build: t.TempDir()}
+
+	bs, err := FetchSettings(context.Background(), pc, dirs, r)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if bs.ModuleName != "TestModule" {
+		t.Errorf("ModuleName = %q, want %q", bs.ModuleName, "TestModule")
+	}
+}
+
+// xcodebuild prints one section per target of the scheme, in the order of the scheme.
+func TestFetchSettings_SeveralTargets(t *testing.T) {
+	t.Parallel()
+
+	const app = "Build settings for action build and target TestModule:\n" + validOutput
+	const framework = `Build settings for action build and target Fuga:
+    FULL_PRODUCT_NAME = Fuga.framework
+    IPHONEOS_DEPLOYMENT_TARGET = 16.0
+    PRODUCT_BUNDLE_IDENTIFIER = com.example.Fuga
+    PRODUCT_MODULE_NAME = Fuga
+    TARGET_NAME = Fuga
+`
+	const aggregate = `Build settings for action build and target Lint:
+    IPHONEOS_DEPLOYMENT_TARGET = 16.0
+    PRODUCT_NAME =
+    TARGET_NAME = Lint
+`
+	testModule := Settings{TargetName: "TestModule", ModuleName: "TestModule", AppBundleName: "TestModule.app", DeploymentTarget: "17.0"}
+	fuga := Settings{TargetName: "Fuga", ModuleName: "Fuga", AppBundleName: "Fuga.framework", DeploymentTarget: "16.0"}
+
+	tests := []struct {
+		name   string
+		output string
+		want   Settings
+	}{
+		{"aggregate after app", app + aggregate, testModule},
+		{"aggregate before app", aggregate + app, testModule},
+		{"framework after app", app + framework, testModule},
+		{"no app", framework + aggregate, fuga},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			r := &fakeRunner{fetchOutput: []byte(tt.output)}
+			pc := ProjectConfig{Project: "/tmp/TestProject.xcodeproj", Scheme: "TestScheme"}
+			bs, err := FetchSettings(context.Background(), pc, ProjectDirs{Build: t.TempDir()}, r)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			got := Settings{TargetName: bs.TargetName, ModuleName: bs.ModuleName, AppBundleName: bs.AppBundleName, DeploymentTarget: bs.DeploymentTarget}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("settings = %+v, want %+v", got, tt.want)
 			}
 		})
 	}
@@ -176,11 +231,7 @@ func TestFetchSettings_SwiftVersionOptional(t *testing.T) {
 	t.Parallel()
 
 	// SwiftVersion is not required; FetchSettings should succeed without it.
-	output := `    PRODUCT_MODULE_NAME = TestModule
-    PRODUCT_BUNDLE_IDENTIFIER = com.example.TestModule
-    IPHONEOS_DEPLOYMENT_TARGET = 17.0
-`
-	r := &fakeRunner{fetchOutput: []byte(output)}
+	r := &fakeRunner{fetchOutput: []byte(validOutput)}
 	pc := ProjectConfig{Project: "/tmp/TestProject.xcodeproj", Scheme: "TestScheme"}
 	dirs := ProjectDirs{Build: t.TempDir()}
 
@@ -215,11 +266,7 @@ func TestFetchSettings_RunnerError(t *testing.T) {
 func TestFetchSettings_PassesCorrectArgs(t *testing.T) {
 	t.Parallel()
 
-	output := `    PRODUCT_MODULE_NAME = TestModule
-    PRODUCT_BUNDLE_IDENTIFIER = com.example.TestModule
-    IPHONEOS_DEPLOYMENT_TARGET = 17.0
-`
-	r := &fakeRunner{fetchOutput: []byte(output)}
+	r := &fakeRunner{fetchOutput: []byte(validOutput)}
 	pc := ProjectConfig{
 		Workspace: "/tmp/TestWorkspace.xcworkspace",
 		Scheme:    "TestScheme",
@@ -246,12 +293,8 @@ func TestFetchSettings_PassesCorrectArgs(t *testing.T) {
 func TestPrepare_Success(t *testing.T) {
 	t.Parallel()
 
-	output := `    PRODUCT_MODULE_NAME = TestModule
-    PRODUCT_BUNDLE_IDENTIFIER = com.example.TestModule
-    IPHONEOS_DEPLOYMENT_TARGET = 17.0
-`
 	r := &fakeRunner{
-		fetchOutput: []byte(output),
+		fetchOutput: []byte(validOutput),
 		buildOutput: []byte("BUILD SUCCEEDED"),
 	}
 	pc := ProjectConfig{Project: "/tmp/TestProject.xcodeproj", Scheme: "TestScheme"}
@@ -284,11 +327,7 @@ func TestPrepare_ReuseBuild(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	output := `    PRODUCT_MODULE_NAME = TestModule
-    PRODUCT_BUNDLE_IDENTIFIER = com.example.TestModule
-    IPHONEOS_DEPLOYMENT_TARGET = 17.0
-`
-	r := &fakeRunner{fetchOutput: []byte(output)}
+	r := &fakeRunner{fetchOutput: []byte(validOutput)}
 	pc := ProjectConfig{Project: "/tmp/TestProject.xcodeproj", Scheme: "TestScheme"}
 
 	result, err := Prepare(context.Background(), pc, dirs, true, r)
@@ -300,6 +339,38 @@ func TestPrepare_ReuseBuild(t *testing.T) {
 	}
 	if len(r.buildArgs) != 0 {
 		t.Error("Build should not have been called when reusing")
+	}
+}
+
+// Xcode names the intermediates directory after the target and the app after the product.
+// Neither has to match the module name, which cannot contain characters such as "-" or "[".
+func TestPrepare_NamesDifferFromModule(t *testing.T) {
+	t.Parallel()
+
+	dirs := ProjectDirs{Build: t.TempDir()}
+	writeFile(t, filepath.Join(dirs.Build, "Build", "Products", "Debug-iphonesimulator", "Hoge [Dev].app", "Info.plist"), "")
+	moduleMap := writeFile(t, filepath.Join(t.TempDir(), "CHoge.modulemap"), "module CHoge {}")
+	objects := filepath.Join(dirs.Build, "Build", "Intermediates.noindex",
+		"TestProject.build", "Debug-iphonesimulator", "Hoge-App [Dev].build", "Objects-normal", "arm64")
+	writeFile(t, filepath.Join(objects, "arguments-abc123.resp"), "-fmodule-map-file="+moduleMap)
+
+	r := &fakeRunner{fetchOutput: []byte(`    FULL_PRODUCT_NAME = Hoge [Dev].app
+    IPHONEOS_DEPLOYMENT_TARGET = 17.0
+    PRODUCT_BUNDLE_IDENTIFIER = com.example.hoge-app
+    PRODUCT_MODULE_NAME = Hoge__Dev_
+    TARGET_NAME = Hoge-App [Dev]
+`)}
+	pc := ProjectConfig{Project: "/tmp/TestProject.xcodeproj", Scheme: "TestScheme"}
+
+	result, err := Prepare(context.Background(), pc, dirs, true, r)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result.Built {
+		t.Error("Built = true, want false (should reuse)")
+	}
+	if got, want := result.Settings.ExtraModuleMapFiles, []string{moduleMap}; !slices.Equal(got, want) {
+		t.Errorf("ExtraModuleMapFiles = %v, want %v", got, want)
 	}
 }
 
@@ -325,12 +396,8 @@ func TestPrepare_FetchError(t *testing.T) {
 func TestPrepare_BuildError(t *testing.T) {
 	t.Parallel()
 
-	output := `    PRODUCT_MODULE_NAME = TestModule
-    PRODUCT_BUNDLE_IDENTIFIER = com.example.TestModule
-    IPHONEOS_DEPLOYMENT_TARGET = 17.0
-`
 	r := &fakeRunner{
-		fetchOutput: []byte(output),
+		fetchOutput: []byte(validOutput),
 		buildOutput: []byte("BUILD FAILED"),
 		buildErr:    errors.New("exit status 65"),
 	}
@@ -472,7 +539,7 @@ func TestExtractCompilerPaths_DeduplicatesIncludePaths(t *testing.T) {
 }
 
 func TestExtractCompilerPaths_NoRespFile(t *testing.T) {
-	bs := &Settings{ModuleName: "NoSuchModule", BuiltProductsDir: "/tmp/none"}
+	bs := &Settings{TargetName: "NoSuchTarget", BuiltProductsDir: "/tmp/none"}
 	dirs := ProjectDirs{Build: t.TempDir()}
 
 	// Should not panic or error, just silently return.
@@ -895,30 +962,71 @@ func TestExtractCompilerPaths_DependencyFileNonExistentModuleMap(t *testing.T) {
 	}
 }
 
-// --- HasPreviousBuild tests ---
+// --- FindAppBundle tests ---
 
-func TestHasPreviousBuild_True(t *testing.T) {
-	root := t.TempDir()
-	appDir := filepath.Join(root, "Build", "Products", "Debug-iphonesimulator", "MyApp.app")
-	if err := os.MkdirAll(appDir, 0o755); err != nil {
-		t.Fatal(err)
+func TestFindAppBundle(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		product string
+		built   []string // relative to Build/Products
+		want    string   // relative to Build/Products; empty if nothing is found
+	}{
+		{
+			name:    "current configuration",
+			product: "Hoge.app",
+			built:   []string{"Debug-iphonesimulator/Hoge.app", "Alpha-iphonesimulator/Hoge.app"},
+			want:    "Debug-iphonesimulator/Hoge.app",
+		},
+		{
+			name:    "other configuration",
+			product: "Hoge.app",
+			built:   []string{"Release-iphonesimulator/Hoge.app"},
+			want:    "Release-iphonesimulator/Hoge.app",
+		},
+		{
+			name:    "other configuration, name with glob characters",
+			product: "Hoge [Dev].app",
+			built:   []string{"Release-iphonesimulator/Hoge [Dev].app"},
+			want:    "Release-iphonesimulator/Hoge [Dev].app",
+		},
+		{
+			name:    "not built",
+			product: "Hoge.app",
+			built:   []string{"Debug-iphonesimulator/Fuga.app"},
+		},
+		{
+			name:    "not an app",
+			product: "Hoge.framework",
+			built:   []string{"Debug-iphonesimulator/Hoge.framework"},
+		},
 	}
 
-	bs := &Settings{ModuleName: "MyApp", BuiltProductsDir: filepath.Join(root, "Build", "Products", "Debug-iphonesimulator")}
-	dirs := ProjectDirs{Build: root}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	if !HasPreviousBuild(bs, dirs) {
-		t.Error("HasPreviousBuild = false, want true")
-	}
-}
+			dirs := ProjectDirs{Build: t.TempDir()}
+			products := filepath.Join(dirs.Build, "Build", "Products")
+			for _, path := range tt.built {
+				if err := os.MkdirAll(filepath.Join(products, path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			bs := &Settings{AppBundleName: tt.product, BuiltProductsDir: filepath.Join(products, "Debug-iphonesimulator")}
 
-func TestHasPreviousBuild_False(t *testing.T) {
-	root := t.TempDir()
-	bs := &Settings{ModuleName: "MyApp", BuiltProductsDir: filepath.Join(root, "Build", "Products", "Debug-iphonesimulator")}
-	dirs := ProjectDirs{Build: root}
-
-	if HasPreviousBuild(bs, dirs) {
-		t.Error("HasPreviousBuild = true, want false")
+			want := tt.want
+			if want != "" {
+				want = filepath.Join(products, want)
+			}
+			if got := FindAppBundle(bs, dirs); got != want {
+				t.Errorf("FindAppBundle = %q, want %q", got, want)
+			}
+			if got := HasPreviousBuild(bs, dirs); got != (want != "") {
+				t.Errorf("HasPreviousBuild = %v, want %v", got, want != "")
+			}
+		})
 	}
 }
 
@@ -968,7 +1076,7 @@ func setupRespFile(t *testing.T, content string) (*Settings, ProjectDirs) {
 func setupDependencyFile(t *testing.T) (*Settings, ProjectDirs) {
 	t.Helper()
 	dirs := ProjectDirs{Build: t.TempDir()}
-	bs := &Settings{ModuleName: "TestModule", BuiltProductsDir: "/products/Debug-iphonesimulator"}
+	bs := &Settings{TargetName: "TestModule", BuiltProductsDir: "/products/Debug-iphonesimulator"}
 	return bs, dirs
 }
 
