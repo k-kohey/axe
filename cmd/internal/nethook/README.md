@@ -132,10 +132,11 @@ Without `NETHOOK_PLAN` the dylib does nothing. With a plan that it cannot read, 
 
 ## Move it to its own repository
 
-Move these two directories and change the import path of `simdylib`:
+Move these three directories and change the import paths of the last two:
 
 - `internal/nethook`
 - `internal/simdylib`
+- `internal/configfile`
 
 They import only the standard library and each other. The `depguard` rules in `.golangci.yml` keep it that way.
 

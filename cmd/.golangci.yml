@@ -13,7 +13,7 @@ linters:
     - unconvert
     - usestdlibvars
   settings:
-    # nethook and storehook may become separate products, so they and simdylib must not depend on axe.
+    # nethook and storehook may become separate products, so they, simdylib and configfile must not depend on axe.
     # Tests of these packages live in external test packages, which import the package under test.
     depguard:
       rules:
@@ -25,6 +25,7 @@ linters:
             - $gostd
             - github.com/k-kohey/axe/internal/nethook
             - github.com/k-kohey/axe/internal/simdylib
+            - github.com/k-kohey/axe/internal/configfile
         storehook:
           list-mode: strict
           files:
@@ -33,6 +34,7 @@ linters:
             - $gostd
             - github.com/k-kohey/axe/internal/storehook
             - github.com/k-kohey/axe/internal/simdylib
+            - github.com/k-kohey/axe/internal/configfile
             - howett.net/plist
         simdylib:
           list-mode: strict
@@ -41,6 +43,13 @@ linters:
           allow:
             - $gostd
             - github.com/k-kohey/axe/internal/simdylib
+        configfile:
+          list-mode: strict
+          files:
+            - "**/internal/configfile/**"
+          allow:
+            - $gostd
+            - github.com/k-kohey/axe/internal/configfile
     exhaustive:
       default-signifies-exhaustive: true
     gosec:
