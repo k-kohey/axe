@@ -236,7 +236,7 @@ func (f *watchFixture) watch(justBuilt bool) (edit func(path, source string, wan
 	f.mu.Unlock()
 
 	ws = newWatchState(thunk, "0", f.cache, f.log, f.maxThunkFiles, 0)
-	changes := make(chan string, 1)
+	changes := make(chan string, fileChangeBuffer)
 	f.changes = append(f.changes, changes)
 	inputs := make(chan *previewproto.Input)
 	f.inputs = append(f.inputs, inputs)
@@ -642,7 +642,7 @@ func TestReload_FailureEndsCompilingPhase(t *testing.T) {
 	wctx := watchContext{toolchain: f, serve: true, streamID: "s", ew: protocol.NewEventWriter(&f.events)}
 	job := newWatchJob(f.hogePath, f.bs, f.dirs, wctx, ws)
 
-	if err := reload(t.Context(), job, ws.plan(job, ws.target, ws.seen), wctx, ws); err == nil {
+	if err := reload(t.Context(), job, ws.plan(job, ws.target, ws.seen, false), wctx, ws); err == nil {
 		t.Fatal("expected the reload to fail")
 	}
 	var phases []any
@@ -706,7 +706,7 @@ struct HogeView: View {
 
 			writeFixtureFile(t, filepath.Dir(path), "HogeView.swift", strings.Replace(source, tt.old, tt.new, 1))
 
-			if missing := ws.plan(job, target, ws.readCode(target)).missing; (missing != nil) != tt.want {
+			if missing := ws.plan(job, target, ws.readCode(target), false).missing; (missing != nil) != tt.want {
 				t.Errorf("missing = %v, want it to be set: %v", missing, tt.want)
 			}
 		})

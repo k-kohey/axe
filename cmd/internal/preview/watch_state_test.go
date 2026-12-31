@@ -159,18 +159,185 @@ func TestWatch_LastSuccessfulBuildWithoutUnbuiltCode(t *testing.T) {
 	}
 }
 
-func TestWatch_FileSavedDuringTwoBuilds(t *testing.T) {
+// However often that happens, the previewed file is not one that builds generate.
+func TestWatch_PreviewedFileSavedDuringManyBuilds(t *testing.T) {
 	t.Parallel()
 	f := newWatchFixture(t)
 	edit, _ := f.watch(true)
+	const saves = generatedAfter + 1
 	f.duringBuild = func(build int) {
-		if build < 3 {
+		if build <= saves {
 			f.save(f.hogePath, addProperty(t, hogeSource, fmt.Sprintf("n%d", build)))
 		}
 	}
+	var want []string
+	for range saves + 1 {
+		want = append(want, "build", "launch")
+	}
 
-	edit(f.hogePath, addProperty(t, hogeSource, "n0"), "build", "launch", "build", "launch", "build", "launch")
-	edit(f.hogePath, change(t, addProperty(t, hogeSource, "n2"), `"a"`, `"b"`), "reload")
+	edit(f.hogePath, addProperty(t, hogeSource, "n0"), want...)
+	edit(f.hogePath, change(t, addProperty(t, hogeSource, fmt.Sprintf("n%d", saves)), `"a"`, `"b"`), "reload")
+}
+
+// The replacements of the last hot reload stay in the app until others take their place, so
+// undoing a change has to replace them, whatever was shown in between.
+func TestWatch_UndoBrokenEditAfterChangingPreview(t *testing.T) {
+	t.Parallel()
+	t.Run("next preview", func(t *testing.T) {
+		t.Parallel()
+		f := newWatchFixture(t)
+		f.source = f.fugaPath
+		edit, _ := f.watch(true)
+		f.set(errBuild, nil)
+		edited := change(t, fugaSource, `"fuga"`, `"b"`)
+
+		edit(f.fugaPath, edited, "reload")
+		edit(f.fugaPath, addProperty(t, edited, "n"), "build")
+		f.expect(func() { f.nexts <- struct{}{} }, "reload")
+		edit(f.fugaPath, fugaSource, "reload")
+		if !f.shows(`"fuga"`) {
+			t.Error("the app still shows the edit")
+		}
+	})
+	t.Run("switch", func(t *testing.T) {
+		t.Parallel()
+		f := newWatchFixture(t)
+		edit, _ := f.watch(true)
+		f.set(errBuild, nil)
+		edited := change(t, hogeSource, `"a"`, `"b"`)
+
+		edit(f.hogePath, edited, "reload")
+		edit(f.hogePath, addProperty(t, edited, "n"), "build")
+		f.switchTo(f.fugaPath, "reload")
+		f.switchTo(f.hogePath, "build", "reload")
+		edit(f.hogePath, hogeSource, "reload")
+		if !f.shows(`"a"`) {
+			t.Error("the app still shows the edit")
+		}
+	})
+}
+
+// A failed build can replace the module that thunks are compiled against. Thunks then do not
+// compile anymore, although the source fits the running app again.
+func TestWatch_ModuleFromFailedBuild(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name  string
+		react func(f *watchFixture, edit func(path, source string, want ...string))
+	}{
+		{"edit", func(f *watchFixture, edit func(string, string, ...string)) {
+			edit(f.fugaPath, change(f.t, fugaSource, `"fuga"`, `"b"`), "build", "launch")
+		}},
+		{"next preview", func(f *watchFixture, _ func(string, string, ...string)) {
+			f.expect(func() { f.nexts <- struct{}{} }, "build", "launch")
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			f := newWatchFixture(t)
+			f.source = f.fugaPath
+			edit, _ := f.watch(true)
+			f.set(errBuild, nil)
+			edit(f.fugaPath, addProperty(t, fugaSource, "n"), "build")
+			edit(f.fugaPath, fugaSource)
+			f.set(nil, func(string) string {
+				if f.taken("build") {
+					return ""
+				}
+				return errorAt(f.fugaPath, 5)
+			})
+			tt.react(f, edit)
+		})
+	}
+}
+
+// Often, a thunk also compiles against the module from a failed build. But it then assumes another
+// memory layout than the running app has.
+func TestWatch_LayoutFromFailedBuild(t *testing.T) {
+	t.Parallel()
+	for _, module := range []string{"TestModule", "Library"} { // the first one is that of the app
+		t.Run(module, func(t *testing.T) {
+			t.Parallel()
+			f := newWatchFixture(t)
+			piyo := f.addPiyo("PiyoView")
+			f.index[piyo].ModuleName = module
+			dir := filepath.Join(f.bs.BuiltProductsDir, module+".swiftmodule")
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			f.duringBuild = func(int) { writeFixtureFile(t, dir, "arm64.swiftmodule", "") }
+			edit, _ := f.watch(true)
+			f.set(errBuild, nil)
+
+			edit(piyo, addProperty(t, piyoSource, "n"), "build")
+			edit(piyo, piyoSource)
+			f.set(nil, nil)
+			edit(f.hogePath, change(t, hogeSource, `"a"`, `"b"`), "build", "launch")
+			edit(f.hogePath, hogeSource, "reload")
+		})
+	}
+}
+
+// The compiler rejects the member because of the mistake, not because thunks cannot replace it.
+func TestWatch_MistakeSavedDuringBuild(t *testing.T) {
+	t.Parallel()
+	f := newWatchFixture(t)
+	edit, _ := f.watch(true)
+	f.set(nil, func(thunks string) string {
+		if strings.Contains(thunks, "typo") {
+			return errorAt(f.hogePath, 6)
+		}
+		return ""
+	})
+	withProperty := addProperty(t, hogeSource, "n")
+	f.duringBuild = func(int) { f.save(f.hogePath, change(t, withProperty, "Text(title)", "Text(typo)")) }
+
+	edit(f.hogePath, withProperty, "build", "launch")
+	edit(f.hogePath, change(t, withProperty, "Text(title)", "Text(title).bold()"), "reload")
+	if !f.shows("Text(title).bold()") {
+		t.Error("the body is not replaced anymore")
+	}
+}
+
+// What fixes a failed build can be saved in any file, and while that build is still running.
+func TestWatch_FixSavedDuringFailedBuild(t *testing.T) {
+	t.Parallel()
+	f := newWatchFixture(t)
+	edit, _ := f.watch(true)
+	f.set(errBuild, nil)
+	usesNew := addProperty(t, hogeSource, "n")
+	f.duringBuild = func(build int) {
+		if build > 1 {
+			f.set(nil, nil)
+			return
+		}
+		f.save(f.hogePath, usesNew)
+		f.save(filepath.Join(f.dirs.Root, "NewView.swift"), "import SwiftUI\n")
+	}
+
+	edit(f.hogePath, usesNew, "build", "build", "launch")
+}
+
+func TestWatch_BuildInfoShowsWhatItCan(t *testing.T) {
+	t.Parallel()
+	f := newWatchFixture(t)
+	f.pc.BuildInfoPath = filepath.Join(f.dirs.Root, "build-info.json")
+	piyo := f.addPiyo("PiyoView")
+	edit, _ := f.watch(true)
+	writeFixtureFile(t, f.dirs.Root, filepath.Base(piyo), change(t, piyoSource, `"piyo"`, `"b"`)) // without an event
+
+	edit(f.hogePath, addProperty(t, hogeSource, "n"), "reload")
+	if !f.shows(`"b"`) {
+		t.Error("the change of the dependency is not shown")
+	}
+
+	f.refer(f.fugaPath, "PiyoView")
+	edit(f.fugaPath, addProperty(t, fugaSource, "n"))
+	f.switchTo(f.fugaPath, "reload")
+	if !f.shows(`"b"`) || !f.shows(`"fuga"`) {
+		t.Error("the new preview does not show all that it can")
+	}
 }
 
 // Files that every build writes must not keep triggering rebuilds, but an edit during a build must
@@ -216,8 +383,14 @@ func TestBuildLog(t *testing.T) {
 		t.Error("an edit outside of a build is the user's")
 	}
 	build(true)
+	if log.generated(path) {
+		t.Error("the user edits the file, so the change during the build can be another edit")
+	}
+	for range generatedAfter - 1 {
+		build(true)
+	}
 	if !log.generated(path) {
-		t.Error("the build has overwritten the edit")
+		t.Error("many consecutive builds have written the file again")
 	}
 	build(false)
 	if log.generated(path) {
@@ -241,6 +414,28 @@ func TestWatch_GeneratedFile(t *testing.T) {
 	// Only what the build writes is ignored.
 	f.duringBuild = nil
 	edit(piyo, addProperty(t, piyoSource, "edited"), "build", "launch")
+}
+
+// Generated files must not use up the limit of files to hot-reload.
+func TestWatch_ManyGeneratedFiles(t *testing.T) {
+	t.Parallel()
+	f := newWatchFixture(t)
+	f.maxThunkFiles = 2
+	names := []string{"PiyoView", "PiyoView2", "PiyoView3"}
+	var paths []string
+	for _, name := range names {
+		paths = append(paths, f.addPiyo(name))
+	}
+	edit, _ := f.watch(true)
+	f.duringBuild = func(build int) {
+		for i, path := range paths {
+			source := strings.ReplaceAll(piyoSource, "PiyoView", names[i])
+			f.save(path, change(t, source, `"piyo"`, fmt.Sprintf(`"%d"`, build)))
+		}
+	}
+
+	edit(f.hogePath, addProperty(t, hogeSource, "n"), "build", "launch", "build", "launch", "build", "launch")
+	edit(f.hogePath, change(t, addProperty(t, hogeSource, "n"), `"a"`, `"b"`), "reload")
 }
 
 // Every build writes a file of each preview. The streams react to the writes of each other, so
