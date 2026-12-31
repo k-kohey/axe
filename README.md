@@ -159,8 +159,32 @@ Builds and launches the preview, captures a **PNG screenshot to stdout**, then e
 | Flag | Description |
 |---|---|
 | `--preview` | Select a `#Preview` block by title or index (e.g. `--preview "Dark Mode"` or `--preview 1`) |
+| `--expr` | Show a Swift expression instead of a `#Preview` (see below). Mutually exclusive with `--preview` |
 | `--reuse-build` | Skip xcodebuild and reuse previous build artifacts |
 | `--full-thunk` | Use full thunk compilation (per-file dynamic replacement) |
+
+##### Preview without a `#Preview`
+
+With `--expr`, the source file needs no `#Preview`. Pass a Swift expression that returns a SwiftUI `View`, a `UIView` or a `UIViewController`:
+
+```bash
+# A View with arguments
+axe preview HogeView.swift --expr 'HogeView(title: "a")' > a.png
+
+# A private type of HogeView.swift, with a constant for its binding
+axe preview HogeView.swift --expr 'HogeRow(isOn: .constant(true))' > row.png
+
+# State instead of a constant
+axe preview HogeView.swift --expr '@Previewable @State var isOn = true; HogeRow(isOn: $isOn)' > row.png
+
+# Several statements
+axe preview HogeView.swift --expr 'let label = UILabel(); label.text = "a"; return label' > label.png
+```
+
+- The expression can use the imports and the private types of the source file, and no other private types.
+- An environment object that the expression does not provide crashes the preview, as it does in the app. Add it with `.environmentObject(...)` or `.environment(...)`.
+- `@Previewable` also works in an app whose deployment target is older than iOS 17. The simulator must run iOS 17 or later.
+- Only oneshot mode supports `--expr`. `watch`, `serve` and `report` need a `#Preview`.
 
 #### `axe preview watch`
 

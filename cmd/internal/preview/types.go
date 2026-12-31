@@ -29,6 +29,7 @@ type RunOptions struct {
 	PC              ProjectConfig
 	Watch           bool
 	PreviewSelector string
+	Expr            string // Swift expression to show instead of a #Preview (oneshot only)
 	Serve           bool
 	PreferredDevice string
 	ReuseBuild      bool

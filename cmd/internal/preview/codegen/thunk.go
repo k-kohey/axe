@@ -79,7 +79,7 @@ type PerFileThunkData struct {
 // MainThunkData holds the data used to render the main thunk template.
 type MainThunkData struct {
 	ModuleName     string
-	TargetFilePath string   // path of the source file that contains the #Preview
+	TargetFilePath string   // path of the previewed source file
 	TargetFileName string   // its base name (e.g. "ContentView.swift")
 	ExtraImports   []string // imports from the target source file (e.g. "import DSTheme")
 	Preview        analysis.PreviewBlock
@@ -174,7 +174,11 @@ func GenerateThunks(
 		}
 	}
 
-	mainPaths, err := writeMainThunk(thunkDir, moduleName, targetSourceFile, previewSelector, mergedImports, reloadCounter)
+	preview, err := analysis.FindPreview(targetSourceFile, previewSelector)
+	if err != nil {
+		return nil, err
+	}
+	mainPaths, err := writeMainThunk(thunkDir, moduleName, targetSourceFile, preview, mergedImports, reloadCounter)
 	if err != nil {
 		return nil, err
 	}
@@ -186,14 +190,14 @@ func GenerateThunks(
 
 // GenerateMainOnlyThunk generates the main thunk without per-file dynamic
 // replacements. This is the "degraded" / "lightweight" thunk that only shows the
-// #Preview. It is used when full thunk compilation fails or is not requested.
+// given preview. It is used when full thunk compilation fails or is not requested.
 //
 // Returns the list of generated thunk paths (main + preview support).
 func GenerateMainOnlyThunk(
 	moduleName string,
 	thunkDir string,
 	targetSourceFile string,
-	previewSelector string,
+	preview analysis.PreviewBlock,
 	imports []string,
 	reloadCounter int,
 ) ([]string, error) {
@@ -203,21 +207,17 @@ func GenerateMainOnlyThunk(
 
 	cleanOldThunkFiles(thunkDir, reloadCounter)
 
-	return writeMainThunk(thunkDir, moduleName, targetSourceFile, previewSelector, imports, reloadCounter)
+	return writeMainThunk(thunkDir, moduleName, targetSourceFile, preview, imports, reloadCounter)
 }
 
-// writeMainThunk writes the main thunk for the #Preview selected from sourceFile,
-// and the support code that shows it.
+// writeMainThunk writes the main thunk for a preview that can use the private types of
+// sourceFile, and the support code that shows it.
 func writeMainThunk(
-	thunkDir, moduleName, sourceFile, previewSelector string,
+	thunkDir, moduleName, sourceFile string,
+	preview analysis.PreviewBlock,
 	imports []string,
 	reloadCounter int,
 ) ([]string, error) {
-	preview, err := analysis.FindPreview(sourceFile, previewSelector)
-	if err != nil {
-		return nil, err
-	}
-
 	mainPath := filepath.Join(thunkDir, fmt.Sprintf("thunk_%d__main.swift", reloadCounter))
 	if err := writeTemplate(mainPath, MainThunkTmpl, MainThunkData{
 		ModuleName:     moduleName,

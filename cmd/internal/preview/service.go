@@ -93,7 +93,7 @@ func Run(opts RunOptions) error {
 	br, tc, ar, fc, sl := defaultRunners()
 
 	// Fail before the slow build and boot if there is nothing to preview.
-	if _, err := analysis.FindPreview(opts.SourceFile, opts.PreviewSelector); err != nil {
+	if _, err := resolvePreview(opts.SourceFile, opts.PreviewSelector, opts.Expr); err != nil {
 		return err
 	}
 
@@ -201,7 +201,11 @@ func Run(opts RunOptions) error {
 			return compileFullThunkFiles(ctx, opts.SourceFile, files, indexCache.Get(), bs, dirs, opts.PreviewSelector, 0, tc)
 		},
 		CompileModeMainOnly: func(ctx context.Context) (string, error) {
-			return compileMainOnlyPipeline(ctx, opts.SourceFile, bs, dirs, opts.PreviewSelector, 0, tc)
+			preview, err := analysis.FindPreview(opts.SourceFile, opts.PreviewSelector)
+			if err != nil {
+				return "", err
+			}
+			return compileMainOnlyPipeline(ctx, opts.SourceFile, bs, dirs, preview, 0, tc)
 		},
 	}
 
@@ -429,6 +433,7 @@ func runOneshot(ctx context.Context, opts RunOptions, br BuildRunner, tc Toolcha
 	err = sess.CapturePreview(ctx, CaptureRequest{
 		SourceFile:      opts.SourceFile,
 		PreviewSelector: opts.PreviewSelector,
+		Expr:            opts.Expr,
 		OnReady:         opts.OnReady,
 	})
 	if err == nil && opts.OnScreenshot != nil {
