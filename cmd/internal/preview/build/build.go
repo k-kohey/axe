@@ -1,7 +1,6 @@
 package build
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -70,9 +69,10 @@ func FetchSettings(ctx context.Context, pc ProjectConfig, dirs ProjectDirs, r Ru
 		"SWIFT_VERSION":              "",
 	}
 
-	scanner := bufio.NewScanner(strings.NewReader(string(out)))
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
+	// Not a bufio.Scanner: it stops at a line over 64 KB, and a value such as
+	// OTHER_SWIFT_FLAGS has no length limit.
+	for line := range strings.SplitSeq(string(out), "\n") {
+		line = strings.TrimSpace(line)
 		for k := range keys {
 			prefix := k + " = "
 			if after, ok := strings.CutPrefix(line, prefix); ok {

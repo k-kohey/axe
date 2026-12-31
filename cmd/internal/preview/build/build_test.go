@@ -172,6 +172,25 @@ func TestFetchSettings_MissingFields(t *testing.T) {
 	}
 }
 
+// xcodebuild prints each value on one line, whatever its length, and sorts the
+// settings by name. So a long OTHER_* value comes before the PRODUCT_* ones.
+func TestFetchSettings_LongLine(t *testing.T) {
+	t.Parallel()
+
+	output := "    OTHER_SWIFT_FLAGS = " + strings.Repeat("-DHOGE ", 100_000) + "\n" + validOutput
+	r := &fakeRunner{fetchOutput: []byte(output)}
+	pc := ProjectConfig{Project: "/tmp/TestProject.xcodeproj", Scheme: "TestScheme"}
+	dirs := ProjectDirs{Build: t.TempDir()}
+
+	bs, err := FetchSettings(context.Background(), pc, dirs, r)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if bs.ModuleName != "TestModule" {
+		t.Errorf("ModuleName = %q, want %q", bs.ModuleName, "TestModule")
+	}
+}
+
 func TestFetchSettings_SwiftVersionOptional(t *testing.T) {
 	t.Parallel()
 
