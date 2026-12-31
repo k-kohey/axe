@@ -240,11 +240,20 @@ func rejectReplacements(thunks string) string {
 	return ""
 }
 
+// ambiguousTitle is an edited hogeSource. The index has one title, and the new lines in body hide
+// which one that is.
+var ambiguousTitle = strings.NewReplacer(
+	"Text(title)", "\n\nText(title)",
+	"    var title", "    #if HOGE\n    var title: String { \"b\" }\n    #else\n    var title",
+	"\"a\"\n    }\n", "\"a\"\n    }\n    #endif\n",
+).Replace(hogeSource)
+
 func TestCompileLaunchThunk(t *testing.T) {
 	errBuild := errors.New("broken project")
 	errThunk := func(string) string { return "error: something is wrong\n" }
 	tests := []struct {
 		name      string
+		source    string // of HogeView.swift ("" = as it was built)
 		justBuilt bool
 		buildInfo bool
 		strict    bool
@@ -257,6 +266,18 @@ func TestCompileLaunchThunk(t *testing.T) {
 		wantErr     string
 	}{
 		{name: "reused app matches the source", wantMembers: 2},
+		{
+			name: "reused app may contain another declaration", source: ambiguousTitle,
+			wantActions: []string{"build"}, wantMembers: 1,
+		},
+		{
+			name: "ambiguous member without a rebuild", source: ambiguousTitle, buildInfo: true,
+			wantMembers: 1,
+		},
+		{
+			name: "strict does not exclude ambiguous members", source: ambiguousTitle, justBuilt: true, strict: true,
+			wantErr: "HogeView.title",
+		},
 		{
 			name: "reused app is outdated",
 			reject: func(f *watchFixture) func(string) string {
@@ -316,6 +337,9 @@ func TestCompileLaunchThunk(t *testing.T) {
 			if tt.buildInfo {
 				f.pc.BuildInfoPath = filepath.Join(f.dirs.Root, "build-info.json")
 			}
+			if tt.source != "" {
+				writeFixtureFile(t, f.dirs.Root, "HogeView.swift", tt.source)
+			}
 			var reject func(string) string
 			if tt.reject != nil {
 				reject = tt.reject(f)
@@ -345,6 +369,33 @@ func TestCompileLaunchThunk(t *testing.T) {
 				t.Errorf("appStale = %v, want %v", thunk.appStale, tt.wantStale)
 			}
 		})
+	}
+}
+
+// Members that are left out have to be named, or the user cannot know why editing them rebuilds.
+func TestCompileLaunchThunk_ReportsAmbiguousMembers(t *testing.T) {
+	f := newWatchFixture(t)
+	writeFixtureFile(t, f.dirs.Root, "HogeView.swift", ambiguousTitle)
+	stderr, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := os.Stderr
+	os.Stderr = stderr
+	_, err = compileLaunchThunk(t.Context(), f.launchConfig(true))
+	os.Stderr = original
+	_ = stderr.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	output, err := os.ReadFile(stderr.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"HogeView.title (HogeView.swift:10)", "HogeView.title (HogeView.swift:12)"} {
+		if !strings.Contains(string(output), want) {
+			t.Errorf("output does not contain %q:\n%s", want, output)
+		}
 	}
 }
 
@@ -400,6 +451,29 @@ func TestWatch_ExcludedMemberIsRebuilt(t *testing.T) {
 	newBody := strings.Replace(hogeSource, "Text(title)", "Text(title).bold()", 1)
 	edit(f.hogePath, newBody, "reload")
 	edit(f.hogePath, strings.Replace(newBody, `"a"`, `"b"`, 1), "build", "launch")
+}
+
+// An app that is described by build info cannot be rebuilt. The edits that need it are reported,
+// and the members that the app contains can still be hot-reloaded afterwards.
+func TestWatch_BuildInfoKeepsHotReloading(t *testing.T) {
+	t.Parallel()
+	f := newWatchFixture(t)
+	f.pc.BuildInfoPath = filepath.Join(f.dirs.Root, "build-info.json")
+	f.set(nil, f.rejectTitle)
+	edit, _ := f.watch(true)
+	var thunk string
+	f.set(nil, func(thunks string) string {
+		thunk = thunks
+		return f.rejectTitle(thunks)
+	})
+
+	withMember := strings.Replace(hogeSource, "    var body", "    var other: String { \"other\" }\n    var body", 1)
+	edit(f.hogePath, withMember)
+	edit(f.hogePath, strings.Replace(withMember, "Text(title)", "Text(title).bold()", 1), "reload")
+
+	if !strings.Contains(thunk, "Text(title).bold()") || strings.Count(thunk, "@_dynamicReplacement") != 1 {
+		t.Errorf("the thunk has to replace body and nothing else:\n%s", thunk)
+	}
 }
 
 func TestWatch_FailedHotReload(t *testing.T) {
@@ -458,6 +532,28 @@ func TestTryIncrementalReload_NothingReplaceable(t *testing.T) {
 	}
 }
 
+// The last build contains one of two declarations, and the edit hides which one.
+func TestTryIncrementalReload_AmbiguousMember(t *testing.T) {
+	f := newWatchFixture(t)
+	_, ws := f.watch(true)
+	ws.depGraph = analysis.NewDependencyGraph([]string{f.hogePath, f.fugaPath})
+	writeFixtureFile(t, f.dirs.Root, "FugaView.swift", `import SwiftUI
+
+struct FugaView: View {
+    #if HOGE
+    var body: some View { Text("a") }
+    #else
+    var body: some View { Text("b") }
+    #endif
+}
+`)
+	analysis.ResetCache()
+
+	if tryIncrementalReload(t.Context(), []string{f.fugaPath}, f.hogePath, f.pc, f.bs, f.dirs, watchContext{toolchain: f}, ws) {
+		t.Error("expected a rebuild to be requested")
+	}
+}
+
 // The rebuild that follows a failed incremental reload does not report a phase with
 // --build-info, so the reload itself must not leave clients in the compiling phase.
 func TestTryIncrementalReload_FailureEndsCompilingPhase(t *testing.T) {
@@ -487,8 +583,11 @@ struct HogeView: View {
     var body: some View {
         Text("a")
     }
-    static func title() -> String {
+    func title() -> String {
         "a"
+    }
+    static func title() -> String {
+        "static"
     }
 }
 
@@ -498,22 +597,33 @@ struct HogeView: View {
 `
 	tests := []struct {
 		name     string
+		module   string
 		old, new string
 		want     bool
 	}{
-		{"nothing", "", "", true},
-		{"replaced body", `Text("a")`, `Text("b")`, true},
-		{"preview body", "HogeView()\n", "HogeView().bold()\n", true},
-		{"body that is not replaced", "        \"a\"\n", "        \"b\"\n", false},
-		{"stored property", "    var body", "    @State var n = 0\n    var body", false},
-		{"import", "import SwiftUI\n", "import SwiftUI\nimport MapKit\n", false},
+		{"nothing", "App", "", "", true},
+		{"replaced body", "App", `Text("a")`, `Text("b")`, true},
+		{"preview body", "App", "HogeView()\n", "HogeView().bold()\n", true},
+		{"body that is not replaced", "App", "        \"a\"\n", "        \"b\"\n", false},
+		{"static body", "App", "        \"static\"\n", "        \"b\"\n", false},
+		{"stored property", "App", "    var body", "    @State var n = 0\n    var body", false},
+		{"import", "App", "import SwiftUI\n", "import SwiftUI\nimport MapKit\n", false},
+		{"condition", "App", `Text("a")`, "#if HOGE\nText(\"a\")\n#endif", true},
+		{"condition in a package", "Library", `Text("a")`, "#if HOGE\nText(\"a\")\n#endif", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			path := writeFixtureFile(t, t.TempDir(), "HogeView.swift", source)
+			body := &pb.IndexMemberInfo{Name: "body", Kind: pb.MemberKind_MEMBER_KIND_INSTANCE_PROPERTY, IsComputed: true, Line: 4}
+			file, err := analysis.DependencyFile(path, buildTestCache(map[string]*pb.IndexFileData{
+				path: {ModuleName: tt.module, Types: []*pb.IndexTypeInfo{{Name: "HogeView", Members: []*pb.IndexMemberInfo{body}}}},
+			}), "App")
+			if err != nil {
+				t.Fatal(err)
+			}
 			ws := &watchState{
 				trackedFiles: []string{path},
-				replaced:     map[string]map[int]bool{path: {0: true}},
+				files:        map[string]analysis.FileThunkData{path: file},
 				snapshots:    takeSnapshots([]string{path}),
 			}
 			if err := os.WriteFile(path, []byte(strings.Replace(source, tt.old, tt.new, 1)), 0o644); err != nil {

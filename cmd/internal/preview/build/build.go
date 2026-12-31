@@ -62,24 +62,11 @@ func FetchSettings(ctx context.Context, pc ProjectConfig, dirs ProjectDirs, r Ru
 		return nil, fmt.Errorf("xcodebuild -showBuildSettings failed: %w\n%s", err, out)
 	}
 
-	keys := map[string]string{
-		"PRODUCT_MODULE_NAME":                 "",
-		"PRODUCT_BUNDLE_IDENTIFIER":           "",
-		"IPHONEOS_DEPLOYMENT_TARGET":          "",
-		"SWIFT_VERSION":                       "",
-		"SWIFT_ACTIVE_COMPILATION_CONDITIONS": "",
-		"SWIFT_ENABLE_BARE_SLASH_REGEX":       "",
-		"OTHER_SWIFT_FLAGS":                   "",
-	}
-
+	settings := make(map[string]string)
 	scanner := bufio.NewScanner(strings.NewReader(string(out)))
 	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		for k := range keys {
-			prefix := k + " = "
-			if after, ok := strings.CutPrefix(line, prefix); ok {
-				keys[k] = strings.TrimSpace(after)
-			}
+		if key, value, ok := strings.Cut(strings.TrimSpace(scanner.Text()), " = "); ok {
+			settings[key] = strings.TrimSpace(value)
 		}
 	}
 
@@ -90,21 +77,14 @@ func FetchSettings(ctx context.Context, pc ProjectConfig, dirs ProjectDirs, r Ru
 	builtProductsDir := filepath.Join(dirs.Build, "Build", "Products", config+"-iphonesimulator")
 
 	s := &Settings{
-		ModuleName:       keys["PRODUCT_MODULE_NAME"],
-		BundleID:         "axe." + keys["PRODUCT_BUNDLE_IDENTIFIER"],
-		OriginalBundleID: keys["PRODUCT_BUNDLE_IDENTIFIER"],
+		ModuleName:       settings["PRODUCT_MODULE_NAME"],
+		BundleID:         "axe." + settings["PRODUCT_BUNDLE_IDENTIFIER"],
+		OriginalBundleID: settings["PRODUCT_BUNDLE_IDENTIFIER"],
 		BuiltProductsDir: builtProductsDir,
-		DeploymentTarget: keys["IPHONEOS_DEPLOYMENT_TARGET"],
-		SwiftVersion:     keys["SWIFT_VERSION"],
-	}
-
-	for condition := range strings.FieldsSeq(keys["SWIFT_ACTIVE_COMPILATION_CONDITIONS"]) {
-		s.SwiftFlags = append(s.SwiftFlags, "-D", condition)
-	}
-	s.SwiftFlags = append(s.SwiftFlags, parsingFlags(strings.Fields(keys["OTHER_SWIFT_FLAGS"]))...)
-	// On by default, and xcodebuild does not list it unless the project sets it.
-	if keys["SWIFT_ENABLE_BARE_SLASH_REGEX"] != "NO" {
-		s.SwiftFlags = append(s.SwiftFlags, "-enable-bare-slash-regex")
+		DeploymentTarget: settings["IPHONEOS_DEPLOYMENT_TARGET"],
+		SwiftVersion:     settings["SWIFT_VERSION"],
+		SwiftFlags:       flagsFromBuildSettings(settings),
+		SwiftFlagsModule: settings["PRODUCT_MODULE_NAME"],
 	}
 
 	if s.ModuleName == "" {

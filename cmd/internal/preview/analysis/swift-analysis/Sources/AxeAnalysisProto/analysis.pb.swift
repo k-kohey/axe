@@ -265,6 +265,9 @@ public struct Axe_Analysis_MemberSource: Sendable {
   /// (e.g. "Content == Text").
   public var contextRequirements: String = String()
 
+  /// A thunk cannot replace this member. Its code is part of the skeleton and source is empty.
+  public var unreplaceable: Bool = false
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -322,7 +325,7 @@ public struct Axe_Analysis_IndexMemberInfo: Sendable {
 
   public var column: Int32 = 0
 
-  /// accessor occurrence の有無で判定
+  /// has a getter that is written in the source
   public var isComputed: Bool = false
 
   /// Unified Symbol Resolution
@@ -605,7 +608,7 @@ extension Axe_Analysis_PreviewBlock: SwiftProtobuf.Message, SwiftProtobuf._Messa
 
 extension Axe_Analysis_MemberSource: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".MemberSource"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}type_name\0\u{1}line\0\u{1}kind\0\u{1}name\0\u{3}type_expr\0\u{1}signature\0\u{1}selector\0\u{3}body_line\0\u{1}source\0\u{1}modifiers\0\u{3}context_attributes\0\u{3}context_requirements\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}type_name\0\u{1}line\0\u{1}kind\0\u{1}name\0\u{3}type_expr\0\u{1}signature\0\u{1}selector\0\u{3}body_line\0\u{1}source\0\u{1}modifiers\0\u{3}context_attributes\0\u{3}context_requirements\0\u{1}unreplaceable\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -625,6 +628,7 @@ extension Axe_Analysis_MemberSource: SwiftProtobuf.Message, SwiftProtobuf._Messa
       case 10: try { try decoder.decodeSingularStringField(value: &self.modifiers) }()
       case 11: try { try decoder.decodeSingularStringField(value: &self.contextAttributes) }()
       case 12: try { try decoder.decodeSingularStringField(value: &self.contextRequirements) }()
+      case 13: try { try decoder.decodeSingularBoolField(value: &self.unreplaceable) }()
       default: break
       }
     }
@@ -667,6 +671,9 @@ extension Axe_Analysis_MemberSource: SwiftProtobuf.Message, SwiftProtobuf._Messa
     if !self.contextRequirements.isEmpty {
       try visitor.visitSingularStringField(value: self.contextRequirements, fieldNumber: 12)
     }
+    if self.unreplaceable != false {
+      try visitor.visitSingularBoolField(value: self.unreplaceable, fieldNumber: 13)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -683,6 +690,7 @@ extension Axe_Analysis_MemberSource: SwiftProtobuf.Message, SwiftProtobuf._Messa
     if lhs.modifiers != rhs.modifiers {return false}
     if lhs.contextAttributes != rhs.contextAttributes {return false}
     if lhs.contextRequirements != rhs.contextRequirements {return false}
+    if lhs.unreplaceable != rhs.unreplaceable {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

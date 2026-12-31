@@ -453,7 +453,7 @@ Point axe at the file with `--build-info <file>` or `BUILD_INFO=<file>` in `.axe
 ### Hot Reload (`preview watch`)
 
 - **Stored properties cannot be hot-reloaded**: `let`, `@State`, `@Published` etc. change memory layout and automatically trigger a full rebuild. Computed properties and methods are hot-reloaded.
-- **Generic/static/class methods and initializers are not hot-reloaded**: Editing them triggers a full rebuild.
+- **Generic methods, static/class members, properties with explicit `get`/`set` and initializers are not hot-reloaded**: Editing them triggers a full rebuild. The same applies to members of local packages that contain `#if` in their body or have an `async` closure as their type, because the package can be built with other compiler flags than the app.
 - **Without the Index Store, only direct (1-level) dependencies are watched**: Transitive dependency detection relies on the Index Store that `xcodebuild` generates. If the Index Store is unavailable (e.g. before the first build or after deleting DerivedData), axe falls back to 1-level resolution — changes to indirect dependencies will not trigger hot-reload until the next build regenerates the Index Store.
 
 ### Source Parsing

@@ -21,6 +21,10 @@ type IndexStoreCache struct {
 	mu      sync.RWMutex
 	files   map[string]*pb.IndexFileData // filePath → per-file data
 	typeMap map[string][]string          // typeName → []filePath
+
+	// sourceRoot is what the paths of the project's files in files start with, resolvedRoot is
+	// the same directory without symlinks.
+	sourceRoot, resolvedRoot string
 }
 
 // NewIndexStoreCache creates an IndexStoreCache from pre-built maps.
@@ -83,7 +87,7 @@ func (c *IndexStoreCache) fileDataLocked(path string) *pb.IndexFileData {
 			return fd
 		}
 	}
-	return nil
+	return c.files[respellUnder(c.sourceRoot, c.resolvedRoot, path)]
 }
 
 // respellUnder returns path the way it is spelled below root, when it is a file of root that is
@@ -112,11 +116,6 @@ func LoadIndexStore(ctx context.Context, indexStorePath, sourceRoot string) (*In
 		return nil, err
 	}
 
-	cache := &IndexStoreCache{
-		files:   make(map[string]*pb.IndexFileData, len(result.GetFiles())),
-		typeMap: make(map[string][]string, len(result.GetTypeFileMap())),
-	}
-
 	// Index stores written with a file prefix map (e.g. Bazel's -file-prefix-map <execroot>=.) record
 	// paths relative to the workspace; make them absolute so they match source file paths.
 	base := sourceRoot
@@ -126,6 +125,12 @@ func LoadIndexStore(ctx context.Context, indexStorePath, sourceRoot string) (*In
 	resolvedRoot, err := filepath.EvalSymlinks(sourceRoot)
 	if err != nil {
 		resolvedRoot = sourceRoot
+	}
+	cache := &IndexStoreCache{
+		files:        make(map[string]*pb.IndexFileData, len(result.GetFiles())),
+		typeMap:      make(map[string][]string, len(result.GetTypeFileMap())),
+		sourceRoot:   sourceRoot,
+		resolvedRoot: resolvedRoot,
 	}
 	localPath := func(p string) string {
 		if p == "" {

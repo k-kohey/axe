@@ -97,24 +97,15 @@ func generateThunksForTest(t *testing.T, sdk string, sources map[string]string, 
 	var files []analysis.FileThunkData
 	for name := range sources {
 		path := filepath.Join(parseDir, name)
-		var types []analysis.TypeInfo
-		var imports []string
-		var err error
+		parse := analysis.DependencyFile
 		if name == target {
-			types, imports, err = analysis.SourceFile(path, remappedCache)
-		} else {
-			types, imports, err = analysis.DependencyFile(path, remappedCache)
+			parse = analysis.SourceFile
 		}
+		file, err := parse(path, remappedCache, "")
 		if err != nil {
 			t.Fatal(err)
 		}
-		files = append(files, analysis.FileThunkData{
-			FileName:   name,
-			AbsPath:    path,
-			Types:      types,
-			Imports:    imports,
-			ModuleName: remappedCache.FileModuleName(path),
-		})
+		files = append(files, file)
 	}
 
 	thunkPaths, err := codegen.GenerateThunks(files, compileTestModuleName, thunkDir, "", targetPath, 0)
@@ -311,24 +302,20 @@ struct SameBaseHost: View {
 	}
 	remappedCache := analysis.NewIndexStoreCache(remappedFiles, map[string][]string{})
 
-	typesA, importsA, err := analysis.DependencyFile(srcA, remappedCache)
+	fileA, err := analysis.DependencyFile(srcA, remappedCache, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	typesB, importsB, err := analysis.DependencyFile(srcB, remappedCache)
+	fileB, err := analysis.DependencyFile(srcB, remappedCache, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	typesTarget, importsTarget, err := analysis.SourceFile(srcTarget, remappedCache)
+	fileTarget, err := analysis.SourceFile(srcTarget, remappedCache, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	files := []analysis.FileThunkData{
-		{FileName: "ItemView.swift", AbsPath: srcA, Types: typesA, Imports: importsA},
-		{FileName: "ItemView.swift", AbsPath: srcB, Types: typesB, Imports: importsB},
-		{FileName: "SameBaseHost.swift", AbsPath: srcTarget, Types: typesTarget, Imports: importsTarget},
-	}
+	files := []analysis.FileThunkData{fileA, fileB, fileTarget}
 
 	thunkDir := filepath.Join(t.TempDir(), "thunk")
 	thunkPaths, err := codegen.GenerateThunks(files, compileTestModuleName, thunkDir, "", srcTarget, 0)

@@ -47,6 +47,23 @@ private struct MemberBuilder {
   let usr: String
 }
 
+/// How the types of the project are nested. Extensions are symbols of their own in the Index
+/// Store, so the way from a nested type to the outermost one can lead through several files.
+private struct TypeNesting {
+  var names: [String: String] = [:]  // type USR → name
+  var parents: [String: String] = [:]  // type USR → USR of the enclosing type or extension
+  var extendedTypes: [String: String] = [:]  // extension USR → type USR
+
+  /// Returns the name of a type or of the type an extension extends, spelled like in the source
+  /// ("Outer.Inner"). Types from outside of the project only have their own name.
+  func qualifiedName(of usr: String) -> String? {
+    if let extended = extendedTypes[usr] { return qualifiedName(of: extended) }
+    guard let name = names[usr] else { return nil }
+    guard let parent = parents[usr], let prefix = qualifiedName(of: parent) else { return name }
+    return prefix + "." + name
+  }
+}
+
 /// Per-file accumulator for Index Store data.
 private struct FileAccumulator {
   var types: [String: TypeBuilder] = [:]  // USR → TypeBuilder
@@ -77,6 +94,7 @@ func readIndexStore(
   }
 
   let typeKinds: Set<SymbolKind> = [.struct, .class, .enum]
+  let enclosingKinds = typeKinds.union([.protocol])
   let memberKinds: Set<SymbolKind> = [
     .instanceProperty, .classProperty, .staticProperty,
     .instanceMethod, .classMethod, .staticMethod,
@@ -85,7 +103,8 @@ func readIndexStore(
 
   var fileAccumulators: [String: FileAccumulator] = [:]
   var typeFileMap: [String: String] = [:]
-  var computedPropertyUSRs: Set<String> = []
+  var getterPositions: [String: (line: Int, column: Int)] = [:]  // property USR → position
+  var nesting = TypeNesting()
 
   for unit in store.units {
     // Skip system units (SDK frameworks, toolchain modules).
@@ -120,6 +139,20 @@ func readIndexStore(
       let symbol = occurrence.symbol
       let name = symbol.name
       guard !name.isEmpty, !name.hasPrefix("$") else { return }
+
+      // --- Nesting of types ---
+      if enclosingKinds.contains(symbol.kind) {
+        // swift-format-ignore: ReplaceForEachWithForLoop
+        occurrence.forEach { relatedSymbol, roles in
+          if roles.contains(.childOf), occurrence.roles.contains(.definition) {
+            nesting.parents[symbol.usr] = relatedSymbol.usr
+          }
+          if roles.contains(.extendedBy) {
+            nesting.extendedTypes[relatedSymbol.usr] = symbol.usr
+          }
+        }
+        nesting.names[symbol.usr] = name
+      }
 
       // --- Type definitions ---
       if occurrence.roles.contains(.definition), typeKinds.contains(symbol.kind) {
@@ -184,12 +217,12 @@ func readIndexStore(
         }
       }
 
-      // --- Accessor definitions → mark property as computed ---
+      // --- Accessor definitions ---
       if occurrence.roles.contains(.definition), symbol.subkind == .accessorGetter {
         // swift-format-ignore: ReplaceForEachWithForLoop
         occurrence.forEach { relatedSymbol, roles in
           if roles.contains(.accessorOf) {
-            computedPropertyUSRs.insert(relatedSymbol.usr)
+            getterPositions[relatedSymbol.usr] = occurrence.location
           }
         }
       }
@@ -224,20 +257,26 @@ func readIndexStore(
       let members = builder.membersByUSR.values
         .sorted(by: { $0.line < $1.line })
         .map { member in
-          IndexMemberInfo.with {
+          // Stored properties of an app built for previews have a getter, too. It is synthesized
+          // at the name, or at a property wrapper or macro in front of it.
+          let isComputed =
+            getterPositions[member.usr].map {
+              $0 > (Int(member.line), Int(member.column))
+            } ?? false
+          return IndexMemberInfo.with {
             $0.name = member.name
             $0.kind = MemberKind(rawValue: member.kind) ?? .unknown
             $0.accessLevel = member.accessLevel
             $0.line = member.line
             $0.column = member.column
-            $0.isComputed = computedPropertyUSRs.contains(member.usr)
+            $0.isComputed = isComputed
             $0.usr = member.usr
           }
         }
 
       types.append(
         IndexTypeInfo.with {
-          $0.name = builder.name
+          $0.name = nesting.qualifiedName(of: builder.usr) ?? builder.name
           $0.kind = TypeKind(rawValue: builder.kind) ?? .unknown
           $0.accessLevel = builder.accessLevel
           $0.inheritedTypes = Array(builder.inheritedTypes).sorted()

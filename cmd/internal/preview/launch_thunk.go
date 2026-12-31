@@ -65,11 +65,12 @@ func compileLaunchThunk(ctx context.Context, cfg launchThunkConfig) (*launchThun
 	}
 
 	cfg.onStatus("compiling_thunk")
-	target, err := resolveTarget(ctx, cfg.sourceFile, cfg.preThunkDepth, cfg.indexCache.Get())
+	job := cfg.job()
+	target, err := job.resolveTarget(ctx, cfg.preThunkDepth)
 	if err != nil {
 		return nil, err
 	}
-	dylibPath, files, err := cfg.job().compileExcludingFailures(ctx, target.files)
+	dylibPath, files, err := job.compileExcludingFailures(ctx, target.files)
 	if err != nil {
 		return nil, err
 	}
@@ -81,15 +82,15 @@ func compileLaunchThunk(ctx context.Context, cfg launchThunkConfig) (*launchThun
 // the app is outdated.
 func (cfg launchThunkConfig) compileForReusedApp(ctx context.Context) (*launchThunk, error) {
 	cfg.onStatus("compiling_thunk")
-	cache := cfg.indexCache.Get()
-	if cache == nil || cache.FileData(cfg.sourceFile) == nil {
+	job := cfg.job()
+	if job.cache == nil || job.cache.FileData(cfg.sourceFile) == nil {
 		return nil, fmt.Errorf("%s is not part of the previous build", cfg.sourceFile)
 	}
-	target, err := resolveTarget(ctx, cfg.sourceFile, cfg.preThunkDepth, cache)
+	target, err := job.resolveTarget(ctx, cfg.preThunkDepth)
 	if err != nil {
 		return nil, err
 	}
-	dylibPath, err := cfg.job().compile(ctx, target.files)
+	dylibPath, err := job.compile(ctx, target.files)
 	if err != nil {
 		return nil, err
 	}

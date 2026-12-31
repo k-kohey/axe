@@ -1,5 +1,10 @@
 package analysis
 
+import (
+	"iter"
+	"slices"
+)
+
 // PropertyInfo describes a computed property inside a Swift type.
 type PropertyInfo struct {
 	Name     string // "body", "backgroundColor", etc.
@@ -59,24 +64,44 @@ func (t TypeInfo) IsView() bool {
 	return false
 }
 
+// Members returns every member by its name, which is the selector for methods.
+func (t TypeInfo) Members() iter.Seq2[string, Replacement] {
+	return func(yield func(string, Replacement) bool) {
+		for _, p := range t.Properties {
+			if !yield(p.Name, p.Replacement) {
+				return
+			}
+		}
+		for _, m := range t.Methods {
+			if !yield(m.Selector, m.Replacement) {
+				return
+			}
+		}
+	}
+}
+
 // FileThunkData holds one file's worth of data for per-file thunk generation.
 type FileThunkData struct {
 	FileName   string     // e.g. "ChildView.swift"
 	AbsPath    string     // absolute path to the source file
-	Types      []TypeInfo // types with computed properties/methods
+	Types      []TypeInfo // types with the members that the thunk replaces
 	Imports    []string   // non-SwiftUI imports
 	ModuleName string     // Swift module this file belongs to (e.g. "DSComponents"); empty = main module
+
+	// Ambiguous holds the members of which only some are in the last build, when it is not clear
+	// which ones. The file has to be rebuilt to tell, or used without them (see Restrict).
+	Ambiguous []TypeInfo
+
+	// foreignFlags is true when the thunk is not compiled with the flags of the file's module.
+	foreignFlags bool
 }
 
-// Members returns the Replacement.Member of every member in the file.
+// Members returns the Replacement.Member of every member in Types.
 func (f FileThunkData) Members() map[int]bool {
 	members := make(map[int]bool)
 	for _, t := range f.Types {
-		for _, p := range t.Properties {
-			members[p.Member] = true
-		}
-		for _, m := range t.Methods {
-			members[m.Member] = true
+		for _, r := range t.Members() {
+			members[r.Member] = true
 		}
 	}
 	return members
@@ -85,27 +110,41 @@ func (f FileThunkData) Members() map[int]bool {
 // Restrict returns the file with only the given members (Replacement.Member values).
 // Types without any remaining member are dropped.
 func (f FileThunkData) Restrict(members map[int]bool) FileThunkData {
-	var types []TypeInfo
-	for _, t := range f.Types {
-		var properties []PropertyInfo
-		for _, p := range t.Properties {
-			if members[p.Member] {
-				properties = append(properties, p)
-			}
-		}
-		var methods []MethodInfo
-		for _, m := range t.Methods {
-			if members[m.Member] {
-				methods = append(methods, m)
-			}
-		}
-		if len(properties) > 0 || len(methods) > 0 {
-			t.Properties, t.Methods = properties, methods
-			types = append(types, t)
+	f.Types = filterMembers(f.Types, func(_, _ string, r Replacement) bool { return members[r.Member] })
+	f.Ambiguous = nil
+	return f
+}
+
+// RestrictToNamesIn returns the file with only the members that old replaces. Unlike Restrict,
+// it can compare versions of a file between which members have changed position.
+func (f FileThunkData) RestrictToNamesIn(old FileThunkData) FileThunkData {
+	type fullName struct{ typeName, member string }
+	names := make(map[fullName]bool)
+	for _, t := range old.Types {
+		for name := range t.Members() {
+			names[fullName{t.Name, name}] = true
 		}
 	}
-	f.Types = types
+	inOld := func(typeName, name string, _ Replacement) bool { return names[fullName{typeName, name}] }
+	f.Types = filterMembers(f.Types, inOld)
+	f.Ambiguous = filterMembers(f.Ambiguous, inOld)
 	return f
+}
+
+func filterMembers(types []TypeInfo, keep func(typeName, name string, r Replacement) bool) []TypeInfo {
+	var kept []TypeInfo
+	for _, t := range types {
+		t.Properties = slices.DeleteFunc(slices.Clone(t.Properties), func(p PropertyInfo) bool {
+			return !keep(t.Name, p.Name, p.Replacement)
+		})
+		t.Methods = slices.DeleteFunc(slices.Clone(t.Methods), func(m MethodInfo) bool {
+			return !keep(t.Name, m.Selector, m.Replacement)
+		})
+		if len(t.Properties) > 0 || len(t.Methods) > 0 {
+			kept = append(kept, t)
+		}
+	}
+	return kept
 }
 
 // PreviewBlock describes a #Preview { ... } block in the source.

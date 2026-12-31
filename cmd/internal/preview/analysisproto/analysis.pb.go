@@ -491,8 +491,10 @@ type MemberSource struct {
 	// Generic requirements of the enclosing extensions, without the "where" keyword
 	// (e.g. "Content == Text").
 	ContextRequirements string `protobuf:"bytes,12,opt,name=context_requirements,json=contextRequirements,proto3" json:"context_requirements,omitempty"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
+	// A thunk cannot replace this member. Its code is part of the skeleton and source is empty.
+	Unreplaceable bool `protobuf:"varint,13,opt,name=unreplaceable,proto3" json:"unreplaceable,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *MemberSource) Reset() {
@@ -607,6 +609,13 @@ func (x *MemberSource) GetContextRequirements() string {
 		return x.ContextRequirements
 	}
 	return ""
+}
+
+func (x *MemberSource) GetUnreplaceable() bool {
+	if x != nil {
+		return x.Unreplaceable
+	}
+	return false
 }
 
 type ParseResult struct {
@@ -738,7 +747,7 @@ type IndexMemberInfo struct {
 	AccessLevel   string                 `protobuf:"bytes,3,opt,name=access_level,json=accessLevel,proto3" json:"access_level,omitempty"` // "private", "internal", "public", etc.
 	Line          int32                  `protobuf:"varint,4,opt,name=line,proto3" json:"line,omitempty"`
 	Column        int32                  `protobuf:"varint,5,opt,name=column,proto3" json:"column,omitempty"`
-	IsComputed    bool                   `protobuf:"varint,6,opt,name=is_computed,json=isComputed,proto3" json:"is_computed,omitempty"` // accessor occurrence の有無で判定
+	IsComputed    bool                   `protobuf:"varint,6,opt,name=is_computed,json=isComputed,proto3" json:"is_computed,omitempty"` // has a getter that is written in the source
 	Usr           string                 `protobuf:"bytes,7,opt,name=usr,proto3" json:"usr,omitempty"`                                  // Unified Symbol Resolution
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1081,7 +1090,7 @@ const file_analysis_proto_rawDesc = "" +
 	"\n" +
 	"start_line\x18\x01 \x01(\x05R\tstartLine\x12\x14\n" +
 	"\x05title\x18\x02 \x01(\tR\x05title\x12\x16\n" +
-	"\x06source\x18\x03 \x01(\tR\x06source\"\x93\x03\n" +
+	"\x06source\x18\x03 \x01(\tR\x06source\"\xb9\x03\n" +
 	"\fMemberSource\x12\x1b\n" +
 	"\ttype_name\x18\x01 \x01(\tR\btypeName\x12\x12\n" +
 	"\x04line\x18\x02 \x01(\x05R\x04line\x122\n" +
@@ -1095,7 +1104,8 @@ const file_analysis_proto_rawDesc = "" +
 	"\tmodifiers\x18\n" +
 	" \x01(\tR\tmodifiers\x12-\n" +
 	"\x12context_attributes\x18\v \x01(\tR\x11contextAttributes\x121\n" +
-	"\x14context_requirements\x18\f \x01(\tR\x13contextRequirements\"\xfd\x02\n" +
+	"\x14context_requirements\x18\f \x01(\tR\x13contextRequirements\x12$\n" +
+	"\runreplaceable\x18\r \x01(\bR\runreplaceable\"\xfd\x02\n" +
 	"\vParseResult\x12\x18\n" +
 	"\aimports\x18\x02 \x03(\tR\aimports\x126\n" +
 	"\bpreviews\x18\x03 \x03(\v2\x1a.axe.analysis.PreviewBlockR\bpreviews\x12#\n" +

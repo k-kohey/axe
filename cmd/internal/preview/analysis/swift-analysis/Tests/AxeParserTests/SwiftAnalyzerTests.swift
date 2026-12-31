@@ -100,33 +100,18 @@ struct PropertyExtractionTests {
     #expect(props[0].name == "body")
   }
 
-  @Test("Explicit get/set properties are skipped (thunk #sourceLocation constraint)")
-  func explicitGetSetSkipped() {
+  @Test("Properties with observers are stored")
+  func observedPropertiesSkipped() {
     let source = """
       struct HogeModel {
-          private var _value: Int = 0
-          var value: Int {
-              get { _value }
-              set { _value = newValue }
+          var value = 0 { didSet { print(oldValue) } }
+          var other = 0 {
+              willSet { print(newValue) }
           }
       }
       """
     let result = SwiftAnalyzer(source: source).analyze()
     #expect(result.memberSources.isEmpty)
-  }
-
-  @Test("Static property is extracted (filtering done on Go side)")
-  func staticPropertyExtracted() {
-    let source = """
-      struct HogeConfig {
-          static var shared: HogeConfig { HogeConfig() }
-      }
-      """
-    let result = SwiftAnalyzer(source: source).analyze()
-    let props = result.properties(forType: "HogeConfig")
-
-    #expect(props.count == 1)
-    #expect(props[0].name == "shared")
   }
 
   @Test("Line number uses var keyword position")
@@ -211,46 +196,6 @@ struct MethodExtractionTests {
     #expect(result.methods(forType: "V")[0].signature == "() async throws -> Data")
   }
 
-  @Test("Generic methods are skipped (@_dynamicReplacement constraint)")
-  func genericMethodSkipped() {
-    let source = """
-      struct V: View {
-          var body: some View { Text("") }
-          func convert<T>(_ value: T) -> String { "\\(value)" }
-      }
-      """
-    let result = SwiftAnalyzer(source: source).analyze()
-    #expect(result.methods(forType: "V").isEmpty)
-  }
-
-  @Test("Static method is extracted (filtering done on Go side)")
-  func staticMethodExtracted() {
-    let source = """
-      struct V: View {
-          var body: some View { Text("") }
-          static func create() -> V { V() }
-      }
-      """
-    let result = SwiftAnalyzer(source: source).analyze()
-    let methods = result.methods(forType: "V")
-    #expect(methods.count == 1)
-    #expect(methods[0].name == "create")
-  }
-
-  @Test("Init is extracted (filtering done on Go side)")
-  func initExtracted() {
-    let source = """
-      struct V: View {
-          var body: some View { Text("") }
-          init() {}
-      }
-      """
-    let result = SwiftAnalyzer(source: source).analyze()
-    let methods = result.methods(forType: "V")
-    #expect(methods.count == 1)
-    #expect(methods[0].name == "init")
-  }
-
   @Test("Line number uses func keyword position")
   func lineNumberIsFuncKeyword() {
     let source = """
@@ -264,6 +209,67 @@ struct MethodExtractionTests {
     let methods = result.methods(forType: "V")
     // func keyword is on line 2
     #expect(methods[0].line == Int32(2))
+  }
+}
+
+@Suite("Members that a thunk cannot replace")
+struct UnreplaceableMemberTests {
+  /// Editing the code of such a member has to change the skeleton, because it needs a rebuild.
+  private func skeletonChanges(from source: String, replacing old: String, with new: String) -> Bool
+  {
+    let edited = source.replacing(old, with: new)
+    return SwiftAnalyzer(source: source).analyze().skeletonHash
+      != SwiftAnalyzer(source: edited).analyze().skeletonHash
+  }
+
+  @Test(
+    "They are reported without their code",
+    arguments: [
+      "struct Hoge { var value: Int { get { 1 } set { print(newValue) } } }",
+      "struct Hoge { var value: Int { get async { 1 } } }",
+      "struct Hoge { func value<T>(_ other: T) -> Int { 1 } }",
+    ])
+  func reported(source: String) {
+    let members = SwiftAnalyzer(source: source).analyze().memberSources
+
+    #expect(members.map(\.typeName) == ["Hoge"])
+    #expect(members.map(\.name) == ["value"])
+    #expect(members.map(\.unreplaceable) == [true])
+    #expect(members.map(\.source) == [""])
+    #expect(skeletonChanges(from: source, replacing: "1", with: "2"))
+  }
+
+  @Test("Protocol requirements are reported, too")
+  func protocolRequirements() {
+    let source = """
+      protocol Hoge {
+          var title: String { get }
+          func greet() -> Int
+      }
+      extension Hoge {
+          var title: String { "a" }
+          func greet() -> Int { 1 }
+      }
+      """
+    let members = SwiftAnalyzer(source: source).analyze().memberSources
+
+    #expect(members.map(\.typeName) == ["Hoge", "Hoge", "Hoge", "Hoge"])
+    #expect(members.map(\.name) == ["title", "greet", "title", "greet"])
+    #expect(members.map(\.unreplaceable) == [true, true, false, false])
+  }
+
+  @Test(
+    "Static members and initializers are not reported",
+    arguments: [
+      "struct Hoge { static var value: Int { 1 } }",
+      "class Hoge { class var value: Int { 1 } }",
+      "struct Hoge { static func value() -> Int { 1 } }",
+      "class Hoge { class func value() -> Int { 1 } }",
+      "struct Hoge { init() { print(1) } }",
+    ])
+  func notReported(source: String) {
+    #expect(SwiftAnalyzer(source: source).analyze().memberSources.isEmpty)
+    #expect(skeletonChanges(from: source, replacing: "1", with: "2"))
   }
 }
 
@@ -656,12 +662,16 @@ struct ReplacementContextTests {
           )
           private var fuga: Int { 1 }
           @Sendable @MainActor func load() async {}
+          public nonisolated func name() -> String { "a" }
+          nonisolated(nonsending) func store() async {}
       }
       """
     let members = SwiftAnalyzer(source: source).analyze().memberSources
 
     #expect(
-      members.map(\.modifiers) == ["mutating", "@available(iOS 18, *)", "@Sendable"])
+      members.map(\.modifiers) == [
+        "mutating", "@available(iOS 18, *)", "@Sendable", "nonisolated", "nonisolated(nonsending)",
+      ])
   }
 
   @Test("Availability and requirements of enclosing declarations are kept")
@@ -685,6 +695,21 @@ struct ReplacementContextTests {
     #expect(members[0].contextRequirements == "Content == Text, Footer: View")
     #expect(members[1].contextAttributes.isEmpty)
     #expect(members[1].contextRequirements.isEmpty)
+  }
+
+  @Test("The isolation of the enclosing declaration is kept")
+  func enclosingIsolation() {
+    let source = """
+      nonisolated extension Hoge {
+          var title: String { "a" }
+          struct Badge {
+              var title: String { "b" }
+          }
+      }
+      """
+    let members = SwiftAnalyzer(source: source).analyze().memberSources
+
+    #expect(members.map(\.contextAttributes) == ["nonisolated", ""])
   }
 
   @Test("A method's where clause is part of its signature")
@@ -736,5 +761,44 @@ struct ReplacementContextTests {
     let members = SwiftAnalyzer(source: source).analyze().memberSources
 
     #expect(members.map(\.name) == ["title"])
+  }
+}
+
+@Suite("Windows line endings")
+struct WindowsLineEndingTests {
+  @Test("Members and previews are at the same lines as with Unix line endings")
+  func sameLines() {
+    let unix = """
+      import SwiftUI
+
+      struct HogeView: View {
+          let title: String
+
+          var body: some View {
+              Text(title)
+                  .padding()
+          }
+
+          func greet() -> String {
+              "hello"
+          }
+      }
+
+      #Preview {
+          HogeView(title: "a")
+      }
+      """
+    let expected = SwiftAnalyzer(source: unix).analyze()
+    let actual = SwiftAnalyzer(source: unix.replacing("\n", with: "\r\n")).analyze()
+
+    #expect(actual.memberSources.map(\.line) == [6, 11])
+    #expect(actual.memberSources.map(\.bodyLine) == expected.memberSources.map(\.bodyLine))
+    #expect(
+      actual.memberSources.map { $0.source.replacing("\r\n", with: "\n") }
+        == expected.memberSources.map(\.source))
+    #expect(actual.previews.map(\.startLine) == expected.previews.map(\.startLine))
+    #expect(
+      actual.previews.map { $0.source.replacing("\r\n", with: "\n") }
+        == expected.previews.map(\.source))
   }
 }

@@ -25,11 +25,13 @@ type watchState struct {
 	depGraph        *analysis.DependencyGraph // transitive dependency graph (nil = fallback to rebuild)
 	indexCache      *sharedIndexCache         // shared Index Store cache (nil = fallback to parser)
 
-	// replaced holds the members of each tracked file that the thunk replaces, as
-	// Replacement.Member values by clean path. All other code needs a rebuild to change.
-	replaced map[string]map[int]bool
+	// files holds the members of each tracked file that the thunk replaces, by clean path. All
+	// other code needs a rebuild to change. The members were found with the Index Store of the
+	// last build, which no longer describes the files once they are edited. From then on their
+	// positions identify them (see Replacement.Member).
+	files map[string]analysis.FileThunkData
 	// snapshots holds the code of each tracked file that the running app corresponds to, by
-	// clean path. Bodies of replaced members may be newer.
+	// clean path. Bodies of the members in files may be newer.
 	snapshots map[string]analysis.Snapshot
 
 	// appStale is true when the running app lacks changes that only a rebuild can bring in,
@@ -93,9 +95,9 @@ func (ws *watchState) adopt(target *previewTarget, selector string) {
 	ws.previewCount = previewCount
 	ws.depGraph = target.depGraph
 	ws.trackedFiles = target.paths()
-	ws.replaced = make(map[string]map[int]bool, len(target.files))
+	ws.files = make(map[string]analysis.FileThunkData, len(target.files))
 	for _, f := range target.files {
-		ws.replaced[filepath.Clean(f.AbsPath)] = f.Members()
+		ws.files[filepath.Clean(f.AbsPath)] = f
 	}
 	ws.snapshots = target.snapshots
 	ws.incrementalCount = 0
@@ -112,7 +114,7 @@ func (ws *watchState) canHotReload() bool {
 	ws.mu.Lock()
 	stale := ws.appStale
 	tracked := append([]string{}, ws.trackedFiles...)
-	replaced := maps.Clone(ws.replaced)
+	files := maps.Clone(ws.files)
 	snapshots := maps.Clone(ws.snapshots)
 	ws.mu.Unlock()
 
@@ -127,23 +129,53 @@ func (ws *watchState) canHotReload() bool {
 			slog.Warn("Cannot read changed file, falling back to rebuild", "path", path, "err", err)
 			return false
 		}
-		if !current.DiffersOnlyIn(replaced[clean], snapshots[clean]) {
+		if !current.DiffersOnlyIn(files[clean].Members(), snapshots[clean]) {
 			slog.Info("Change is not hot-reloadable, performing full rebuild", "path", path)
+			return false
+		}
+		if _, err := files[clean].Update(); err != nil {
+			slog.Info("Change is not hot-reloadable, performing full rebuild", "path", path, "err", err)
 			return false
 		}
 	}
 	return true
 }
 
-// restrictToReplaced limits files to the members that the running thunk replaces.
-func (ws *watchState) restrictToReplaced(files []analysis.FileThunkData) []analysis.FileThunkData {
+// currentFiles returns the given tracked files with the code that their members have now.
+func (ws *watchState) currentFiles(paths []string) ([]analysis.FileThunkData, error) {
+	ws.mu.Lock()
+	mapped := maps.Clone(ws.files)
+	ws.mu.Unlock()
+	files := make([]analysis.FileThunkData, len(paths))
+	for i, path := range paths {
+		file, err := mapped[filepath.Clean(path)].Update()
+		if err != nil {
+			return nil, err
+		}
+		files[i] = file
+	}
+	return files, nil
+}
+
+// acceptUnbuiltCode makes the tracked files as they are now the ones that later edits are
+// compared with, although the running app was built from older ones.
+func (ws *watchState) acceptUnbuiltCode(flagsModule string) {
 	ws.mu.Lock()
 	defer ws.mu.Unlock()
-	restricted := make([]analysis.FileThunkData, len(files))
-	for i, f := range files {
-		restricted[i] = f.Restrict(ws.replaced[filepath.Clean(f.AbsPath)])
+	ws.snapshots = takeSnapshots(ws.trackedFiles)
+	var mapped, kept []analysis.FileThunkData
+	for _, path := range ws.trackedFiles {
+		clean := filepath.Clean(path)
+		file, err := analysis.DependencyFile(path, ws.indexCache.Get(), flagsModule)
+		if err != nil {
+			continue // has no snapshot either, so the next edit leads here again
+		}
+		// The compiler may have rejected the other members when the thunk was first compiled.
+		file = file.RestrictToNamesIn(ws.files[clean])
+		ws.files[clean] = file.Restrict(file.Members())
+		mapped, kept = append(mapped, file), append(kept, ws.files[clean])
 	}
-	return restricted
+	reportExcluded(mapped, kept)
 }
 
 // relevantChange reports whether a change of the file at cleanPath may affect the preview.

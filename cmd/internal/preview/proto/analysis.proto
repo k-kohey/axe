@@ -67,6 +67,8 @@ message MemberSource {
   // Generic requirements of the enclosing extensions, without the "where" keyword
   // (e.g. "Content == Text").
   string context_requirements = 12;
+  // A thunk cannot replace this member. Its code is part of the skeleton and source is empty.
+  bool unreplaceable = 13;
 }
 
 message ParseResult {
@@ -103,7 +105,7 @@ message IndexMemberInfo {
   string access_level = 3;   // "private", "internal", "public", etc.
   int32 line = 4;
   int32 column = 5;
-  bool is_computed = 6;      // accessor occurrence の有無で判定
+  bool is_computed = 6;      // has a getter that is written in the source
   string usr = 7;            // Unified Symbol Resolution
 }
 

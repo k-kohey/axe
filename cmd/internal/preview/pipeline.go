@@ -8,53 +8,13 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/k-kohey/axe/internal/preview/analysis"
 	"github.com/k-kohey/axe/internal/preview/build"
 	"github.com/k-kohey/axe/internal/preview/codegen"
 )
-
-// parseTrackedFiles parses all tracked files and builds fileThunkData slices.
-// sourceFile is treated specially: parseSourceFile is used instead of parseDependencyFile,
-// and it is kept even without members to replace, because the thunk still shows its #Preview.
-// All parse errors (including sourceFile) are skipped with a debug log (lenient mode).
-// This is intentional: hot-reload triggers while the user is editing, so syntax errors
-// in the source file are expected and should not be fatal.
-// Callers that need stricter behavior should use resolveTarget.
-func parseTrackedFiles(sourceFile string, trackedFiles []string, cache *analysis.IndexStoreCache) []analysis.FileThunkData {
-	var files []analysis.FileThunkData
-	for _, tf := range trackedFiles {
-		var types []analysis.TypeInfo
-		var imports []string
-		var err error
-		if tf == sourceFile {
-			types, imports, err = analysis.SourceFile(tf, cache)
-		} else {
-			types, imports, err = analysis.DependencyFile(tf, cache)
-		}
-		if err != nil {
-			slog.Debug("Skipping tracked file", "path", tf, "err", err)
-			continue
-		}
-		if len(types) == 0 && tf != sourceFile {
-			continue
-		}
-		var moduleName string
-		if cache != nil {
-			moduleName = cache.FileModuleName(tf)
-		}
-		files = append(files, analysis.FileThunkData{
-			FileName:   filepath.Base(tf),
-			AbsPath:    tf,
-			Types:      types,
-			Imports:    imports,
-			ModuleName: moduleName,
-		})
-	}
-
-	return files
-}
 
 // previewTarget is a source file with everything a thunk for its preview replaces.
 type previewTarget struct {
@@ -64,33 +24,6 @@ type previewTarget struct {
 
 	// snapshots holds the code of files as it was when the target was resolved, by clean path.
 	snapshots map[string]analysis.Snapshot
-}
-
-// resolveTarget collects sourceFile and its dependencies up to depth. Dependencies without
-// anything to replace are left out, so that changes to them trigger a rebuild.
-func resolveTarget(ctx context.Context, sourceFile string, depth int, cache *analysis.IndexStoreCache) (*previewTarget, error) {
-	graph, _, err := analysis.ResolveTransitiveDependencies(ctx, sourceFile, cache)
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		slog.Warn("Failed to resolve dependencies, proceeding with target only", "err", err)
-	}
-	paths := []string{sourceFile}
-	if graph != nil {
-		paths = append(paths, graph.DepsUpTo(depth)...)
-	}
-	if _, _, err := analysis.SourceFile(sourceFile, cache); err != nil {
-		return nil, fmt.Errorf("parsing %s: %w", sourceFile, err)
-	}
-	if cache != nil && cache.FileData(sourceFile) == nil {
-		slog.Warn("Source file is not in the Index Store, so every edit will rebuild the app", "path", sourceFile)
-	}
-	files := parseTrackedFiles(sourceFile, paths, cache)
-	target := &previewTarget{sourceFile: sourceFile, depGraph: graph, files: files}
-	target.snapshots = takeSnapshots(target.paths())
-	slog.Debug("Resolved preview target", "source", sourceFile, "files", len(files))
-	return target, nil
 }
 
 func (t *previewTarget) paths() []string {
@@ -130,10 +63,62 @@ type thunkJob struct {
 	reportAllErrors bool
 }
 
-// compile generates a thunk that replaces the members in files and returns its dylib path.
+// resolveTarget collects the source file and its dependencies up to depth.
+func (j thunkJob) resolveTarget(ctx context.Context, depth int) (*previewTarget, error) {
+	graph, _, err := analysis.ResolveTransitiveDependencies(ctx, j.sourceFile, j.cache)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		slog.Warn("Failed to resolve dependencies, proceeding with target only", "err", err)
+	}
+	source, err := analysis.SourceFile(j.sourceFile, j.cache, j.bs.SwiftFlagsModule)
+	if err != nil {
+		return nil, fmt.Errorf("parsing %s: %w", j.sourceFile, err)
+	}
+	if j.cache != nil && j.cache.FileData(j.sourceFile) == nil {
+		slog.Warn("Source file is not in the Index Store, so every edit will rebuild the app", "path", j.sourceFile)
+	}
+	files := []analysis.FileThunkData{source}
+	if graph != nil {
+		files = append(files, j.mapDependencies(graph.DepsUpTo(depth))...)
+	}
+	target := &previewTarget{sourceFile: j.sourceFile, depGraph: graph, files: files}
+	target.snapshots = takeSnapshots(target.paths())
+	slog.Debug("Resolved preview target", "source", j.sourceFile, "files", len(files))
+	return target, nil
+}
+
+// mapDependencies finds the members to replace in the files at paths. Files without any are left
+// out, so that changes to them trigger a rebuild.
+func (j thunkJob) mapDependencies(paths []string) []analysis.FileThunkData {
+	var files []analysis.FileThunkData
+	for _, path := range paths {
+		file, err := analysis.DependencyFile(path, j.cache, j.bs.SwiftFlagsModule)
+		if err != nil {
+			slog.Debug("Skipping dependency", "path", path, "err", err)
+			continue
+		}
+		if len(file.Types) > 0 || len(file.Ambiguous) > 0 {
+			files = append(files, file)
+		}
+	}
+	return files
+}
+
+// compile generates a thunk that replaces the members in files and returns its dylib path. It
+// fails for ambiguous members, because the app may have to be rebuilt to replace them.
 func (j thunkJob) compile(ctx context.Context, files []analysis.FileThunkData) (string, error) {
 	if len(files) == 0 {
 		return "", fmt.Errorf("no types found in tracked files")
+	}
+	for _, f := range files {
+		for _, t := range f.Ambiguous {
+			for name := range t.Members() {
+				return "", fmt.Errorf("%s was edited since the last build, which may contain another declaration of %s.%s",
+					f.AbsPath, t.Name, name)
+			}
+		}
 	}
 
 	moduleName := moduleNameForSettings(j.sourceFile, j.bs, j.cache)
@@ -156,22 +141,28 @@ func (j thunkJob) compile(ctx context.Context, files []analysis.FileThunkData) (
 // enough because swiftc only runs its later checks once a file type-checks.
 const maxExclusionRounds = 3
 
-// compileExcludingFailures compiles like compile, but leaves out members the compiler rejects.
-// It returns the files with the members that were kept.
+// compileExcludingFailures compiles like compile, but leaves out ambiguous members and those the
+// compiler rejects. It returns the files with the members that were kept.
 //
 // A thunk cannot express every valid declaration, and swiftc compiles all members together, so
 // without this a single one of them would take hot reload away from the whole preview. Only use
 // it when the app was built from the same source: otherwise the errors are more likely the
 // user's, and should be reported instead.
 func (j thunkJob) compileExcludingFailures(ctx context.Context, files []analysis.FileThunkData) (string, []analysis.FileThunkData, error) {
-	j.reportAllErrors = !j.strict
-	dylibPath, err := j.compile(ctx, files)
-	if err == nil || j.strict {
+	if j.strict {
+		dylibPath, err := j.compile(ctx, files)
 		return dylibPath, files, err
 	}
 
+	j.reportAllErrors = true
+	kept := excludeMembers(files, nil, j.sourceFile)
+	dylibPath, err := j.compile(ctx, kept)
+	if err == nil {
+		reportExcluded(files, kept)
+		return dylibPath, kept, nil
+	}
+
 	firstErr := err
-	kept := files
 	for range maxExclusionRounds {
 		var compileErr *codegen.CompileError
 		if ctx.Err() != nil || !errors.As(err, &compileErr) {
@@ -205,8 +196,8 @@ func (j thunkJob) compileExcludingFailures(ctx context.Context, files []analysis
 	return dylibPath, kept, nil
 }
 
-// excludeMembers returns files without the failing members (Replacement.Member values by
-// AbsPath). Dependencies that have no members left are dropped.
+// excludeMembers returns files without ambiguous members and without the failing ones
+// (Replacement.Member values by AbsPath). Dependencies that have no members left are dropped.
 func excludeMembers(files []analysis.FileThunkData, failing map[string]map[int]bool, sourceFile string) []analysis.FileThunkData {
 	var kept []analysis.FileThunkData
 	for _, f := range files {
@@ -228,17 +219,11 @@ func reportExcluded(files, kept []analysis.FileThunkData) {
 	}
 	var excluded []string
 	for _, f := range files {
-		describe := func(typeName, member string, r analysis.Replacement) {
-			if !keptMembers[f.AbsPath][r.Member] {
-				excluded = append(excluded, fmt.Sprintf("  %s.%s (%s:%d)", typeName, member, f.FileName, r.Line))
-			}
-		}
-		for _, t := range f.Types {
-			for _, p := range t.Properties {
-				describe(t.Name, p.Name, p.Replacement)
-			}
-			for _, m := range t.Methods {
-				describe(t.Name, m.Selector, m.Replacement)
+		for _, t := range slices.Concat(f.Types, f.Ambiguous) {
+			for name, r := range t.Members() {
+				if !keptMembers[f.AbsPath][r.Member] {
+					excluded = append(excluded, fmt.Sprintf("  %s.%s (%s:%d)", t.Name, name, f.FileName, r.Line))
+				}
 			}
 		}
 	}

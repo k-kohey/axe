@@ -71,69 +71,43 @@ struct SourceTextHelper {
 
   // MARK: - Line Number
 
+  // Line breaks are searched in UTF-8, because "\r\n" is a single Character that is not "\n".
+  private static let lineBreak = UInt8(ascii: "\n")
+
   /// Returns the 1-based line number for the given source position.
   func lineNumber(at position: AbsolutePosition) -> Int {
-    let offset = position.utf8Offset
-    var line = 1
-    var i = sourceUTF8.startIndex
-    let end = sourceUTF8.index(sourceUTF8.startIndex, offsetBy: min(offset, sourceUTF8.count))
-    while i < end {
-      if sourceUTF8[i] == UInt8(ascii: "\n") {
-        line += 1
-      }
-      i = sourceUTF8.index(after: i)
-    }
-    return line
+    lineNumber(at: utf8Index(position.utf8Offset))
   }
 
   /// Returns the 1-based line number for the given string index.
   func lineNumber(at index: String.Index) -> Int {
-    var line = 1
-    var i = source.startIndex
-    while i < index && i < source.endIndex {
-      if source[i] == "\n" {
-        line += 1
-      }
-      i = source.index(after: i)
-    }
-    return line
+    1 + sourceUTF8[..<index].count(where: { $0 == Self.lineBreak })
   }
 
   // MARK: - Text Extraction
 
-  /// Extracts the text between the given range, trimming trailing newline.
+  /// Extracts the text between the given range, trimming trailing newlines.
   func extractLines(in range: Range<String.Index>) -> String {
-    guard range.lowerBound < range.upperBound else { return "" }
-    var text = String(source[range])
-    // Remove trailing newline if present
-    while text.hasSuffix("\n") {
+    var text = source[range]
+    while text.last == "\n" || text.last == "\r\n" {
       text.removeLast()
     }
-    return text
+    return String(text)
   }
 
   /// Returns the index of the start of the next line after the given index.
   func nextLineStart(after index: String.Index) -> String.Index {
-    var i = index
-    while i < source.endIndex {
-      if source[i] == "\n" {
-        return source.index(after: i)
-      }
-      i = source.index(after: i)
+    guard let lineBreak = sourceUTF8[index...].firstIndex(of: Self.lineBreak) else {
+      return source.endIndex
     }
-    return source.endIndex
+    return sourceUTF8.index(after: lineBreak)
   }
 
   /// Returns the index of the start of the line containing the given index.
   func lineStart(at index: String.Index) -> String.Index {
-    var i = index
-    while i > source.startIndex {
-      let prev = source.index(before: i)
-      if source[prev] == "\n" {
-        return i
-      }
-      i = prev
+    guard let lineBreak = sourceUTF8[..<index].lastIndex(of: Self.lineBreak) else {
+      return source.startIndex
     }
-    return source.startIndex
+    return sourceUTF8.index(after: lineBreak)
   }
 }

@@ -49,15 +49,42 @@ func TestSettingsClone_DeepCopySlices(t *testing.T) {
 	}
 }
 
-func TestParsingFlags(t *testing.T) {
+func TestBuildInfoSettings_SwiftFlags(t *testing.T) {
 	t.Parallel()
 
-	args := []string{
-		"-module-name", "Hoge", "-DDEBUG", "-D", "HOGE", "-Xfrontend", "-enable-implicit-dynamic",
-		"-enable-upcoming-feature", "BareSlashRegexLiterals", "-enable-upcoming-feature", "ExistentialAny", "-D",
+	tests := []struct {
+		name       string
+		args, want []string
+	}{
+		{"conditions", []string{"-DDEBUG", "-D", "HOGE"}, []string{"-DDEBUG", "-D", "HOGE"}},
+		{"bare slash regex", []string{"-enable-bare-slash-regex"}, []string{"-enable-bare-slash-regex"}},
+		{
+			"language features",
+			[]string{"-enable-upcoming-feature", "ExistentialAny", "-Xfrontend", "-enable-experimental-feature", "-Xfrontend", "Hoge"},
+			[]string{"-enable-upcoming-feature", "ExistentialAny", "-enable-experimental-feature", "Hoge"},
+		},
+		{"default isolation", []string{"-default-isolation", "MainActor"}, []string{"-default-isolation", "MainActor"}},
+		{"default isolation in one argument", []string{"-default-isolation=MainActor"}, []string{"-default-isolation=MainActor"}},
+		{"other flags", []string{"-module-name", "Hoge", "-Xfrontend", "-enable-implicit-dynamic", "-O"}, nil},
+		{"arguments of other tools", []string{"-Xcc", "-DHOGE", "-Xlinker", "-DFUGA", "-DPIYO"}, []string{"-DPIYO"}},
+		{"missing value", []string{"-D"}, nil},
 	}
-	want := []string{"-DDEBUG", "-D", "HOGE", "-enable-bare-slash-regex"}
-	if got := parsingFlags(args); !slices.Equal(got, want) {
-		t.Errorf("parsingFlags() = %v, want %v", got, want)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			info := &BuildInfo{
+				Module: "Hoge", AppBundlePath: "/tmp/App.app",
+				SwiftcArguments: append([]string{"-target", "arm64-apple-ios17.0-simulator"}, tt.args...),
+			}
+			s, err := info.Settings()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(s.SwiftFlags, tt.want) {
+				t.Errorf("SwiftFlags = %q, want %q", s.SwiftFlags, tt.want)
+			}
+			if s.SwiftFlagsModule != "Hoge" {
+				t.Errorf("SwiftFlagsModule = %q, want the module and not the app", s.SwiftFlagsModule)
+			}
+		})
 	}
 }

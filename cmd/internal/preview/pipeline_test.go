@@ -136,257 +136,6 @@ struct FeatureView: View {
 	}
 }
 
-func TestParseTrackedFiles_SourceAndDependency(t *testing.T) {
-	dir := t.TempDir()
-
-	sourcePath := filepath.Join(dir, "MainView.swift")
-	if err := os.WriteFile(sourcePath, []byte(`import SwiftUI
-import MapKit
-
-struct MainView: View {
-    var body: some View {
-        Text("Hello")
-    }
-}
-`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	depPath := filepath.Join(dir, "ChildView.swift")
-	if err := os.WriteFile(depPath, []byte(`import SwiftUI
-
-struct ChildView: View {
-    var body: some View {
-        Text("Child")
-    }
-}
-`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	analysis.ResetCache()
-
-	cache := buildTestCache(map[string]*pb.IndexFileData{
-		sourcePath: {
-			Types: []*pb.IndexTypeInfo{
-				{
-					Name: "MainView", Kind: pb.TypeKind_TYPE_KIND_STRUCT, AccessLevel: "internal",
-					InheritedTypes: []string{"View"},
-					Members: []*pb.IndexMemberInfo{
-						{Name: "body", Kind: pb.MemberKind_MEMBER_KIND_INSTANCE_PROPERTY, IsComputed: true, Line: 5},
-					},
-				},
-			},
-		},
-		depPath: {
-			Types: []*pb.IndexTypeInfo{
-				{
-					Name: "ChildView", Kind: pb.TypeKind_TYPE_KIND_STRUCT, AccessLevel: "internal",
-					InheritedTypes: []string{"View"},
-					Members: []*pb.IndexMemberInfo{
-						{Name: "body", Kind: pb.MemberKind_MEMBER_KIND_INSTANCE_PROPERTY, IsComputed: true, Line: 4},
-					},
-				},
-			},
-		},
-	})
-
-	files := parseTrackedFiles(sourcePath, []string{sourcePath, depPath}, cache)
-
-	if len(files) != 2 {
-		t.Fatalf("files count = %d, want 2", len(files))
-	}
-
-	// Verify AbsPath
-	if files[0].AbsPath != sourcePath {
-		t.Errorf("files[0].AbsPath = %q, want %q", files[0].AbsPath, sourcePath)
-	}
-	if files[1].AbsPath != depPath {
-		t.Errorf("files[1].AbsPath = %q, want %q", files[1].AbsPath, depPath)
-	}
-
-	// Verify FileName is base name only
-	if files[0].FileName != "MainView.swift" {
-		t.Errorf("files[0].FileName = %q, want %q", files[0].FileName, "MainView.swift")
-	}
-	if files[1].FileName != "ChildView.swift" {
-		t.Errorf("files[1].FileName = %q, want %q", files[1].FileName, "ChildView.swift")
-	}
-
-	// Verify Types are populated
-	if len(files[0].Types) == 0 {
-		t.Error("files[0].Types should not be empty")
-	}
-
-	// Verify Imports are propagated (MapKit from source)
-	if len(files[0].Imports) != 1 || files[0].Imports[0] != "import MapKit" {
-		t.Errorf("files[0].Imports = %v, want [import MapKit]", files[0].Imports)
-	}
-}
-
-func TestParseTrackedFiles_SourceParseErrorSkipped(t *testing.T) {
-	dir := t.TempDir()
-
-	// Source file with no View type — SourceFile will fail.
-	sourcePath := filepath.Join(dir, "Broken.swift")
-	if err := os.WriteFile(sourcePath, []byte(`import SwiftUI
-
-struct NotAView {
-    var name: String
-}
-`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	depPath := filepath.Join(dir, "HelperView.swift")
-	if err := os.WriteFile(depPath, []byte(`import SwiftUI
-
-struct HelperView: View {
-    var body: some View {
-        Text("Helper")
-    }
-}
-`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	analysis.ResetCache()
-
-	cache := buildTestCache(map[string]*pb.IndexFileData{
-		sourcePath: {
-			Types: []*pb.IndexTypeInfo{
-				{Name: "NotAView", Kind: pb.TypeKind_TYPE_KIND_STRUCT, AccessLevel: "internal"},
-			},
-		},
-		depPath: {
-			Types: []*pb.IndexTypeInfo{
-				{
-					Name: "HelperView", Kind: pb.TypeKind_TYPE_KIND_STRUCT, AccessLevel: "internal",
-					InheritedTypes: []string{"View"},
-					Members: []*pb.IndexMemberInfo{
-						{Name: "body", Kind: pb.MemberKind_MEMBER_KIND_INSTANCE_PROPERTY, IsComputed: true, Line: 4},
-					},
-				},
-			},
-		},
-	})
-
-	// In lenient mode, sourceFile parse error is skipped (not fatal).
-	files := parseTrackedFiles(sourcePath, []string{sourcePath, depPath}, cache)
-
-	// Only the dependency should be returned.
-	if len(files) != 1 {
-		t.Fatalf("files count = %d, want 1 (source skipped)", len(files))
-	}
-	if files[0].AbsPath != depPath {
-		t.Errorf("files[0].AbsPath = %q, want %q", files[0].AbsPath, depPath)
-	}
-}
-
-func TestParseTrackedFiles_DependencyParseErrorSkipped(t *testing.T) {
-	dir := t.TempDir()
-
-	sourcePath := filepath.Join(dir, "MainView.swift")
-	if err := os.WriteFile(sourcePath, []byte(`import SwiftUI
-
-struct MainView: View {
-    var body: some View {
-        Text("Hello")
-    }
-}
-`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	// Dependency file that doesn't exist.
-	depPath := filepath.Join(dir, "NonExistent.swift")
-	analysis.ResetCache()
-
-	cache := buildTestCache(map[string]*pb.IndexFileData{
-		sourcePath: {
-			Types: []*pb.IndexTypeInfo{
-				{
-					Name: "MainView", Kind: pb.TypeKind_TYPE_KIND_STRUCT, AccessLevel: "internal",
-					InheritedTypes: []string{"View"},
-					Members: []*pb.IndexMemberInfo{
-						{Name: "body", Kind: pb.MemberKind_MEMBER_KIND_INSTANCE_PROPERTY, IsComputed: true, Line: 4},
-					},
-				},
-			},
-		},
-	})
-
-	files := parseTrackedFiles(sourcePath, []string{sourcePath, depPath}, cache)
-
-	if len(files) != 1 {
-		t.Fatalf("files count = %d, want 1 (broken dep skipped)", len(files))
-	}
-	if files[0].AbsPath != sourcePath {
-		t.Errorf("files[0].AbsPath = %q, want %q", files[0].AbsPath, sourcePath)
-	}
-}
-
-func TestParseTrackedFiles_DependencyWithNoComputedProperties(t *testing.T) {
-	dir := t.TempDir()
-
-	sourcePath := filepath.Join(dir, "MainView.swift")
-	if err := os.WriteFile(sourcePath, []byte(`import SwiftUI
-
-struct MainView: View {
-    var body: some View {
-        Text("Hello")
-    }
-}
-`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	// Dependency with only stored properties → DependencyFile succeeds
-	// but returns 0 types (no computed properties), hitting len(types) == 0.
-	depPath := filepath.Join(dir, "Model.swift")
-	if err := os.WriteFile(depPath, []byte(`import Foundation
-
-struct Model {
-    var name: String
-}
-`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	analysis.ResetCache()
-
-	cache := buildTestCache(map[string]*pb.IndexFileData{
-		sourcePath: {
-			Types: []*pb.IndexTypeInfo{
-				{
-					Name: "MainView", Kind: pb.TypeKind_TYPE_KIND_STRUCT, AccessLevel: "internal",
-					InheritedTypes: []string{"View"},
-					Members: []*pb.IndexMemberInfo{
-						{Name: "body", Kind: pb.MemberKind_MEMBER_KIND_INSTANCE_PROPERTY, IsComputed: true, Line: 4},
-					},
-				},
-			},
-		},
-		depPath: {
-			Types: []*pb.IndexTypeInfo{
-				{
-					Name: "Model", Kind: pb.TypeKind_TYPE_KIND_STRUCT, AccessLevel: "internal",
-					Members: []*pb.IndexMemberInfo{
-						{Name: "name", Kind: pb.MemberKind_MEMBER_KIND_INSTANCE_PROPERTY, IsComputed: false, Line: 4},
-					},
-				},
-			},
-		},
-	})
-
-	files := parseTrackedFiles(sourcePath, []string{sourcePath, depPath}, cache)
-
-	// Only source should be returned; dep is skipped (no computed properties).
-	if len(files) != 1 {
-		t.Fatalf("files count = %d, want 1 (dep with no computed props skipped)", len(files))
-	}
-	if files[0].AbsPath != sourcePath {
-		t.Errorf("files[0].AbsPath = %q, want %q", files[0].AbsPath, sourcePath)
-	}
-}
-
 func TestResolveTarget_SourceWithoutViewOrPreview(t *testing.T) {
 	dir := t.TempDir()
 
@@ -410,12 +159,13 @@ struct Model {
 		},
 	})
 
-	_, err := resolveTarget(context.Background(), sourcePath, 0, cache)
+	job := thunkJob{sourceFile: sourcePath, cache: cache, bs: &build.Settings{}}
+	_, err := job.resolveTarget(context.Background(), 0)
 	if err == nil {
 		t.Fatal("expected error for a file that has nothing to preview")
 	}
 	// The cause is reported, so that a broken setup does not look like a problem of the file.
-	if _, _, cause := analysis.SourceFile(sourcePath, cache); !strings.Contains(err.Error(), cause.Error()) {
+	if _, cause := analysis.SourceFile(sourcePath, cache, ""); !strings.Contains(err.Error(), cause.Error()) {
 		t.Errorf("error %q does not include the cause %q", err, cause)
 	}
 }
@@ -618,7 +368,8 @@ struct HelperView: View {
 		},
 	}, map[string][]string{"HelperView": {depPath}})
 
-	target, err := resolveTarget(context.Background(), sourcePath, 1, cache)
+	job := thunkJob{sourceFile: sourcePath, cache: cache, bs: &build.Settings{}}
+	target, err := job.resolveTarget(context.Background(), 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -628,6 +379,36 @@ struct HelperView: View {
 	}
 	if len(target.snapshots) != 2 {
 		t.Errorf("snapshot count = %d, want 2", len(target.snapshots))
+	}
+}
+
+// Hot reload cannot show changes of such dependencies, so they must not count as tracked.
+func TestResolveTarget_LeavesOutDependenciesWithNothingToReplace(t *testing.T) {
+	dir := t.TempDir()
+	sourcePath := writeFixtureFile(t, dir, "V.swift", buildInfoFixtureV)
+	modelPath := writeFixtureFile(t, dir, "Model.swift", "struct Model {\n    var name: String\n}\n")
+	analysis.ResetCache()
+	member := func(name string, isComputed bool, line int32) []*pb.IndexMemberInfo {
+		return []*pb.IndexMemberInfo{{Name: name, Kind: pb.MemberKind_MEMBER_KIND_INSTANCE_PROPERTY, IsComputed: isComputed, Line: line}}
+	}
+	cache := analysis.NewIndexStoreCache(map[string]*pb.IndexFileData{
+		sourcePath: {
+			ReferencedTypeNames: []string{"Model", "Deleted"},
+			Types:               []*pb.IndexTypeInfo{{Name: "V", InheritedTypes: []string{"View"}, Members: member("body", true, 4)}},
+		},
+		modelPath: {Types: []*pb.IndexTypeInfo{{Name: "Model", Members: member("name", false, 2)}}},
+	}, map[string][]string{"Model": {modelPath}, "Deleted": {filepath.Join(dir, "Deleted.swift")}})
+
+	job := thunkJob{sourceFile: sourcePath, cache: cache, bs: &build.Settings{}}
+	target, err := job.resolveTarget(context.Background(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := target.paths(), []string{sourcePath}; !slices.Equal(got, want) {
+		t.Errorf("paths = %v, want %v", got, want)
+	}
+	if !target.depGraph.Contains(modelPath) {
+		t.Error("the dependency has to stay in the graph, or its changes would be ignored")
 	}
 }
 

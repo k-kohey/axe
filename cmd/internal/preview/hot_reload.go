@@ -117,7 +117,10 @@ func reloadMultiFile(ctx context.Context, sourceFile string, bs *build.Settings,
 	// The previous version keeps running when anything below fails.
 	defer sendWatchStatus(wctx, "running")
 
-	files := ws.restrictToReplaced(parseTrackedFiles(sourceFile, tracked, job.cache))
+	files, err := ws.currentFiles(tracked)
+	if err != nil {
+		return err
+	}
 	dylibPath, err := job.compile(ctx, files)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -180,7 +183,7 @@ func switchFile(ctx context.Context, newSourceFile string, pc ProjectConfig, bs 
 
 	job := newWatchJob(newSourceFile, bs, dirs, wctx, ws)
 	job.selector = selector
-	target, err := resolveTarget(ctx, newSourceFile, ws.preThunkDepth, job.cache)
+	target, err := job.resolveTarget(ctx, ws.preThunkDepth)
 	if err != nil {
 		return err
 	}
@@ -234,9 +237,7 @@ func buildAndRelaunch(ctx context.Context, sourceFile, selector string, pc Proje
 	if pc.UsesBuildInfo() {
 		// The change stays out of the preview until the app is built elsewhere. Accept it as
 		// the new baseline, or later body edits would not be hot-reloaded anymore.
-		ws.mu.Lock()
-		ws.snapshots = takeSnapshots(ws.trackedFiles)
-		ws.mu.Unlock()
+		ws.acceptUnbuiltCode(bs.SwiftFlagsModule)
 		return fmt.Errorf("this change needs a rebuild: %w", build.ErrRebuildUnsupported)
 	}
 	ws.mu.Lock()
@@ -277,7 +278,7 @@ func buildAndRelaunch(ctx context.Context, sourceFile, selector string, pc Proje
 	sendWatchStatus(wctx, "compiling_thunk")
 	job := newWatchJob(sourceFile, bs, dirs, wctx, ws)
 	job.selector = selector
-	target, err := resolveTarget(ctx, sourceFile, ws.preThunkDepth, job.cache)
+	target, err := job.resolveTarget(ctx, ws.preThunkDepth)
 	if err != nil {
 		return err
 	}
@@ -411,8 +412,12 @@ func tryIncrementalReload(
 	}
 
 	job := newWatchJob(sourceFile, bs, dirs, wctx, ws)
-	files := ws.restrictToReplaced(parseTrackedFiles(sourceFile, tracked, job.cache))
-	added := parseTrackedFiles(sourceFile, newFiles, job.cache)
+	files, err := ws.currentFiles(tracked)
+	if err != nil {
+		slog.Info("Cannot update the tracked files, falling back to rebuild", "err", err)
+		return false
+	}
+	added := job.mapDependencies(newFiles)
 	if len(added) < len(newFiles) {
 		slog.Info("Changed dependency has nothing to replace, falling back to rebuild")
 		return false
@@ -447,7 +452,7 @@ func tryIncrementalReload(
 	maps.Copy(ws.snapshots, addedSnapshots)
 	for _, f := range added {
 		clean := filepath.Clean(f.AbsPath)
-		ws.replaced[clean] = f.Members()
+		ws.files[clean] = f
 		touchTrackedFile(ws, clean)
 	}
 	ws.mu.Unlock()

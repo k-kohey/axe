@@ -315,7 +315,7 @@ extension ExtOnlyTarget {
 		remappedFiles[parseExt] = d
 	}
 	remappedCache := analysis.NewIndexStoreCache(remappedFiles, map[string][]string{})
-	if _, _, err := analysis.SourceFile(parseExt, remappedCache); err != nil {
+	if _, err := analysis.SourceFile(parseExt, remappedCache, ""); err != nil {
 		t.Fatalf("expected extension-only target to be accepted, got: %v", err)
 	}
 }
@@ -469,13 +469,10 @@ struct LowerItemView: View {
 	}
 	remappedCache := analysis.NewIndexStoreCache(remappedFiles, map[string][]string{})
 
-	typesA, importsA, _ := analysis.DependencyFile(srcPathA, remappedCache)
-	typesB, importsB, _ := analysis.DependencyFile(srcPathB, remappedCache)
+	fileA, _ := analysis.DependencyFile(srcPathA, remappedCache, "")
+	fileB, _ := analysis.DependencyFile(srcPathB, remappedCache, "")
 
-	files := []analysis.FileThunkData{
-		{FileName: "ItemView.swift", AbsPath: srcPathA, Types: typesA, Imports: importsA},
-		{FileName: "itemView.swift", AbsPath: srcPathB, Types: typesB, Imports: importsB},
-	}
+	files := []analysis.FileThunkData{fileA, fileB}
 
 	thunkDir := filepath.Join(t.TempDir(), "thunk")
 	thunkPaths, err := codegen.GenerateThunks(files, compileTestModuleName, thunkDir, "", srcPathA, 0)

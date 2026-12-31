@@ -2,9 +2,11 @@ package preview
 
 import (
 	"context"
+	"fmt"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -129,6 +131,19 @@ enum Kind {
 
 final class Model {
     @MainActor func deviceName() -> String { UIDevice.current.name }
+    nonisolated func modelName() -> String { "a" }
+}
+
+actor Store {
+    nonisolated var storeName: String { "a" }
+    nonisolated func describe() -> String { "a" }
+    func isolated() -> String { "a" }
+}
+nonisolated extension Store {
+    var nameInExtension: String { "a" }
+}
+nonisolated struct Plain {
+    var plainName: String { "a" }
 }
 `
 
@@ -136,13 +151,14 @@ func TestThunkRepeatsDeclarations(t *testing.T) {
 	want := []string{
 		"row", "region", "zoom", "load", "`default`", "`repeat`", "zoomInExtension", "newTitle",
 		"increment", "boldContent", "plainContent", "total", "same", "title", "deviceName",
+		"modelName", "storeName", "describe", "isolated", "nameInExtension", "plainName",
 	}
 	for _, version := range []string{"5", "6"} {
 		t.Run("swift "+version, func(t *testing.T) {
 			t.Parallel()
 			job, _ := buildEditableFixture(t, fidelityFixture+fixturePreview, "-swift-version", version)
 			job.bs.SwiftVersion = version
-			target, err := resolveTarget(context.Background(), job.sourceFile, 0, job.cache)
+			target, err := job.resolveTarget(context.Background(), 0)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -193,9 +209,12 @@ struct S: View {
 `+fixturePreview, append([]string{"-swift-version", "5"}, flags...)...)
 	job.bs.SwiftVersion = "5"
 	job.bs.SwiftFlags = flags
-	files := parseTrackedFiles(job.sourceFile, []string{job.sourceFile}, job.cache)
+	target, err := job.resolveTarget(context.Background(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
 
-	if _, err := job.compile(context.Background(), files); err != nil {
+	if _, err := job.compile(context.Background(), target.files); err != nil {
 		t.Error(err)
 	}
 }
@@ -203,7 +222,7 @@ struct S: View {
 // A file whose only previewable content is #Preview has nothing to replace, but is previewable.
 func TestThunkForFileWithOnlyPreview(t *testing.T) {
 	job, _ := buildEditableFixture(t, "import SwiftUI\nstruct Unrelated { let a = 1 }\n"+fixturePreview)
-	target, err := resolveTarget(context.Background(), job.sourceFile, 0, job.cache)
+	target, err := job.resolveTarget(context.Background(), 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -251,9 +270,12 @@ struct S: View {
 ` + fixturePreview
 	writeFixtureFile(t, filepath.Dir(path), filepath.Base(path), edited)
 	analysis.ResetCache()
-	files := parseTrackedFiles(path, []string{path}, job.cache)
+	target, err := job.resolveTarget(context.Background(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
 
-	dylibPath, kept, err := job.compileExcludingFailures(context.Background(), files)
+	dylibPath, kept, err := job.compileExcludingFailures(context.Background(), target.files)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -266,7 +288,100 @@ struct S: View {
 	}
 
 	job.strict = true
-	if _, _, err := job.compileExcludingFailures(context.Background(), files); err == nil {
+	if _, _, err := job.compileExcludingFailures(context.Background(), target.files); err == nil {
 		t.Error("strict mode must report the error instead of excluding members")
 	}
+}
+
+// Some features are part of the type of a symbol. A replacement for a property of another type
+// compiles, but swiftc drops it without a word.
+func TestThunkUsesLanguageFeaturesOfModule(t *testing.T) {
+	// What Xcode passes for the settings, by Swift version.
+	moduleFlags := []string{
+		"-default-isolation=MainActor",
+		"-enable-upcoming-feature", "InferIsolatedConformances",
+		"-enable-upcoming-feature", "NonisolatedNonsendingByDefault",
+	}
+	swift5Flags := []string{
+		"-enable-upcoming-feature", "DisableOutwardActorInference",
+		"-enable-upcoming-feature", "GlobalActorIsolatedTypesUsability",
+		"-enable-upcoming-feature", "InferSendableFromCaptures",
+	}
+	const settings = "SWIFT_APPROACHABLE_CONCURRENCY = YES\nSWIFT_DEFAULT_ACTOR_ISOLATION = MainActor\n"
+	const property = "    var action: () async -> Void { {} }\n"
+	const members = property + `    nonisolated var other: (@Sendable () async -> Void)? { nil }
+    func load() async {}
+    nonisolated func run(_ f: () async -> Void) async -> Int { 1 }
+`
+	names := []string{"action", "body", "load", "other", "run"}
+	tests := []struct {
+		name, version, settings, members string
+		want                             []string // members that are replaced in effect
+	}{
+		{"swift 5", "5", settings, members, names},
+		{"swift 6", "6", settings, members, names},
+		// Shows that the test notices what it is for.
+		{"without the features", "5", "", property, []string{"body"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			object := filepath.Join(t.TempDir(), "module.o")
+			flags := append([]string{"-swift-version", tt.version, "-c", "-o", object}, moduleFlags...)
+			if tt.version == "5" {
+				flags = append(flags, swift5Flags...)
+			}
+			source := "import SwiftUI\nstruct HogeView: View {\n    var body: some View { Text(\"a\") }\n" + tt.members + "}\n"
+			job, _ := buildEditableFixture(t, source+fixturePreview, flags...)
+			job.bs.SwiftVersion = tt.version
+			job.bs.SwiftFlags = fetchedSettings(t, tt.settings).SwiftFlags
+
+			target, err := job.resolveTarget(t.Context(), 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dylib, err := job.compile(t.Context(), target.files)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			// A mangled symbol contains names after their length.
+			module := replacementKeys(t, object)
+			var got []string
+			for _, key := range replacementKeys(t, "-u", dylib) {
+				for _, name := range names {
+					if slices.Contains(module, key) && strings.Contains(key, fmt.Sprintf("%d%s", len(name), name)) {
+						got = append(got, name)
+					}
+				}
+			}
+			slices.Sort(got)
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("effective replacements = %q, want %q\nmodule: %q", got, tt.want, module)
+			}
+		})
+	}
+}
+
+// fetchedSettings returns what axe makes of xcodebuild's build settings.
+func fetchedSettings(t *testing.T, settings string) *build.Settings {
+	t.Helper()
+	const required = "PRODUCT_MODULE_NAME = Hoge\nPRODUCT_BUNDLE_IDENTIFIER = com.example.Hoge\nIPHONEOS_DEPLOYMENT_TARGET = 17.0\n"
+	runner := &fakeBuildRunner{fetchOutput: []byte(required + settings)}
+	bs, err := build.FetchSettings(t.Context(), ProjectConfig{Project: "/tmp/Hoge.xcodeproj", Scheme: "Hoge"}, build.ProjectDirs{Build: t.TempDir()}, runner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return bs
+}
+
+// replacementKeys returns the symbols that dynamic replacements refer to and that modules define
+// for everything that can be replaced.
+func replacementKeys(t *testing.T, nmArgs ...string) []string {
+	t.Helper()
+	out, err := exec.CommandContext(t.Context(), "xcrun", append([]string{"nm", "-j"}, nmArgs...)...).Output()
+	if err != nil {
+		t.Fatalf("nm: %v", err)
+	}
+	return slices.DeleteFunc(strings.Fields(string(out)), func(symbol string) bool { return !strings.HasSuffix(symbol, "Tx") })
 }
