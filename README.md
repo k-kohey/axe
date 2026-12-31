@@ -95,8 +95,8 @@ Processing images is generally slower than processing text. The `axe view` comma
 ## Requirements
 
 - macOS (Apple Silicon)
-- One of the latest two major versions of Xcode, with a simulator of one of the latest two major versions of iOS. The deployment target of your app may be older.
-- [`idb_companion`](https://github.com/facebook/idb) — for headless simulator management. With Xcode 27, version 1.1.8 cannot send touches and typed text to the preview; run `brew upgrade idb-companion`.
+- Xcode (command-line tools)
+- [`idb_companion`](https://github.com/facebook/idb) — for headless simulator management
 
 ## Install
 
@@ -462,6 +462,7 @@ Point axe at the file with `--build-info <file>` or `BUILD_INFO=<file>` in `.axe
 
 - **`#Preview(traits:)` traits are ignored**: The preview itself is shown, but `.landscapeLeft`, `.sizeThatFitsLayout` etc. have no effect. `.modifier(...)` is not applied either; axe prints a warning, because the content may depend on it.
 - **`PreviewProvider`, widget previews and `#Preview(arguments:)` are not supported**.
+- **Touches and typed text do not reach the preview with Xcode 27 and `idb_companion` 1.1.8**: Run `brew upgrade idb-companion`.
 
 ### Platform
 
