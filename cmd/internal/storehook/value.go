@@ -89,6 +89,10 @@ func parseAs(text, typeName string) (any, error) {
 		if err != nil {
 			return nil, errors.New("use the form 2006-01-02T15:04:05Z")
 		}
+		// The property list package would store another date without an error.
+		if !time.Unix(0, date.UnixNano()).Equal(date) {
+			return nil, errors.New("use a date from 1678 to 2261")
+		}
 		return date, nil
 	case "data":
 		data, err := base64.StdEncoding.DecodeString(text)
@@ -140,6 +144,10 @@ func fromJSON(value any) (any, error) {
 	case json.Number:
 		if i, err := value.Int64(); err == nil {
 			return i, nil
+		}
+		// Not rounded silently, because such a number is most likely an ID.
+		if !strings.ContainsAny(value.String(), ".eE") {
+			return nil, fmt.Errorf("%w for an integer of 64 bits: use a string", strconv.ErrRange)
 		}
 		return value.Float64()
 	case []any:

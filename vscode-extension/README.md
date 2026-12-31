@@ -15,7 +15,7 @@ A VS Code / Cursor extension that runs `axe preview` when you open a Swift file 
 
 Download the `.vsix` from the [Releases](https://github.com/k-kohey/axe/releases) page, then:
 
-- **VS Code**: `code --install-extension axe-swiftui-preview-<version>.vsix`
+- **VS Code**: `code --install-extension axe-extension-<version>.vsix`
 - **Cursor**: `Cmd+Shift+P` > "Install from VSIX..." and select the file
 
 ## Features
@@ -55,6 +55,7 @@ To start previews with UserDefaults and keychain items, such as a login session,
 |---------|-------------|
 | `axe: Show Preview` | Select a simulator and start previewing the current file |
 | `axe: Next Preview` | Cycle to the next `#Preview` block in the current file |
+| `axe: Rebuild Preview` | Build the app again and restart the preview |
 
 You can bind this command to a keyboard shortcut via `keybindings.json`:
 

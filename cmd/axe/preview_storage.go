@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -106,7 +107,7 @@ func relaunchApp(ctx context.Context, p remote.Preview) error {
 	return err
 }
 
-// changeApp changes something in the app of the running preview, says so, and
+// changeApp changes something in the app of the running preview, says what it has done, and
 // restarts the app afterwards if relaunch is set.
 func changeApp(cmd *cobra.Command, relaunch bool, done string, change func(context.Context, storehook.App) error) error {
 	p, err := runningPreview(cmd.Context(), preview.RunningDir(), previewDevice)
@@ -116,7 +117,8 @@ func changeApp(cmd *cobra.Command, relaunch bool, done string, change func(conte
 	if err := inApp(cmd.Context(), p, change); err != nil {
 		return err
 	}
-	_, _ = fmt.Fprintln(cmd.OutOrStdout(), done)
+	// The running preview does not have to be one of the project in the current directory.
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s in the app that previews %s.\n", done, filepath.Base(p.File))
 	if !relaunch {
 		return nil
 	}

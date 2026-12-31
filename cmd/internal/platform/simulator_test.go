@@ -271,7 +271,7 @@ func TestResolveAxeSimulator_PreferredUDID(t *testing.T) {
 		},
 	}
 
-	udid, _, isExternal, err := ResolveAxeSimulator(runner, "BBB")
+	udid, _, isExternal, err := ResolveAxeSimulator(t.Context(), runner, "BBB")
 	if err != nil {
 		t.Fatalf("ResolveAxeSimulator: %v", err)
 	}
@@ -291,7 +291,7 @@ func TestResolveAxeSimulator_PreferredUDID_NotFound(t *testing.T) {
 		},
 	}
 
-	_, _, _, err := ResolveAxeSimulator(runner, "MISSING")
+	_, _, _, err := ResolveAxeSimulator(t.Context(), runner, "MISSING")
 	if err == nil {
 		t.Fatal("expected error for missing UDID, got nil")
 	}
@@ -318,7 +318,7 @@ func TestResolveAxeSimulator_SkipsLockedDevice(t *testing.T) {
 		},
 	}
 
-	udid, _, isExternal, err := ResolveAxeSimulator(runner, "")
+	udid, _, isExternal, err := ResolveAxeSimulator(t.Context(), runner, "")
 	if err != nil {
 		t.Fatalf("ResolveAxeSimulator: %v", err)
 	}
@@ -352,7 +352,7 @@ func TestResolveAxeSimulator_AutoSelectIdle(t *testing.T) {
 
 	resolve := func(want string) {
 		t.Helper()
-		udid, _, _, err := ResolveAxeSimulator(runner, "")
+		udid, _, _, err := ResolveAxeSimulator(t.Context(), runner, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -394,7 +394,7 @@ func TestResolveAxeSimulator_AutoCreate(t *testing.T) {
 		createdUDID: "NEW-1",
 	}
 
-	udid, _, isExternal, err := ResolveAxeSimulator(runner, "")
+	udid, _, isExternal, err := ResolveAxeSimulator(t.Context(), runner, "")
 	if err != nil {
 		t.Fatalf("ResolveAxeSimulator: %v", err)
 	}
@@ -421,7 +421,7 @@ func TestResolveAxeSimulator_CreateError(t *testing.T) {
 		createErr: fmt.Errorf("simctl create failed"),
 	}
 
-	_, _, _, err := ResolveAxeSimulator(runner, "")
+	_, _, _, err := ResolveAxeSimulator(t.Context(), runner, "")
 	if err == nil {
 		t.Fatal("expected error, got nil")
 	}
@@ -476,7 +476,7 @@ func TestFindDefaultDeviceSpec(t *testing.T) {
 		}`),
 	}
 
-	deviceType, runtime, err := FindDefaultDeviceSpec(runner)
+	deviceType, runtime, err := FindDefaultDeviceSpec(t.Context(), runner)
 	if err != nil {
 		t.Fatalf("FindDefaultDeviceSpec: %v", err)
 	}
@@ -500,7 +500,7 @@ func TestFindDefaultDeviceSpec_NoIPhone(t *testing.T) {
 		}`),
 	}
 
-	_, _, err := FindDefaultDeviceSpec(runner)
+	_, _, err := FindDefaultDeviceSpec(t.Context(), runner)
 	if err == nil {
 		t.Fatal("expected error when no iPhone found, got nil")
 	}
@@ -531,7 +531,7 @@ func TestResolveAxeSimulator_PreferredUDID_FallbackToStandardSet(t *testing.T) {
 		}`),
 	}
 
-	udid, deviceSetPath, isExternal, err := ResolveAxeSimulator(runner, "STD-UUID")
+	udid, deviceSetPath, isExternal, err := ResolveAxeSimulator(t.Context(), runner, "STD-UUID")
 	if err != nil {
 		t.Fatalf("ResolveAxeSimulator: %v", err)
 	}
@@ -562,7 +562,7 @@ func TestResolveAxeSimulator_PreferredUDID_NotFoundAnywhere(t *testing.T) {
 		}`),
 	}
 
-	_, _, _, err := ResolveAxeSimulator(runner, "NONEXISTENT")
+	_, _, _, err := ResolveAxeSimulator(t.Context(), runner, "NONEXISTENT")
 	if err == nil {
 		t.Fatal("expected error when UDID not found in either set, got nil")
 	}

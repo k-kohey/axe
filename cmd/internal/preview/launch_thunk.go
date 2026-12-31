@@ -44,10 +44,13 @@ type launchThunk struct {
 // compileLaunchThunk compiles the thunk to launch the app with. When an app from an earlier
 // run does not match the source anymore, it is rebuilt first.
 func compileLaunchThunk(ctx context.Context, cfg launchThunkConfig) (*launchThunk, error) {
-	loadIndexCache(ctx, cfg.pc, cfg.dirs, cfg.indexCache)
+	loadIndexCache(ctx, cfg.pc, cfg.bs, cfg.dirs, cfg.indexCache)
 
 	if !cfg.justBuilt {
 		cfg.code.appBuilt = appBuildTime(cfg.bs, cfg.dirs)
+		if !cfg.pc.UsesBuildInfo() {
+			cfg.code.unknownSince = cfg.code.appBuilt
+		}
 		thunk, err := cfg.compileForReusedApp(ctx)
 		if err == nil {
 			return thunk, nil
@@ -158,14 +161,14 @@ func rebuildApp(ctx context.Context, pc ProjectConfig, bs *build.Settings, dirs 
 		return run.code, fmt.Errorf("build failed: %w", err)
 	}
 	build.ExtractCompilerPaths(ctx, bs, dirs.ProjectDirs)
-	loadIndexCache(ctx, pc, dirs, indexCache)
+	loadIndexCache(ctx, pc, bs, dirs, indexCache)
 	return run.code, nil
 }
 
 // loadIndexCache refreshes the shared cache from the Index Store on disk. In multi-stream mode
 // this makes the new data visible to all streams. On failure the previous cache is kept.
-func loadIndexCache(ctx context.Context, pc ProjectConfig, dirs previewDirs, indexCache *sharedIndexCache) {
-	cache, err := analysis.LoadIndexStore(ctx, dirs.IndexStorePath(), pc.ProjectRoot())
+func loadIndexCache(ctx context.Context, pc ProjectConfig, bs *build.Settings, dirs previewDirs, indexCache *sharedIndexCache) {
+	cache, err := analysis.LoadIndexStore(ctx, dirs.IndexStorePath(), pc.ProjectRoot(), bs.ModuleName)
 	if err != nil {
 		if ctx.Err() == nil {
 			slog.Warn("Index store cache unavailable", "err", err)

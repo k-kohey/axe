@@ -95,7 +95,7 @@ func TestChangeAppRelaunchesOnlyWhenTheChangeIsStored(t *testing.T) {
 		return out.String(), err
 	}
 
-	if out, err := run(false, stored); err != nil || out != "done\n" {
+	if out, err := run(false, stored); err != nil || out != "done in the app that previews HogeView.swift.\n" {
 		t.Errorf("without a relaunch: %q, %v", out, err)
 	}
 	if out, err := run(true, func(context.Context, storehook.App) error { return errors.New("no entitlement") }); out != "" {
@@ -112,7 +112,7 @@ func TestChangeAppRelaunchesOnlyWhenTheChangeIsStored(t *testing.T) {
 	for _, outcome := range []error{nil, errors.New("it crashed")} {
 		go func() { (<-s.Relaunches()).Finish(outcome) }()
 		out, err := run(true, stored)
-		if out != "done\n" {
+		if out != "done in the app that previews HogeView.swift.\n" {
 			t.Errorf("output = %q, want that the change is stored", out)
 		}
 		if outcome != nil {

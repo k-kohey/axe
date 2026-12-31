@@ -115,7 +115,7 @@ var previewDefaultsSetCmd = &cobra.Command{
 			return err
 		}
 		// The value may be a secret, so it is not repeated.
-		done := fmt.Sprintf("Set %s (%s).", key, storehook.TypeName(value))
+		done := fmt.Sprintf("Set %s (%s)", key, storehook.TypeName(value))
 		return changeApp(cmd, defaultsRelaunch, done, func(ctx context.Context, app storehook.App) error {
 			return app.SetDefault(ctx, defaultsSuite, key, value)
 		})
@@ -128,7 +128,7 @@ var previewDefaultsDeleteCmd = &cobra.Command{
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		key := args[0]
-		return changeApp(cmd, defaultsRelaunch, fmt.Sprintf("Deleted %s.", key), func(ctx context.Context, app storehook.App) error {
+		return changeApp(cmd, defaultsRelaunch, fmt.Sprintf("Deleted %s", key), func(ctx context.Context, app storehook.App) error {
 			return describeDefaultsError(app.DeleteDefault(ctx, defaultsSuite, key), key)
 		})
 	},

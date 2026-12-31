@@ -87,7 +87,7 @@ func buildFixtureModuleFor(t *testing.T, srcFiles []string, moduleName, sdk, tar
 	indexCtx, indexCancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer indexCancel()
 	sourceRoot := filepath.Dir(srcFiles[0])
-	cache, cacheErr := analysis.LoadIndexStore(indexCtx, indexStorePath, sourceRoot)
+	cache, cacheErr := analysis.LoadIndexStore(indexCtx, indexStorePath, sourceRoot, "")
 	if cacheErr != nil {
 		t.Fatalf("loading index store: %v", cacheErr)
 	}

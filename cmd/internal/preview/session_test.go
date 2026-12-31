@@ -605,6 +605,13 @@ func TestClose_StopsRuntimeSession(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// Afterwards, another process can have a socket of its own there.
+	runtime.onStop = func() {
+		if _, err := os.Stat(sess.dirs.Socket); !os.IsNotExist(err) {
+			t.Error("Close() gave the simulator back before it removed the socket")
+		}
+	}
+
 	sess.Close()
 
 	runtime.mu.Lock()
@@ -612,11 +619,6 @@ func TestClose_StopsRuntimeSession(t *testing.T) {
 	runtime.mu.Unlock()
 	if stoppedCount != 1 {
 		t.Errorf("runtime StopSession calls = %d, want 1", stoppedCount)
-	}
-
-	// Socket should be removed.
-	if _, err := os.Stat(sess.dirs.Socket); !os.IsNotExist(err) {
-		t.Error("socket was not removed by Close()")
 	}
 }
 

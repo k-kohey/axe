@@ -76,6 +76,7 @@ func NewPreviewSession(ctx context.Context, cfg SessionConfig) (*PreviewSession,
 	if runtime == nil {
 		var err error
 		runtime, err = simruntime.New(
+			ctx,
 			simruntime.WithDeviceSetPath(cfg.DeviceSetPath),
 			simruntime.WithSkipOrphanCleanup(cfg.DeviceSetPath == ""),
 			simruntime.WithReuse(cfg.Reuse),
@@ -328,15 +329,16 @@ func (s *PreviewSession) Close() {
 	cleanupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
+	// Once the session gives the simulator back, these files can be those of the next one.
+	removeSocket(s.dirs.Socket)
+	removeSocket(s.dirs.Storage)
+	s.injection = s.injection.withoutValues()
+
 	if s.runtime != nil && s.sessionID != "" {
 		if err := s.runtime.StopSession(cleanupCtx, s.sessionID); err != nil {
 			slog.Debug("Failed to stop preview runtime session", "sessionId", s.sessionID, "err", err)
 		}
 	}
-
-	removeSocket(s.dirs.Socket)
-	removeSocket(s.dirs.Storage)
-	s.injection = s.injection.withoutValues()
 
 	if s.ownsRuntime && s.runtime != nil {
 		s.runtime.Shutdown(cleanupCtx)

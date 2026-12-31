@@ -11,6 +11,7 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"os/signal"
 	"syscall"
 	"time"
 )
@@ -26,6 +27,13 @@ func Command(ctx context.Context, name string, args ...string) *exec.Cmd {
 	}
 	cmd.WaitDelay = 5 * time.Second
 	return cmd
+}
+
+// NotifyContext returns a context that is canceled by the signals that ask axe to end: Ctrl-C, kill,
+// and closing the terminal. Processes in groups of their own do not get these signals, so axe has to
+// end them, and it has files to remove.
+func NotifyContext(parent context.Context) (context.Context, context.CancelFunc) {
+	return signal.NotifyContext(parent, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 }
 
 // Setup configures an existing *exec.Cmd to start in its own process group.

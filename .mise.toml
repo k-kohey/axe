@@ -55,7 +55,7 @@ default = { depends = ["build"] }
 # Run all tests: mise run test
 # Run individually: mise run test:go, test:swift, test:vscode
 [tasks.test]
-depends = ["test:swift", "test:go", "test:vscode"]
+depends = ["test:swift", "test:go", "test:vscode", "test:action"]
 
 # Run all checks: mise run check
 # Run individually: mise run check:fmt, check:lint, check:deadcode

@@ -311,7 +311,7 @@ func compileMainOnlyPipeline(
 	moduleName := bs.ModuleForSource(sourceFile)
 	if moduleName == "" {
 		moduleName = bs.ModuleName
-		if cache, err := analysis.LoadIndexStore(ctx, dirs.IndexStorePath(), ""); err == nil {
+		if cache, err := analysis.LoadIndexStore(ctx, dirs.IndexStorePath(), "", bs.ModuleName); err == nil {
 			moduleName = moduleNameForSource(sourceFile, bs.ModuleName, cache)
 		} else {
 			slog.Debug("Failed to load index store for main-only module resolution", "err", err)

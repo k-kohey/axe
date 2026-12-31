@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -57,14 +59,17 @@ func newFakeMac(t *testing.T) *fakeMac {
 	mac.script("xcrun", fmt.Sprintf(`
 shift
 [ "$1" = --set ] && shift 2
-[ "$1" = spawn ] && set -- "spawn-$3"
+[ "$1" = spawn ] && set -- "$3-$4"
 echo "$1" >> calls
 if [ -f "fail-$1" ]; then rm "fail-$1"; echo "$1 failed" >&2; exit 1; fi
 if [ -f "hang-$1" ]; then rm "hang-$1"; sleep 60; fi
 case "$1" in
 list) printf '{"devices":{"%s":[{"udid":"%s","name":"axe iPhone 16 Pro (1)","state":"%%s","deviceTypeIdentifier":"%s"}]}}' "$(cat state)" ;;
 shutdown) printf Shutdown > state ;;
-install) rm -rf installed; cp -R "$3" installed ;;
+launchctl-print) if [ -f cfprefsd ]; then printf 'service = {\n\tpid = %%s\n}\n' "$(cat cfprefsd)"; fi ;;
+launchctl-kill) (sleep 0.3; kill "$(cat cfprefsd)") >/dev/null 2>&1 & ;;
+install) [ -f cfprefsd ] && kill -0 "$(cat cfprefsd)" 2>/dev/null && echo "too-early" >> calls
+	rm -rf installed; cp -R "$3" installed ;;
 get_app_container) [ -d installed ] && echo "$PWD/installed" ;;
 esac`, testRuntime, testUDID, testDeviceType))
 	mac.script("idb_companion", fmt.Sprintf(`
@@ -105,6 +110,26 @@ func (f *fakeMac) hangNext(command string) {
 	f.t.Cleanup(func() { reusedTimeout, terminateTimeout = reused, terminate })
 }
 
+// startCfprefsd starts a process that stands for the one that holds the UserDefaults. Installing
+// an app while it runs is recorded as a call.
+func (f *fakeMac) startCfprefsd() {
+	f.t.Helper()
+	cmd := exec.Command("sleep", "60")
+	if err := cmd.Start(); err != nil {
+		f.t.Fatal(err)
+	}
+	go func() { _ = cmd.Wait() }()
+	f.t.Cleanup(func() { _ = cmd.Process.Kill() })
+	f.write("cfprefsd", strconv.Itoa(cmd.Process.Pid))
+}
+
+func (f *fakeMac) stopCfprefsd() {
+	f.t.Helper()
+	if err := os.Remove(filepath.Join(f.dir, "cfprefsd")); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
 // calls returns the commands since the last time that change something.
 func (f *fakeMac) calls() []string {
 	f.t.Helper()
@@ -131,7 +156,7 @@ func (f *fakeMac) manager(reuse bool) *RuntimeManager {
 	if reuse {
 		opts = append(opts, WithReuse(&platform.Reuse{StartExpirer: func(string) error { return nil }}))
 	}
-	m, err := New(opts...)
+	m, err := New(f.t.Context(), opts...)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -216,7 +241,7 @@ func TestSession_WithReuse(t *testing.T) {
 	run("same app", true, app,
 		[]string{"idb--udid", "terminate", "launch"}, []string{"terminate"})
 	run("app of the same size from another checkout", true, mac.app("v2"),
-		[]string{"idb--udid", "terminate", "spawn-launchctl", "spawn-defaults", "install", "launch"}, []string{"terminate"})
+		[]string{"idb--udid", "terminate", "launchctl-print", "install", "launch"}, []string{"terminate"})
 	run("fresh", false, mac.app("v2"),
 		[]string{"shutdown", "idb--boot", "idb--udid", "install", "launch"}, []string{"terminate", "shutdown"})
 	run("simulator is off, app is the same", true, mac.app("v2"),
@@ -239,10 +264,48 @@ func TestInstallApp_WritesDefaultsBeforeItReplacesAnApp(t *testing.T) {
 			}
 			mac.expectCalls(when, want...)
 		}
-		install("rebuild", mac.app("v2"), "spawn-launchctl", "spawn-defaults", "install")
-		mac.failNext("spawn-launchctl")
-		install("rebuild without cfprefsd", mac.app("v3"), "spawn-launchctl", "install")
+		mac.startCfprefsd()
+		install("rebuild", mac.app("v2"), "launchctl-print", "launchctl-kill", "install")
+		mac.stopCfprefsd()
+		install("rebuild without cfprefsd", mac.app("v3"), "launchctl-print", "install")
+		mac.failNext("launchctl-print")
+		install("rebuild after an error", mac.app("v4"), "launchctl-print", "install")
 	}
+}
+
+func TestInstallApp_RestartsBrokenSimulator(t *testing.T) {
+	for name, breakNext := range map[string]func(*fakeMac, string){
+		"fails": (*fakeMac).failNext,
+		"hangs": (*fakeMac).hangNext,
+	} {
+		t.Run(name, func(t *testing.T) {
+			mac := newFakeMac(t)
+			first := mac.manager(true)
+			mac.start(first, mac.app("v1"))
+			first.Shutdown(t.Context())
+			mac.calls()
+
+			breakNext(mac, "install")
+			second := mac.manager(true)
+			defer second.Shutdown(t.Context())
+			mac.start(second, mac.app("v2"))
+			mac.expectCalls("start", "idb--udid", "terminate", "launchctl-print", "install",
+				"shutdown", "idb--boot", "idb--udid", "install", "launch")
+		})
+	}
+}
+
+func TestInstallApp_ReportsAppThatCannotBeInstalled(t *testing.T) {
+	mac := newFakeMac(t)
+	m := mac.manager(true)
+	defer m.Shutdown(t.Context())
+	id := mac.start(m, mac.app("v1"))
+	mac.calls()
+	mac.failNext("install")
+	if err := m.InstallApp(t.Context(), id, mac.app("v2")); err == nil {
+		t.Error("InstallApp succeeded")
+	}
+	mac.expectCalls("installation in a session that works", "launchctl-print", "install")
 }
 
 func TestCreateSession_RestartsBrokenSimulator(t *testing.T) {
@@ -384,7 +447,7 @@ func TestStartOver(t *testing.T) {
 	if again, err := third.StartOver(t.Context(), id); err != nil || !again {
 		t.Errorf("StartOver() after a launch = %v, %v; want true", again, err)
 	}
-	mac.expectCalls("after a launch", "spawn-launchctl", "spawn-defaults", "install")
+	mac.expectCalls("after a launch", "launchctl-print", "install")
 }
 
 func TestStopSession_ShutsDownSimulatorThatDoesNotRespond(t *testing.T) {
@@ -432,7 +495,7 @@ func TestCreateSession_StartFailure_ReleasesDevice(t *testing.T) {
 func TestSession_XcodeDeviceSet(t *testing.T) {
 	mac := newFakeMac(t)
 	mac.setPath = ""
-	m, err := New(WithDeviceSetPath(""), WithSkipOrphanCleanup(true))
+	m, err := New(t.Context(), WithDeviceSetPath(""), WithSkipOrphanCleanup(true))
 	if err != nil {
 		t.Fatal(err)
 	}

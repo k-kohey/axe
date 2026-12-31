@@ -825,6 +825,17 @@ func TestWatch_ReusedApp(t *testing.T) {
 	edit(newView, "import SwiftUI\nimport MapKit\n", "build")
 }
 
+// The app was built before this session, and lacks what was saved in between.
+func TestWatch_ReusedAppLacksEditOfOtherPreview(t *testing.T) {
+	t.Parallel()
+	f := newWatchFixture(t)
+	f.appBuiltNow()
+	time.Sleep(10 * time.Millisecond)
+	writeFixtureFile(t, f.dirs.Root, "FugaView.swift", addProperty(t, fugaSource, "n"))
+	f.watch(false)
+	f.switchTo(f.fugaPath, "build", "launch")
+}
+
 // appBuiltNow makes the app look like it was built after all current source files were saved.
 func (f *watchFixture) appBuiltNow() {
 	f.t.Helper()

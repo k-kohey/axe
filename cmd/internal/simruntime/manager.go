@@ -11,8 +11,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/k-kohey/axe/internal/idb"
@@ -33,7 +36,7 @@ var (
 	// terminateTimeout limits the attempt to end an app that may not even run.
 	terminateTimeout = 10 * time.Second
 
-	// writeDefaultsTimeout is longer than launchd takes to start cfprefsd again.
+	// writeDefaultsTimeout limits the wait for the UserDefaults to be on disk.
 	writeDefaultsTimeout = 30 * time.Second
 )
 
@@ -72,7 +75,7 @@ type RuntimeManager struct {
 	skipOrphanCleanup bool
 }
 
-func New(opts ...Option) (*RuntimeManager, error) {
+func New(ctx context.Context, opts ...Option) (*RuntimeManager, error) {
 	deviceSetPath, err := platform.AxeDeviceSetPath()
 	if err != nil {
 		return nil, err
@@ -87,7 +90,7 @@ func New(opts ...Option) (*RuntimeManager, error) {
 	}
 	m.pool = platform.NewDevicePool(m.simctl, m.deviceSetPath, m.reuse)
 	if !m.skipOrphanCleanup {
-		if err := m.pool.CleanupOrphans(context.Background()); err != nil {
+		if err := m.pool.CleanupOrphans(ctx); err != nil {
 			slog.Warn("Failed to clean up orphaned simulator devices", "err", err)
 		}
 	}
@@ -569,6 +572,21 @@ func (m *RuntimeManager) installApp(ctx context.Context, s *Session, path string
 	if installed != "" {
 		m.writeDefaults(ctx, s)
 	}
+	if !s.reusesDevice() || s.info().BundleID != "" {
+		return m.simctlInstall(ctx, s.deviceUDID, path)
+	}
+
+	// Another session left the simulator running, and it may not work anymore.
+	tryCtx, cancel := context.WithTimeout(ctx, reusedTimeout)
+	defer cancel()
+	err = m.simctlInstall(tryCtx, s.deviceUDID, path)
+	if err == nil || ctx.Err() != nil {
+		return err
+	}
+	slog.Info("Cannot install on the running simulator, restarting it", "udid", s.deviceUDID, "err", err)
+	if err := m.restartDevice(ctx, s); err != nil {
+		return fmt.Errorf("restarting simulator: %w", err)
+	}
 	return m.simctlInstall(ctx, s.deviceUDID, path)
 }
 
@@ -610,19 +628,51 @@ func (m *RuntimeManager) writeDefaults(ctx context.Context, s *Session) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, writeDefaultsTimeout)
 	defer cancel()
-	for _, command := range [][]string{
-		// cfprefsd holds the values, and writes them before it ends.
-		{"launchctl", "kill", "SIGTERM", "system/com.apple.cfprefsd.xpc.daemon"},
-		// It answers again once launchd has replaced the old process, which has written by then.
-		{"defaults", "read", "-g", "AppleLocale"},
-	} {
-		out, err := m.simctlCommand(ctx, append([]string{"spawn", s.deviceUDID}, command...)...).CombinedOutput()
-		if err != nil {
-			slog.Debug("The latest UserDefaults may get lost", "udid", s.deviceUDID, "command", command, "err", err, "output", string(out))
-			return
-		}
+	if err := m.endCfprefsd(ctx, s.deviceUDID); err != nil {
+		slog.Warn("The latest UserDefaults of the app may get lost", "udid", s.deviceUDID, "err", err)
 	}
 }
+
+// endCfprefsd ends the process of the simulator that holds the UserDefaults, which writes them
+// first. launchd starts it again when it is needed.
+func (m *RuntimeManager) endCfprefsd(ctx context.Context, udid string) error {
+	const service = "system/com.apple.cfprefsd.xpc.daemon"
+	launchctl := func(args ...string) (string, error) {
+		out, err := m.simctlCommand(ctx, append([]string{"spawn", udid, "launchctl"}, args...)...).CombinedOutput()
+		if err != nil {
+			return "", fmt.Errorf("launchctl %s: %w\n%s", args[0], err, out)
+		}
+		return string(out), nil
+	}
+	description, err := launchctl("print", service)
+	if err != nil {
+		return err
+	}
+	match := servicePID.FindStringSubmatch(description)
+	if match == nil {
+		return nil // it does not run, so it has written everything
+	}
+	pid, err := strconv.Atoi(match[1])
+	if err != nil {
+		return err
+	}
+	if _, err := launchctl("kill", "SIGTERM", service); err != nil {
+		return err
+	}
+	// launchctl does not wait for the end of the process. Processes of simulators are ordinary
+	// processes of the Mac.
+	for syscall.Kill(pid, 0) == nil {
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("cfprefsd has not ended: %w", ctx.Err())
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	return nil
+}
+
+// servicePID finds the process ID in what `launchctl print` tells about a running service.
+var servicePID = regexp.MustCompile(`(?m)^\s*pid = (\d+)$`)
 
 func (m *RuntimeManager) simctlInstall(ctx context.Context, udid, path string) error {
 	out, err := m.simctlCommand(ctx, "install", udid, path).CombinedOutput()

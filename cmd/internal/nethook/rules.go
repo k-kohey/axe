@@ -164,12 +164,19 @@ func parseRule(raw json.RawMessage, baseDir string) (rule, error) {
 	if strings.ContainsFunc(file.URL, func(r rune) bool { return r <= ' ' || r >= 0x7f || r == '#' }) {
 		return rule{}, fmt.Errorf("url: %q can never match: percent-encode spaces and non-ASCII characters, and leave out the fragment", file.URL)
 	}
+	if strings.ContainsFunc(file.Method, func(r rune) bool { return !isMethodRune(r) }) {
+		return rule{}, fmt.Errorf("method: %q can never match: use one method, or leave it out to match all", file.Method)
+	}
 
 	action, err := file.action(baseDir)
 	if err != nil {
 		return rule{}, err
 	}
 	return rule{url: urlPattern(file.URL), method: file.Method, action: action}, nil
+}
+
+func isMethodRune(r rune) bool {
+	return 'A' <= r && r <= 'Z' || 'a' <= r && r <= 'z' || r == '-' || r == '_'
 }
 
 func (f ruleFile) action(baseDir string) (action, error) {

@@ -123,7 +123,7 @@ type SourceList struct{}
 
 func (r *SourceList) SwiftFiles(ctx context.Context, root string) ([]string, error) {
 	out, err := procgroup.Command(ctx,
-		"git", "-C", root, "ls-files",
+		"git", "-C", root, "ls-files", "-z", // unquoted names
 		"--cached", "--others", "--exclude-standard",
 		"*.swift",
 	).Output()
@@ -132,11 +132,11 @@ func (r *SourceList) SwiftFiles(ctx context.Context, root string) ([]string, err
 	}
 
 	var files []string
-	for line := range strings.SplitSeq(strings.TrimSpace(string(out)), "\n") {
-		if line == "" {
+	for name := range strings.SplitSeq(string(out), "\x00") {
+		if name == "" {
 			continue
 		}
-		abs := filepath.Join(root, line)
+		abs := filepath.Join(root, name)
 		files = append(files, abs)
 	}
 	if len(files) == 0 {
@@ -147,7 +147,7 @@ func (r *SourceList) SwiftFiles(ctx context.Context, root string) ([]string, err
 
 func (r *SourceList) SwiftDirs(ctx context.Context, root string) ([]string, error) {
 	out, err := procgroup.Command(ctx,
-		"git", "-C", root, "ls-files",
+		"git", "-C", root, "ls-files", "-z", // unquoted names
 		"--cached", "--others", "--exclude-standard",
 		"*.swift",
 	).Output()
@@ -157,11 +157,11 @@ func (r *SourceList) SwiftDirs(ctx context.Context, root string) ([]string, erro
 
 	seen := make(map[string]bool)
 	var dirs []string
-	for line := range strings.SplitSeq(strings.TrimSpace(string(out)), "\n") {
-		if line == "" {
+	for name := range strings.SplitSeq(string(out), "\x00") {
+		if name == "" {
 			continue
 		}
-		dir := filepath.Dir(filepath.Join(root, line))
+		dir := filepath.Dir(filepath.Join(root, name))
 		if !seen[dir] {
 			seen[dir] = true
 			dirs = append(dirs, dir)

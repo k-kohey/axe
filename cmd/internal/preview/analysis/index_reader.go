@@ -47,10 +47,13 @@ func xcodeToolchainLibPath() string {
 // indexReaderCommand builds the axe-index-reader command. The reader resolves relative paths
 // recorded in the index store against its working directory, so it runs in sourceRoot, the
 // base LoadIndexStore uses to absolutize them. Both paths must be absolute.
-func indexReaderCommand(ctx context.Context, binPath, indexStorePath, sourceRoot string) *exec.Cmd {
+func indexReaderCommand(ctx context.Context, binPath, indexStorePath, sourceRoot, appModule string) *exec.Cmd {
 	args := []string{indexStorePath}
 	if sourceRoot != "" {
 		args = append(args, "--source-root", sourceRoot)
+	}
+	if appModule != "" {
+		args = append(args, "--app-module", appModule)
 	}
 	cmd := procgroup.Command(ctx, binPath, args...)
 	cmd.Dir = sourceRoot
@@ -59,8 +62,9 @@ func indexReaderCommand(ctx context.Context, binPath, indexStorePath, sourceRoot
 
 // readIndexStore invokes axe-index-reader on the given index store path
 // and returns the full IndexStoreResult with per-file data and type→file map.
-// sourceRoot, if non-empty, limits results to files under that directory.
-func readIndexStore(ctx context.Context, indexStorePath string, sourceRoot string) (*pb.IndexStoreResult, error) {
+// sourceRoot, if non-empty, limits results to files under that directory. Files that several
+// modules compile count as part of appModule if it is one of them.
+func readIndexStore(ctx context.Context, indexStorePath, sourceRoot, appModule string) (*pb.IndexStoreResult, error) {
 	binPath, err := ensureIndexReader()
 	if err != nil {
 		return nil, fmt.Errorf("ensuring index reader: %w", err)
@@ -69,7 +73,7 @@ func readIndexStore(ctx context.Context, indexStorePath string, sourceRoot strin
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 
-	cmd := indexReaderCommand(ctx, binPath, indexStorePath, sourceRoot)
+	cmd := indexReaderCommand(ctx, binPath, indexStorePath, sourceRoot, appModule)
 	if libPath := xcodeToolchainLibPath(); libPath != "" {
 		if existing := os.Getenv("DYLD_LIBRARY_PATH"); existing != "" {
 			libPath = libPath + ":" + existing

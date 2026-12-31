@@ -44,11 +44,11 @@ func affectedFiles(ctx context.Context, ref string, dirs build.ProjectDirs, prep
 		return nil, nil, err
 	}
 	indexRoot := analysis.IndexSourceRoot(root)
-	cache, err := analysis.LoadIndexStore(ctx, dirs.IndexStorePath(), indexRoot)
+	cache, err := analysis.LoadIndexStore(ctx, dirs.IndexStorePath(), indexRoot, result.Settings.ModuleName)
 	if err != nil {
 		return nil, nil, err
 	}
-	return selectAffected(ctx, root, strings.Split(strings.TrimSuffix(paths, "\x00"), "\x00"), strings.Split(strings.TrimSuffix(diff, "\x00"), "\x00"), cache, result.Settings.ModuleName)
+	return selectAffected(ctx, root, strings.Split(strings.TrimSuffix(paths, "\x00"), "\x00"), strings.Split(strings.TrimSuffix(diff, "\x00"), "\x00"), cache, result.Settings)
 }
 
 // The reader's typeFileMap keeps only one path per name. Include every
@@ -78,7 +78,17 @@ func reportTypes(root string, paths []string, cache *analysis.IndexStoreCache) m
 	return types
 }
 
-func selectAffected(ctx context.Context, root string, paths, changed []string, cache *analysis.IndexStoreCache, module string) ([]fileBlocks, map[string][]string, error) {
+// isPreviewable reports whether the app contains the file at path. Files of other targets, like
+// widgets, can have previews too, but they are not part of the app that shows them. Build info
+// names all files that are.
+func isPreviewable(path string, cache *analysis.IndexStoreCache, bs *build.Settings) bool {
+	if len(bs.SourceModules) > 0 {
+		return bs.ModuleForSource(path) != ""
+	}
+	return cache.FileModuleName(path) == bs.ModuleName
+}
+
+func selectAffected(ctx context.Context, root string, paths, changed []string, cache *analysis.IndexStoreCache, bs *build.Settings) ([]fileBlocks, map[string][]string, error) {
 	var blocks []fileBlocks
 	causes := map[string][]string{}
 	indexRoot := analysis.IndexSourceRoot(root)
@@ -86,7 +96,7 @@ func selectAffected(ctx context.Context, root string, paths, changed []string, c
 	indexed := false
 	for _, name := range paths {
 		path := filepath.Join(root, name)
-		if cache.FileModuleName(path) != module {
+		if !isPreviewable(path, cache, bs) {
 			continue
 		}
 		indexed = true
@@ -124,7 +134,7 @@ func selectAffected(ctx context.Context, root string, paths, changed []string, c
 		}
 	}
 	if !indexed {
-		return nil, nil, fmt.Errorf("no indexed Swift sources for module %q; check the scheme and Index Store", module)
+		return nil, nil, fmt.Errorf("no indexed Swift sources for module %q; check the scheme and Index Store", bs.ModuleName)
 	}
 	return blocks, causes, nil
 }

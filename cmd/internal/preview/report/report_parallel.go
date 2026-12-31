@@ -6,16 +6,15 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"github.com/k-kohey/axe/internal/platform"
 	"github.com/k-kohey/axe/internal/preview"
 	"github.com/k-kohey/axe/internal/preview/build"
+	"github.com/k-kohey/axe/internal/procgroup"
 	"github.com/k-kohey/axe/internal/simruntime"
 )
 
@@ -51,9 +50,9 @@ func effectiveConcurrency(totalFiles, requested int) int {
 }
 
 // setupReportRuntime creates a shared simulator runtime and resolves the default device spec.
-func setupReportRuntime(reuse *platform.Reuse) (runtime simruntime.Manager, setPath, deviceType, runtimeID string, err error) {
+func setupReportRuntime(ctx context.Context, reuse *platform.Reuse) (runtime simruntime.Manager, setPath, deviceType, runtimeID string, err error) {
 	simctl := &platform.RealSimctlRunner{}
-	deviceType, runtimeID, err = platform.FindDefaultDeviceSpec(simctl)
+	deviceType, runtimeID, err = platform.FindDefaultDeviceSpec(ctx, simctl)
 	if err != nil {
 		return nil, "", "", "", fmt.Errorf("resolving device spec: %w", err)
 	}
@@ -64,7 +63,7 @@ func setupReportRuntime(reuse *platform.Reuse) (runtime simruntime.Manager, setP
 	if mkErr := os.MkdirAll(setPath, 0o755); mkErr != nil {
 		return nil, "", "", "", fmt.Errorf("creating device set directory: %w", mkErr)
 	}
-	runtime, err = simruntime.New(simruntime.WithDeviceSetPath(setPath), simruntime.WithReuse(reuse))
+	runtime, err = simruntime.New(ctx, simruntime.WithDeviceSetPath(setPath), simruntime.WithReuse(reuse))
 	if err != nil {
 		return nil, "", "", "", err
 	}
@@ -94,7 +93,7 @@ func runParallelCapture(ctx context.Context, opts ReportOptions, blocks []fileBl
 	preparer *build.Preparer, failFast bool) captureResult {
 
 	// 1. Runtime setup
-	runtime, setPath, deviceType, runtimeID, err := setupReportRuntime(opts.Reuse)
+	runtime, setPath, deviceType, runtimeID, err := setupReportRuntime(ctx, opts.Reuse)
 	if err != nil {
 		return allFailures(blocks, err)
 	}
@@ -322,7 +321,7 @@ func runReportPNGParallel(opts ReportOptions, blocks []fileBlocks, preparer *bui
 		}
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	ctx, stop := procgroup.NotifyContext(context.Background())
 	defer stop()
 
 	result := runParallelCapture(ctx, opts, blocks, preparer, true)
@@ -355,7 +354,7 @@ func runReportDocumentParallel(
 
 	slog.Info("parallel report capture begin", "format", reportFileName, "fileCount", len(blocks))
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	ctx, stop := procgroup.NotifyContext(context.Background())
 	defer stop()
 
 	result := runParallelCapture(ctx, opts, blocks, preparer, false)

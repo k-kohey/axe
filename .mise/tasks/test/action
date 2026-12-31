@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+#MISE description="Run the tests of the GitHub Action"
+
+set -euo pipefail
+cd action && python3 -m unittest test_review

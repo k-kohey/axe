@@ -25,10 +25,13 @@ type baseline struct {
 	// earlier session. The files that the preview depends on match it then (see
 	// compileForReusedApp), or are assumed to if the app is described by build info.
 	appBuilt time.Time
+	// unknownSince is appBuilt, or start for an app described by build info. The content of files
+	// that were modified later, and not read before, is not known.
+	unknownSince time.Time
 
 	mu sync.Mutex // of the fields below, because streams share the code of builds (see buildLog)
-	// files holds the content of the files that were asked for, by clean path. It is nil when a
-	// file was modified after start and not read before.
+	// files holds the content of the files that were asked for, by clean path. It is nil when it
+	// is not known.
 	files     map[string][]byte
 	snapshots map[string]analysis.Snapshot // of files, taken when needed
 }
@@ -36,7 +39,7 @@ type baseline struct {
 // readBaseline reads the given files as they are now.
 func readBaseline(paths []string) *baseline {
 	now := time.Now()
-	b := &baseline{start: now, appBuilt: now, files: make(map[string][]byte, len(paths))}
+	b := &baseline{start: now, appBuilt: now, unknownSince: now, files: make(map[string][]byte, len(paths))}
 	for _, path := range paths {
 		path = filepath.Clean(path)
 		b.files[path] = readSource(path)
@@ -64,7 +67,7 @@ func modTime(path string) time.Time {
 	return info.ModTime()
 }
 
-// content returns the content of the file at path at the start of b, or nil if it is not known.
+// content returns the content of the file at path that b stands for, or nil if it is not known.
 func (b *baseline) content(path string) []byte {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -73,7 +76,7 @@ func (b *baseline) content(path string) []byte {
 	}
 	content := readSource(path)
 	// Checked after reading, so that the content cannot be newer.
-	if b.start.IsZero() || !modTime(path).Before(b.start) {
+	if !modTime(path).Before(b.unknownSince) {
 		content = nil
 	}
 	b.store(path, content)
