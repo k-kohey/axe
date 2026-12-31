@@ -138,9 +138,7 @@ func RunReport(opts ReportOptions) error {
 
 	var causes map[string][]string
 	if opts.AffectedBy != "" {
-		ctx, stop := procgroup.NotifyContext(context.Background())
-		blocks, causes, err = affectedFiles(ctx, opts.AffectedBy, opts.PC, dirs, preparer)
-		stop()
+		blocks, causes, err = affectedFiles(context.Background(), opts.AffectedBy, opts.PC, dirs, preparer)
 		if err != nil {
 			return err
 		}

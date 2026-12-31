@@ -1,6 +1,7 @@
 package analysis
 
 import (
+	"cmp"
 	"context"
 	"log/slog"
 	"os"
@@ -108,18 +109,32 @@ func isUnder(root, path string) bool {
 	return strings.HasPrefix(path, strings.TrimSuffix(root, "/")+"/")
 }
 
-// LoadIndexStore invokes the extended axe-index-reader and caches all data. The paths of files
-// under sourceRoot start with sourceRoot as given, so they can be compared with source file paths.
-// Files that several modules compile count as part of appModule if it is one of them.
-func LoadIndexStore(ctx context.Context, indexStorePath, sourceRoot, appModule string) (*IndexStoreCache, error) {
-	result, err := readIndexStore(ctx, indexStorePath, sourceRoot, appModule)
+// IndexStoreScope says which files of an Index Store to load, and how.
+type IndexStoreScope struct {
+	// SourceRoot, if set, limits the files to those under it. Their paths start with SourceRoot as
+	// given, so they can be compared with source file paths.
+	SourceRoot string
+	// WorkingDir is the directory that the build ran in, SourceRoot by default. Index stores written
+	// with a file prefix map (e.g. Bazel's -file-prefix-map <execroot>=.) record paths relative to it.
+	WorkingDir string
+	// AppModule is the module of files that several modules compile, if it is one of them.
+	AppModule string
+}
+
+func (s IndexStoreScope) workingDir() string {
+	return cmp.Or(s.WorkingDir, s.SourceRoot)
+}
+
+// LoadIndexStore invokes the extended axe-index-reader and caches all data. All paths must be
+// absolute.
+func LoadIndexStore(ctx context.Context, indexStorePath string, scope IndexStoreScope) (*IndexStoreCache, error) {
+	result, err := readIndexStore(ctx, indexStorePath, scope)
 	if err != nil {
 		return nil, err
 	}
 
-	// Index stores written with a file prefix map (e.g. Bazel's -file-prefix-map <execroot>=.) record
-	// paths relative to the workspace; make them absolute so they match source file paths.
-	base := sourceRoot
+	sourceRoot := scope.SourceRoot
+	base := scope.workingDir() // to make relative paths match source file paths
 	if base == "" {
 		base, _ = os.Getwd()
 	}

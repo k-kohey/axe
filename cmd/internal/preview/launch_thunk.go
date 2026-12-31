@@ -169,7 +169,7 @@ func rebuildApp(ctx context.Context, pc ProjectConfig, bs *build.Settings, dirs 
 // loadIndexCache refreshes the shared cache from the Index Store on disk. In multi-stream mode
 // this makes the new data visible to all streams. On failure the previous cache is kept.
 func loadIndexCache(ctx context.Context, pc ProjectConfig, bs *build.Settings, dirs previewDirs, indexCache *sharedIndexCache) {
-	cache, err := analysis.LoadIndexStore(ctx, dirs.IndexStorePath(), pc.ProjectRoot(), bs.ModuleName)
+	cache, err := analysis.LoadIndexStore(ctx, dirs.IndexStorePath(), analysis.IndexStoreScope{SourceRoot: pc.ProjectRoot(), AppModule: bs.ModuleName})
 	if err != nil {
 		if ctx.Err() == nil {
 			slog.Warn("Index store cache unavailable", "err", err)

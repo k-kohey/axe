@@ -2,6 +2,7 @@ package report
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"fmt"
 	"os"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/k-kohey/axe/internal/preview/analysis"
 	"github.com/k-kohey/axe/internal/preview/build"
+	"github.com/k-kohey/axe/internal/procgroup"
 )
 
 func gitOutput(ctx context.Context, args ...string) (string, error) {
@@ -39,15 +41,20 @@ func affectedFiles(ctx context.Context, ref string, pc build.ProjectConfig, dirs
 	if err != nil {
 		return nil, nil, err
 	}
-	result, err := preparer.Prepare(ctx)
+	// xcodebuild runs in a process group of its own, so Ctrl-C does not reach it. Everything else
+	// may just end with axe.
+	buildCtx, stop := procgroup.NotifyContext(ctx)
+	result, err := preparer.Prepare(buildCtx)
+	err = cmp.Or(err, buildCtx.Err())
+	stop()
 	if err != nil {
 		return nil, nil, err
 	}
-	indexRoot := analysis.IndexSourceRoot(root)
-	if pc.UsesBuildInfo() {
-		indexRoot = pc.ProjectRoot() // the index store can have paths relative to it
-	}
-	cache, err := analysis.LoadIndexStore(ctx, dirs.IndexStorePath(), indexRoot, result.Settings.ModuleName)
+	cache, err := analysis.LoadIndexStore(ctx, dirs.IndexStorePath(), analysis.IndexStoreScope{
+		SourceRoot: analysis.IndexSourceRoot(root), // dependencies can lie outside the project
+		WorkingDir: pc.ProjectRoot(),
+		AppModule:  result.Settings.ModuleName,
+	})
 	if err != nil {
 		return nil, nil, err
 	}
