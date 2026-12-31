@@ -104,17 +104,14 @@ func TestHotReload_KeepsBodiesInTheirMembers(t *testing.T) {
 			if got := bodiesByMember(target.files); !maps.Equal(got, tt.built) {
 				t.Errorf("after the build = %v\nwant %v", got, tt.built)
 			}
-			ws := newWatchState(&launchThunk{target: target}, "0", nil, 0, 0)
+			ws := newWatchState(&launchThunk{target: target, code: readBaseline([]string{path})}, "0", nil, &buildLog{}, 0, 0)
 			writeFixtureFile(t, filepath.Dir(path), filepath.Base(path), "import SwiftUI\n"+tt.edited+fixturePreview)
 			analysis.ResetCache()
-			if !ws.canHotReload() {
-				t.Fatal("the edit is not hot-reloaded")
+			plan := ws.plan(job, target, ws.readCode(target))
+			if plan.missing != nil {
+				t.Fatalf("the edit is not hot-reloaded: %v", plan.missing)
 			}
-			files, err := ws.currentFiles(ws.trackedFiles)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got := bodiesByMember(files); !maps.Equal(got, tt.reloaded) {
+			if got := bodiesByMember(plan.target.files); !maps.Equal(got, tt.reloaded) {
 				t.Errorf("after the edit = %v\nwant %v", got, tt.reloaded)
 			}
 		})

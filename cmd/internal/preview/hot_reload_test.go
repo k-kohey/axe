@@ -57,22 +57,16 @@ func TestSendWatchStatus_NoServeNoEvent(t *testing.T) {
 	}
 }
 
-func TestReloadMultiFile_SendsCompilingStatusInServeMode(t *testing.T) {
+func TestReload_SendsCompilingStatusInServeMode(t *testing.T) {
 	var buf syncBuffer
 	wctx := watchContext{
 		serve:    true,
 		streamID: "stream-a",
 		ew:       protocol.NewEventWriter(&buf),
 	}
-	ws := &watchState{
-		reloadCounter:   1,
-		previewSelector: "0",
-		trackedFiles:    []string{},
-	}
-	bs := &build.Settings{ModuleName: "TestModule"}
 
 	// Missing types is fine for this test; we only verify that status is emitted.
-	_ = reloadMultiFile(context.Background(), "/nonexistent.swift", bs, previewDirs{}, wctx, ws)
+	_ = reload(context.Background(), thunkJob{}, &reloadPlan{target: &previewTarget{}}, wctx, newTestWatchState(nil))
 
 	events := filterEvents(collectEvents(t, &buf), "stream-a")
 	if len(events) == 0 {
@@ -87,8 +81,14 @@ func TestReloadMultiFile_SendsCompilingStatusInServeMode(t *testing.T) {
 	}
 }
 
+// newTestWatchState returns the state for an app without any source files.
+func newTestWatchState(indexCache *sharedIndexCache) *watchState {
+	thunk := &launchThunk{target: &previewTarget{}, code: readBaseline(nil)}
+	return newWatchState(thunk, "0", indexCache, &buildLog{}, 0, 0)
+}
+
 func TestSwitchFile_NonexistentPath(t *testing.T) {
-	ws := &watchState{}
+	ws := newTestWatchState(nil)
 	pc, _ := NewProjectConfig("dummy.xcodeproj", "", "Scheme", "")
 	bs := &build.Settings{}
 	dirs := previewDirs{}
@@ -165,7 +165,7 @@ struct V: View {
 	}
 	analysis.ResetCache()
 
-	ws := &watchState{}
+	ws := newTestWatchState(nil)
 	pc, _ := NewProjectConfig(filepath.Join(dir, "dummy.xcodeproj"), "", "Scheme", "")
 	bs := &build.Settings{ModuleName: "TestModule"}
 	dirs := previewDirs{Thunk: dir}
@@ -395,109 +395,6 @@ func TestEvictLRU(t *testing.T) {
 	})
 }
 
-func TestTryIncrementalReload_BuildingInProgress(t *testing.T) {
-	ws := &watchState{
-		building:     true,
-		trackedFiles: []string{"/src/Target.swift"},
-	}
-	result := tryIncrementalReload(
-		context.Background(),
-		[]string{"/src/New.swift"},
-		"/src/Target.swift",
-		ProjectConfig{},
-		&build.Settings{},
-		previewDirs{},
-		watchContext{},
-		ws,
-	)
-	if result {
-		t.Error("expected false when building is in progress")
-	}
-}
-
-func TestTryIncrementalReload_StaleThreshold(t *testing.T) {
-	ws := &watchState{
-		incrementalCount: defaultStaleThreshold,
-		trackedFiles:     []string{"/src/Target.swift"},
-	}
-	result := tryIncrementalReload(
-		context.Background(),
-		[]string{"/src/New.swift"},
-		"/src/Target.swift",
-		ProjectConfig{},
-		&build.Settings{},
-		previewDirs{},
-		watchContext{},
-		ws,
-	)
-	if result {
-		t.Error("expected false when stale threshold reached")
-	}
-}
-
-func TestTryIncrementalReload_NilDepGraph(t *testing.T) {
-	ws := &watchState{
-		trackedFiles: []string{"/src/Target.swift"},
-		depGraph:     nil,
-	}
-	result := tryIncrementalReload(
-		context.Background(),
-		[]string{"/src/New.swift"},
-		"/src/Target.swift",
-		ProjectConfig{},
-		&build.Settings{},
-		previewDirs{},
-		watchContext{},
-		ws,
-	)
-	if result {
-		t.Error("expected false when depGraph is nil")
-	}
-}
-
-func TestTryIncrementalReload_AllFilesAlreadyTracked(t *testing.T) {
-	ws := &watchState{
-		trackedFiles: []string{"/src/Target.swift", "/src/A.swift"},
-		depGraph:     analysis.NewDependencyGraph([]string{"/src/Target.swift", "/src/A.swift"}),
-		lastUsed:     make(map[string]int64),
-	}
-	result := tryIncrementalReload(
-		context.Background(),
-		[]string{"/src/A.swift"}, // already tracked
-		"/src/Target.swift",
-		ProjectConfig{},
-		&build.Settings{},
-		previewDirs{},
-		watchContext{},
-		ws,
-	)
-	if !result {
-		t.Error("expected true when all files already tracked (no-op)")
-	}
-}
-
-func TestTryIncrementalReload_OutsideDepGraph(t *testing.T) {
-	ws := &watchState{
-		trackedFiles: []string{"/src/Target.swift"},
-		depGraph:     analysis.NewDependencyGraph([]string{"/src/Target.swift", "/src/A.swift"}),
-		lastUsed:     make(map[string]int64),
-	}
-	// /src/Unrelated.swift is not in the dep graph.
-	result := tryIncrementalReload(
-		context.Background(),
-		[]string{"/src/Unrelated.swift"},
-		"/src/Target.swift",
-		ProjectConfig{},
-		&build.Settings{},
-		previewDirs{},
-		watchContext{},
-		ws,
-	)
-	if !result {
-		t.Error("expected true when all dep files are outside graph (filtered to no-op)")
-	}
-}
-
 func TestStdinCommand_JSONRoundtrip(t *testing.T) {
 	tests := []stdinCommand{
 		{Type: "switchFile", Path: "/path/to/file.swift"},
@@ -565,7 +462,7 @@ func TestSwitchFile_BuildInfoCompileFailureKeepsOriginalError(t *testing.T) {
 			}},
 		},
 	})
-	ws := &watchState{indexCache: newSharedIndexCache(cache)}
+	ws := newTestWatchState(newSharedIndexCache(cache))
 
 	err := switchFile(context.Background(), sourcePath, pc, &build.Settings{ModuleName: "TestModule"}, previewDirs{Thunk: dir}, wctx, ws)
 	if !errors.Is(err, errCompile) {
@@ -578,22 +475,19 @@ func TestSwitchFile_BuildInfoCompileFailureKeepsOriginalError(t *testing.T) {
 
 // With --build-info, a dependency change cannot be rebuilt; the error must come back before
 // any "building" status is sent, or serve clients would stay stuck in that phase.
-func TestRebuildAndRelaunch_BuildInfoFailsBeforeBuildingStatus(t *testing.T) {
+func TestRebuildPreview_BuildInfoFailsBeforeBuildingStatus(t *testing.T) {
 	var buf syncBuffer
 	br := &fakeBuildRunner{}
 	wctx := watchContext{serve: true, streamID: "s", ew: protocol.NewEventWriter(&buf), build: br}
 	pc := ProjectConfig{BuildInfoPath: "/tmp/build-info.json"}
-	ws := &watchState{}
+	ws := newTestWatchState(nil)
 
-	err := rebuildAndRelaunch(context.Background(), "/tmp/V.swift", pc, &build.Settings{}, previewDirs{}, wctx, ws)
+	_, _, err := rebuildPreview(context.Background(), "/tmp/V.swift", "0", ws.target, pc, &build.Settings{}, previewDirs{}, wctx, ws)
 	if !errors.Is(err, build.ErrRebuildUnsupported) {
 		t.Fatalf("expected ErrRebuildUnsupported, got %v", err)
 	}
 	if events := collectEvents(t, &buf); len(events) != 0 {
 		t.Errorf("no status event expected, got %d", len(events))
-	}
-	if ws.building {
-		t.Error("building flag must not be left set")
 	}
 	if br.buildArgs != nil || br.fetchArgs != nil {
 		t.Errorf("build Runner must not be called")

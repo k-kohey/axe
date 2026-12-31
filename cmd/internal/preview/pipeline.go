@@ -21,32 +21,16 @@ type previewTarget struct {
 	sourceFile string
 	depGraph   *analysis.DependencyGraph // nil = dependencies are unknown
 	files      []analysis.FileThunkData  // sourceFile and the dependencies with members to replace
-
-	// snapshots holds the code of files as it was when the target was resolved, by clean path.
-	snapshots map[string]analysis.Snapshot
+	code       *baseline                 // of files when they were resolved
 }
 
+// paths returns the clean paths of the files.
 func (t *previewTarget) paths() []string {
 	paths := make([]string, len(t.files))
 	for i, f := range t.files {
-		paths[i] = f.AbsPath
+		paths[i] = filepath.Clean(f.AbsPath)
 	}
 	return paths
-}
-
-// takeSnapshots captures the given files by clean path. Files that cannot be parsed are left
-// out, which makes any later version of them count as changed.
-func takeSnapshots(paths []string) map[string]analysis.Snapshot {
-	snapshots := make(map[string]analysis.Snapshot, len(paths))
-	for _, path := range paths {
-		snapshot, err := analysis.TakeSnapshot(path)
-		if err != nil {
-			slog.Debug("Failed to take snapshot", "path", path, "err", err)
-			continue
-		}
-		snapshots[filepath.Clean(path)] = snapshot
-	}
-	return snapshots
 }
 
 // thunkJob holds what it takes to compile thunks for a preview, apart from the replaced files.
@@ -72,6 +56,11 @@ func (j thunkJob) resolveTarget(ctx context.Context, depth int) (*previewTarget,
 		}
 		slog.Warn("Failed to resolve dependencies, proceeding with target only", "err", err)
 	}
+	var dependencies []string
+	if graph != nil {
+		dependencies = graph.DepsUpTo(depth)
+	}
+	code := readBaseline(append([]string{j.sourceFile}, dependencies...))
 	source, err := analysis.SourceFile(j.sourceFile, j.cache, j.bs.SwiftFlagsModule)
 	if err != nil {
 		return nil, fmt.Errorf("parsing %s: %w", j.sourceFile, err)
@@ -79,14 +68,9 @@ func (j thunkJob) resolveTarget(ctx context.Context, depth int) (*previewTarget,
 	if j.cache != nil && j.cache.FileData(j.sourceFile) == nil {
 		slog.Warn("Source file is not in the Index Store, so every edit will rebuild the app", "path", j.sourceFile)
 	}
-	files := []analysis.FileThunkData{source}
-	if graph != nil {
-		files = append(files, j.mapDependencies(graph.DepsUpTo(depth))...)
-	}
-	target := &previewTarget{sourceFile: j.sourceFile, depGraph: graph, files: files}
-	target.snapshots = takeSnapshots(target.paths())
+	files := append([]analysis.FileThunkData{source}, j.mapDependencies(dependencies)...)
 	slog.Debug("Resolved preview target", "source", j.sourceFile, "files", len(files))
-	return target, nil
+	return &previewTarget{sourceFile: j.sourceFile, depGraph: graph, files: files, code: code}, nil
 }
 
 // mapDependencies finds the members to replace in the files at paths. Files without any are left
@@ -300,8 +284,9 @@ func compileMainOnlyPipeline(
 	return dylibPath, nil
 }
 
-// deploy attempts hot-reload via socket, falling back to full app relaunch.
-func deploy(ctx context.Context, dylibPath string, dirs previewDirs, bs *build.Settings, wctx watchContext) error {
+// deploy attempts hot-reload via socket, falling back to full app relaunch. message tells the user
+// that the hot reload worked.
+func deploy(ctx context.Context, dylibPath, message string, dirs previewDirs, bs *build.Settings, wctx watchContext) error {
 	if err := codegen.SendReloadCommand(ctx, dirs.Socket, dylibPath); err != nil {
 		slog.Warn("Hot-reload failed, falling back to full relaunch", "err", err)
 		terminateApp(ctx, bs, wctx.device, wctx.deviceSetPath, wctx.app)
@@ -311,7 +296,7 @@ func deploy(ctx context.Context, dylibPath string, dirs previewDirs, bs *build.S
 		fmt.Fprintln(os.Stderr, "Preview relaunched (full restart).")
 		return nil
 	}
-	fmt.Fprintln(os.Stderr, "Preview hot-reloaded.")
+	fmt.Fprintln(os.Stderr, message)
 	return nil
 }
 
@@ -323,11 +308,9 @@ func updatePreviewCount(sourceFile string, ws *watchState) {
 	if err != nil || len(blocks) == 0 {
 		return
 	}
-	ws.mu.Lock()
 	ws.previewCount = len(blocks)
 	if ws.previewIndex >= len(blocks) {
 		ws.previewIndex = 0
 		ws.previewSelector = "0"
 	}
-	ws.mu.Unlock()
 }

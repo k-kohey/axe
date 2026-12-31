@@ -201,8 +201,6 @@ struct V: View {
 
 	updatePreviewCount(sourcePath, ws)
 
-	ws.mu.Lock()
-	defer ws.mu.Unlock()
 	if ws.previewCount != 2 {
 		t.Errorf("previewCount = %d, want 2", ws.previewCount)
 	}
@@ -246,8 +244,6 @@ struct V: View {
 
 	updatePreviewCount(sourcePath, ws)
 
-	ws.mu.Lock()
-	defer ws.mu.Unlock()
 	if ws.previewCount != 2 {
 		t.Errorf("previewCount = %d, want 2", ws.previewCount)
 	}
@@ -267,8 +263,6 @@ func TestUpdatePreviewCount_UnparseableFile(t *testing.T) {
 	// Non-existent file → parsePreviewBlocks returns error → state unchanged.
 	updatePreviewCount("/nonexistent/file.swift", ws)
 
-	ws.mu.Lock()
-	defer ws.mu.Unlock()
 	if ws.previewCount != 3 {
 		t.Errorf("previewCount = %d, want 3 (unchanged)", ws.previewCount)
 	}
@@ -304,8 +298,6 @@ struct V: View {
 
 	updatePreviewCount(sourcePath, ws)
 
-	ws.mu.Lock()
-	defer ws.mu.Unlock()
 	if ws.previewCount != 3 {
 		t.Errorf("previewCount = %d, want 3 (unchanged)", ws.previewCount)
 	}
@@ -377,8 +369,8 @@ struct HelperView: View {
 	if got, want := target.paths(), []string{sourcePath, depPath}; !slices.Equal(got, want) {
 		t.Fatalf("paths = %v, want %v", got, want)
 	}
-	if len(target.snapshots) != 2 {
-		t.Errorf("snapshot count = %d, want 2", len(target.snapshots))
+	if got, want := target.depGraph.Files(), []string{depPath, sourcePath}; !slices.Equal(got, want) {
+		t.Errorf("files of the graph = %v, want %v", got, want)
 	}
 }
 

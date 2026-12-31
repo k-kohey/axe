@@ -31,7 +31,7 @@ var previewWatchCmd = &cobra.Command{
 
 func init() {
 	previewWatchCmd.Flags().StringVar(&watchSelector, "preview", "", "select preview by title or index (e.g. --preview \"Dark Mode\" or --preview 1)")
-	previewWatchCmd.Flags().BoolVar(&watchReuseBuild, "reuse-build", false, "skip xcodebuild and reuse artifacts from a previous build")
+	previewWatchCmd.Flags().BoolVar(&watchReuseBuild, "reuse-build", false, "start with the app from a previous build if it matches the source file and has an Index Store, instead of building first")
 	previewWatchCmd.Flags().BoolVar(&watchStrict, "strict", false, "fail instead of excluding code that cannot be hot-reloaded")
 	previewWatchCmd.Flags().BoolVar(&watchHeadless, "headless", false, "run simulator headlessly without a display window")
 	previewWatchCmd.Flags().IntVar(&watchMaxThunkFiles, "max-thunk-files", 32, "maximum number of tracked files for incremental thunk generation")

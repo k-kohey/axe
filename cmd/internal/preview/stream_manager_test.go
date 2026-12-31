@@ -808,9 +808,7 @@ func TestStreamManager_SharedIndexCache(t *testing.T) {
 		s.deviceUDID = udid
 
 		// Initialize per-stream watchState with the shared cache.
-		s.ws = &watchState{
-			indexCache: sm.indexCache, // shared reference
-		}
+		s.ws = newTestWatchState(sm.indexCache) // shared reference
 
 		switch s.id {
 		case "stream-a":
@@ -937,7 +935,7 @@ func TestStreamLoop_ExitsOnRuntimeError(t *testing.T) {
 
 	s := &stream{
 		id:             "runtime-error",
-		ws:             &watchState{},
+		ws:             newTestWatchState(nil),
 		switchFileCh:   make(chan string, 1),
 		nextPreviewCh:  make(chan struct{}, 1),
 		forceRebuildCh: make(chan struct{}, 1),
@@ -1052,5 +1050,15 @@ func TestStreamManager_CleanupStreamResources_Idempotent(t *testing.T) {
 
 	if _, err := os.Stat(socketPath); !os.IsNotExist(err) {
 		t.Fatalf("socket file still exists after cleanup: %v", err)
+	}
+}
+
+func TestStreamManager_StreamsShareBuildLog(t *testing.T) {
+	sm := newTestStreamManagerWithRunners(protocol.NewEventWriter(&syncBuffer{}))
+	config := func() launchThunkConfig {
+		return sm.launchThunkConfig(&stream{}, &build.Settings{}, &baseline{}, true, func(string) {})
+	}
+	if first, second := config().builds, config().builds; first == nil || first != second {
+		t.Errorf("build logs = %p and %p, want the same one", first, second)
 	}
 }

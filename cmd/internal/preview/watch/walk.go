@@ -13,11 +13,24 @@ type DirLister interface {
 	SwiftDirs(ctx context.Context, root string) ([]string, error)
 }
 
-// WalkSwiftDirs is the fallback for non-git projects. It walks the directory tree
-// skipping hidden directories and common dependency/build artifact directories.
+// WalkSwiftDirs returns the directories of the files that WalkSwiftFiles finds.
 func WalkSwiftDirs(root string) ([]string, error) {
+	files, err := WalkSwiftFiles(root)
 	seen := make(map[string]bool)
 	var dirs []string
+	for _, path := range files {
+		if dir := filepath.Dir(path); !seen[dir] {
+			seen[dir] = true
+			dirs = append(dirs, dir)
+		}
+	}
+	return dirs, err
+}
+
+// WalkSwiftFiles is the fallback for non-git projects. It walks the directory tree
+// skipping hidden directories and common dependency/build artifact directories.
+func WalkSwiftFiles(root string) ([]string, error) {
+	var files []string
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
@@ -30,13 +43,9 @@ func WalkSwiftDirs(root string) ([]string, error) {
 			return nil
 		}
 		if strings.HasSuffix(d.Name(), ".swift") {
-			dir := filepath.Dir(path)
-			if !seen[dir] {
-				seen[dir] = true
-				dirs = append(dirs, dir)
-			}
+			files = append(files, path)
 		}
 		return nil
 	})
-	return dirs, err
+	return files, err
 }

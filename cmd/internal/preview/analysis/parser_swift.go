@@ -56,6 +56,22 @@ func swiftParse(path string) (*pb.ParseResult, error) {
 	}
 	parseCache.Unlock()
 
+	result, err := runParser(path)
+	if err != nil {
+		return nil, err
+	}
+
+	parseCache.Lock()
+	if parseCache.entries == nil {
+		parseCache.entries = make(map[string]*parseCacheEntry)
+	}
+	parseCache.entries[path] = &parseCacheEntry{modTime: modTime, result: result}
+	parseCache.Unlock()
+
+	return result, nil
+}
+
+func runParser(path string) (*pb.ParseResult, error) {
 	binPath, err := ensureSwiftParser()
 	if err != nil {
 		return nil, fmt.Errorf("ensuring swift parser: %w", err)
@@ -77,14 +93,6 @@ func swiftParse(path string) (*pb.ParseResult, error) {
 	if err := protojson.Unmarshal(out, &result); err != nil {
 		return nil, fmt.Errorf("decoding axe-parser output: %w", err)
 	}
-
-	parseCache.Lock()
-	if parseCache.entries == nil {
-		parseCache.entries = make(map[string]*parseCacheEntry)
-	}
-	parseCache.entries[path] = &parseCacheEntry{modTime: modTime, result: &result}
-	parseCache.Unlock()
-
 	return &result, nil
 }
 
@@ -193,11 +201,33 @@ func TakeSnapshot(path string) (Snapshot, error) {
 	if err != nil {
 		return Snapshot{}, fmt.Errorf("taking snapshot: %w", err)
 	}
+	return newSnapshot(result), nil
+}
+
+// SnapshotOf captures code that is not in its source file anymore.
+func SnapshotOf(code []byte) (Snapshot, error) {
+	dir, err := os.MkdirTemp("", "axe-snapshot")
+	if err != nil {
+		return Snapshot{}, fmt.Errorf("taking snapshot: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	path := filepath.Join(dir, "Snapshot.swift")
+	if err := os.WriteFile(path, code, 0o600); err != nil {
+		return Snapshot{}, fmt.Errorf("taking snapshot: %w", err)
+	}
+	result, err := runParser(path)
+	if err != nil {
+		return Snapshot{}, fmt.Errorf("taking snapshot: %w", err)
+	}
+	return newSnapshot(result), nil
+}
+
+func newSnapshot(result *pb.ParseResult) Snapshot {
 	s := Snapshot{skeleton: result.GetSkeletonHash()}
 	for _, ms := range result.GetMemberSources() {
 		s.bodies = append(s.bodies, ms.GetSource())
 	}
-	return s, nil
+	return s
 }
 
 // DiffersOnlyIn reports whether s and old are the same apart from the bodies of the given

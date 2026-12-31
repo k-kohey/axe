@@ -120,6 +120,7 @@ func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream
 	}
 	s.dirs = dirs
 
+	code := readBaseline([]string{s.file})
 	prepared, err := sm.preparer.Prepare(ctx)
 	if err != nil {
 		s.sendStopped(sm.ew, "build_error", "Build failed", err.Error())
@@ -132,7 +133,7 @@ func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream
 		sendStatus("reusing_build")
 	}
 
-	thunk, err := compileLaunchThunk(ctx, sm.launchThunkConfig(s, bs, prepared.Built, sendStatus))
+	thunk, err := compileLaunchThunk(ctx, sm.launchThunkConfig(s, bs, code, prepared.Built, sendStatus))
 	if err != nil {
 		s.sendStopped(sm.ew, "build_error", err.Error(), "")
 		return
@@ -158,7 +159,7 @@ func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream
 		return
 	}
 
-	s.ws = newWatchState(thunk, initialSelector, sm.indexCache, sm.maxThunkFiles, sm.preThunkDepth)
+	s.ws = newWatchState(thunk, initialSelector, sm.indexCache, sm.builds, sm.maxThunkFiles, sm.preThunkDepth)
 	if err := sm.ew.Send(&pb.Event{
 		StreamId: s.id,
 		Payload:  &pb.Event_StreamStarted{StreamStarted: &pb.StreamStarted{PreviewCount: int32(s.ws.previewCount)}},
@@ -182,7 +183,7 @@ func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream
 // initialSelector is the preview a stream starts with.
 const initialSelector = "0"
 
-func (sm *StreamManager) launchThunkConfig(s *stream, bs *build.Settings, justBuilt bool, onStatus func(string)) launchThunkConfig {
+func (sm *StreamManager) launchThunkConfig(s *stream, bs *build.Settings, code *baseline, justBuilt bool, onStatus func(string)) launchThunkConfig {
 	return launchThunkConfig{
 		sourceFile:    s.file,
 		selector:      initialSelector,
@@ -190,10 +191,12 @@ func (sm *StreamManager) launchThunkConfig(s *stream, bs *build.Settings, justBu
 		bs:            bs,
 		dirs:          s.dirs,
 		indexCache:    sm.indexCache,
+		builds:        sm.builds,
 		preThunkDepth: sm.preThunkDepth,
 		strict:        sm.strict,
 		build:         sm.build,
 		toolchain:     sm.toolchain,
+		code:          code,
 		justBuilt:     justBuilt,
 		onStatus:      onStatus,
 	}

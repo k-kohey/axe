@@ -88,6 +88,9 @@ type StreamManager struct {
 	// see fresh type/reference data without a stale in-memory snapshot.
 	indexCache *sharedIndexCache
 
+	// builds is shared like indexCache, because all streams use the same build directory.
+	builds *buildLog
+
 	// Shared file watcher (set by RunServe before starting command loop).
 	watcher *watch.SharedWatcher
 
@@ -128,6 +131,7 @@ func newStreamManager(runtime simruntime.Manager, ew *protocol.EventWriter, pc P
 		deviceSetPath: deviceSetPath,
 		preparer:      preparer,
 		indexCache:    newSharedIndexCache(nil),
+		builds:        &buildLog{},
 		maxThunkFiles: maxThunkFiles,
 		preThunkDepth: preThunkDepth,
 		build:         br,

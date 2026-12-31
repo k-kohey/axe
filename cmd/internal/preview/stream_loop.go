@@ -3,7 +3,6 @@ package preview
 import (
 	"context"
 	"fmt"
-	"log/slog"
 	"path/filepath"
 
 	"github.com/k-kohey/axe/internal/preview/build"
@@ -52,14 +51,23 @@ type eventLoopConfig struct {
 func runEventLoop(ctx context.Context, cfg *eventLoopConfig) error {
 	sourceFile := cfg.sourceFile
 
-	rebuild := func(reason string) {
-		if err := rebuildAndRelaunch(ctx, sourceFile, cfg.pc, cfg.bs, cfg.dirs, cfg.wctx, cfg.ws); err != nil {
-			slog.Warn("Rebuild error", "reason", reason, "err", err)
-		}
-	}
-
 	db := watch.NewDebouncer()
 	defer db.Stop()
+
+	// The watcher drops events while nothing receives them, which is before the loop starts and
+	// while it reacts to an event.
+	catchUp := func() {
+		for _, path := range cfg.ws.missedChanges() {
+			db.HandleFileChange(path, cfg.ws.trackedSet())
+		}
+	}
+	update := func() {
+		if !cfg.ws.upToDate() {
+			showCurrentCode(ctx, sourceFile, cfg.pc, cfg.bs, cfg.dirs, cfg.wctx, cfg.ws)
+		}
+		catchUp()
+	}
+	catchUp()
 
 	for {
 		select {
@@ -76,40 +84,27 @@ func runEventLoop(ctx context.Context, cfg *eventLoopConfig) error {
 			}
 
 		case <-db.TrackedCh:
-			if !cfg.ws.canHotReload() {
-				rebuild("change is not hot-reloadable")
-				continue
-			}
-			err := reloadMultiFile(ctx, sourceFile, cfg.bs, cfg.dirs, cfg.wctx, cfg.ws)
-			if err == nil {
-				// NOTE: The depGraph is intentionally NOT refreshed after hot-reload.
-				// A body-only change could introduce a new type reference (e.g. NewView()),
-				// but recomputing the graph here would add latency to the fastest path.
-				// The graph is refreshed on the next structural change (rebuild) or file switch.
-				continue
-			}
-			slog.Warn("Hot-reload error", "err", err)
-			// Usually a mistake in the edit, which a rebuild would only report more slowly.
-			// But the edit may also use code from other files that the app does not have yet.
-			if cfg.ws.hasUnbuiltChanges() && ctx.Err() == nil {
-				rebuild("hot reload failed and other files have changed")
-			}
+			update()
 
-		case depFiles := <-db.DepCh:
+		case <-db.DepCh:
 			db.ClearDepTimer()
-			if !tryIncrementalReload(ctx, depFiles, sourceFile, cfg.pc, cfg.bs, cfg.dirs, cfg.wctx, cfg.ws) {
-				rebuild("dependency changed")
-			}
+			update()
 
 		case newFile := <-cfg.switchFileCh:
-			db.Reset()
-			sourceFile = handleSwitchFileCmd(ctx, newFile, sourceFile, cfg.pc, cfg.bs, cfg.dirs, cfg.wctx, cfg.ws)
+			shown := handleSwitchFileCmd(ctx, newFile, sourceFile, cfg.pc, cfg.bs, cfg.dirs, cfg.wctx, cfg.ws)
+			if shown != sourceFile {
+				db.Reset() // the new preview is up to date
+			}
+			sourceFile = shown
+			catchUp()
 
 		case <-cfg.nextPreviewCh:
 			handleNextPreviewCmd(ctx, sourceFile, cfg.bs, cfg.dirs, cfg.wctx, cfg.ws)
+			catchUp()
 
 		case <-cfg.forceRebuildCh:
-			rebuild("requested")
+			rebuildAndRelaunch(ctx, sourceFile, cfg.pc, cfg.bs, cfg.dirs, cfg.wctx, cfg.ws)
+			catchUp()
 
 		case input := <-cfg.inputCh:
 			if cfg.hid != nil {

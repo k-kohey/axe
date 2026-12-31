@@ -572,7 +572,7 @@ func useFastSimRuntimeLauncher(t *testing.T, sm *StreamManager, bs *build.Settin
 			return
 		}
 
-		s.ws = &watchState{}
+		s.ws = newTestWatchState(nil)
 		if err := runStreamLoop(ctx, s, sm, bs, idbErrCh); err != nil {
 			return
 		}

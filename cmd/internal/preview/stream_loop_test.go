@@ -13,6 +13,8 @@ import (
 
 // newTestStream creates a stream with initialized channels for testing the event loop.
 func newTestStream(id string) *stream {
+	ws := newTestWatchState(nil)
+	ws.previewCount = 3
 	return &stream{
 		id:            id,
 		file:          "/path/to/HogeView.swift",
@@ -20,13 +22,7 @@ func newTestStream(id string) *stream {
 		nextPreviewCh: make(chan struct{}, 1),
 		inputCh:       make(chan *pb.Input, 1),
 		fileChangeCh:  make(chan string, 1),
-		ws: &watchState{
-			reloadCounter:   1,
-			previewSelector: "0",
-			previewIndex:    0,
-			previewCount:    3,
-			trackedFiles:    []string{"/path/to/HogeView.swift"},
-		},
+		ws:            ws,
 	}
 }
 
@@ -99,30 +95,25 @@ func TestStreamLoop_NextPreview(t *testing.T) {
 		done <- runStreamLoop(ctx, s, sm, &build.Settings{}, nil)
 	}()
 
-	// Send nextPreview. The actual reloadMultiFile will fail but the index
+	// Send nextPreview. The actual reload will fail but the index
 	// should be updated.
 	s.nextPreviewCh <- struct{}{}
 
 	// Give the loop time to process.
 	time.Sleep(100 * time.Millisecond)
 
-	s.ws.mu.Lock()
-	idx := s.ws.previewIndex
-	sel := s.ws.previewSelector
-	s.ws.mu.Unlock()
-
-	if idx != 1 {
-		t.Errorf("expected previewIndex 1 after NextPreview, got %d", idx)
-	}
-	if sel != "1" {
-		t.Errorf("expected previewSelector '1', got %s", sel)
-	}
-
 	cancel()
 	select {
 	case <-done:
 	case <-time.After(2 * time.Second):
 		t.Fatal("runStreamLoop did not exit")
+	}
+
+	if idx := s.ws.previewIndex; idx != 1 {
+		t.Errorf("expected previewIndex 1 after NextPreview, got %d", idx)
+	}
+	if sel := s.ws.previewSelector; sel != "1" {
+		t.Errorf("expected previewSelector '1', got %s", sel)
 	}
 }
 

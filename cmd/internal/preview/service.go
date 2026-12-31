@@ -143,6 +143,7 @@ func Run(opts RunOptions) error {
 
 	sendStatus("building")
 	done = step.begin("Building...")
+	code := readBaseline([]string{opts.SourceFile})
 	var result *build.Result
 	if opts.Preparer != nil {
 		result, err = opts.Preparer.Prepare(ctx)
@@ -157,6 +158,7 @@ func Run(opts RunOptions) error {
 	bs := result.Settings
 
 	indexCache := newSharedIndexCache(nil)
+	builds := &buildLog{}
 	done = step.begin("Compiling thunk...")
 	thunk, err := compileLaunchThunk(ctx, launchThunkConfig{
 		sourceFile:    opts.SourceFile,
@@ -165,10 +167,12 @@ func Run(opts RunOptions) error {
 		bs:            bs,
 		dirs:          dirs,
 		indexCache:    indexCache,
+		builds:        builds,
 		preThunkDepth: opts.PreThunkDepth,
 		strict:        opts.Strict,
 		build:         br,
 		toolchain:     tc,
+		code:          code,
 		justBuilt:     result.Built,
 		onStatus:      sendStatus,
 	})
@@ -248,7 +252,7 @@ func Run(opts RunOptions) error {
 		return err
 	}
 
-	ws := newWatchState(thunk, opts.PreviewSelector, indexCache, opts.MaxThunkFiles, opts.PreThunkDepth)
+	ws := newWatchState(thunk, opts.PreviewSelector, indexCache, builds, opts.MaxThunkFiles, opts.PreThunkDepth)
 
 	// Send StreamStarted event in serve mode.
 	if ew != nil {
