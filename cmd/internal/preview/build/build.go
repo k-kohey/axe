@@ -171,6 +171,8 @@ func Run(ctx context.Context, pc ProjectConfig, dirs ProjectDirs, r Runner) erro
 	args = append(args,
 		"-destination", "generic/platform=iOS Simulator",
 		"-derivedDataPath", dirs.Build,
+		// The preview is always compiled for arm64. The generic destination also builds x86_64.
+		"ARCHS=arm64",
 		"OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -enable-implicit-dynamic -Xfrontend -enable-private-imports",
 	)
 

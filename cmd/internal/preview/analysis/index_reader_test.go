@@ -56,14 +56,21 @@ func indexSource(t *testing.T, source string) (path, store string) {
 	}
 	path = writeTemp(t, root, "Hoge.swift", source)
 	store = filepath.Join(root, "index")
+	indexFile(t, store, path)
+	return path, store
+}
+
+// indexFile compiles a file as module Hoge and adds it to the Index Store.
+func indexFile(t *testing.T, store, path string, flags ...string) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "xcrun", "swiftc", "-emit-module", "-emit-module-path", filepath.Join(root, "Hoge.swiftmodule"),
-		"-module-name", "Hoge", "-parse-as-library", "-Xfrontend", "-enable-implicit-dynamic", "-index-store-path", store, path)
+	args := []string{"swiftc", "-emit-module", "-emit-module-path", filepath.Join(filepath.Dir(path), "Hoge.swiftmodule"),
+		"-module-name", "Hoge", "-parse-as-library", "-Xfrontend", "-enable-implicit-dynamic", "-index-store-path", store, path}
+	cmd := exec.CommandContext(ctx, "xcrun", append(args, flags...)...)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("building fixture: %v\n%s", err, out)
 	}
-	return path, store
 }
 
 // Members can only be told apart when the index has the full names of their types, and when it
@@ -124,5 +131,82 @@ func TestLoadIndexStore_ProjectBehindSymlink(t *testing.T) {
 		if got := cache.FileModuleName(spelling); got != "Hoge" {
 			t.Errorf("FileModuleName(%q) = %q, want Hoge", spelling, got)
 		}
+	}
+}
+
+// A build only updates the units of the files and the architecture that it compiles.
+func TestLoadIndexStore_IgnoresStaleUnits(t *testing.T) {
+	path, store := indexSource(t, "struct Hoge {\n    var title: String { \"\" }\n}\nstruct Removed {}\n")
+	deleted := writeTemp(t, filepath.Dir(path), "Deleted.swift", "struct Deleted {}\n")
+	indexFile(t, store, deleted)
+	if err := os.Remove(deleted); err != nil {
+		t.Fatal(err)
+	}
+	writeTemp(t, filepath.Dir(path), "Hoge.swift", "struct Hoge {\n\n    var title: Substring { \"\" }\n}\n")
+	indexFile(t, store, path)
+
+	// Without a source root, which would hide the deleted file: Foundation resolves the path of the
+	// temporary directory differently for files that do not exist.
+	cache, err := LoadIndexStore(t.Context(), store, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if types := cache.TypeFileMultiMap(); len(types) != 1 || !slices.Equal(types["Hoge"], []string{path}) {
+		t.Errorf("types = %v, want only Hoge", types)
+	}
+	if cache.FileData(deleted) != nil {
+		t.Error("the index still describes the deleted file")
+	}
+	var lines []int32
+	for _, typ := range cache.FileData(path).GetTypes() {
+		for _, m := range typ.GetMembers() {
+			if m.GetName() == "title" {
+				lines = append(lines, m.GetLine())
+			}
+		}
+	}
+	if !slices.Equal(lines, []int32{3}) {
+		t.Errorf("title is at lines %v, want only 3", lines)
+	}
+}
+
+// An app and its watch app can share a package, so that one build compiles a file for both. But
+// what is left of an architecture that is no longer built does not count.
+func TestLoadIndexStore_KeepsEveryPlatform(t *testing.T) {
+	const source = `
+struct Hoge {
+    #if os(iOS)
+    var phone = 1
+    #else
+    var other = 1
+    #endif
+}
+`
+	path, store := indexSource(t, source)
+	sdk, err := exec.CommandContext(t.Context(), "xcrun", "--sdk", "iphonesimulator", "--show-sdk-path").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	flags := []string{"-sdk", strings.TrimSpace(string(sdk)), "-target"}
+	writeTemp(t, filepath.Dir(path), "Hoge.swift", strings.Replace(source, "phone", "stale", 1))
+	indexFile(t, store, path, append(flags, "x86_64-apple-ios17.0-simulator")...)
+	writeTemp(t, filepath.Dir(path), "Hoge.swift", source)
+	indexFile(t, store, path, append(flags, "arm64-apple-ios18.0-simulator")...)
+
+	cache, err := LoadIndexStore(t.Context(), store, filepath.Dir(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, typ := range cache.FileData(path).GetTypes() {
+		for _, m := range typ.GetMembers() {
+			if m.GetKind() == pb.MemberKind_MEMBER_KIND_INSTANCE_PROPERTY {
+				got = append(got, m.GetName())
+			}
+		}
+	}
+	slices.Sort(got)
+	if want := []string{"other", "phone"}; !slices.Equal(got, want) {
+		t.Errorf("properties = %q, want %q", got, want)
 	}
 }
