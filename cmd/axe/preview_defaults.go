@@ -33,8 +33,8 @@ var previewDefaultsCmd = &cobra.Command{
 
 	A view that reads the value only once needs --relaunch, which restarts the app.
 
-	The values stay in the simulator until they are deleted. With several previews
-	running, --device chooses one.`,
+	The values stay on the simulator until they are deleted, so later previews of the app
+	have them too. With several previews running, --device chooses one.`,
 }
 
 var previewDefaultsListCmd = &cobra.Command{

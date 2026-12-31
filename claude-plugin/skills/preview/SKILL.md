@@ -51,6 +51,15 @@ axe preview <path/to/File.swift> --expr '@Previewable @State var isOn = true; Ho
 - `--expr <swift expression>` — Show a SwiftUI `View`, `UIView` or `UIViewController` without a `#Preview` (oneshot only, not together with `--preview`). The expression can use the imports and the private types of the source file. Use `.constant(...)` for a binding, or `@Previewable @State` if the view has to change the value. The app may target an iOS version older than 17. Provide every environment object that the view reads, or the preview crashes as the app would.
 - `--network-rules <file.json>` — Stub, fail or proxy the app's `URLSession` requests. Use it when the View shows a spinner or an error because it loads data from a server. See "Network Rules" in the axe README for the format.
 
+## Stored Values
+
+When the View depends on UserDefaults (`@AppStorage`) or on the keychain, set the values in a running preview:
+
+1. Start `axe preview watch <path/to/File.swift> --headless` in the background and wait until it prints `Watching`.
+2. Run `axe preview defaults set <key> <value>` or `axe preview keychain set <account> <value> --service <service>`. See `axe preview defaults --help` and `axe preview keychain --help` for types, suites, access groups and the `list`, `get` and `delete` commands.
+3. Stop `watch` with SIGINT and capture the preview as above. The values stay on the simulator, so the capture shows them if it uses the same simulator.
+4. Afterwards, start `watch` again and `delete` the values that you set. Later previews would show them otherwise.
+
 ## Notes
 
 - If the command fails, read its error output and report the error to the user. Common causes:

@@ -36,6 +36,8 @@ The simulator of the last preview keeps running for 10 minutes after you close i
 
 To stub or proxy the network requests of previews, set `NETWORK_RULES=<file>` in `.axerc` (see [Network Rules](https://github.com/k-kohey/axe#network-rules)).
 
+To change the UserDefaults or the keychain items of a preview while it is shown, run `axe preview defaults` or `axe preview keychain` in a terminal (see [UserDefaults and Keychain](https://github.com/k-kohey/axe#userdefaults-and-keychain)).
+
 | Setting | Description | Default |
 |---------|-------------|---------|
 | `axe.executablePath` | Path to the `axe` binary | `"axe"` |

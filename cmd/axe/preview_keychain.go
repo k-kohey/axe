@@ -34,9 +34,9 @@ var previewKeychainCmd = &cobra.Command{
 	identifier as the service has another one in a preview, because axe puts "axe." in front
 	of it. 'axe preview keychain list' shows the items that the app has stored.
 
-	The items stay in the simulator until they are deleted. With several previews running,
-	--device chooses one. The app has to be built with code signing, as Xcode does it for
-	simulators by default.`,
+	The items stay on the simulator until they are deleted, so later previews of the app
+	have them too. With several previews running, --device chooses one. The app has to be
+	built with code signing, as Xcode does it for simulators by default.`,
 }
 
 var previewKeychainListCmd = &cobra.Command{
