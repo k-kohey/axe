@@ -84,6 +84,7 @@ func runWatcher(ctx context.Context, sourceFile string, pc ProjectConfig,
 		nextPreviewCh:  nextPreviewCh,
 		forceRebuildCh: forceRebuildCh,
 		inputCh:        inputCh,
+		rulesCh:        watchRules(ctx, wctx.networkRules),
 		idbErrCh:       idbErrCh,
 		bootDiedCh:     bootDiedCh,
 		onCancel: func() {
@@ -170,7 +171,7 @@ func reload(ctx context.Context, job thunkJob, plan *reloadPlan, wctx watchConte
 	if plan.added > 0 {
 		message = "Preview incrementally reloaded."
 	}
-	shown, err := deploy(ctx, dylibPath, message, job.dirs, job.bs, wctx)
+	shown, err := deploy(ctx, dylibPath, message, job.dirs, job.bs, wctx, ws)
 	if err != nil {
 		return err
 	}
@@ -249,7 +250,7 @@ func switchFile(ctx context.Context, newSourceFile string, pc ProjectConfig, bs 
 		}
 	}
 
-	shown, err := deploy(ctx, dylibPath, hotReloadedMessage, dirs, bs, wctx)
+	shown, err := deploy(ctx, dylibPath, hotReloadedMessage, dirs, bs, wctx, ws)
 	if err != nil {
 		return err
 	}
@@ -346,6 +347,7 @@ func relaunch(ctx context.Context, rebuilt *rebuiltPreview, code *baseline, sele
 	if _, err := installApp(ctx, bs, dirs, wctx.device, wctx.deviceSetPath, wctx.app, wctx.copier); err != nil {
 		return fmt.Errorf("install: %w", err)
 	}
+	ws.thunkDylib = rebuilt.dylibPath // only this one matches the installed app, even if the launch fails
 	pid, err := launchWithHotReload(ctx, bs, wctx.injection, rebuilt.dylibPath, dirs.Socket, wctx.device, wctx.deviceSetPath, wctx.app)
 	if err != nil {
 		return fmt.Errorf("launch: %w", err)

@@ -3,9 +3,12 @@ package preview
 import (
 	"context"
 	"fmt"
+	"log/slog"
+	"os"
 	"path/filepath"
 	"slices"
 
+	"github.com/k-kohey/axe/internal/nethook"
 	"github.com/k-kohey/axe/internal/preview/build"
 	pb "github.com/k-kohey/axe/internal/preview/previewproto"
 	"github.com/k-kohey/axe/internal/preview/watch"
@@ -30,6 +33,7 @@ type eventLoopConfig struct {
 	nextPreviewCh  <-chan struct{}
 	forceRebuildCh <-chan struct{}
 	inputCh        <-chan *pb.Input
+	rulesCh        <-chan *nethook.Rules
 	idbErrCh       <-chan error
 	bootDiedCh     <-chan struct{}
 
@@ -127,6 +131,10 @@ func runEventLoop(ctx context.Context, cfg *eventLoopConfig) error {
 			rebuildAndRelaunch(ctx, sourceFile, cfg.pc, cfg.bs, cfg.dirs, cfg.wctx, cfg.ws)
 			catchUp()
 
+		case rules := <-cfg.rulesCh:
+			applyRules(ctx, rules, cfg.bs, cfg.dirs, &cfg.wctx, cfg.ws)
+			catchUp()
+
 		case <-cfg.bootDiedCh:
 			msg := "simulator crashed unexpectedly"
 			if cfg.bootErr != nil {
@@ -151,32 +159,41 @@ func runEventLoop(ctx context.Context, cfg *eventLoopConfig) error {
 	}
 }
 
+// applyRules restarts the app with new network rules. The rules of a running app
+// never change, so no request can see half of an update. A restart also drops the
+// responses that the app keeps in memory.
+//
+// A failed launch is tried once more. The old app is gone by then, and saving the
+// same rules again would not count as a change.
+func applyRules(ctx context.Context, rules *nethook.Rules, bs *build.Settings, dirs previewDirs, wctx *watchContext, ws *watchState) {
+	fmt.Fprintln(os.Stderr, "\nNetwork rules changed, relaunching...")
+	inj, err := prepareInjection(ctx, dirs, bs.DeploymentTarget, rules, wctx.toolchain)
+	if err == nil {
+		wctx.injection = inj
+		var shown bool
+		shown, err = restartApp(ctx, ws.thunkDylib, dirs, bs, *wctx, ws)
+		if err != nil && ctx.Err() == nil {
+			slog.Warn("Relaunch failed, trying once more", "err", err)
+			shown, err = restartApp(ctx, ws.thunkDylib, dirs, bs, *wctx, ws)
+		}
+		ws.previewFailed = !shown
+	}
+	if err != nil && ctx.Err() == nil {
+		slog.Warn("Failed to apply the network rules", "err", err)
+	}
+}
+
 // runStreamLoop is the per-stream event loop for multi-stream mode.
 // It assembles an eventLoopConfig from the stream and delegates to runEventLoop.
 func runStreamLoop(ctx context.Context, s *stream, sm *StreamManager,
 	bs *build.Settings, idbErrCh <-chan error) error {
-
-	wctx := watchContext{
-		device:        s.deviceUDID,
-		deviceSetPath: sm.deviceSetPath,
-		injection:     s.injection,
-		streamID:      s.id,
-		serve:         true,
-		strict:        sm.strict,
-		ew:            sm.ew,
-		build:         sm.build,
-		toolchain:     sm.toolchain,
-		app:           streamAppRunner(s, sm.app),
-		copier:        sm.copier,
-		sources:       sm.sources,
-	}
 
 	cfg := &eventLoopConfig{
 		sourceFile:     s.file,
 		pc:             sm.pc,
 		bs:             bs,
 		dirs:           s.dirs,
-		wctx:           wctx,
+		wctx:           newStreamWatchContext(s, sm),
 		ws:             s.ws,
 		hid:            s.hid,
 		fileChangeCh:   s.fileChangeCh,
@@ -184,6 +201,7 @@ func runStreamLoop(ctx context.Context, s *stream, sm *StreamManager,
 		nextPreviewCh:  s.nextPreviewCh,
 		forceRebuildCh: s.forceRebuildCh,
 		inputCh:        s.inputCh,
+		rulesCh:        watchRules(ctx, s.networkRules),
 		idbErrCh:       idbErrCh,
 		onFatal: func(reason, message string) {
 			s.sendStopped(sm.ew, reason, message, "")
@@ -198,4 +216,22 @@ func streamAppRunner(s *stream, fallback AppRunner) AppRunner {
 		return s.appRunner
 	}
 	return fallback
+}
+
+func newStreamWatchContext(s *stream, sm *StreamManager) watchContext {
+	return watchContext{
+		device:        s.deviceUDID,
+		deviceSetPath: sm.deviceSetPath,
+		injection:     s.injection,
+		networkRules:  s.networkRules,
+		streamID:      s.id,
+		serve:         true,
+		strict:        sm.strict,
+		ew:            sm.ew,
+		build:         sm.build,
+		toolchain:     sm.toolchain,
+		app:           streamAppRunner(s, sm.app),
+		copier:        sm.copier,
+		sources:       sm.sources,
+	}
 }

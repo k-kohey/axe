@@ -327,10 +327,11 @@ func compileMainOnlyPipeline(
 // deploy attempts hot-reload via socket, falling back to full app relaunch. message tells the user
 // that the hot reload worked. It returns no error once the thunk is in the app. shown is false if
 // the app cannot show its preview, for example because it crashed.
-func deploy(ctx context.Context, dylibPath, message string, dirs previewDirs, bs *build.Settings, wctx watchContext) (shown bool, err error) {
+func deploy(ctx context.Context, dylibPath, message string, dirs previewDirs, bs *build.Settings, wctx watchContext, ws *watchState) (shown bool, err error) {
 	err = codegen.SendReloadCommand(ctx, dirs.Socket, dylibPath)
 	var previewErr *codegen.PreviewError
 	if errors.As(err, &previewErr) {
+		ws.thunkDylib = dylibPath
 		reportPreviewFailure(ctx, err)
 		return false, nil
 	}
@@ -339,19 +340,26 @@ func deploy(ctx context.Context, dylibPath, message string, dirs previewDirs, bs
 	}
 	if err != nil {
 		slog.Warn("Hot-reload failed, falling back to full relaunch", "err", err)
-		terminateApp(ctx, bs, wctx.device, wctx.deviceSetPath, wctx.app)
-		pid, err := launchWithHotReload(ctx, bs, wctx.injection, dylibPath, dirs.Socket, wctx.device, wctx.deviceSetPath, wctx.app)
-		if err != nil {
-			return false, fmt.Errorf("launch: %w", err)
-		}
-		if err := codegen.ShowAtLaunch(ctx, dirs.Socket, dylibPath, pid); err != nil {
-			reportPreviewFailure(ctx, err)
-			return false, nil
-		}
-		fmt.Fprintln(os.Stderr, "Preview relaunched (full restart).")
-		return true, nil
+		return restartApp(ctx, dylibPath, dirs, bs, wctx, ws)
 	}
+	ws.thunkDylib = dylibPath
 	fmt.Fprintln(os.Stderr, message)
+	return true, nil
+}
+
+// restartApp restarts the installed app with the given thunk. The results are those of deploy.
+func restartApp(ctx context.Context, dylibPath string, dirs previewDirs, bs *build.Settings, wctx watchContext, ws *watchState) (shown bool, err error) {
+	terminateApp(ctx, bs, wctx.device, wctx.deviceSetPath, wctx.app)
+	pid, err := launchWithHotReload(ctx, bs, wctx.injection, dylibPath, dirs.Socket, wctx.device, wctx.deviceSetPath, wctx.app)
+	if err != nil {
+		return false, fmt.Errorf("launch: %w", err)
+	}
+	ws.thunkDylib = dylibPath // before the preview is shown, because the app has loaded it already
+	if err := codegen.ShowAtLaunch(ctx, dirs.Socket, dylibPath, pid); err != nil {
+		reportPreviewFailure(ctx, err)
+		return false, nil
+	}
+	fmt.Fprintln(os.Stderr, "Preview relaunched (full restart).")
 	return true, nil
 }
 

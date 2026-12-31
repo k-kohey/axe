@@ -283,6 +283,7 @@ func Run(opts RunOptions) error {
 		device:        device,
 		deviceSetPath: deviceSetPath,
 		injection:     inj,
+		networkRules:  opts.NetworkRules,
 		streamID:      defaultStreamID,
 		serve:         opts.Serve,
 		strict:        opts.Strict,

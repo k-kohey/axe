@@ -488,7 +488,8 @@ Set `NETWORK_RULES=rules.json` in `.axerc` to use the file without the flag.
 
 The first rule that matches a request wins. A request that matches no rule goes to the network as usual. The flag works with every way to render a preview: oneshot, `watch`, `serve` and `report`.
 
-- axe reads the file once, when it starts. After you edit the file, start `axe preview` again. Hot reload does not apply the change.
+- `watch`, `serve` and the VS Code extension follow the file. When you save it, or a file it names in `bodyFile` or `caFile`, axe relaunches the app with the new rules. It does not build again. If the new content has a mistake, axe prints it and the preview keeps the rules it has.
+- The relaunch resets the app's state, such as scroll position and `@State` values.
 - The rules cover `URLSession`. They do not cover background sessions, `WKWebView`, `Network.framework` or WebSockets.
 
 See the [nethook README](cmd/internal/nethook/README.md) for every field, HTTPS proxies and the full list of limits.

@@ -20,6 +20,7 @@ import (
 // Immutable configuration (device, injection, etc.) lives in watchContext.
 type watchState struct {
 	reloadCounter   int
+	thunkDylib      string // matches the installed app: what it runs, or has to be launched with
 	previewSelector string
 	previewIndex    int               // current 0-based preview index
 	previewCount    int               // total number of #Preview blocks (0 = unknown)
@@ -61,6 +62,7 @@ type watchState struct {
 func newWatchState(thunk *launchThunk, selector string, indexCache *sharedIndexCache, builds *buildLog, maxThunkFiles, preThunkDepth int) *watchState {
 	ws := &watchState{
 		reloadCounter: 1, // 0 was used for the initial launch
+		thunkDylib:    thunk.dylibPath,
 		indexCache:    indexCache,
 		builds:        builds,
 		maxThunkFiles: maxThunkFiles,

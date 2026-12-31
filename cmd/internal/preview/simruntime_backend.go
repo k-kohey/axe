@@ -153,7 +153,13 @@ func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream
 		return
 	}
 
-	s.injection, err = prepareInjection(ctx, s.dirs, bs.DeploymentTarget, sm.networkRules, sm.toolchain)
+	if sm.networkRules != nil {
+		// The file may have changed since serve started. If it has a mistake at this moment,
+		// the stream starts with the rules from the start of serve, which can be older than
+		// the ones that other streams kept. Fixing the mistake updates all streams.
+		s.networkRules = sm.networkRules.Latest()
+	}
+	s.injection, err = prepareInjection(ctx, s.dirs, bs.DeploymentTarget, s.networkRules, sm.toolchain)
 	if err != nil {
 		s.sendStopped(sm.ew, "build_error", err.Error(), "")
 		return
