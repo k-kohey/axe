@@ -254,7 +254,7 @@ func (m *RuntimeManager) checkResponds(ctx context.Context, udid string) error {
 
 func (m *RuntimeManager) connectIDB(ctx context.Context, s *Session) error {
 	s.publish(Event{SessionID: s.id, Time: time.Now(), Status: &StatusEvent{Phase: "starting_idb"}})
-	companion, err := idb.Start(s.deviceUDID, m.deviceSetPath)
+	companion, err := idb.Start(ctx, s.deviceUDID, m.deviceSetPath)
 	if err != nil {
 		return fmt.Errorf("starting idb companion: %w", err)
 	}
