@@ -45,6 +45,8 @@ type watchState struct {
 	shown map[string][]byte
 	// seen is the code that the loop last tried to show, which the app lacks after an error.
 	seen *baseline
+	// reportedFailure is true when serve clients were told last that the code does not compile.
+	reportedFailure bool
 
 	builds *buildLog
 
@@ -62,11 +64,12 @@ type watchState struct {
 // does not show its preview.
 func newWatchState(thunk *launchThunk, previewErr error, selector string, indexCache *sharedIndexCache, builds *buildLog, maxThunkFiles, preThunkDepth int) *watchState {
 	ws := &watchState{
-		reloadCounter: 1, // 0 was used for the initial launch
-		indexCache:    indexCache,
-		builds:        builds,
-		maxThunkFiles: maxThunkFiles,
-		preThunkDepth: preThunkDepth,
+		reloadCounter:   1, // 0 was used for the initial launch
+		reportedFailure: thunk.appStale,
+		indexCache:      indexCache,
+		builds:          builds,
+		maxThunkFiles:   maxThunkFiles,
+		preThunkDepth:   preThunkDepth,
 	}
 	ws.runs(thunk.dylibPath, previewErr)
 	if thunk.appStale {

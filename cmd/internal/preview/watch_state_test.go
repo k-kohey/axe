@@ -1103,3 +1103,67 @@ func TestWatch_FailedLaunchIsRetried(t *testing.T) {
 	f.app.launchErr = nil
 	edit(f.fugaPath, fugaSource, "reload")
 }
+
+func TestWatch_TellsClientsWhenCodeDoesNotCompile(t *testing.T) {
+	t.Parallel()
+	f := newWatchFixture(t)
+	edit, _ := f.watch(true)
+	broken := addProperty(t, hogeSource, "n")
+
+	f.set(errBuild, nil)
+	edit(f.hogePath, broken, "build")
+	f.expectPhase("build_failed")
+	edit(f.hogePath, hogeSource) // nothing to do, but the preview is current again
+	f.expectPhase("running")
+
+	edit(f.hogePath, broken, "build")
+	f.expectPhase("build_failed")
+	f.set(nil, nil)
+	edit(f.hogePath, broken, "build", "launch")
+	f.expectPhase("running")
+
+	f.set(nil, func(string) string { return errorAt(f.hogePath, 6) })
+	mistake := change(t, broken, `"a"`, `"b"`)
+	edit(f.hogePath, mistake)
+	f.expectPhase("build_failed")
+	f.set(nil, nil)
+	edit(f.hogePath, mistake, "reload")
+	f.expectPhase("running")
+}
+
+func TestWatch_TellsClientsWhenSwitchShowsOldCode(t *testing.T) {
+	t.Parallel()
+	f := newWatchFixture(t)
+	f.refer(f.fugaPath, "HogeView")
+	edit, _ := f.watch(true)
+	f.set(errBuild, nil)
+
+	edit(f.hogePath, addProperty(t, hogeSource, "n"), "build")
+	f.switchTo(f.fugaPath, "build", "reload")
+	f.expectPhase("build_failed")
+	edit(f.hogePath, hogeSource)
+	f.expectPhase("running")
+}
+
+func TestWatch_TellsClientsWhenNextPreviewShowsOldCode(t *testing.T) {
+	t.Parallel()
+	f := newWatchFixture(t)
+	f.source = f.fugaPath
+	edit, _ := f.watch(true)
+	f.set(errBuild, nil)
+
+	edit(f.fugaPath, addProperty(t, fugaSource, "n"), "build")
+	f.expect(func() { f.nexts <- struct{}{} }, "reload")
+	f.expectPhase("build_failed")
+}
+
+// A member that only the thunk cannot express is not a mistake of the user.
+func TestWatch_ExcludedMemberIsNoFailedBuild(t *testing.T) {
+	t.Parallel()
+	f := newWatchFixture(t)
+	edit, _ := f.watch(true)
+	f.set(nil, f.rejectTitle)
+
+	edit(f.hogePath, addProperty(t, hogeSource, "n"), "build", "launch")
+	f.expectPhase("running")
+}

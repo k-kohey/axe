@@ -934,10 +934,12 @@ func (x *StreamStopped) GetDiagnostic() string {
 	return ""
 }
 
-// StreamStatus reports progress during stream initialization.
+// StreamStatus reports progress of the launch and of later reloads.
 type StreamStatus struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Phase         string                 `protobuf:"bytes,1,opt,name=phase,proto3" json:"phase,omitempty"` // "booting", "building", "compiling_thunk", "installing", "running"
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// "booting", "reusing_build", "building", "compiling_thunk", "installing", "running", or
+	// "build_failed" when the code does not compile and the previous preview keeps running.
+	Phase         string `protobuf:"bytes,1,opt,name=phase,proto3" json:"phase,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }

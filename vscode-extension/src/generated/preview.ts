@@ -114,9 +114,12 @@ export interface StreamStopped {
   diagnostic: string;
 }
 
-/** StreamStatus reports progress during stream initialization. */
+/** StreamStatus reports progress of the launch and of later reloads. */
 export interface StreamStatus {
-  /** "booting", "building", "compiling_thunk", "installing", "running" */
+  /**
+   * "booting", "reusing_build", "building", "compiling_thunk", "installing", "running", or
+   * "build_failed" when the code does not compile and the previous preview keeps running.
+   */
   phase: string;
 }
 

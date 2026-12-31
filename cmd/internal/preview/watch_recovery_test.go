@@ -368,6 +368,23 @@ func (f *watchFixture) switchTo(path string, want ...string) {
 	f.expect(func() { f.switches <- path }, want...)
 }
 
+// phases returns all phases that were sent to the client.
+func (f *watchFixture) phases() []any {
+	f.t.Helper()
+	var phases []any
+	for _, e := range filterEvents(collectEvents(f.t, &f.events), "s") {
+		phases = append(phases, e.StreamStatus["phase"])
+	}
+	return phases
+}
+
+func (f *watchFixture) expectPhase(want string) {
+	f.t.Helper()
+	if phases := f.phases(); len(phases) == 0 || phases[len(phases)-1] != want {
+		f.t.Errorf("phases = %v, want the last to be %s", phases, want)
+	}
+}
+
 // shows reports whether the last thunk that compiled contains code.
 func (f *watchFixture) shows(code string) bool {
 	f.mu.Lock()
@@ -616,10 +633,7 @@ func TestWatch_RecoversFromFailedRebuild(t *testing.T) {
 
 	f.set(errors.New("does not build"), nil)
 	edit(f.hogePath, withState, "build")
-	events := filterEvents(collectEvents(t, &f.events), "s")
-	if phase := events[len(events)-1].StreamStatus["phase"]; phase != "running" {
-		t.Errorf("last phase = %v, want running because the previous app still is", phase)
-	}
+	f.expectPhase("build_failed")
 
 	// Only a body changes, but the app still lacks the property from before.
 	f.set(nil, nil)
@@ -721,11 +735,7 @@ func TestReload_FailureEndsCompilingPhase(t *testing.T) {
 	if err := reload(t.Context(), job, ws.plan(job, ws.target, ws.seen, false), wctx, ws); err == nil {
 		t.Fatal("expected the reload to fail")
 	}
-	var phases []any
-	for _, e := range filterEvents(collectEvents(t, &f.events), "s") {
-		phases = append(phases, e.StreamStatus["phase"])
-	}
-	if want := []any{"compiling_thunk", "running"}; !slices.Equal(phases, want) {
+	if phases, want := f.phases(), []any{"compiling_thunk", "build_failed"}; !slices.Equal(phases, want) {
 		t.Errorf("phases = %v, want %v", phases, want)
 	}
 }

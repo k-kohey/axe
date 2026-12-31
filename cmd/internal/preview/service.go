@@ -249,7 +249,7 @@ func Run(opts RunOptions) error {
 		return err
 	}
 
-	sendStatus("running")
+	sendStatus(resultPhase(thunk.appStale))
 	done = step.begin("Launching app...")
 	pid, err := launchWithHotReload(ctx, bs, inj, thunk.dylibPath, dirs.Socket, device, deviceSetPath, runtimeApp)
 	done()
