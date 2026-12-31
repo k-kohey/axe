@@ -95,7 +95,7 @@ Processing images is generally slower than processing text. The `axe view` comma
 ## Requirements
 
 - macOS (Apple Silicon)
-- Xcode (command-line tools)
+- One of the latest two major versions of Xcode, with a simulator of one of the latest two major versions of iOS. The deployment target of your app may be older.
 - [`idb_companion`](https://github.com/facebook/idb) — for headless simulator management
 
 ## Install
@@ -176,7 +176,7 @@ Watch the source file for changes and hot-reload the preview. Body-only changes 
 | `--preview` | Select a `#Preview` block by title or index |
 | `--reuse-build` | Skip xcodebuild and reuse previous build artifacts |
 | `--strict` | Require full thunk compilation (no degraded fallback) |
-| `--headless` | Run simulator headlessly without a display window |
+| `--headless` | Run without a Simulator window. Xcode 27 has no Simulator app, so there is no window either way; pass a simulator of `xcrun simctl list devices` with `--device` to see it in Device Hub |
 | `--max-thunk-files` | Maximum number of tracked files for incremental thunk generation (default `32`, `0` = unlimited) |
 | `--pre-thunk-depth` | Dependency depth for initial thunk generation (`0` = target only, `1` = direct deps; default `0`) |
 
@@ -460,7 +460,8 @@ Point axe at the file with `--build-info <file>` or `BUILD_INFO=<file>` in `.axe
 
 ### Preview Macro
 
-- **`#Preview(traits:)` display traits are ignored**: The preview block itself works, but trait parameters such as `.landscapeLeft` have no effect.
+- **`#Preview(traits:)` traits are ignored**: The preview itself is shown, but `.landscapeLeft`, `.sizeThatFitsLayout` etc. have no effect. `.modifier(...)` is not applied either; axe prints a warning, because the content may depend on it.
+- **`PreviewProvider`, widget previews and `#Preview(arguments:)` are not supported**.
 
 ### Platform
 

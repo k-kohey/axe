@@ -320,3 +320,12 @@ func TestCompileThunk_ErrorPropagation(t *testing.T) {
 		})
 	}
 }
+
+func TestThunkDeploymentTarget(t *testing.T) {
+	tests := map[string]string{"15.0": "17.0", "16.4": "17.0", "17.0": "17.0", "17.2": "17.2", "26.2": "26.2", "": ""}
+	for in, want := range tests {
+		if got := thunkDeploymentTarget(in); got != want {
+			t.Errorf("thunkDeploymentTarget(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

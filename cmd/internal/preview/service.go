@@ -92,6 +92,11 @@ func Run(opts RunOptions) error {
 
 	br, tc, ar, fc, sl := defaultRunners()
 
+	// Fail before the slow build and boot if there is nothing to preview.
+	if _, err := analysis.FindPreview(opts.SourceFile, opts.PreviewSelector); err != nil {
+		return err
+	}
+
 	// Oneshot mode: delegate to PreviewSession for a single Build+Boot cycle.
 	if !opts.Watch && !opts.Serve {
 		return runOneshot(ctx, opts, br, tc, ar, fc)
@@ -278,6 +283,7 @@ func Run(opts RunOptions) error {
 		sendStopped("runtime_error", err.Error(), "")
 		return err
 	}
+	reportPreviewFailure(ctx, waitForPreview(ctx, dirs.Socket, dylibPath))
 
 	// Count previews for StreamStarted.
 	previewCount := 0
@@ -304,10 +310,6 @@ func Run(opts RunOptions) error {
 	if compileResult.Degraded {
 		sendStatus("degraded")
 		slog.Warn("Running in degraded mode: hot-reload not available")
-		if err := codegen.WaitForReady(ctx, dirs.Socket); err != nil {
-			sendStopped("runtime_error", err.Error(), "")
-			return err
-		}
 		fmt.Fprintln(os.Stderr, "Preview launched in degraded mode (hot-reload disabled).")
 
 		// Block until termination signal or fatal event.
@@ -423,7 +425,7 @@ func runOneshot(ctx context.Context, opts RunOptions, br BuildRunner, tc Toolcha
 	})
 	if err == nil && opts.OnScreenshot != nil {
 		var data []byte
-		data, err = sess.Screenshot(ctx)
+		data, err = sess.StillScreenshot(ctx)
 		if err == nil {
 			err = opts.OnScreenshot(ctx, data)
 		}

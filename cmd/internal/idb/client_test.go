@@ -3,11 +3,15 @@ package idb
 import (
 	"context"
 	"net"
+	"strings"
 	"testing"
+	"time"
 
 	pb "github.com/k-kohey/axe/internal/idb/idbproto"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 )
 
 // mockCompanionServer implements the CompanionService for testing.
@@ -17,6 +21,7 @@ type mockCompanionServer struct {
 	describeResp    *pb.TargetDescriptionResponse
 	screenshotResp  *pb.ScreenshotResponse
 	hidEvents       []*pb.HIDEvent
+	hidErr          error // returned after the first event
 	videoStartCalls int
 }
 
@@ -35,6 +40,9 @@ func (s *mockCompanionServer) Hid(stream grpc.ClientStreamingServer[pb.HIDEvent,
 			break
 		}
 		s.hidEvents = append(s.hidEvents, evt)
+		if s.hidErr != nil {
+			return s.hidErr
+		}
 	}
 	return stream.SendAndClose(&pb.HIDResponse{})
 }
@@ -290,6 +298,28 @@ func TestClient_TouchDownMoveUp(t *testing.T) {
 	}
 	if p := last.GetAction().GetTouch().GetPoint(); p.X != 100 || p.Y != 500 {
 		t.Errorf("unexpected last point: %v", p)
+	}
+}
+
+func TestClient_TouchReportsWhyItWasRefused(t *testing.T) {
+	const reason = "SimulatorKit is required for HID interactions"
+	addr := startMockServer(t, &mockCompanionServer{hidErr: status.Error(codes.Internal, reason)})
+	client, err := NewClient(addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = client.Close() }()
+
+	stream, err := client.OpenHIDStream(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Events are sent without waiting for the server, so its refusal shows up in a later one.
+	for deadline := time.Now().Add(5 * time.Second); err == nil && time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		err = client.TouchMove(stream, 100, 200)
+	}
+	if err == nil || !strings.Contains(err.Error(), reason) {
+		t.Errorf("error = %v, want the reason %q", err, reason)
 	}
 }
 

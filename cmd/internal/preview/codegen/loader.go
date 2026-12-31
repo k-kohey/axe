@@ -21,9 +21,10 @@ import (
 //  1. Reads the Unix domain socket path from AXE_PREVIEW_SOCKET_PATH env var
 //  2. Spawns a background pthread that listens on that socket
 //  3. For each connection: reads a dylib path, dlopen()s it, calls
-//     axe_preview_refresh via dlsym to replace rootViewController with preview content
-//  4. Registers a UIApplicationDidBecomeActiveNotification observer (+fallback timer)
-//     for initial preview refresh on app launch
+//     axe_preview_refresh via dlsym to replace rootViewController with preview content,
+//     and answers "ERR:<why the dylib did not load>" or what axe_preview_refresh returned:
+//     "OK", "OK:<warning>" or "PREVIEW_ERR:<why the preview cannot be shown>"
+//  4. Shows the preview injected at launch once the app has set up its UI
 //
 //go:embed loader_source/loader.m
 var loaderSource string
@@ -147,9 +148,23 @@ func WaitForReady(ctx context.Context, socketPath string) error {
 	return nil
 }
 
+// PreviewError reports that the thunk was loaded into the app but its #Preview cannot
+// be shown. Unlike a failed load, relaunching the app would not help.
+type PreviewError struct {
+	Message string
+}
+
+func (e *PreviewError) Error() string {
+	return "cannot show the preview: " + e.Message
+}
+
+// reloadTimeout covers an app that keeps its main thread busy while it launches.
+const reloadTimeout = 15 * time.Second
+
 // SendReloadCommand connects to the loader's Unix domain socket and sends
 // a dylib path for hot-reload. It retries with exponential backoff if the
-// socket is not yet ready.
+// socket is not yet ready. It returns a *PreviewError if the dylib was loaded
+// but its #Preview cannot be shown.
 func SendReloadCommand(ctx context.Context, socketPath, dylibPath string) error {
 	conn, err := dialWithRetry(ctx, socketPath, sendReloadBackoffs)
 	if err != nil {
@@ -157,7 +172,7 @@ func SendReloadCommand(ctx context.Context, socketPath, dylibPath string) error 
 	}
 	defer func() { _ = conn.Close() }()
 
-	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+	_ = conn.SetDeadline(time.Now().Add(reloadTimeout))
 
 	if _, err := fmt.Fprintf(conn, "%s\n", dylibPath); err != nil {
 		return fmt.Errorf("sending dylib path: %w", err)
@@ -168,12 +183,19 @@ func SendReloadCommand(ctx context.Context, socketPath, dylibPath string) error 
 		if err := scanner.Err(); err != nil {
 			return fmt.Errorf("reading response: %w", err)
 		}
-		return fmt.Errorf("no response from loader")
+		return fmt.Errorf("no response from loader: the app may have crashed while showing the preview")
 	}
 
 	resp := scanner.Text()
+	if after, ok := strings.CutPrefix(resp, "PREVIEW_ERR:"); ok {
+		return &PreviewError{Message: after}
+	}
 	if after, ok := strings.CutPrefix(resp, "ERR:"); ok {
 		return fmt.Errorf("loader error: %s", after)
+	}
+	if after, ok := strings.CutPrefix(resp, "OK:"); ok {
+		slog.Warn(after)
+		return nil
 	}
 	if resp != "OK" {
 		return fmt.Errorf("unexpected loader response: %s", resp)

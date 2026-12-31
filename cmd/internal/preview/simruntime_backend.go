@@ -161,6 +161,7 @@ func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream
 		s.sendStopped(sm.ew, "runtime_error", err.Error(), "")
 		return
 	}
+	reportPreviewFailure(ctx, waitForPreview(ctx, s.dirs.Socket, dylibPath))
 
 	previewCount := 0
 	if blocks, parseErr := analysis.PreviewBlocks(s.file); parseErr == nil {

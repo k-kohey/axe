@@ -339,6 +339,7 @@ func rebuildAndRelaunch(ctx context.Context, sourceFile string, pc ProjectConfig
 	if err := launchWithHotReload(ctx, bs, wctx.loaderPath, dylibPath, dirs.Socket, wctx.device, wctx.deviceSetPath, wctx.app); err != nil {
 		return fmt.Errorf("launch: %w", err)
 	}
+	reportPreviewFailure(ctx, waitForPreview(ctx, dirs.Socket, dylibPath))
 
 	// Recompute transitive dependency graph after rebuild.
 	// Skip if context is cancelled; the caller will handle shutdown.
