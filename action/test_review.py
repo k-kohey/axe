@@ -190,6 +190,21 @@ class MainTest(unittest.TestCase):
         self.assertEqual(Path("Config").read_text(), "changed by an earlier step")
         self.assertEqual(git("stash", "list"), "")
 
+    def test_accepts_files_rewritten_with_the_same_content(self):
+        self.commit_both()
+        os.utime("Config", (0, 0))
+        self.assertEqual(self.run_main("capture", compare=True), "captured=true\n")
+        self.assertEqual(len(self.calls()), 2)
+        self.assertEqual(git("rev-parse", "HEAD"), self.head)
+
+    def test_restores_changes_next_to_rewritten_files(self):
+        self.commit_both()
+        os.utime("Test.swift", (0, 0))
+        Path("Config").write_text("changed by an earlier step")
+        self.run_main("capture", compare=True)
+        self.assertEqual(Path("Config").read_text(), "changed by an earlier step")
+        self.assertEqual(git("rev-parse", "HEAD"), self.head)
+
     def test_returns_to_a_branch(self):
         self.commit_both()
         git("checkout", "-q", "main")
