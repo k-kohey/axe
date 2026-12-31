@@ -2,12 +2,18 @@ package idb
 
 import (
 	"context"
+	"fmt"
 	"net"
+	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	pb "github.com/k-kohey/axe/internal/idb/idbproto"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 )
 
 // mockCompanionServer implements the CompanionService for testing.
@@ -17,6 +23,7 @@ type mockCompanionServer struct {
 	describeResp    *pb.TargetDescriptionResponse
 	screenshotResp  *pb.ScreenshotResponse
 	hidEvents       []*pb.HIDEvent
+	hidErr          error // returned after the first event
 	videoStartCalls int
 }
 
@@ -35,6 +42,9 @@ func (s *mockCompanionServer) Hid(stream grpc.ClientStreamingServer[pb.HIDEvent,
 			break
 		}
 		s.hidEvents = append(s.hidEvents, evt)
+		if s.hidErr != nil {
+			return s.hidErr
+		}
 	}
 	return stream.SendAndClose(&pb.HIDResponse{})
 }
@@ -190,6 +200,60 @@ func TestClient_Text(t *testing.T) {
 	}
 }
 
+func TestClient_TextSendsKeycodes(t *testing.T) {
+	srv := &mockCompanionServer{}
+	client, err := NewClient(startMockServer(t, srv))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = client.Close() }()
+
+	if err := client.Text(context.Background(), "a B?"); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, e := range srv.hidEvents {
+		press := e.GetPress()
+		got = append(got, fmt.Sprint(press.GetAction().GetKey().GetKeycode(), press.GetDirection()))
+	}
+	want := []string{
+		"4 DOWN", "4 UP",
+		"44 DOWN", "44 UP",
+		"225 DOWN", "5 DOWN", "5 UP", "225 UP",
+		"225 DOWN", "56 DOWN", "56 UP", "225 UP",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("keys = %v, want %v", got, want)
+	}
+
+	srv.hidEvents = nil
+	if err := client.Text(context.Background(), "aあ"); err == nil || !strings.Contains(err.Error(), "あ") {
+		t.Errorf("error = %v, want one that names the character", err)
+	}
+	if len(srv.hidEvents) != 0 {
+		t.Errorf("typed %d events of a text that cannot be typed", len(srv.hidEvents))
+	}
+}
+
+func TestKeyForCoversASCII(t *testing.T) {
+	type stroke struct {
+		key   uint64
+		shift bool
+	}
+	seen := map[stroke]rune{}
+	for ch := ' '; ch <= '~'; ch++ {
+		key, shift, ok := keyFor(ch)
+		if !ok {
+			t.Errorf("no key for %q", ch)
+			continue
+		}
+		if other, dup := seen[stroke{key, shift}]; dup {
+			t.Errorf("%q and %q have the same key", other, ch)
+		}
+		seen[stroke{key, shift}] = ch
+	}
+}
+
 func TestClient_VideoStream(t *testing.T) {
 	srv := &mockCompanionServer{}
 	addr := startMockServer(t, srv)
@@ -290,6 +354,28 @@ func TestClient_TouchDownMoveUp(t *testing.T) {
 	}
 	if p := last.GetAction().GetTouch().GetPoint(); p.X != 100 || p.Y != 500 {
 		t.Errorf("unexpected last point: %v", p)
+	}
+}
+
+func TestClient_TouchReportsWhyItWasRefused(t *testing.T) {
+	const reason = "SimulatorKit is required for HID interactions"
+	addr := startMockServer(t, &mockCompanionServer{hidErr: status.Error(codes.Internal, reason)})
+	client, err := NewClient(addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = client.Close() }()
+
+	stream, err := client.OpenHIDStream(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Events are sent without waiting for the server, so its refusal shows up in a later one.
+	for deadline := time.Now().Add(5 * time.Second); err == nil && time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		err = client.TouchMove(stream, 100, 200)
+	}
+	if err == nil || !strings.Contains(err.Error(), reason) {
+		t.Errorf("error = %v, want the reason %q", err, reason)
 	}
 }
 

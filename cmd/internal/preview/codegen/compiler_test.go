@@ -114,7 +114,7 @@ func TestCompileThunk_CompileSwiftArgs(t *testing.T) {
 	cfg := CompileConfig{
 		ModuleName:          "TestModule",
 		BuiltProductsDir:    filepath.Join(tmpDir, "products"),
-		DeploymentTarget:    "17.0",
+		DeploymentTarget:    "15.0",
 		SwiftVersion:        "6.0",
 		ExtraIncludePaths:   []string{"/extra/include"},
 		ExtraFrameworkPaths: []string{"/extra/framework"},
@@ -147,7 +147,7 @@ func TestCompileThunk_CompileSwiftArgs(t *testing.T) {
 	if !strings.Contains(compileArgs, "-sdk /sdk/iphonesimulator") {
 		t.Error("compile args should contain -sdk")
 	}
-	if !strings.Contains(compileArgs, "-target arm64-apple-ios17.0-simulator") {
+	if !strings.Contains(compileArgs, "-target arm64-apple-ios15.0-simulator") {
 		t.Errorf("compile args should contain target, got: %s", compileArgs)
 	}
 	if !strings.Contains(compileArgs, "-module-name TestModule_PreviewReplacement_HogeView_3") {

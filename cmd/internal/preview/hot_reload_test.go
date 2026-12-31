@@ -305,6 +305,8 @@ struct V: View {
         Text("Hello")
     }
 }
+
+#Preview { V() }
 `), 0o644); err != nil {
 		t.Fatal(err)
 	}

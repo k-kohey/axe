@@ -6,10 +6,12 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/k-kohey/axe/internal/preview/build"
 	"github.com/k-kohey/axe/internal/preview/buildlock"
+	"github.com/k-kohey/axe/internal/preview/codegen"
 	"howett.net/plist"
 )
 
@@ -156,18 +158,43 @@ func rewriteEmbeddedAppExtensionBundleID(plistPath, originalBundleID, bundleID s
 	}
 }
 
-// launchWithHotReload launches the app with both the loader dylib and the
-// initial thunk dylib injected, plus the socket path for hot-reload communication.
-func launchWithHotReload(ctx context.Context, bs *build.Settings, loaderPath, thunkPath, socketPath string, device, deviceSetPath string, ar AppRunner) error {
-	insertLibs := loaderPath + ":" + thunkPath
+// launchWithHotReload launches the app with the injected libraries and the
+// initial thunk dylib, plus the socket path for hot-reload communication.
+func launchWithHotReload(ctx context.Context, bs *build.Settings, inj injection, thunkPath, socketPath string, device, deviceSetPath string, ar AppRunner) error {
+	libraries := slices.Concat(inj.libraries, []string{thunkPath})
 
 	env := map[string]string{
-		"SIMCTL_CHILD_DYLD_INSERT_LIBRARIES":   insertLibs,
+		"SIMCTL_CHILD_DYLD_INSERT_LIBRARIES":   strings.Join(libraries, ":"),
 		"SIMCTL_CHILD_AXE_PREVIEW_SOCKET_PATH": socketPath,
 		"SIMCTL_CHILD_SWIFTUI_VIEW_DEBUG":      "287",
 	}
+	for name, value := range inj.env {
+		env["SIMCTL_CHILD_"+name] = value
+	}
 
 	return ar.Launch(ctx, device, bs.BundleID, deviceSetPath, env, nil)
+}
+
+// waitForPreview waits until the launched app shows the preview of the thunk at thunkPath.
+// The explicit request makes the first mount deterministic, and its answer is the only
+// way to learn that the app crashed or that the preview cannot be shown.
+func waitForPreview(ctx context.Context, socketPath, thunkPath string) error {
+	if err := codegen.WaitForReady(ctx, socketPath); err != nil {
+		return fmt.Errorf("wait for ready: %w", err)
+	}
+	if err := codegen.SendReloadCommand(ctx, socketPath, thunkPath); err != nil {
+		return fmt.Errorf("initial reload: %w", err)
+	}
+	return nil
+}
+
+// reportPreviewFailure tells the user of watch and serve that the preview is not shown.
+// The session goes on, because the user fixes the cause by editing the source.
+func reportPreviewFailure(ctx context.Context, err error) {
+	if err == nil || ctx.Err() != nil {
+		return
+	}
+	fmt.Fprintf(os.Stderr, "Preview failed: %v\n", err)
 }
 
 // makeWritable adds owner write permission to every file and directory under root.

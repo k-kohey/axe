@@ -10,7 +10,6 @@ import (
 
 	"github.com/k-kohey/axe/internal/preview/analysis"
 	"github.com/k-kohey/axe/internal/preview/build"
-	"github.com/k-kohey/axe/internal/preview/codegen"
 	pb "github.com/k-kohey/axe/internal/preview/previewproto"
 	"github.com/k-kohey/axe/internal/simruntime"
 )
@@ -102,6 +101,12 @@ func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream
 		}
 	}
 
+	// Fail before the slow boot and build if there is nothing to preview.
+	if _, err := analysis.FindPreview(s.file, "0"); err != nil {
+		s.sendStopped(sm.ew, "build_error", err.Error(), "")
+		return
+	}
+
 	sendStatus("booting")
 	info, err := sm.runtime.CreateSession(ctx, simruntime.CreateSessionRequest{
 		DeviceType: s.deviceType,
@@ -149,17 +154,23 @@ func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream
 		return
 	}
 
-	loaderPath, err := codegen.CompileLoader(ctx, s.dirs.Loader, bs.DeploymentTarget, sm.toolchain)
+	s.injection, err = prepareInjection(ctx, s.dirs, bs.DeploymentTarget, sm.networkRules, sm.toolchain)
 	if err != nil {
 		s.sendStopped(sm.ew, "build_error", err.Error(), "")
 		return
 	}
-	s.loaderPath = loaderPath
 
 	sendStatus("running")
-	if err := launchWithHotReload(ctx, bs, loaderPath, dylibPath, s.dirs.Socket, info.DeviceUDID, sm.deviceSetPath, s.appRunner); err != nil {
+	if err := launchWithHotReload(ctx, bs, s.injection, dylibPath, s.dirs.Socket, info.DeviceUDID, sm.deviceSetPath, s.appRunner); err != nil {
 		s.sendStopped(sm.ew, "runtime_error", err.Error(), "")
 		return
+	}
+	if err := waitForPreview(ctx, s.dirs.Socket, dylibPath); err != nil {
+		if s.degraded && ctx.Err() == nil {
+			s.sendStopped(sm.ew, "runtime_error", err.Error(), "")
+			return
+		}
+		reportPreviewFailure(ctx, err)
 	}
 
 	previewCount := 0

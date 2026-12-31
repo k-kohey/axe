@@ -1,9 +1,11 @@
 package preview
 
 import (
+	"bufio"
 	"context"
 	"encoding/base64"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -576,6 +578,44 @@ func useFastSimRuntimeLauncher(t *testing.T, sm *StreamManager, bs *build.Settin
 		if err := runDegradedStreamLoop(ctx, s, sm, idbErrCh); err != nil {
 			return
 		}
+	}
+}
+
+func TestStream_RemovedWhileDegradedPreviewStarts(t *testing.T) {
+	tmpDir := t.TempDir()
+	pc, bs, copier := setupSimRuntimeStreamTestProject(t, tmpDir)
+	source := filepath.Join(tmpDir, "ContentView.swift")
+	if err := os.WriteFile(source, []byte("import SwiftUI\nstruct ContentView: View { var body: some View { Text(\"Hi\") } }\n#Preview { ContentView() }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var buf syncBuffer
+	// Without a source lister the full thunk fails, so the stream starts degraded.
+	sm := NewRuntimeStreamManager(newFakeSimRuntimeManager(), protocol.NewEventWriter(&buf), pc, filepath.Join(tmpDir, "device-set"),
+		sessionPreparer(t, pc, filepath.Join(tmpDir, "build"), bs), &fakeBuildRunner{}, &sessionToolchainRunner{sdkPathResult: "/fake/sdk"},
+		&fakeAppRunner{}, copier, &errSourceLister{}, false, 32, 0)
+	dirs, err := newPreviewDirs(pc.PrimaryPath(), "SIMRUNTIME-UDID")
+	if err != nil {
+		t.Fatal(err)
+	}
+	asked, release := make(chan struct{}, 8), make(chan struct{})
+	defer close(release)
+	startFakeSocketCustom(t, dirs.Socket, func(conn net.Conn) {
+		if scanner := bufio.NewScanner(conn); scanner.Scan() {
+			asked <- struct{}{}
+			<-release // the preview never finishes loading
+		}
+	})
+
+	sm.HandleCommand(t.Context(), &pb.Command{StreamId: "a", Payload: &pb.Command_AddStream{AddStream: &pb.AddStream{File: source, DeviceType: "d", Runtime: "r"}}})
+	select {
+	case <-asked:
+	// Without prebuilt helpers, as on CI, the stream first builds the index reader.
+	case <-time.After(5 * time.Minute):
+		t.Fatalf("the preview was not requested: %s", buf.Bytes())
+	}
+	sm.HandleCommand(t.Context(), &pb.Command{StreamId: "a", Payload: &pb.Command_RemoveStream{RemoveStream: &pb.RemoveStream{}}})
+	if out := string(buf.Bytes()); !strings.Contains(out, "removed") || strings.Contains(out, "runtime_error") {
+		t.Errorf("removing the stream was reported as an error: %s", out)
 	}
 }
 

@@ -56,6 +56,10 @@ func runEventLoop(ctx context.Context, cfg *eventLoopConfig) error {
 	trackedSet := buildTrackedSet(cfg.ws.trackedFiles)
 	cfg.ws.mu.Unlock()
 
+	inputCtx, stopInput := context.WithCancel(ctx)
+	defer stopInput()
+	go forwardInput(inputCtx, cfg.inputCh, cfg.hid)
+
 	db := watch.NewDebouncer()
 	defer db.Stop()
 
@@ -133,11 +137,6 @@ func runEventLoop(ctx context.Context, cfg *eventLoopConfig) error {
 			// rebuildAndRelaunch updates ws.trackedFiles; sync local state.
 			trackedSet = refreshTrackedState(cfg.ws)
 
-		case input := <-cfg.inputCh:
-			if cfg.hid != nil {
-				cfg.hid.HandleInput(ctx, input)
-			}
-
 		case <-cfg.bootDiedCh:
 			msg := "simulator crashed unexpectedly"
 			if cfg.bootErr != nil {
@@ -170,7 +169,7 @@ func runStreamLoop(ctx context.Context, s *stream, sm *StreamManager,
 	wctx := watchContext{
 		device:        s.deviceUDID,
 		deviceSetPath: sm.deviceSetPath,
-		loaderPath:    s.loaderPath,
+		injection:     s.injection,
 		streamID:      s.id,
 		serve:         true,
 		ew:            sm.ew,
@@ -224,6 +223,10 @@ func runDegradedStreamLoop(ctx context.Context, s *stream, sm *StreamManager, id
 		}
 	}
 
+	inputCtx, stopInput := context.WithCancel(ctx)
+	defer stopInput()
+	go forwardInput(inputCtx, s.inputCh, s.hid)
+
 	for {
 		select {
 		case <-ctx.Done():
@@ -240,11 +243,6 @@ func runDegradedStreamLoop(ctx context.Context, s *stream, sm *StreamManager, id
 		case <-s.forceRebuildCh:
 			slog.Info("ForceRebuild rejected in degraded mode", "streamId", s.id)
 			sendDegradedRejection()
-
-		case input := <-s.inputCh:
-			if s.hid != nil {
-				s.hid.HandleInput(ctx, input)
-			}
 
 		case err, ok := <-idbErrCh:
 			if ok && err != nil {

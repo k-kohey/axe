@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/k-kohey/axe/internal/nethook"
 	"github.com/k-kohey/axe/internal/preview/build"
 	pb "github.com/k-kohey/axe/internal/preview/previewproto"
 	"github.com/k-kohey/axe/internal/preview/protocol"
@@ -38,11 +39,11 @@ type stream struct {
 	fileChangeCh   chan string // from shared watcher
 
 	// Runtime state (set during stream initialization in the launcher).
-	dirs       previewDirs
-	hid        inputHandler
-	appRunner  AppRunner
-	ws         *watchState
-	loaderPath string
+	dirs      previewDirs
+	hid       inputHandler
+	appRunner AppRunner
+	ws        *watchState
+	injection injection
 
 	// Prevents duplicate StreamStopped events.
 	stoppedOnce sync.Once
@@ -94,6 +95,9 @@ type StreamManager struct {
 
 	// Shared file watcher (set by RunServe before starting command loop).
 	watcher *watch.SharedWatcher
+
+	// Network rules for every stream (set by RunServe before starting command loop, nil = none).
+	networkRules *nethook.Rules
 
 	// Incremental thunk configuration.
 	maxThunkFiles int // max tracked files for incremental thunk
@@ -183,7 +187,7 @@ func (sm *StreamManager) handleAddStream(ctx context.Context, streamID string, a
 		switchFileCh:   make(chan string, 1),
 		nextPreviewCh:  make(chan struct{}, 1),
 		forceRebuildCh: make(chan struct{}, 1),
-		inputCh:        make(chan *pb.Input, 1),
+		inputCh:        make(chan *pb.Input, inputQueueSize),
 		fileChangeCh:   make(chan string, 1),
 	}
 	sm.streams[streamID] = s
@@ -270,11 +274,7 @@ func (sm *StreamManager) handleInput(streamID string, input *pb.Input) {
 		slog.Warn("Input for unknown streamId", "streamId", streamID)
 		return
 	}
-	select {
-	case s.inputCh <- input:
-	default:
-		slog.Debug("Input command dropped (stream busy)", "streamId", streamID)
-	}
+	queueInput(s.inputCh, input)
 }
 
 // runStream executes the stream lifecycle in a goroutine with panic recovery

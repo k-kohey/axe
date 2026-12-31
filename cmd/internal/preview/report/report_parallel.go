@@ -136,7 +136,7 @@ func runParallelCapture(ctx context.Context, opts ReportOptions, blocks []fileBl
 	for workerIdx := range conc {
 		wg.Go(func() {
 			// Create a PreviewSession per worker. Build is cached by Preparer,
-			// so only Boot + Install + Loader run per worker.
+			// so only Boot + Install + injected libraries run per worker.
 			br, tc, ar, fc := preview.DefaultSessionRunners()
 			sess, sessErr := preview.NewPreviewSession(ctx, preview.SessionConfig{
 				PC:             opts.PC,
@@ -145,6 +145,7 @@ func runParallelCapture(ctx context.Context, opts ReportOptions, blocks []fileBl
 				DeviceSetPath:  setPath,
 				Preparer:       preparer,
 				ReuseBuild:     opts.ReuseBuild,
+				NetworkRules:   opts.NetworkRules,
 				BuildRunner:    br,
 				Toolchain:      tc,
 				AppRunner:      ar,
@@ -219,7 +220,7 @@ func runParallelCapture(ctx context.Context, opts ReportOptions, blocks []fileBl
 				}
 
 				if fileErr != nil {
-					if job.retryCount < captureMaxRetries-1 {
+					if job.retryCount < captureMaxRetries-1 && !isPermanent(fileErr) {
 						job.retryCount++
 						slog.Warn("file capture failed, retrying",
 							"file", filepath.Base(job.fb.file),
