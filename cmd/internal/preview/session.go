@@ -1,6 +1,7 @@
 package preview
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -173,11 +174,10 @@ func NewPreviewSession(ctx context.Context, cfg SessionConfig) (*PreviewSession,
 }
 
 // CapturePreview compiles a main-only thunk for the given source file and
-// delivers it to the running app. On the first call, a cold start (terminate →
-// launch → WaitForReady → SendReloadCommand) is performed. The explicit reload
-// after launch makes the initial preview mount deterministic instead of relying
-// on the loader's best-effort startup hook. Subsequent calls use hot-reload via
-// SendReloadCommand, falling back to cold start on failure.
+// delivers it to the running app. On the first call, a cold start is performed.
+// Subsequent calls use hot-reload via SendReloadCommand, falling back to cold
+// start on failure. A *codegen.PreviewError is returned as is: the session stays
+// usable, because the app is still running.
 func (s *PreviewSession) CapturePreview(ctx context.Context, req CaptureRequest) error {
 	counter := s.reloadCounter
 	dylibPath, err := compileMainOnlyPipeline(ctx, req.SourceFile, s.bs, s.dirs, req.PreviewSelector, counter, s.cfg.Toolchain)
@@ -185,26 +185,19 @@ func (s *PreviewSession) CapturePreview(ctx context.Context, req CaptureRequest)
 		return fmt.Errorf("compile thunk: %w", err)
 	}
 
-	if s.appLaunched {
-		if err := codegen.SendReloadCommand(ctx, s.dirs.Socket, dylibPath); err != nil {
-			if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-				return fmt.Errorf("hot-reload canceled: %w", err)
-			}
-			slog.Warn("Hot-reload failed, falling back to cold start", "err", err)
-			s.appLaunched = false
-		}
+	mountErr := s.mount(ctx, dylibPath)
+	var previewErr *codegen.PreviewError
+	if mountErr != nil && !errors.As(mountErr, &previewErr) {
+		return mountErr
 	}
 
-	if !s.appLaunched {
-		if err := s.coldStart(ctx, dylibPath); err != nil {
-			return err
-		}
-	}
-
-	// Increment counter AFTER successful reload/launch, before OnReady.
-	// This ensures dlopen sees a unique path on retry (avoids cache hit).
+	// Increment counter once the app has loaded the dylib, before OnReady.
+	// This ensures dlopen sees a unique path next time (avoids cache hit).
 	s.reloadCounter++
 	cleanOldDylibs(s.dirs.Thunk, counter-1)
+	if mountErr != nil {
+		return mountErr
+	}
 
 	if req.OnReady != nil {
 		if err := req.OnReady(ctx, s.cfg.DeviceUDID, s.cfg.DeviceSetPath); err != nil {
@@ -215,8 +208,24 @@ func (s *PreviewSession) CapturePreview(ctx context.Context, req CaptureRequest)
 	return nil
 }
 
-// coldStart terminates any running app, launches fresh, waits for the loader
-// socket, then explicitly asks the loader to mount the preview dylib.
+// mount shows the preview of the dylib in the running app, or in a new one.
+func (s *PreviewSession) mount(ctx context.Context, dylibPath string) error {
+	if s.appLaunched {
+		err := codegen.SendReloadCommand(ctx, s.dirs.Socket, dylibPath)
+		var previewErr *codegen.PreviewError
+		if err == nil || errors.As(err, &previewErr) {
+			return err
+		}
+		if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return fmt.Errorf("hot-reload canceled: %w", err)
+		}
+		slog.Warn("Hot-reload failed, falling back to cold start", "err", err)
+		s.appLaunched = false
+	}
+	return s.coldStart(ctx, dylibPath)
+}
+
+// coldStart terminates any running app, launches fresh and waits for the preview.
 func (s *PreviewSession) coldStart(ctx context.Context, dylibPath string) error {
 	appRunner := newSimRuntimeAppRunner(s.runtime, s.sessionID)
 	terminateApp(ctx, s.bs, s.cfg.DeviceUDID, s.cfg.DeviceSetPath, appRunner)
@@ -225,19 +234,77 @@ func (s *PreviewSession) coldStart(ctx context.Context, dylibPath string) error 
 		return fmt.Errorf("launch: %w", err)
 	}
 
-	if err := codegen.WaitForReady(ctx, s.dirs.Socket); err != nil {
-		return fmt.Errorf("wait for ready: %w", err)
-	}
-	if err := codegen.SendReloadCommand(ctx, s.dirs.Socket, dylibPath); err != nil {
-		return fmt.Errorf("initial reload: %w", err)
-	}
-
-	s.appLaunched = true
-	return nil
+	err := waitForPreview(ctx, s.dirs.Socket, dylibPath)
+	var previewErr *codegen.PreviewError
+	s.appLaunched = err == nil || errors.As(err, &previewErr)
+	return err
 }
 
+// Screenshot captures the screen at once.
 func (s *PreviewSession) Screenshot(ctx context.Context) ([]byte, error) {
+	return s.pictureOfApp(ctx, s.captureScreen)
+}
+
+func (s *PreviewSession) captureScreen(ctx context.Context) ([]byte, error) {
 	return s.runtime.Screenshot(ctx, s.sessionID)
+}
+
+// pictureOfApp returns the picture that capture takes, or an error if the app is gone by
+// then: a picture of the home screen must not pass for the preview.
+func (s *PreviewSession) pictureOfApp(ctx context.Context, capture func(context.Context) ([]byte, error)) ([]byte, error) {
+	picture, err := capture(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := codegen.Ping(ctx, s.dirs.Socket); err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		s.appLaunched = false
+		return nil, fmt.Errorf("the app did not survive the preview: %w", err)
+	}
+	return picture, nil
+}
+
+// Pace of StillScreenshot. The launch animation takes well under a second; the timeout is
+// for previews that never stop moving.
+const (
+	stillInterval = 200 * time.Millisecond
+	stillTimeout  = 3 * time.Second
+)
+
+// StillScreenshot captures the screen once it has stopped changing, so that the picture
+// does not show the app fading in. A preview that keeps moving is captured as it is
+// after stillTimeout.
+func (s *PreviewSession) StillScreenshot(ctx context.Context) ([]byte, error) {
+	return s.pictureOfApp(ctx, func(ctx context.Context) ([]byte, error) {
+		return captureStill(ctx, s.captureScreen, stillInterval, stillTimeout)
+	})
+}
+
+// captureStill calls capture until two pictures in a row are identical or timeout has passed,
+// and returns the last one.
+func captureStill(ctx context.Context, capture func(context.Context) ([]byte, error), interval, timeout time.Duration) ([]byte, error) {
+	deadline := time.Now().Add(timeout)
+	previous, err := capture(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(interval):
+		}
+		current, err := capture(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if bytes.Equal(current, previous) || time.Now().After(deadline) {
+			return current, nil
+		}
+		previous = current
+	}
 }
 
 // Close terminates the app, removes the socket, and stops the runtime session.

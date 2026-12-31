@@ -11,6 +11,7 @@ import (
 
 	"github.com/k-kohey/axe/internal/preview/build"
 	"github.com/k-kohey/axe/internal/preview/buildlock"
+	"github.com/k-kohey/axe/internal/preview/codegen"
 	"howett.net/plist"
 )
 
@@ -191,6 +192,28 @@ func launchWithHotReload(ctx context.Context, bs *build.Settings, inj injection,
 	}
 
 	return ar.Launch(ctx, device, bs.BundleID, deviceSetPath, env, nil)
+}
+
+// waitForPreview waits until the launched app shows the preview of the thunk at thunkPath.
+// The explicit request makes the first mount deterministic, and its answer is the only
+// way to learn that the app crashed or that the preview cannot be shown.
+func waitForPreview(ctx context.Context, socketPath, thunkPath string) error {
+	if err := codegen.WaitForReady(ctx, socketPath); err != nil {
+		return fmt.Errorf("wait for ready: %w", err)
+	}
+	if err := codegen.SendReloadCommand(ctx, socketPath, thunkPath); err != nil {
+		return fmt.Errorf("initial reload: %w", err)
+	}
+	return nil
+}
+
+// reportPreviewFailure tells the user of watch and serve that the preview is not shown.
+// The session goes on, because the user fixes the cause by editing the source.
+func reportPreviewFailure(ctx context.Context, err error) {
+	if err == nil || ctx.Err() != nil {
+		return
+	}
+	fmt.Fprintf(os.Stderr, "Preview failed: %v\n", err)
 }
 
 // makeWritable adds owner write permission to every file and directory under root.

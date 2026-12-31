@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -422,6 +423,19 @@ func SourceFile(path string, cache *IndexStoreCache) ([]TypeInfo, []string, erro
 
 	slog.Debug("Parsed types", "count", len(types))
 	return types, result.GetImports(), nil
+}
+
+// FindPreview returns the #Preview block of the source file that selector names.
+func FindPreview(path, selector string) (PreviewBlock, error) {
+	blocks, err := PreviewBlocks(path)
+	if err != nil {
+		return PreviewBlock{}, err
+	}
+	block, err := SelectPreview(blocks, selector)
+	if err != nil {
+		return PreviewBlock{}, fmt.Errorf("%s: %w", filepath.Base(path), err)
+	}
+	return block, nil
 }
 
 // PreviewBlocks extracts all #Preview { ... } blocks from the source file.
