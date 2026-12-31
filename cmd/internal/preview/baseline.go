@@ -22,7 +22,8 @@ import (
 type baseline struct {
 	start time.Time
 	// appBuilt is when the app was built. That is before start when the app is reused from an
-	// earlier session. The files that the preview depends on are then assumed to match it.
+	// earlier session. The files that the preview depends on match it then (see
+	// compileForReusedApp), or are assumed to if the app is described by build info.
 	appBuilt time.Time
 
 	mu sync.Mutex // of the fields below, because streams share the code of builds (see buildLog)

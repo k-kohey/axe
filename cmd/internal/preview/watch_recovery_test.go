@@ -409,7 +409,8 @@ func TestCompileLaunchThunk(t *testing.T) {
 	errThunk := func(string) string { return "error: something is wrong\n" }
 	tests := []struct {
 		name      string
-		source    string // of HogeView.swift ("" = as it was built)
+		source    string // of HogeView.swift when the app was built ("" = hogeSource)
+		edited    string // of HogeView.swift after that ("" = no edit)
 		justBuilt bool
 		buildInfo bool
 		strict    bool
@@ -422,6 +423,18 @@ func TestCompileLaunchThunk(t *testing.T) {
 		wantErr     string
 	}{
 		{name: "reused app matches the source", wantMembers: 2},
+		{
+			name: "reused app lacks an edit that thunks do not contain", edited: addProperty(t, hogeSource, "n"),
+			wantActions: []string{"build"}, wantMembers: 2,
+		},
+		{
+			name: "edit that thunks do not contain is broken", edited: addProperty(t, hogeSource, "n"), buildErr: errBuild,
+			wantActions: []string{"build"}, wantMembers: 0, wantStale: true,
+		},
+		{
+			name: "edit without a rebuild", edited: addProperty(t, hogeSource, "n"), buildInfo: true,
+			wantMembers: 2,
+		},
 		{
 			name: "reused app may contain another declaration", source: ambiguousTitle,
 			wantActions: []string{"build"}, wantMembers: 1,
@@ -496,6 +509,10 @@ func TestCompileLaunchThunk(t *testing.T) {
 			if tt.source != "" {
 				writeFixtureFile(t, f.dirs.Root, "HogeView.swift", tt.source)
 			}
+			f.appBuiltNow()
+			if tt.edited != "" {
+				writeFixtureFile(t, f.dirs.Root, "HogeView.swift", tt.edited)
+			}
 			var reject func(string) string
 			if tt.reject != nil {
 				reject = tt.reject(f)
@@ -525,6 +542,21 @@ func TestCompileLaunchThunk(t *testing.T) {
 				t.Errorf("appStale = %v, want %v", thunk.appStale, tt.wantStale)
 			}
 		})
+	}
+}
+
+// The app shows a dependency as it was built, until an edit brings it into a thunk.
+func TestCompileLaunchThunk_ReusedAppLacksEditOfDependency(t *testing.T) {
+	f := newWatchFixture(t)
+	f.refer(f.hogePath, "FugaView")
+	f.appBuiltNow()
+	writeFixtureFile(t, f.dirs.Root, "FugaView.swift", addProperty(t, fugaSource, "n"))
+
+	if _, err := compileLaunchThunk(t.Context(), f.launchConfig(false)); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"build"}; !slices.Equal(f.actions, want) {
+		t.Errorf("actions = %v, want %v", f.actions, want)
 	}
 }
 

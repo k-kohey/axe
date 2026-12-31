@@ -132,10 +132,8 @@ func (ws *watchState) adopt(target *previewTarget, selector string) {
 
 // sources returns the clean paths of all files that target may depend on.
 func (ws *watchState) sources(target *previewTarget) []string {
-	paths := target.paths()
-	if target.depGraph != nil {
-		paths = append(paths, target.depGraph.Files()...)
-	} else {
+	paths := target.sources()
+	if target.depGraph == nil {
 		// Any file may be a dependency. Those that were reported as changed are in built.
 		paths = append(paths, ws.built.paths()...)
 	}

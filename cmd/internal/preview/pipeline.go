@@ -33,6 +33,15 @@ func (t *previewTarget) paths() []string {
 	return paths
 }
 
+// sources returns the clean paths of the files and of all known dependencies, with duplicates.
+func (t *previewTarget) sources() []string {
+	paths := t.paths()
+	if t.depGraph != nil {
+		paths = append(paths, t.depGraph.Files()...)
+	}
+	return paths
+}
+
 // thunkJob holds what it takes to compile thunks for a preview, apart from the replaced files.
 type thunkJob struct {
 	sourceFile string

@@ -81,8 +81,8 @@ func compileLaunchThunk(ctx context.Context, cfg launchThunkConfig) (*launchThun
 	return &launchThunk{dylibPath: dylibPath, target: target, code: cfg.code}, nil
 }
 
-// compileForReusedApp compiles without excluding members, because errors most likely mean that
-// the app is outdated.
+// compileForReusedApp returns an error if the app may be outdated. It compiles without excluding
+// members, because errors most likely mean the same.
 func (cfg launchThunkConfig) compileForReusedApp(ctx context.Context) (*launchThunk, error) {
 	cfg.onStatus("compiling_thunk")
 	job := cfg.job()
@@ -92,6 +92,15 @@ func (cfg launchThunkConfig) compileForReusedApp(ctx context.Context) (*launchTh
 	target, err := job.resolveTarget(ctx, cfg.preThunkDepth)
 	if err != nil {
 		return nil, err
+	}
+	// A thunk only contains bodies, so it also compiles when the app lacks other changes. Nothing
+	// tells which code the app was built from. An app described by build info cannot be rebuilt.
+	if !cfg.pc.UsesBuildInfo() {
+		for _, path := range target.sources() {
+			if !modTime(path).Before(cfg.code.appBuilt) {
+				return nil, fmt.Errorf("%s was modified after the build", path)
+			}
+		}
 	}
 	dylibPath, err := job.compile(ctx, target.files)
 	if err != nil {
