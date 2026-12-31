@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"testing"
 )
 
@@ -400,6 +401,15 @@ func TestDeviceTypeBaseName_WithFakeRunner(t *testing.T) {
 }
 
 func TestRemove_WithFakeRunner(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	setPath, err := AxeDeviceSetPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(setPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
 	t.Run("removes shutdown device", func(t *testing.T) {
 		runner := &managerFakeSimctlRunner{
 			devices: []simDevice{
@@ -421,17 +431,25 @@ func TestRemove_WithFakeRunner(t *testing.T) {
 		}
 	})
 
-	t.Run("rejects booted device", func(t *testing.T) {
+	t.Run("rejects device in use, removes idle one", func(t *testing.T) {
 		runner := &managerFakeSimctlRunner{
 			devices: []simDevice{
 				{Name: "axe iPhone 16 Pro (1)", UDID: "AAA", State: "Booted", RuntimeID: testRuntime},
 			},
 		}
 		store := NewConfigStoreWithPath(t.TempDir() + "/config.json")
+		session := NewDeviceLocks(setPath)
+		if err := session.Lock("AAA"); err != nil {
+			t.Fatal(err)
+		}
 
-		err := Remove(runner, "AAA", store)
-		if err == nil {
-			t.Fatal("expected error for booted device, got nil")
+		if err := Remove(runner, "AAA", store); err == nil {
+			t.Error("expected error for a device in use, got nil")
+		}
+
+		session.Unlock("AAA")
+		if err := Remove(runner, "AAA", store); err != nil {
+			t.Errorf("Remove of an idle device: %v", err)
 		}
 	})
 

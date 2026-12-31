@@ -115,6 +115,7 @@ type Manager interface {
 	GetSession(id string) (*SessionInfo, error)
 	StopSession(ctx context.Context, id string) error
 	InstallApp(ctx context.Context, id, appPath string) error
+	StartOver(ctx context.Context, id string) (bool, error)
 	LaunchApp(ctx context.Context, id, bundleID string, env map[string]string, args []string) error
 	TerminateApp(ctx context.Context, id, bundleID string) error
 	SendInput(ctx context.Context, id string, input InputEvent) error

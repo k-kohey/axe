@@ -1053,6 +1053,7 @@ func (a *cleanupCountingAppRunner) Terminate(context.Context, string, string, st
 func (a *cleanupCountingAppRunner) Install(context.Context, string, string, string) error {
 	return nil
 }
+func (a *cleanupCountingAppRunner) StartOver(context.Context) (bool, error) { return false, nil }
 func (a *cleanupCountingAppRunner) Launch(context.Context, string, string, string, map[string]string, []string) error {
 	return nil
 }

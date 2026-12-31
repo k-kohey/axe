@@ -341,10 +341,10 @@ func rebuildAndRelaunch(ctx context.Context, sourceFile string, pc ProjectConfig
 	}
 
 	sendWatchStatus(wctx, "running")
-	if err := launchWithHotReload(ctx, bs, wctx.injection, dylibPath, dirs.Socket, wctx.device, wctx.deviceSetPath, wctx.app); err != nil {
-		return fmt.Errorf("launch: %w", err)
+	launched, previewErr := showPreview(ctx, bs, wctx.injection, dylibPath, dirs.Socket, wctx.device, wctx.deviceSetPath, wctx.app)
+	if !launched {
+		return previewErr
 	}
-	previewErr := waitForPreview(ctx, dirs.Socket, dylibPath)
 	reportPreviewFailure(ctx, previewErr)
 
 	// Recompute transitive dependency graph after rebuild.

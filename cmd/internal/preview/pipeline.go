@@ -244,10 +244,11 @@ func deploy(ctx context.Context, dylibPath string, dirs previewDirs, bs *build.S
 	if err != nil {
 		slog.Warn("Hot-reload failed, falling back to full relaunch", "err", err)
 		terminateApp(ctx, bs, wctx.device, wctx.deviceSetPath, wctx.app)
-		if err := launchWithHotReload(ctx, bs, wctx.injection, dylibPath, dirs.Socket, wctx.device, wctx.deviceSetPath, wctx.app); err != nil {
-			return fmt.Errorf("launch: %w", err)
+		launched, err := showPreview(ctx, bs, wctx.injection, dylibPath, dirs.Socket, wctx.device, wctx.deviceSetPath, wctx.app)
+		if !launched {
+			return err
 		}
-		if err := waitForPreview(ctx, dirs.Socket, dylibPath); err != nil {
+		if err != nil {
 			reportPreviewFailure(ctx, err)
 			return nil
 		}

@@ -23,6 +23,9 @@ type AppRunner interface {
 	Terminate(ctx context.Context, device, bundleID, deviceSetPath string) error
 	Install(ctx context.Context, device, appPath, deviceSetPath string) error
 	Launch(ctx context.Context, device, bundleID, deviceSetPath string, env map[string]string, args []string) error
+	// StartOver replaces a simulator and an app that were reused by fresh ones. It returns
+	// false if nothing was reused.
+	StartOver(ctx context.Context) (bool, error)
 }
 
 // FileCopier abstracts file copy operations for testability.

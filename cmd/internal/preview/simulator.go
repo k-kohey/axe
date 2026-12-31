@@ -2,6 +2,7 @@ package preview
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -192,6 +193,35 @@ func launchWithHotReload(ctx context.Context, bs *build.Settings, inj injection,
 	}
 
 	return ar.Launch(ctx, device, bs.BundleID, deviceSetPath, env, nil)
+}
+
+// showPreview launches the app and waits until it shows the preview of the thunk at
+// thunkPath. If that fails with a simulator or an app that was reused, it tries once more
+// with fresh ones. launched reports whether the app started; any error is then about the
+// preview.
+func showPreview(ctx context.Context, bs *build.Settings, inj injection, thunkPath, socketPath string, device, deviceSetPath string, ar AppRunner) (launched bool, err error) {
+	attempt := func() (bool, error) {
+		if err := launchWithHotReload(ctx, bs, inj, thunkPath, socketPath, device, deviceSetPath, ar); err != nil {
+			return false, fmt.Errorf("launch: %w", err)
+		}
+		return true, waitForPreview(ctx, socketPath, thunkPath)
+	}
+
+	launched, err = attempt()
+	var previewErr *codegen.PreviewError
+	if err == nil || errors.As(err, &previewErr) || ctx.Err() != nil {
+		return launched, err
+	}
+	reused, startOverErr := ar.StartOver(ctx)
+	if startOverErr != nil {
+		return false, errors.Join(err, fmt.Errorf("starting over: %w", startOverErr))
+	}
+	if !reused {
+		return launched, err
+	}
+	slog.Warn("The preview did not come up, trying again without reusing anything", "err", err)
+	terminateApp(ctx, bs, device, deviceSetPath, ar)
+	return attempt()
 }
 
 // waitForPreview waits until the launched app shows the preview of the thunk at thunkPath.

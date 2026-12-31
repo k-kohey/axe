@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/k-kohey/axe/internal/nethook"
+	"github.com/k-kohey/axe/internal/platform"
 	"github.com/k-kohey/axe/internal/preview/build"
 	"github.com/k-kohey/axe/internal/preview/codegen"
 	"github.com/k-kohey/axe/internal/preview/runner"
@@ -28,7 +29,8 @@ type SessionConfig struct {
 	NoHeadless       bool
 	Preparer         *build.Preparer
 	ReuseBuild       bool
-	NetworkRules     *nethook.Rules // nil leaves the app's network traffic alone
+	NetworkRules     *nethook.Rules  // nil leaves the app's network traffic alone
+	Reuse            *platform.Reuse // nil starts with a fresh simulator; ignored if RuntimeManager is set
 
 	BuildRunner    BuildRunner
 	Toolchain      ToolchainRunner
@@ -74,6 +76,7 @@ func NewPreviewSession(ctx context.Context, cfg SessionConfig) (*PreviewSession,
 		runtime, err = simruntime.New(
 			simruntime.WithDeviceSetPath(cfg.DeviceSetPath),
 			simruntime.WithSkipOrphanCleanup(cfg.DeviceSetPath == ""),
+			simruntime.WithReuse(cfg.Reuse),
 		)
 		if err != nil {
 			return nil, fmt.Errorf("creating simulator runtime: %w", err)
@@ -230,11 +233,7 @@ func (s *PreviewSession) coldStart(ctx context.Context, dylibPath string) error 
 	appRunner := newSimRuntimeAppRunner(s.runtime, s.sessionID)
 	terminateApp(ctx, s.bs, s.cfg.DeviceUDID, s.cfg.DeviceSetPath, appRunner)
 
-	if err := launchWithHotReload(ctx, s.bs, s.injection, dylibPath, s.dirs.Socket, s.cfg.DeviceUDID, s.cfg.DeviceSetPath, appRunner); err != nil {
-		return fmt.Errorf("launch: %w", err)
-	}
-
-	err := waitForPreview(ctx, s.dirs.Socket, dylibPath)
+	_, err := showPreview(ctx, s.bs, s.injection, dylibPath, s.dirs.Socket, s.cfg.DeviceUDID, s.cfg.DeviceSetPath, appRunner)
 	var previewErr *codegen.PreviewError
 	s.appLaunched = err == nil || errors.As(err, &previewErr)
 	return err

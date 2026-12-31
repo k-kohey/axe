@@ -35,6 +35,10 @@ func (r *simRuntimeAppRunner) Launch(ctx context.Context, _ string, bundleID, _ 
 	return r.manager.LaunchApp(ctx, r.sessionID, bundleID, env, args)
 }
 
+func (r *simRuntimeAppRunner) StartOver(ctx context.Context) (bool, error) {
+	return r.manager.StartOver(ctx, r.sessionID)
+}
+
 type simRuntimeInputHandler struct {
 	manager   simruntime.Manager
 	sessionID string
@@ -161,17 +165,12 @@ func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream
 	}
 
 	sendStatus("running")
-	if err := launchWithHotReload(ctx, bs, s.injection, dylibPath, s.dirs.Socket, info.DeviceUDID, sm.deviceSetPath, s.appRunner); err != nil {
+	launched, err := showPreview(ctx, bs, s.injection, dylibPath, s.dirs.Socket, info.DeviceUDID, sm.deviceSetPath, s.appRunner)
+	if !launched || err != nil && s.degraded && ctx.Err() == nil {
 		s.sendStopped(sm.ew, "runtime_error", err.Error(), "")
 		return
 	}
-	if err := waitForPreview(ctx, s.dirs.Socket, dylibPath); err != nil {
-		if s.degraded && ctx.Err() == nil {
-			s.sendStopped(sm.ew, "runtime_error", err.Error(), "")
-			return
-		}
-		reportPreviewFailure(ctx, err)
-	}
+	reportPreviewFailure(ctx, err)
 
 	previewCount := 0
 	if blocks, parseErr := analysis.PreviewBlocks(s.file); parseErr == nil {

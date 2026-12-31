@@ -146,7 +146,7 @@ func TestServeLaunchInjectsNetworkRules(t *testing.T) {
 					return br, &sessionToolchainRunner{sdkPathResult: "/fake/sdk"}, &fakeAppRunner{}, copier, &errSourceLister{}
 				},
 				newRuntime: func(string) (simruntime.Manager, error) { return runtime, nil },
-				newWatcher: defaultServeDeps().newWatcher,
+				newWatcher: defaultServeDeps(nil).newWatcher,
 			})
 		}()
 

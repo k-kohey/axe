@@ -1,14 +1,18 @@
 package preview
 
 import (
+	"bufio"
 	"context"
 	"errors"
-	"github.com/k-kohey/axe/internal/preview/build"
+	"fmt"
 	"maps"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/k-kohey/axe/internal/preview/build"
 )
 
 // --- Fake AppRunner ---
@@ -33,6 +37,16 @@ type fakeAppRunner struct {
 
 	// Optional callback invoked on Launch for test observation.
 	onLaunch func()
+
+	// startOver is called by StartOver; nil means that nothing was reused.
+	startOver func() (bool, error)
+}
+
+func (f *fakeAppRunner) StartOver(context.Context) (bool, error) {
+	if f.startOver == nil {
+		return false, nil
+	}
+	return f.startOver()
 }
 
 func (f *fakeAppRunner) Terminate(_ context.Context, device, bundleID, deviceSetPath string) error {
@@ -303,6 +317,115 @@ func TestInstallApp_StageError(t *testing.T) {
 	// Install should not have been called since staging failed.
 	if ar.installAppPath != "" {
 		t.Error("Install should not be called when staging fails")
+	}
+}
+
+// --- showPreview tests ---
+
+func TestShowPreview_StartsOver(t *testing.T) {
+	t.Parallel()
+
+	launchErr := errors.New("simctl launch failed")
+	tests := []struct {
+		name         string
+		launchErrs   []error  // per launch
+		responses    []string // of the loader, per mount request
+		reused       bool
+		startOverErr error
+
+		wantLaunches   int
+		wantStartOvers int
+		wantLaunched   bool
+		wantErr        string
+	}{
+		{
+			name:         "shown at once",
+			responses:    []string{"OK"},
+			reused:       true,
+			wantLaunches: 1, wantLaunched: true,
+		},
+		{
+			name:         "simulator cannot launch the app",
+			launchErrs:   []error{launchErr},
+			responses:    []string{"OK"},
+			reused:       true,
+			wantLaunches: 2, wantStartOvers: 1, wantLaunched: true,
+		},
+		{
+			name:         "app fails",
+			responses:    []string{"ERR:symbol not found", "OK"},
+			reused:       true,
+			wantLaunches: 2, wantStartOvers: 1, wantLaunched: true,
+		},
+		{
+			name:         "preview cannot be shown, which fresh ones would not change",
+			responses:    []string{"PREVIEW_ERR:not available"},
+			reused:       true,
+			wantLaunches: 1, wantLaunched: true, wantErr: "not available",
+		},
+		{
+			name:         "nothing was reused",
+			launchErrs:   []error{launchErr},
+			wantLaunches: 1, wantStartOvers: 1, wantErr: "simctl launch failed",
+		},
+		{
+			name:         "fails again",
+			responses:    []string{"ERR:first", "ERR:second"},
+			reused:       true,
+			wantLaunches: 2, wantStartOvers: 1, wantLaunched: true, wantErr: "second",
+		},
+		{
+			name:         "simulator does not come back",
+			launchErrs:   []error{launchErr},
+			reused:       true,
+			startOverErr: errors.New("boot failed"),
+			wantLaunches: 1, wantStartOvers: 1, wantErr: "boot failed",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			// A Unix socket path must be short, so t.TempDir() is not usable.
+			dir, err := os.MkdirTemp("", "axe")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.RemoveAll(dir) })
+			socket := filepath.Join(dir, "s.sock")
+			responses := make(chan string, len(tt.responses))
+			for _, response := range tt.responses {
+				responses <- response
+			}
+			startFakeSocketCustom(t, socket, func(conn net.Conn) {
+				if bufio.NewScanner(conn).Scan() { // otherwise it is WaitForReady
+					_, _ = fmt.Fprintln(conn, <-responses)
+				}
+			})
+
+			launches, startOvers := 0, 0
+			app := &fakeAppRunner{}
+			app.onLaunch = func() {
+				app.launchErr = nil
+				if launches < len(tt.launchErrs) {
+					app.launchErr = tt.launchErrs[launches]
+				}
+				launches++
+			}
+			app.startOver = func() (bool, error) {
+				startOvers++
+				return tt.reused, tt.startOverErr
+			}
+
+			launched, err := showPreview(t.Context(), &build.Settings{}, injection{}, "/tmp/thunk.dylib", socket, "", "", app)
+			if launched != tt.wantLaunched || launches != tt.wantLaunches || startOvers != tt.wantStartOvers {
+				t.Errorf("launched = %v, launches = %d, start overs = %d; want %v, %d, %d",
+					launched, launches, startOvers, tt.wantLaunched, tt.wantLaunches, tt.wantStartOvers)
+			}
+			if tt.wantErr == "" && err != nil || tt.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErr)) {
+				t.Errorf("error = %v, want %q", err, tt.wantErr)
+			}
+		})
 	}
 }
 

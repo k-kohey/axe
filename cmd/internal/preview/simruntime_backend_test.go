@@ -97,6 +97,10 @@ func (m *fakeSimRuntimeManager) InstallApp(_ context.Context, _ string, appPath 
 	return m.installErr
 }
 
+func (m *fakeSimRuntimeManager) StartOver(context.Context, string) (bool, error) {
+	return false, nil
+}
+
 func (m *fakeSimRuntimeManager) LaunchApp(_ context.Context, id, bundleID string, env map[string]string, args []string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

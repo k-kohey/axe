@@ -47,7 +47,7 @@ func TestRunServeWithDepsUsesRuntimeManagerAndShutsItDown(t *testing.T) {
 			gotDeviceSetPath = deviceSetPath
 			return runtime, nil
 		},
-		newWatcher: defaultServeDeps().newWatcher,
+		newWatcher: defaultServeDeps(nil).newWatcher,
 	})
 	if err != nil {
 		t.Fatalf("runServeWithDeps: %v", err)

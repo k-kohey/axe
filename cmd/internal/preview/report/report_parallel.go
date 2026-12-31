@@ -51,7 +51,7 @@ func effectiveConcurrency(totalFiles, requested int) int {
 }
 
 // setupReportRuntime creates a shared simulator runtime and resolves the default device spec.
-func setupReportRuntime() (runtime simruntime.Manager, setPath, deviceType, runtimeID string, err error) {
+func setupReportRuntime(reuse *platform.Reuse) (runtime simruntime.Manager, setPath, deviceType, runtimeID string, err error) {
 	simctl := &platform.RealSimctlRunner{}
 	deviceType, runtimeID, err = platform.FindDefaultDeviceSpec(simctl)
 	if err != nil {
@@ -64,7 +64,7 @@ func setupReportRuntime() (runtime simruntime.Manager, setPath, deviceType, runt
 	if mkErr := os.MkdirAll(setPath, 0o755); mkErr != nil {
 		return nil, "", "", "", fmt.Errorf("creating device set directory: %w", mkErr)
 	}
-	runtime, err = simruntime.New(simruntime.WithDeviceSetPath(setPath))
+	runtime, err = simruntime.New(simruntime.WithDeviceSetPath(setPath), simruntime.WithReuse(reuse))
 	if err != nil {
 		return nil, "", "", "", err
 	}
@@ -94,7 +94,7 @@ func runParallelCapture(ctx context.Context, opts ReportOptions, blocks []fileBl
 	preparer *build.Preparer, failFast bool) captureResult {
 
 	// 1. Runtime setup
-	runtime, setPath, deviceType, runtimeID, err := setupReportRuntime()
+	runtime, setPath, deviceType, runtimeID, err := setupReportRuntime(opts.Reuse)
 	if err != nil {
 		return allFailures(blocks, err)
 	}
