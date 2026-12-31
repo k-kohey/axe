@@ -156,8 +156,9 @@ func Run(ctx context.Context, pc ProjectConfig, dirs ProjectDirs, r Runner) erro
 // dependencies (C module headers, framework bundles, and generated ObjC module
 // maps) that xcodebuild manages internally.
 //
-// Which file exists depends on the project, not on the Xcode version:
-//   - arguments-*.resp: the compiler arguments exceeded the system limit (about 1 MB).
+// Every supported Xcode can produce either file:
+//   - arguments-*.resp: the compiler arguments exceeded swift-driver's limit
+//     (64 KB in Swift 6.2, 512 KB since Swift 6.3).
 //   - *-dependencies-*.json: explicitly built modules are enabled (the default).
 //
 // The response file is preferred because it holds the exact flags; the manifest
