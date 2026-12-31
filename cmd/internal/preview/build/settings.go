@@ -6,7 +6,7 @@ import (
 )
 
 // Settings holds values extracted from xcodebuild -showBuildSettings,
-// plus additional compiler paths extracted from the swiftc response file.
+// plus additional compiler paths extracted from the files that the build leaves.
 type Settings struct {
 	ModuleName       string
 	BundleID         string // axe-prefixed bundle ID (used for terminate/launch)
