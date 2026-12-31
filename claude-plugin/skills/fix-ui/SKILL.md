@@ -39,7 +39,7 @@ axe preview report "$0" --output <output.png>
 
 If the file has multiple `#Preview` blocks, `--output file.png` will fail (it requires exactly one preview). In that case:
 - Use a directory as `--output` to capture all, then pick the relevant one
-- Or fall back to `axe preview "$0" --preview <title|index>` (oneshot, no render wait)
+- Or fall back to `axe preview "$0" --preview <title|index>` (oneshot, waits at most 3 seconds for the view to settle)
 
 Read the captured image to see the current appearance.
 
