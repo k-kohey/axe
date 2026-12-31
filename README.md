@@ -41,14 +41,14 @@ Add the action to a `pull_request` workflow, once to capture and once to comment
     ref: ${{ github.event.pull_request.head.sha }}
     fetch-depth: 0
     persist-credentials: false
-- uses: k-kohey/axe@main
+- uses: k-kohey/axe@v0.0.16
   with:
     mode: capture
     project: App.xcodeproj # or workspace: App.xcworkspace
     scheme: App
 
 # In a second job that needs the first: post them on the pull request
-- uses: k-kohey/axe@main
+- uses: k-kohey/axe@v0.0.16
   with:
     mode: comment
 ```
@@ -341,11 +341,15 @@ The example skips forks and isolates the write token from the build. PNGs
 remain in Git history on a new `axe-previews/pr-<number>-<run>-<attempt>`
 branch per publication. Only capture content suitable for the repository’s audience.
 
+Specify a [release](https://github.com/k-kohey/axe/releases) from `v0.0.16` onward, and use
+the same version in both jobs. The action installs the CLI of that release. A full commit SHA
+also works if you need an immutable reference, but the CLI is then built from source, which
+takes longer.
+
 <details>
 <summary>Example pull request workflow</summary>
 
-Add this workflow to the app repository. Replace both `@main` references with
-the same audited commit SHA before production use. Set the scheme and project
+Add this workflow to the app repository. Set the scheme and project
 for your app, or omit them if configured in `.axerc`. Use `workspace` in place
 of `project` for an Xcode workspace.
 
@@ -371,7 +375,7 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: k-kohey/axe@main
+      - uses: k-kohey/axe@v0.0.16
         id: axe
         with:
           mode: capture
@@ -386,7 +390,7 @@ jobs:
       pull-requests: write
       actions: read
     steps:
-      - uses: k-kohey/axe@main
+      - uses: k-kohey/axe@v0.0.16
         with:
           mode: comment
 ```
