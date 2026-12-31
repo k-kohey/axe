@@ -336,7 +336,7 @@ func rebuildAndRelaunch(ctx context.Context, sourceFile string, pc ProjectConfig
 	}
 
 	sendWatchStatus(wctx, "running")
-	if err := launchWithHotReload(ctx, bs, wctx.loaderPath, dylibPath, dirs.Socket, wctx.device, wctx.deviceSetPath, wctx.app); err != nil {
+	if err := launchWithHotReload(ctx, bs, wctx.injection, dylibPath, dirs.Socket, wctx.device, wctx.deviceSetPath, wctx.app); err != nil {
 		return fmt.Errorf("launch: %w", err)
 	}
 
