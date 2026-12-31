@@ -246,6 +246,7 @@ These flags are shared by all `preview` subcommands:
 | `--configuration` | Build configuration (e.g. `Debug`) |
 | `--build-info` | BuildInfo JSON of an app built by another build system; skips `xcodebuild` (see [Other Build Systems](#other-build-systems-buildinfo)) |
 | `--network-rules` | JSON file with rules that stub, fail or proxy the app's requests (see [Network Rules](#network-rules)) |
+| `--stored-values` | JSON file with UserDefaults and keychain items that the app starts with, such as a login session (see [UserDefaults and Keychain](#userdefaults-and-keychain)) |
 
 All flags fall back to `.axerc` values when not specified.
 
@@ -478,9 +479,10 @@ SCHEME=MyApp
 CONFIGURATION=Debug
 DEVICE=<simulator-udid>
 NETWORK_RULES=rules.json
+STORED_VALUES=signed-in.json
 ```
 
-`NETWORK_RULES` is optional and relative to the directory you run axe in (see [Network Rules](#network-rules)).
+`NETWORK_RULES` (see [Network Rules](#network-rules)) and `STORED_VALUES` (see [UserDefaults and Keychain](#userdefaults-and-keychain)) are optional and relative to the directory you run axe in.
 
 ## Network Rules
 
@@ -512,6 +514,47 @@ See the [nethook README](cmd/internal/nethook/README.md) for every field, HTTPS 
 
 ## UserDefaults and Keychain
 
+Many screens look different after login. `--stored-values` gives the app a login session, or anything else that it reads from UserDefaults or the keychain, from a file:
+
+```json
+{
+  "defaults": [
+    { "key": "hasSeenIntro", "value": true },
+    { "key": "user", "type": "data", "valueFile": "user.json" }
+  ],
+  "keychain": [
+    { "service": "com.example.app", "account": "token", "valueFile": "~/.config/example/token.txt" }
+  ]
+}
+```
+
+```bash
+axe preview HomeView.swift --stored-values signed-in.json > home.png
+```
+
+Set `STORED_VALUES=signed-in.json` in `.axerc` to use the file without the flag. It works with every way to render a preview: oneshot, `watch`, `serve` and `report`. The app has the values before its own code runs, so it also finds them in `App.init` and in singletons.
+
+> [!WARNING]
+> Do not commit a file that contains a real token or password. Name a file outside the repository in `valueFile` instead, as above.
+
+| Field | In | Description |
+|---|---|---|
+| `key` | `defaults` | Required |
+| `suite` | `defaults` | Suite or app group. Without it, the app's own defaults |
+| `account` | `keychain` | Required |
+| `service` | `keychain` | Without it, an item without a service |
+| `accessGroup` | `keychain` | Without it, the app's default access group |
+| `value` | both | The value in JSON. `null` deletes what is stored |
+| `valueFile` | both | File with the value, instead of `value`. `~/` is the home directory, and a relative path starts at the directory of the JSON file. One line break at the end is dropped, except for `data` |
+| `type` | both | `defaults`: `string`, `int`, `float`, `bool`, `date` (ISO 8601), `data`, `array` or `dict`. Without it, `value` has its JSON type and `valueFile` is a string. `keychain`: `string` (default) or `data`. `data` in `value` is Base64 |
+
+- **The values stay.** They are in the app's real storage on the simulator, so the next preview of the app on this simulator has them too, also without the file and with `--fresh`. axe only touches the entries that the file lists. To preview the logged-out state, use a second file with `"value": null` for the same entries.
+- `watch` and `serve` store the values once, when the preview starts. Later restarts of the app keep what you or the app have changed since.
+- If the app cannot store a value, the preview fails and axe names the entry, for example `keychain[0]`. It does not print the value.
+- To find out what your app stores, log in once in a running preview and use the `list` commands below.
+
+### Change a running preview
+
 While `axe preview watch`, `serve` or the VS Code extension shows a preview, other commands can change what the app has stored:
 
 ```bash
@@ -523,22 +566,27 @@ axe preview defaults get isDarkMode
 axe preview defaults list
 axe preview defaults delete isDarkMode
 
-axe preview keychain set token abc123 --service com.example.app
+axe preview keychain set token --service com.example.app < token.txt
 axe preview keychain get token --service com.example.app
 axe preview keychain list
-axe preview keychain delete token --service com.example.app
+axe preview keychain delete token --service com.example.app   # log out
 ```
 
-**The values stay.** They are in the app's real storage on the simulator, so the next preview of the app on this simulator has them too, also with `--fresh` and in oneshot mode and `report`. Use `delete` to get rid of them.
+These values stay on the simulator too. Use `delete` to get rid of them.
 
-- `defaults set` takes the type from the value: `true` and `false`, numbers, and arrays and objects in JSON syntax. Everything else is a string. `@AppStorage` ignores a value of another type than its own, so pass `--type string` for a string that looks like a number. `--type` also takes `int`, `float`, `bool`, `date`, `data`, `array` and `dict`.
+- `defaults set` takes the type from the value: `true` and `false`, numbers, and arrays and objects in JSON syntax. Everything else is a string. `@AppStorage` ignores a value of another type than its own, so pass `--type string` for a string that looks like a number. `--type` takes the types from the table above.
 - `@AppStorage` and other observers show a new value at once. A view that reads a value only once needs `--relaunch`, which restarts the app.
 - `keychain set` and `delete` always restart the app, because iOS does not tell an app that a keychain item has changed. `--relaunch=false` leaves that out. A restart resets the app's state, such as scroll position and `@State` values.
-- `keychain set token --service com.example.app < token.txt` reads the content from standard input, which keeps a real secret out of the shell history.
-- The keychain commands cover generic passwords. The app has to be built with code signing, as Xcode does it for simulators by default. Without `--access-group`, a new item goes to the app's default access group.
-- In a preview, the app's bundle identifier starts with `axe.`. An app that uses it as the keychain service has another service here; `keychain list` shows it.
+- `set` takes the value as an argument or from standard input. An argument stays in the shell history and shows up in the list of processes, so pass a real secret as `< token.txt`.
 - If a value makes the preview crash, set another one or delete it. The commands start a crashed app again.
 - With several previews running, pass `--device <UDID>`. Without it the command lists them.
+
+### Limits
+
+- The keychain part covers generic passwords, not internet passwords, certificates or keys. Cookies are not covered either.
+- The app has to be built with code signing, as Xcode does it for simulators by default.
+- In a preview, the app's bundle identifier starts with `axe.`. An app that uses it as the keychain service has another service here; `keychain list` shows it.
+- A new keychain item has the default accessibility (`kSecAttrAccessibleWhenUnlocked`). An app that asks for another one in its query does not find it.
 
 The part that works inside the app does not depend on axe. See the [storehook README](cmd/internal/storehook/README.md) to use it in another tool.
 

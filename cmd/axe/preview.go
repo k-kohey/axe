@@ -11,6 +11,7 @@ import (
 	"github.com/k-kohey/axe/internal/nethook"
 	"github.com/k-kohey/axe/internal/platform"
 	"github.com/k-kohey/axe/internal/preview"
+	"github.com/k-kohey/axe/internal/storehook"
 	"github.com/spf13/cobra"
 )
 
@@ -23,6 +24,7 @@ var (
 	previewDevice        string
 	previewBuildInfo     string
 	previewNetworkRules  string
+	previewStoredValues  string
 )
 
 // Oneshot-specific flags.
@@ -53,6 +55,15 @@ var previewCmd = &cobra.Command{
 	proxies the app's URLSession requests without changing its code. In watch
 	and serve mode, saving the file relaunches the app with the new rules.
 
+	--stored-values (or STORED_VALUES in .axerc) names a JSON file with UserDefaults and
+	keychain items, for example the token of a login session. They are stored before the
+	app's code runs, and stay on the simulator:
+
+	  {
+	    "defaults": [{ "key": "isLoggedIn", "value": true }],
+	    "keychain": [{ "service": "com.example.app", "account": "token", "valueFile": "~/token.txt" }]
+	  }
+
 	While watch or serve shows a preview, 'axe preview defaults' and 'axe preview keychain'
 	read and write what the app has stored.
 
@@ -73,6 +84,8 @@ var previewCmd = &cobra.Command{
 	  watch     — watch a source file and hot-reload on changes
 	  serve     — run as multi-stream IDE backend (JSON Lines protocol)
 	  report    — capture screenshots of all #Preview blocks
+	  defaults  — read and write the UserDefaults of a running preview
+	  keychain  — read and write the keychain items of a running preview
 	  simulator — manage simulators for preview
 
 	Requires idb_companion (install via: brew install facebook/fb/idb-companion).`,
@@ -111,14 +124,29 @@ func previewPreamble() (preview.ProjectConfig, error) {
 	return pc, nil
 }
 
-// loadNetworkRules reads the file named by --network-rules or, when the flag is
-// not set, by NETWORK_RULES in .axerc. It returns nil when neither is set.
-func loadNetworkRules() (*nethook.Rules, error) {
-	path := cmp.Or(previewNetworkRules, platform.ReadRC()["NETWORK_RULES"])
-	if path == "" {
-		return nil, nil
+// previewData is what the app of a preview gets from files instead of a server or its user.
+type previewData struct {
+	networkRules *nethook.Rules
+	storedValues *storehook.Values
+}
+
+// loadPreviewData reads the files named by --network-rules and --stored-values or, where a flag
+// is not set, by NETWORK_RULES and STORED_VALUES in .axerc. A field is nil when neither is set.
+func loadPreviewData() (previewData, error) {
+	rc := platform.ReadRC()
+	var data previewData
+	var err error
+	if path := cmp.Or(previewNetworkRules, rc["NETWORK_RULES"]); path != "" {
+		if data.networkRules, err = nethook.Load(path); err != nil {
+			return previewData{}, err
+		}
 	}
-	return nethook.Load(path)
+	if path := cmp.Or(previewStoredValues, rc["STORED_VALUES"]); path != "" {
+		if data.storedValues, err = storehook.LoadValues(path); err != nil {
+			return previewData{}, err
+		}
+	}
+	return data, nil
 }
 
 // runOneshotLogic executes a single preview capture (PNG to stdout).
@@ -127,7 +155,7 @@ func runOneshotLogic(sourceArg string) error {
 	if err != nil {
 		return err
 	}
-	rules, err := loadNetworkRules()
+	data, err := loadPreviewData()
 	if err != nil {
 		return err
 	}
@@ -143,7 +171,8 @@ func runOneshotLogic(sourceArg string) error {
 		Expr:            previewExpr,
 		PreferredDevice: previewDevice,
 		ReuseBuild:      previewReuseBuild,
-		NetworkRules:    rules,
+		NetworkRules:    data.networkRules,
+		StoredValues:    data.storedValues,
 		Reuse:           simulatorReuse(previewFresh),
 	}
 	opts.OnScreenshot = func(_ context.Context, data []byte) error {
@@ -175,7 +204,7 @@ func runWatchLogic(sourceArg, selector string, reuseBuild, strict, noHeadless, f
 	if err != nil {
 		return err
 	}
-	rules, err := loadNetworkRules()
+	data, err := loadPreviewData()
 	if err != nil {
 		return err
 	}
@@ -195,7 +224,8 @@ func runWatchLogic(sourceArg, selector string, reuseBuild, strict, noHeadless, f
 		NoHeadless:      noHeadless,
 		MaxThunkFiles:   maxThunkFiles,
 		PreThunkDepth:   preThunkDepth,
-		NetworkRules:    rules,
+		NetworkRules:    data.networkRules,
+		StoredValues:    data.storedValues,
 		Reuse:           simulatorReuse(fresh),
 	})
 }
@@ -209,11 +239,11 @@ func runServeLogic(strict, fresh bool, maxThunkFiles, preThunkDepth int) error {
 	if err != nil {
 		return err
 	}
-	rules, err := loadNetworkRules()
+	data, err := loadPreviewData()
 	if err != nil {
 		return err
 	}
-	return preview.RunServe(pc, rules, simulatorReuse(fresh), strict, maxThunkFiles, preThunkDepth)
+	return preview.RunServe(pc, data.networkRules, data.storedValues, simulatorReuse(fresh), strict, maxThunkFiles, preThunkDepth)
 }
 
 // resolveProjectConfig resolves project settings using the following priority:
@@ -313,6 +343,7 @@ func init() {
 	previewCmd.PersistentFlags().StringVar(&previewDevice, "device", "", "simulator UDID to use for preview (overrides .axerc DEVICE and global default)")
 	previewCmd.PersistentFlags().StringVar(&previewBuildInfo, "build-info", "", "BuildInfo JSON describing an already built app; skips xcodebuild (overrides .axerc BUILD_INFO)")
 	previewCmd.PersistentFlags().StringVar(&previewNetworkRules, "network-rules", "", "JSON file with rules that stub, fail or proxy the app's URLSession requests (overrides .axerc NETWORK_RULES)")
+	previewCmd.PersistentFlags().StringVar(&previewStoredValues, "stored-values", "", "JSON file with UserDefaults and keychain items that the app starts with, such as a login session (overrides .axerc STORED_VALUES)")
 
 	// Oneshot-specific flags.
 	previewCmd.Flags().StringVar(&previewSelector, "preview", "", "select preview by title or index (e.g. --preview \"Dark Mode\" or --preview 1)")

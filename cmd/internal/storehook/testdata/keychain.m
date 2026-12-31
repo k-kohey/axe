@@ -61,6 +61,8 @@ static OSStatus add(CFDictionaryRef attributes, CFTypeRef *result) {
     NSMutableDictionary *item = [(__bridge NSDictionary *)attributes mutableCopy];
     item[K(kSecAttrAccessGroup)] = item[K(kSecAttrAccessGroup)] ?: defaultGroup;
     item[K(kSecAttrSynchronizable)] = item[K(kSecAttrSynchronizable)] ?: @NO;
+    // Queries of some libraries match only items with this attribute.
+    if (![text(item[K(kSecAttrGeneric)]) isEqual:text(item[K(kSecAttrAccount)])]) abort();
     NSArray *found;
     OSStatus status = find(item, &found);
     if (status == errSecItemNotFound) [items addObject:item];

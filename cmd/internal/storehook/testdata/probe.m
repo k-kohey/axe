@@ -1,5 +1,5 @@
-// An app for the tests. It prints how it learns about changes of its defaults,
-// and ends when its standard input does.
+// An app for the tests. It prints the title that it starts with, if any, and how it
+// learns about changes of its defaults. It ends when its standard input does.
 #import <Foundation/Foundation.h>
 
 @interface Observer : NSObject
@@ -17,6 +17,11 @@ int main(void) {
     @autoreleasepool {
         NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
         [defaults registerDefaults:@{@"registered": @"by the app", @"registeredFloat": @0.1f}];
+        NSString *title = [defaults stringForKey:@"title"];
+        if (title) {
+            printf("starts with %s\n", title.UTF8String);
+            fflush(stdout);
+        }
         Observer *observer = [Observer new];
         [defaults addObserver:observer forKeyPath:@"title" options:0 context:NULL];
 

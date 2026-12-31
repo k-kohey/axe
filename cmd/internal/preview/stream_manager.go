@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"os"
 	"sync"
 	"time"
 
@@ -14,6 +13,7 @@ import (
 	"github.com/k-kohey/axe/internal/preview/protocol"
 	"github.com/k-kohey/axe/internal/preview/watch"
 	"github.com/k-kohey/axe/internal/simruntime"
+	"github.com/k-kohey/axe/internal/storehook"
 )
 
 // stream represents a single preview stream's state.
@@ -100,6 +100,9 @@ type StreamManager struct {
 	// Network rules for every stream (set by RunServe before starting command loop, nil = none).
 	// Each stream follows changes of the file by itself, so streams share nothing that changes.
 	networkRules *nethook.Rules
+
+	// Values that the app of every stream starts with (set like networkRules, nil = none).
+	storedValues *storehook.Values
 
 	// Incremental thunk configuration.
 	maxThunkFiles int // max tracked files for incremental thunk
@@ -327,9 +330,7 @@ func (sm *StreamManager) cleanupStreamResources(s *stream) {
 
 		// Remove loader socket.
 		if s.dirs.Socket != "" {
-			if err := os.Remove(s.dirs.Socket); err != nil && !os.IsNotExist(err) {
-				slog.Debug("Failed to remove socket", "streamId", s.id, "path", s.dirs.Socket, "err", err)
-			}
+			removeSocket(s.dirs.Socket)
 		}
 
 		if s.runtimeSessionID != "" && sm.runtime != nil {

@@ -1,23 +1,22 @@
 package nethook
 
 import (
-	"bytes"
 	"cmp"
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"mime"
 	"net/url"
-	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/k-kohey/axe/internal/configfile"
 )
 
 // rule sends the requests that match url and method to action.
@@ -123,24 +122,16 @@ func Load(path string) (*Rules, error) {
 	if err != nil {
 		return nil, fmt.Errorf("network rules: %w", err)
 	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("network rules: %w", err)
-	}
-	rules, err := parseRules(data, filepath.Dir(path))
+	rules, err := loadRules(path)
 	if err != nil {
 		return nil, fmt.Errorf("network rules %s: %w", path, err)
 	}
 	return &Rules{path: path, rules: rules}, nil
 }
 
-func parseRules(data []byte, baseDir string) ([]rule, error) {
+func loadRules(path string) ([]rule, error) {
 	var file rulesFile
-	if err := decodeStrict(data, &file); err != nil {
-		if syntaxErr, ok := errors.AsType[*json.SyntaxError](err); ok {
-			line := 1 + bytes.Count(data[:syntaxErr.Offset], []byte("\n"))
-			return nil, fmt.Errorf("line %d: %w", line, err)
-		}
+	if err := configfile.Load(path, &file); err != nil {
 		return nil, err
 	}
 	if file.Rules == nil {
@@ -149,7 +140,7 @@ func parseRules(data []byte, baseDir string) ([]rule, error) {
 
 	rules := make([]rule, 0, len(file.Rules))
 	for i, raw := range file.Rules {
-		r, err := parseRule(raw, baseDir)
+		r, err := parseRule(raw, filepath.Dir(path))
 		if err != nil {
 			return nil, fmt.Errorf("rules[%d]: %w", i, err)
 		}
@@ -160,7 +151,7 @@ func parseRules(data []byte, baseDir string) ([]rule, error) {
 
 func parseRule(raw json.RawMessage, baseDir string) (rule, error) {
 	var file ruleFile
-	if err := decodeStrict(raw, &file); err != nil {
+	if err := configfile.Decode(raw, &file); err != nil {
 		return rule{}, err
 	}
 
@@ -242,7 +233,7 @@ func (f stubFile) action(baseDir string) (action, error) {
 	}
 	if f.BodyFile != nil {
 		bodies++
-		data, err := readFile(*f.BodyFile, baseDir)
+		data, err := configfile.ReadFile(*f.BodyFile, baseDir)
 		if err != nil {
 			return nil, fmt.Errorf("bodyFile: %w", err)
 		}
@@ -284,7 +275,7 @@ func (f proxyFile) action(baseDir string) (action, error) {
 // readCertificates returns every certificate in a PEM file in DER form. Other
 // blocks, such as a private key next to the certificate, are left out.
 func readCertificates(path, baseDir string) ([][]byte, error) {
-	data, err := readFile(path, baseDir)
+	data, err := configfile.ReadFile(path, baseDir)
 	if err != nil {
 		return nil, err
 	}
@@ -302,33 +293,4 @@ func readCertificates(path, baseDir string) ([][]byte, error) {
 		return nil, fmt.Errorf("%s has no PEM certificate", path)
 	}
 	return certs, nil
-}
-
-// readFile reads a path from the rules file: "~/" is the home directory and a
-// relative path starts at the directory of the rules file.
-func readFile(path, baseDir string) ([]byte, error) {
-	if rest, ok := strings.CutPrefix(path, "~/"); ok {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return nil, err
-		}
-		path = filepath.Join(home, rest)
-	}
-	if !filepath.IsAbs(path) {
-		path = filepath.Join(baseDir, path)
-	}
-	return os.ReadFile(path)
-}
-
-// decodeStrict decodes exactly one JSON value and rejects unknown fields.
-func decodeStrict(data []byte, v any) error {
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(v); err != nil {
-		return err
-	}
-	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
-		return errors.New("unexpected data after the closing brace")
-	}
-	return nil
 }

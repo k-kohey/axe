@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net"
 	"os"
@@ -432,6 +433,39 @@ func TestShowPreview_StartsOver(t *testing.T) {
 				t.Errorf("error = %v, want %q", err, tt.wantErr)
 			}
 		})
+	}
+}
+
+// Without this, the user would get a picture of the logged-out app and no explanation.
+func TestShowPreview_ReportsValuesThatTheAppCannotStore(t *testing.T) {
+	t.Parallel()
+
+	dir, err := os.MkdirTemp("", "axe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	loader, storage := filepath.Join(dir, "s.sock"), filepath.Join(dir, "s.app")
+	startFakeSocketCustom(t, loader, func(conn net.Conn) { _, _ = fmt.Fprintln(conn, "OK") })
+	startFakeSocketCustom(t, storage, func(conn net.Conn) {
+		_, _ = io.Copy(io.Discard, conn)
+		_, _ = fmt.Fprint(conn, `<plist version="1.0"><dict><key>error</key><string>keychain[0]: no entitlement</string></dict></plist>`)
+	})
+
+	app := &fakeAppRunner{startOver: func() (bool, error) {
+		t.Error("started over, which cannot help")
+		return true, nil
+	}}
+	for values, wantErr := range map[bool]string{true: "keychain[0]: no entitlement", false: ""} {
+		inj := injection{libraries: []string{"loader.dylib"}, storage: &hookedStorage{socket: storage, values: values}}
+		launched, err := showPreview(t.Context(), &build.Settings{}, inj, "/tmp/thunk.dylib", loader, "", "", app)
+		if wantErr == "" {
+			if !launched || err != nil {
+				t.Errorf("without values: launched = %v, %v", launched, err)
+			}
+		} else if launched || err == nil || !strings.Contains(err.Error(), wantErr) {
+			t.Errorf("launched = %v, %v, want %q", launched, err, wantErr)
+		}
 	}
 }
 

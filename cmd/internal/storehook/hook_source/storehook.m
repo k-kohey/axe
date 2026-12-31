@@ -5,6 +5,9 @@
 // carries one request and one response. Both are property lists, because these
 // have exactly the types that UserDefaults stores. app.go is the other end.
 //
+// STOREHOOK_VALUES may name a file with a list of requests from values.go. The hook
+// performs them before the code of the app runs, so the app starts with the values.
+//
 // The process has to be the app itself: only there does a write notify the
 // observers of UserDefaults, and only there does iOS give access to the app's
 // keychain items.
@@ -130,6 +133,9 @@ static SHResponse *SHKeychain(NSString *operation, NSDictionary *request) {
     NSDictionary *content = set ? @{(__bridge id)kSecValueData: request[@"value"]} : nil;
     if (set && status == errSecItemNotFound) {
         [query addEntriesFromDictionary:content];
+        // Some libraries, such as SwiftKeychainWrapper, set this attribute and look for it.
+        // Those that do not are not affected by it.
+        query[(__bridge id)kSecAttrGeneric] = [request[@"account"] dataUsingEncoding:NSUTF8StringEncoding];
         status = SecItemAdd((__bridge CFDictionaryRef)query, NULL);
         return status == errSecSuccess ? @{} : SHKeychainError(status);
     }
@@ -160,10 +166,35 @@ static SHResponse *SHKeychain(NSString *operation, NSDictionary *request) {
     return status == errSecSuccess ? SHValue(data ?: NSData.data) : SHKeychainError(status);
 }
 
+#pragma mark - Values at launch
+
+// What went wrong. Written before the server starts, and only read afterwards.
+static NSString *SHValuesError;
+
+static void SHStoreValues(const char *path) {
+    NSData *data = [NSData dataWithContentsOfFile:@(path)];
+    NSArray *requests =
+        data ? [NSPropertyListSerialization propertyListWithData:data options:0 format:nil error:nil] : nil;
+    if (![requests isKindOfClass:NSArray.class]) {
+        SHValuesError = @"The app cannot read the file with the values.";
+        return;
+    }
+    NSMutableArray *errors = [NSMutableArray array];
+    for (NSDictionary *request in requests) {
+        NSString *operation = request[@"operation"];
+        // No thread is needed: this one is the main thread, and nobody waits for it yet.
+        NSString *error = [operation hasPrefix:@"keychain."] ? SHKeychain(operation, request)[@"error"]
+                                                             : SHDefaults(operation, request)[@"error"];
+        if (error) [errors addObject:[NSString stringWithFormat:@"%@: %@", request[@"name"], error]];
+    }
+    if (errors.count) SHValuesError = [errors componentsJoinedByString:@"\n"];
+}
+
 #pragma mark - Server
 
 static SHResponse *SHPerform(NSDictionary *request) {
     NSString *operation = request[@"operation"];
+    if ([operation isEqual:@"values.check"]) return SHValuesError ? SHError(SHValuesError) : @{};
     if ([operation hasPrefix:@"keychain."]) return SHKeychain(operation, request);
     __block SHResponse *response;
     dispatch_sync(dispatch_get_main_queue(), ^{ response = SHDefaults(operation, request); });
@@ -215,6 +246,9 @@ static int SHListen(const char *path) {
 
 // Runs before main, so the app accepts connections for as long as it runs.
 __attribute__((constructor)) static void SHLoad(void) {
+    const char *values = getenv("STOREHOOK_VALUES");
+    if (values) SHStoreValues(values);
+
     const char *path = getenv("STOREHOOK_SOCKET");
     if (!path) return;
     int listener = SHListen(path);

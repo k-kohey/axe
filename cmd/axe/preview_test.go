@@ -4,6 +4,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -39,7 +40,7 @@ func TestPreviewRejectsUnusableExpr(t *testing.T) {
 }
 
 // setUpProject changes to a directory with the given .axerc lines and a working
-// idb_companion lookup, and restores the network rules flag afterwards.
+// idb_companion lookup, and restores the flags for files afterwards.
 func setUpProject(t *testing.T, axerc ...string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -48,8 +49,9 @@ func setUpProject(t *testing.T, axerc ...string) {
 	writeFile(t, "idb_companion", "#!/bin/sh\n", 0o700)
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	previewNetworkRules = ""
-	t.Cleanup(func() { previewNetworkRules = "" })
+	reset := func() { previewNetworkRules, previewStoredValues = "", "" }
+	reset()
+	t.Cleanup(reset)
 }
 
 func writeFile(t *testing.T, path, content string, mode os.FileMode) {
@@ -62,61 +64,74 @@ func writeFile(t *testing.T, path, content string, mode os.FileMode) {
 	}
 }
 
-// A broken rules file has to stop every command before it builds or boots anything.
-func TestPreviewCommandsRejectBrokenNetworkRules(t *testing.T) {
+// A broken file has to stop every command before it builds or boots anything.
+func TestPreviewCommandsRejectBrokenFiles(t *testing.T) {
 	commands := map[string][]string{
 		"oneshot": {"preview", "HogeView.swift"},
 		"watch":   {"preview", "watch", "HogeView.swift"},
 		"serve":   {"preview", "serve"},
 		"report":  {"preview", "report", "HogeView.swift", "--output", "out"},
 	}
+	files := []struct{ flag, variable, content, wantErr string }{
+		{"--network-rules", "NETWORK_RULES", `{"rules": [{"url": "*"}]}`, "broken.json: rules[0]"},
+		{"--stored-values", "STORED_VALUES", `{"keychain": [{"value": "a"}]}`, "broken.json: keychain[0]"},
+	}
 	for name, args := range commands {
-		t.Run(name+" with the flag", func(t *testing.T) {
-			setUpProject(t)
-			writeFile(t, "rules.json", `{"rules": [{"url": "*"}]}`, 0o600)
-			assertRejectsRules(t, append(args, "--network-rules", "rules.json"))
-		})
-		t.Run(name+" with .axerc", func(t *testing.T) {
-			setUpProject(t, "NETWORK_RULES=rules.json")
-			writeFile(t, "rules.json", `{"rules": [{"url": "*"}]}`, 0o600)
-			assertRejectsRules(t, args)
-		})
+		for _, file := range files {
+			t.Run(name+" "+file.flag, func(t *testing.T) {
+				setUpProject(t)
+				writeFile(t, "broken.json", file.content, 0o600)
+				assertRejects(t, append(slices.Clone(args), file.flag, "broken.json"), file.wantErr)
+			})
+			t.Run(name+" "+file.variable, func(t *testing.T) {
+				setUpProject(t, file.variable+"=broken.json")
+				writeFile(t, "broken.json", file.content, 0o600)
+				assertRejects(t, args, file.wantErr)
+			})
+		}
 	}
 }
 
-func assertRejectsRules(t *testing.T, args []string) {
+func assertRejects(t *testing.T, args []string, wantErr string) {
 	t.Helper()
 	rootCmd.SetArgs(args)
 	rootCmd.SetOut(io.Discard)
 	rootCmd.SetErr(io.Discard)
 	err := rootCmd.Execute()
-	if err == nil || !strings.Contains(err.Error(), "rules.json: rules[0]") {
-		t.Errorf("error = %v, want one about rules[0] in rules.json", err)
+	if err == nil || !strings.Contains(err.Error(), wantErr) {
+		t.Errorf("error = %v, want %q", err, wantErr)
 	}
 }
 
-func TestLoadNetworkRules(t *testing.T) {
-	const valid = `{"rules": [{"url": "*", "fail": "timedOut"}]}`
+func TestLoadPreviewData(t *testing.T) {
+	const (
+		rules  = `{"rules": [{"url": "*", "fail": "timedOut"}]}`
+		values = `{"defaults": [{"key": "a", "value": 1}]}`
+	)
+	assertLoads := func(t *testing.T) {
+		t.Helper()
+		if data, err := loadPreviewData(); data.networkRules == nil || data.storedValues == nil || err != nil {
+			t.Errorf("got %+v, %v, want rules and values", data, err)
+		}
+	}
 
 	t.Run("not configured", func(t *testing.T) {
 		setUpProject(t)
-		if rules, err := loadNetworkRules(); rules != nil || err != nil {
-			t.Errorf("got %v, %v, want no rules", rules, err)
+		if data, err := loadPreviewData(); data != (previewData{}) || err != nil {
+			t.Errorf("got %+v, %v, want nothing", data, err)
 		}
 	})
 	t.Run("from .axerc, relative to the current directory", func(t *testing.T) {
-		setUpProject(t, "NETWORK_RULES=config/rules.json")
-		writeFile(t, "config/rules.json", valid, 0o600)
-		if rules, err := loadNetworkRules(); rules == nil || err != nil {
-			t.Errorf("got %v, %v, want rules", rules, err)
-		}
+		setUpProject(t, "NETWORK_RULES=config/rules.json", "STORED_VALUES=config/values.json")
+		writeFile(t, "config/rules.json", rules, 0o600)
+		writeFile(t, "config/values.json", values, 0o600)
+		assertLoads(t)
 	})
-	t.Run("the flag wins over .axerc", func(t *testing.T) {
-		setUpProject(t, "NETWORK_RULES=missing.json")
-		writeFile(t, "rules.json", valid, 0o600)
-		previewNetworkRules = "rules.json"
-		if rules, err := loadNetworkRules(); rules == nil || err != nil {
-			t.Errorf("got %v, %v, want the flag's rules", rules, err)
-		}
+	t.Run("the flags win over .axerc", func(t *testing.T) {
+		setUpProject(t, "NETWORK_RULES=missing.json", "STORED_VALUES=missing.json")
+		writeFile(t, "rules.json", rules, 0o600)
+		writeFile(t, "values.json", values, 0o600)
+		previewNetworkRules, previewStoredValues = "rules.json", "values.json"
+		assertLoads(t)
 	})
 }

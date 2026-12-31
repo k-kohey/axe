@@ -50,15 +50,27 @@ axe preview <path/to/File.swift> --expr '@Previewable @State var isOn = true; Ho
 - `--preview <title|index>` — Select a specific preview by title or index (oneshot only).
 - `--expr <swift expression>` — Show a SwiftUI `View`, `UIView` or `UIViewController` without a `#Preview` (oneshot only, not together with `--preview`). The expression can use the imports and the private types of the source file. Use `.constant(...)` for a binding, or `@Previewable @State` if the view has to change the value. The app may target an iOS version older than 17. Provide every environment object that the view reads, or the preview crashes as the app would.
 - `--network-rules <file.json>` — Stub, fail or proxy the app's `URLSession` requests. Use it when the View shows a spinner or an error because it loads data from a server. See "Network Rules" in the axe README for the format.
+- `--stored-values <file.json>` — Store UserDefaults and keychain items before the app's code runs. Use it when the View needs a login session or other stored state. See "Stored Values" below.
 
 ## Stored Values
 
-When the View depends on UserDefaults (`@AppStorage`) or on the keychain, set the values in a running preview:
+When the View depends on UserDefaults (`@AppStorage`) or on the keychain, for example because it shows a login screen instead of its content:
 
-1. Start `axe preview watch <path/to/File.swift> --headless` in the background and wait until it prints `Watching`.
-2. Run `axe preview defaults set <key> <value>` or `axe preview keychain set <account> <value> --service <service>`. See `axe preview defaults --help` and `axe preview keychain --help` for types, suites, access groups and the `list`, `get` and `delete` commands.
-3. Stop `watch` with SIGINT and capture the preview as above. The values stay on the simulator, so the capture shows them if it uses the same simulator.
-4. Afterwards, start `watch` again and `delete` the values that you set. Later previews would show them otherwise.
+1. Find the keys, services and accounts in the app's code.
+2. Write a file outside the repository:
+
+   ```json
+   {
+     "defaults": [{ "key": "hasSeenIntro", "value": true }],
+     "keychain": [{ "service": "com.example.app", "account": "token", "value": "dummy" }]
+   }
+   ```
+
+   Use made-up values. If the app needs a real token, ask the user for a file that contains it and name that file in `"valueFile"` instead of `"value"`. Do not read or print it.
+3. Capture the preview with `--stored-values <file.json>`. `axe preview`, `axe preview report` and `axe preview watch` support it. Combine it with `--network-rules` when the app checks the token with a server.
+4. The values stay on the simulator. Afterwards, capture once with a file that has `"value": null` for the same entries. Later previews would show the values otherwise.
+
+To change values while `axe preview watch` shows the View, run `axe preview defaults set <key> <value>` or `axe preview keychain set <account> <value> --service <service>`. See `--help` of both for types, suites, access groups and the `list`, `get` and `delete` commands.
 
 ## Notes
 

@@ -25,6 +25,7 @@ import (
 	"github.com/k-kohey/axe/internal/preview/analysis"
 	"github.com/k-kohey/axe/internal/preview/build"
 	"github.com/k-kohey/axe/internal/preview/codegen"
+	"github.com/k-kohey/axe/internal/storehook"
 )
 
 // ReportOptions holds parameters for the preview report command.
@@ -36,10 +37,11 @@ type ReportOptions struct {
 	Format               string        // png, md, html, or json
 	PC                   build.ProjectConfig
 	Device               string
-	Concurrency          int             // 0 = auto, 1 = sequential (existing path)
-	ReuseBuild           bool            // skip xcodebuild and reuse artifacts from a previous build
-	NetworkRules         *nethook.Rules  // nil leaves the app's network traffic alone
-	Reuse                *platform.Reuse // nil starts with fresh simulators and shuts them down
+	Concurrency          int               // 0 = auto, 1 = sequential (existing path)
+	ReuseBuild           bool              // skip xcodebuild and reuse artifacts from a previous build
+	NetworkRules         *nethook.Rules    // nil leaves the app's network traffic alone
+	StoredValues         *storehook.Values // the app starts with them; nil leaves alone what is stored
+	Reuse                *platform.Reuse   // nil starts with fresh simulators and shuts them down
 }
 
 const (
@@ -286,6 +288,7 @@ func createReportSession(ctx context.Context, opts ReportOptions, preparer *buil
 		Preparer:         preparer,
 		ReuseBuild:       opts.ReuseBuild,
 		NetworkRules:     opts.NetworkRules,
+		StoredValues:     opts.StoredValues,
 		Reuse:            opts.Reuse,
 		BuildRunner:      br,
 		Toolchain:        tc,

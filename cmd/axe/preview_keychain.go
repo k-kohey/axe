@@ -4,9 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
-	"os"
-	"strings"
 	"text/tabwriter"
 	"unicode/utf8"
 
@@ -99,7 +96,7 @@ var previewKeychainSetCmd = &cobra.Command{
 	Args: cobra.RangeArgs(1, 2),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		item := keychainItem(args[0])
-		text, err := valueOrInput(args[1:], cmd.InOrStdin())
+		text, err := valueArgument(args[1:], cmd.InOrStdin())
 		if err != nil {
 			return err
 		}
@@ -130,23 +127,6 @@ func keychainItem(account string) storehook.Password {
 	return storehook.Password{Service: keychainService, Account: account, AccessGroup: keychainGroup}
 }
 
-// valueOrInput returns the value in args or, if there is none, what input contains.
-func valueOrInput(args []string, input io.Reader) (string, error) {
-	if len(args) > 0 {
-		return args[0], nil
-	}
-	if file, ok := input.(*os.File); ok {
-		if info, err := file.Stat(); err == nil && info.Mode()&os.ModeCharDevice != 0 {
-			return "", errors.New("the value is missing. Add it as an argument or pipe it to the command")
-		}
-	}
-	text, err := io.ReadAll(input)
-	if err != nil {
-		return "", fmt.Errorf("reading the value from standard input: %w", err)
-	}
-	return strings.TrimSuffix(strings.TrimSuffix(string(text), "\n"), "\r"), nil
-}
-
 func parseKeychainContent(text, typeName string) ([]byte, error) {
 	switch typeName {
 	case "string":
@@ -154,7 +134,7 @@ func parseKeychainContent(text, typeName string) ([]byte, error) {
 	case "data":
 		value, err := storehook.ParseValue(text, typeName)
 		if err != nil {
-			return nil, errors.New("the value is not Base64") // without the value, which may be a secret
+			return nil, err
 		}
 		return value.([]byte), nil
 	}

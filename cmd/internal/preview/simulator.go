@@ -179,19 +179,24 @@ func launchWithHotReload(ctx context.Context, bs *build.Settings, inj injection,
 
 // showPreview launches the app and has it show the preview of the thunk at thunkPath. If that
 // fails with a simulator or an app that was reused, it tries once more with fresh ones.
-// launched reports whether the app started; any error is then about the preview.
+// launched reports whether the app started with the values that inj stores; any error is
+// then about the preview.
 func showPreview(ctx context.Context, bs *build.Settings, inj injection, thunkPath, socketPath string, device, deviceSetPath string, ar AppRunner) (launched bool, err error) {
 	attempt := func() (bool, error) {
 		pid, err := launchWithHotReload(ctx, bs, inj, thunkPath, socketPath, device, deviceSetPath, ar)
 		if err != nil {
 			return false, fmt.Errorf("launch: %w", err)
 		}
-		return true, codegen.ShowAtLaunch(ctx, socketPath, thunkPath, pid)
+		showErr := codegen.ShowAtLaunch(ctx, socketPath, thunkPath, pid)
+		if err := inj.checkValues(ctx); err != nil {
+			return false, err
+		}
+		return true, showErr
 	}
 
 	launched, err = attempt()
 	var previewErr *codegen.PreviewError
-	if err == nil || errors.As(err, &previewErr) || ctx.Err() != nil {
+	if err == nil || errors.As(err, &previewErr) || errors.Is(err, errStoredValues) || ctx.Err() != nil {
 		return launched, err
 	}
 	reused, startOverErr := ar.StartOver(ctx)

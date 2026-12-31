@@ -28,9 +28,7 @@ func serveRemote(dirs previewDirs, device, sourceFile string) *remote.Server {
 // closeRemote makes the preview and its app unreachable for other commands.
 func closeRemote(server *remote.Server, dirs previewDirs) {
 	server.Close()
-	if err := os.Remove(dirs.Storage); err != nil && !os.IsNotExist(err) {
-		slog.Debug("Failed to remove socket", "path", dirs.Storage, "err", err)
-	}
+	removeSocket(dirs.Storage)
 }
 
 // relaunchOnRequest restarts the app for another axe command, for example because a view

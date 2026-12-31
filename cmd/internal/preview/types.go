@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"log/slog"
+	"os"
 	"path/filepath"
 	"sync"
 
@@ -15,6 +17,7 @@ import (
 	pb "github.com/k-kohey/axe/internal/preview/previewproto"
 	"github.com/k-kohey/axe/internal/preview/protocol"
 	"github.com/k-kohey/axe/internal/preview/remote"
+	"github.com/k-kohey/axe/internal/storehook"
 )
 
 // ProjectConfig is an alias for build.ProjectConfig, kept here for backward
@@ -38,10 +41,11 @@ type RunOptions struct {
 	ReuseBuild      bool
 	Strict          bool
 	NoHeadless      bool
-	MaxThunkFiles   int             // max tracked files for incremental thunk (0 = unlimited)
-	PreThunkDepth   int             // initial thunk generation depth (0 = target only, 1 = direct deps)
-	NetworkRules    *nethook.Rules  // nil leaves the app's network traffic alone
-	Reuse           *platform.Reuse // nil starts with a fresh simulator and shuts it down
+	MaxThunkFiles   int               // max tracked files for incremental thunk (0 = unlimited)
+	PreThunkDepth   int               // initial thunk generation depth (0 = target only, 1 = direct deps)
+	NetworkRules    *nethook.Rules    // nil leaves the app's network traffic alone
+	StoredValues    *storehook.Values // the app starts with them; nil leaves alone what is stored
+	Reuse           *platform.Reuse   // nil starts with a fresh simulator and shuts it down
 
 	// Preparer caches FetchSettings results across multiple Run invocations.
 	// When set, Run() delegates to Preparer.Prepare() instead of calling
@@ -212,4 +216,11 @@ func newPreviewDirs(projectPath string, deviceUDID string) (previewDirs, error) 
 		Remote:      remote.SocketPath(RunningDir(), name),
 		Storage:     filepath.Join(RunningDir(), name+".app"),
 	}, nil
+}
+
+// removeSocket deletes a socket file, which may not exist.
+func removeSocket(path string) {
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		slog.Debug("Failed to remove socket", "path", path, "err", err)
+	}
 }

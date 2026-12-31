@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"slices"
 	"strconv"
@@ -139,6 +140,23 @@ func readApp(cmd *cobra.Command, read func(context.Context, storehook.App) error
 // explainDash adds the reason to the error for a value that starts with -.
 func explainDash(_ *cobra.Command, err error) error {
 	return fmt.Errorf("%w. A key or value that starts with - has to follow --, as in 'set -- offset -1'", err)
+}
+
+// valueArgument returns the value in args or, if there is none, what input contains.
+func valueArgument(args []string, input io.Reader) (string, error) {
+	if len(args) > 0 {
+		return args[0], nil
+	}
+	if file, ok := input.(*os.File); ok {
+		if info, err := file.Stat(); err == nil && info.Mode()&os.ModeCharDevice != 0 {
+			return "", errors.New("the value is missing. Add it as an argument or pipe it to the command")
+		}
+	}
+	text, err := io.ReadAll(input)
+	if err != nil {
+		return "", fmt.Errorf("reading the value from standard input: %w", err)
+	}
+	return storehook.TrimLineBreak(string(text)), nil
 }
 
 // inline formats a value for the middle of a line, with quotes around a string.

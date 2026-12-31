@@ -58,7 +58,7 @@ var previewReportCmd = &cobra.Command{
 		if err := platform.CheckIDBCompanion(); err != nil {
 			return err
 		}
-		rules, err := loadNetworkRules()
+		data, err := loadPreviewData()
 		if err != nil {
 			return err
 		}
@@ -74,7 +74,8 @@ var previewReportCmd = &cobra.Command{
 			Device:       previewDevice,
 			Concurrency:  reportConcurrency,
 			ReuseBuild:   reportReuseBuild,
-			NetworkRules: rules,
+			NetworkRules: data.networkRules,
+			StoredValues: data.storedValues,
 			Reuse:        simulatorReuse(reportFresh),
 		})
 	},
