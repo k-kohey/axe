@@ -708,7 +708,11 @@ struct FeatureView: View {
 	}
 	tc := &fakeToolchainRunner{sdkPathResult: "/fake/sdk"}
 
-	if _, err := compileMainOnlyPipeline(context.Background(), sourcePath, bs, dirs, "0", 0, tc); err != nil {
+	preview, err := analysis.FindPreview(sourcePath, "0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := compileMainOnlyPipeline(context.Background(), sourcePath, bs, dirs, preview, 0, tc); err != nil {
 		t.Fatal(err)
 	}
 

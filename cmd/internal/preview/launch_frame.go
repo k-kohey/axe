@@ -14,10 +14,10 @@ import (
 )
 
 const (
-	// launchTimeout limits each wait for the screen. It normally takes about a second.
-	launchTimeout = 30 * time.Second
-	// launchPollInterval is the pause between two looks at the app.
-	launchPollInterval = 50 * time.Millisecond
+	// launchFrameTimeout limits each wait for the screen. It normally takes about a second.
+	launchFrameTimeout = 30 * time.Second
+	// launchFramePollInterval is the pause between two looks at the app.
+	launchFramePollInterval = 50 * time.Millisecond
 	// windowedAppDelay is how long the launch frame must stay unchanged if it does not
 	// reach the corners of the screen. That happens when the app does not fill the
 	// screen (e.g. an iPhone app on iPad) or a keyboard covers a part of it.
@@ -78,9 +78,9 @@ func (s *PreviewSession) waitForLaunchAnimation(ctx context.Context) error {
 }
 
 // pollUntil calls check until it reports neither an error nor something that is pending.
-// An error ends the wait at once. After launchTimeout, pollUntil returns what was pending.
+// An error ends the wait at once. After launchFrameTimeout, pollUntil returns what was pending.
 func pollUntil(ctx context.Context, check func(context.Context) (pending, err error)) error {
-	ctx, cancel := context.WithTimeout(ctx, launchTimeout)
+	ctx, cancel := context.WithTimeout(ctx, launchFrameTimeout)
 	defer cancel()
 	var last error
 	for {
@@ -99,7 +99,7 @@ func pollUntil(ctx context.Context, check func(context.Context) (pending, err er
 		}
 		select {
 		case <-ctx.Done():
-		case <-time.After(launchPollInterval):
+		case <-time.After(launchFramePollInterval):
 		}
 	}
 }

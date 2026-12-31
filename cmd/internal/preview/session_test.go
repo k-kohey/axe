@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -294,7 +295,7 @@ func TestCapturePreview_SingleCapture(t *testing.T) {
 	sess, cfg, sourceFile := newTestSession(t)
 	defer sess.Close()
 
-	// Create a fake Unix socket listener so WaitForReady succeeds.
+	// Create a fake Unix socket listener that answers for the loader.
 	startFakeSocket(t, sess)
 
 	var onReadyCalled bool
@@ -314,6 +315,17 @@ func TestCapturePreview_SingleCapture(t *testing.T) {
 	}
 	if !onReadyCalled {
 		t.Error("OnReady was not called")
+	}
+
+	// Without a #Preview, only an expression can be captured.
+	if err := os.WriteFile(sourceFile, []byte("import SwiftUI\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := sess.CapturePreview(t.Context(), CaptureRequest{SourceFile: sourceFile}); err == nil {
+		t.Error("CapturePreview() without a #Preview or an expression succeeded")
+	}
+	if err := sess.CapturePreview(t.Context(), CaptureRequest{SourceFile: sourceFile, Expr: "HogeView()"}); err != nil {
+		t.Errorf("CapturePreview() of an expression: %v", err)
 	}
 }
 
@@ -378,9 +390,8 @@ func TestCapturePreview_HotReloadFailure_FallsBackToColdStart(t *testing.T) {
 
 	// Socket that responds with ERR: on the second reload to simulate
 	// hot-reload failure. Connection sequence:
-	// 1st = WaitForReady, 2nd = initial reload, 3rd = hot-reload (ERR),
-	// 4th = fallback WaitForReady, 5th = fallback initial reload.
-	// The launch frame commands that follow each initial reload are not counted.
+	// 1st = mount at launch, 2nd = hot-reload (ERR), 3rd = mount at fallback launch.
+	// The launch frame commands that follow each mount at launch are not counted.
 	var connCount atomic.Int32
 	var reloadCount atomic.Int32
 	startFakeSocketCustom(t, sess.dirs.Socket, func(conn net.Conn) {
@@ -396,10 +407,9 @@ func TestCapturePreview_HotReloadFailure_FallsBackToColdStart(t *testing.T) {
 				_, _ = fmt.Fprintf(conn, "OK\n")
 			}
 		}
-		// WaitForReady: client connected without sending data; just close.
 	})
 
-	// 1st capture: cold start (WaitForReady).
+	// 1st capture: cold start.
 	err := sess.CapturePreview(t.Context(), CaptureRequest{
 		SourceFile:      sourceFile,
 		PreviewSelector: "0",
@@ -450,8 +460,7 @@ func TestCapturePreview_ContextCanceled_NoFallback(t *testing.T) {
 		t.Fatalf("CapturePreview(0) error: %v", err)
 	}
 
-	// Remove socket so SendReloadCommand's dialWithRetry fails on first dial,
-	// then checks ctx.Done() between retries.
+	// Without the socket, only the canceled context keeps the session from relaunching.
 	_ = os.Remove(sess.dirs.Socket)
 
 	cancelCtx, cancel := context.WithCancel(t.Context())
@@ -486,7 +495,7 @@ func captureOutcomes(t *testing.T, sess *PreviewSession, sourceFile string, capt
 	}
 	screen := &sess.runtime.(*fakeSimRuntimeManager).screen
 	startFakeSocketCustom(t, sess.dirs.Socket, func(conn net.Conn) {
-		if scanner := bufio.NewScanner(conn); scanner.Scan() && !screen.handle(conn, scanner.Text()) { // otherwise WaitForReady
+		if scanner := bufio.NewScanner(conn); scanner.Scan() && !screen.handle(conn, scanner.Text()) {
 			_, _ = fmt.Fprint(conn, <-next)
 		}
 	})
@@ -554,6 +563,27 @@ func TestCapturePreview_ReportsCrashAfterThePreviewWasShown(t *testing.T) {
 	}
 }
 
+func TestCapturePreview_ReportsCrashAtLaunchAtOnce(t *testing.T) {
+	t.Parallel()
+	sess, cfg, sourceFile := newTestSession(t)
+	defer sess.Close()
+
+	exited := exec.Command("true")
+	if err := exited.Run(); err != nil {
+		t.Fatal(err)
+	}
+	cfg.RuntimeManager.(*fakeSimRuntimeManager).launchPID = exited.Process.Pid
+
+	// No loader listens, as in an app that crashes before main.
+	err := sess.CapturePreview(t.Context(), CaptureRequest{SourceFile: sourceFile, PreviewSelector: "0"})
+	if err == nil || !strings.Contains(err.Error(), "exited while it was launching") {
+		t.Errorf("error = %v, want that the app exited", err)
+	}
+	if sess.appLaunched {
+		t.Error("the next capture would try to reload an app that is gone")
+	}
+}
+
 func TestClose_StopsRuntimeSession(t *testing.T) {
 	t.Parallel()
 
@@ -614,8 +644,8 @@ func startFakeSocketCustom(t *testing.T, socketPath string, handler func(net.Con
 }
 
 // startFakeSocket creates a Unix domain socket listener that simulates the
-// loader socket of sess. It handles WaitForReady (empty request → close), the
-// launch frame commands, PING, and SendReloadCommand (reads dylib path → responds "OK\n").
+// loader socket of sess: it handles the launch frame commands, and responds "OK\n" to
+// a dylib path or PING.
 // The optional onReload callback is invoked with each received dylib path.
 func startFakeSocket(t *testing.T, sess *PreviewSession, onReload ...func(string)) {
 	t.Helper()

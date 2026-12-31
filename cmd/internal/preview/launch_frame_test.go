@@ -179,7 +179,7 @@ func TestCapturePreview_AppCrashesDuringLaunchAnimation(t *testing.T) {
 	startFakeSocketCustom(t, sess.dirs.Socket, func(conn net.Conn) {
 		scanner := bufio.NewScanner(conn)
 		if !scanner.Scan() {
-			return // WaitForReady
+			return
 		}
 		if strings.HasSuffix(scanner.Text(), ".dylib") {
 			_, _ = fmt.Fprintf(conn, "OK\n")
@@ -193,7 +193,7 @@ func TestCapturePreview_AppCrashesDuringLaunchAnimation(t *testing.T) {
 	if !crashed.Load() || err == nil || !strings.Contains(err.Error(), "did not survive") {
 		t.Fatalf("error = %v, want the crash", err)
 	}
-	if waited := time.Since(start); waited >= launchTimeout {
+	if waited := time.Since(start); waited >= launchFrameTimeout {
 		t.Errorf("the crash was reported after %v", waited)
 	}
 

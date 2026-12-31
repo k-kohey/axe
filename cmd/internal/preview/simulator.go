@@ -11,7 +11,6 @@ import (
 
 	"github.com/k-kohey/axe/internal/preview/build"
 	"github.com/k-kohey/axe/internal/preview/buildlock"
-	"github.com/k-kohey/axe/internal/preview/codegen"
 	"howett.net/plist"
 )
 
@@ -179,7 +178,8 @@ func rewriteEmbeddedAppExtensionBundleID(plistPath, originalBundleID, bundleID s
 
 // launchWithHotReload launches the app with the injected libraries and the
 // initial thunk dylib, plus the socket path for hot-reload communication.
-func launchWithHotReload(ctx context.Context, bs *build.Settings, inj injection, thunkPath, socketPath string, device, deviceSetPath string, ar AppRunner) error {
+// It returns the process for codegen.ShowAtLaunch.
+func launchWithHotReload(ctx context.Context, bs *build.Settings, inj injection, thunkPath, socketPath string, device, deviceSetPath string, ar AppRunner) (pid int, err error) {
 	libraries := slices.Concat(inj.libraries, []string{thunkPath})
 
 	env := map[string]string{
@@ -192,19 +192,6 @@ func launchWithHotReload(ctx context.Context, bs *build.Settings, inj injection,
 	}
 
 	return ar.Launch(ctx, device, bs.BundleID, deviceSetPath, env, nil)
-}
-
-// waitForPreview waits until the launched app shows the preview of the thunk at thunkPath.
-// The explicit request makes the first mount deterministic, and its answer is the only
-// way to learn that the app crashed or that the preview cannot be shown.
-func waitForPreview(ctx context.Context, socketPath, thunkPath string) error {
-	if err := codegen.WaitForReady(ctx, socketPath); err != nil {
-		return fmt.Errorf("wait for ready: %w", err)
-	}
-	if err := codegen.SendReloadCommand(ctx, socketPath, thunkPath); err != nil {
-		return fmt.Errorf("initial reload: %w", err)
-	}
-	return nil
 }
 
 // reportPreviewFailure tells the user of watch and serve that the preview is not shown.

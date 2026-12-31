@@ -187,6 +187,15 @@ func moduleNameForSource(sourceFile, fallback string, cache *analysis.IndexStore
 	return fallback
 }
 
+// resolvePreview returns the preview to show: expr if there is one, or else the #Preview of
+// sourceFile that selector names.
+func resolvePreview(sourceFile, selector, expr string) (analysis.PreviewBlock, error) {
+	if expr != "" {
+		return analysis.ExpressionPreview(expr), nil
+	}
+	return analysis.FindPreview(sourceFile, selector)
+}
+
 // compileMainOnlyPipeline runs the lightweight "main-only" thunk pipeline.
 // It extracts imports from the source file, generates a single main thunk
 // (no per-file dynamic replacements), and compiles it into a dylib.
@@ -195,7 +204,7 @@ func compileMainOnlyPipeline(
 	sourceFile string,
 	bs *build.Settings,
 	dirs previewDirs,
-	previewSelector string,
+	preview analysis.PreviewBlock,
 	reloadCounter int,
 	tc ToolchainRunner,
 ) (string, error) {
@@ -214,7 +223,7 @@ func compileMainOnlyPipeline(
 		}
 	}
 
-	thunkPaths, err := codegen.GenerateMainOnlyThunk(moduleName, dirs.Thunk, sourceFile, previewSelector, imports, reloadCounter)
+	thunkPaths, err := codegen.GenerateMainOnlyThunk(moduleName, dirs.Thunk, sourceFile, preview, imports, reloadCounter)
 	if err != nil {
 		return "", fmt.Errorf("main-only thunk: %w", err)
 	}
@@ -244,10 +253,11 @@ func deploy(ctx context.Context, dylibPath string, dirs previewDirs, bs *build.S
 	if err != nil {
 		slog.Warn("Hot-reload failed, falling back to full relaunch", "err", err)
 		terminateApp(ctx, bs, wctx.device, wctx.deviceSetPath, wctx.app)
-		if err := launchWithHotReload(ctx, bs, wctx.injection, dylibPath, dirs.Socket, wctx.device, wctx.deviceSetPath, wctx.app); err != nil {
+		pid, err := launchWithHotReload(ctx, bs, wctx.injection, dylibPath, dirs.Socket, wctx.device, wctx.deviceSetPath, wctx.app)
+		if err != nil {
 			return fmt.Errorf("launch: %w", err)
 		}
-		if err := waitForPreview(ctx, dirs.Socket, dylibPath); err != nil {
+		if err := codegen.ShowAtLaunch(ctx, dirs.Socket, dylibPath, pid); err != nil {
 			reportPreviewFailure(ctx, err)
 			return nil
 		}

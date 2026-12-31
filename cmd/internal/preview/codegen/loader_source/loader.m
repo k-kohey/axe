@@ -34,20 +34,29 @@ static BOOL appHasWindow(void) {
 }
 
 static const useconds_t pollMicros = 50 * 1000;
-// The app may never become active, e.g. while it asks for a permission. After this time the
-// preview is mounted into whatever window exists.
-static const uint64_t readyWaitNanos = 3 * NSEC_PER_SEC;
-// Without any window there is nowhere to mount it. Give up before axe stops waiting for the
-// reply (reloadTimeout in loader.go).
-static const uint64_t windowWaitNanos = 12 * NSEC_PER_SEC;
+// An app with a window may never become active, e.g. while it asks for a permission. The
+// preview is mounted anyway after this time. It is a guess, because nothing tells such an app
+// from one that is about to become active. Mounting at once is no way out: axe would take its
+// picture while the launch screen still covers the preview.
+static const uint64_t activationWaitNanos = 3 * NSEC_PER_SEC;
+// Without any window there is nowhere to mount the preview. Give up before axe stops waiting
+// for the reply to its first request (launchTimeout in loader.go).
+static const uint64_t windowWaitNanos = 50 * NSEC_PER_SEC;
 
 static uint64_t nowNanos(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
 
-// Main thread only. Whether to mount the preview now, after waiting since start.
-static BOOL shouldMount(uint64_t start) {
+// Written once, before any other thread or block reads it.
+static uint64_t launchedAt = 0;
+
+// Main thread only. Whether to mount the preview now.
+static BOOL shouldMount(void) {
     if (didMount || appIsReady()) return YES;
-    uint64_t waited = nowNanos() - start;
-    return waited >= windowWaitNanos || (waited >= readyWaitNanos && appHasWindow());
+    // Counted from the first window rather than from the launch, which may be slow by itself.
+    static uint64_t windowSeenAt = 0;
+    uint64_t now = nowNanos();
+    if (!windowSeenAt && appHasWindow()) windowSeenAt = now;
+    if (windowSeenAt) return now - windowSeenAt >= activationWaitNanos;
+    return now - launchedAt >= windowWaitNanos;
 }
 
 static char *mount(RefreshFunc refresh) {
@@ -85,10 +94,9 @@ static void load(int client, const char *path) {
         return;
     }
 
-    uint64_t start = nowNanos();
     __block BOOL ready = NO;
     while (YES) {
-        dispatch_sync(dispatch_get_main_queue(), ^{ ready = shouldMount(start); });
+        dispatch_sync(dispatch_get_main_queue(), ^{ ready = shouldMount(); });
         if (ready) break;
         usleep(pollMicros);
     }
@@ -181,11 +189,11 @@ static void *listener_thread(void *arg) {
 }
 
 // Mounts the preview injected at launch, unless a reload command does so first.
-static void mountAtLaunch(uint64_t start) {
+static void mountAtLaunch(void) {
     if (didMount) return;
-    if (!shouldMount(start)) {
+    if (!shouldMount()) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, pollMicros * NSEC_PER_USEC),
-                       dispatch_get_main_queue(), ^{ mountAtLaunch(start); });
+                       dispatch_get_main_queue(), ^{ mountAtLaunch(); });
         return;
     }
     RefreshFunc refresh = (RefreshFunc)dlsym(RTLD_DEFAULT, "axe_preview_refresh");
@@ -200,6 +208,8 @@ static void axe_loader_init(void) {
         return;
     }
 
+    launchedAt = nowNanos();
+
     // Copy the path so it persists for the thread
     char *path_copy = strdup(sock_path);
     pthread_t tid;
@@ -211,5 +221,5 @@ static void axe_loader_init(void) {
     pthread_detach(tid);
     LOG("Loader initialized, socket: %s", sock_path);
 
-    dispatch_async(dispatch_get_main_queue(), ^{ mountAtLaunch(nowNanos()); });
+    dispatch_async(dispatch_get_main_queue(), ^{ mountAtLaunch(); });
 }

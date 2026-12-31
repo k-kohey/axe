@@ -16,6 +16,7 @@ import (
 	"github.com/k-kohey/axe/internal/platform"
 	"github.com/k-kohey/axe/internal/preview/analysis"
 	"github.com/k-kohey/axe/internal/preview/build"
+	"github.com/k-kohey/axe/internal/preview/codegen"
 	pb "github.com/k-kohey/axe/internal/preview/previewproto"
 	"github.com/k-kohey/axe/internal/preview/protocol"
 	"github.com/k-kohey/axe/internal/preview/runner"
@@ -93,7 +94,7 @@ func Run(opts RunOptions) error {
 	br, tc, ar, fc, sl := defaultRunners()
 
 	// Fail before the slow build and boot if there is nothing to preview.
-	if _, err := analysis.FindPreview(opts.SourceFile, opts.PreviewSelector); err != nil {
+	if _, err := resolvePreview(opts.SourceFile, opts.PreviewSelector, opts.Expr); err != nil {
 		return err
 	}
 
@@ -201,7 +202,11 @@ func Run(opts RunOptions) error {
 			return compileFullThunkFiles(ctx, opts.SourceFile, files, indexCache.Get(), bs, dirs, opts.PreviewSelector, 0, tc)
 		},
 		CompileModeMainOnly: func(ctx context.Context) (string, error) {
-			return compileMainOnlyPipeline(ctx, opts.SourceFile, bs, dirs, opts.PreviewSelector, 0, tc)
+			preview, err := analysis.FindPreview(opts.SourceFile, opts.PreviewSelector)
+			if err != nil {
+				return "", err
+			}
+			return compileMainOnlyPipeline(ctx, opts.SourceFile, bs, dirs, preview, 0, tc)
 		},
 	}
 
@@ -277,13 +282,13 @@ func Run(opts RunOptions) error {
 
 	sendStatus("running")
 	done = step.begin("Launching app...")
-	err = launchWithHotReload(ctx, bs, inj, dylibPath, dirs.Socket, device, deviceSetPath, runtimeApp)
+	pid, err := launchWithHotReload(ctx, bs, inj, dylibPath, dirs.Socket, device, deviceSetPath, runtimeApp)
 	done()
 	if err != nil {
 		sendStopped("runtime_error", err.Error(), "")
 		return err
 	}
-	previewErr := waitForPreview(ctx, dirs.Socket, dylibPath)
+	previewErr := codegen.ShowAtLaunch(ctx, dirs.Socket, dylibPath, pid)
 	if previewErr != nil && compileResult.Degraded && ctx.Err() == nil {
 		// Nothing can reload the preview after an edit, so there is nothing to wait for.
 		sendStopped("runtime_error", previewErr.Error(), "")
@@ -430,6 +435,7 @@ func runOneshot(ctx context.Context, opts RunOptions, br BuildRunner, tc Toolcha
 	err = sess.CapturePreview(ctx, CaptureRequest{
 		SourceFile:      opts.SourceFile,
 		PreviewSelector: opts.PreviewSelector,
+		Expr:            opts.Expr,
 		OnReady:         opts.OnReady,
 	})
 	if err == nil && opts.OnScreenshot != nil {
