@@ -86,7 +86,26 @@ func (c *IndexStoreCache) fileDataLocked(path string) *pb.IndexFileData {
 	return nil
 }
 
-// LoadIndexStore invokes the extended axe-index-reader and caches all data.
+// respellUnder returns path the way it is spelled below root, when it is a file of root that is
+// recorded through a different symlink. Xcode records /tmp/App for a project that was opened as
+// /private/tmp/App, for example, and the real path for its local packages.
+func respellUnder(root, resolvedRoot, path string) string {
+	if root == "" || isUnder(root, path) {
+		return path
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil || !isUnder(resolvedRoot, resolved) {
+		return path
+	}
+	return filepath.Join(root, strings.TrimPrefix(resolved, resolvedRoot))
+}
+
+func isUnder(root, path string) bool {
+	return strings.HasPrefix(path, strings.TrimSuffix(root, "/")+"/")
+}
+
+// LoadIndexStore invokes the extended axe-index-reader and caches all data. The paths of files
+// under sourceRoot start with sourceRoot as given, so they can be compared with source file paths.
 func LoadIndexStore(ctx context.Context, indexStorePath, sourceRoot string) (*IndexStoreCache, error) {
 	result, err := readIndexStore(ctx, indexStorePath, sourceRoot)
 	if err != nil {
@@ -104,20 +123,27 @@ func LoadIndexStore(ctx context.Context, indexStorePath, sourceRoot string) (*In
 	if base == "" {
 		base, _ = os.Getwd()
 	}
-	absolute := func(p string) string {
-		if p == "" || filepath.IsAbs(p) || base == "" {
+	resolvedRoot, err := filepath.EvalSymlinks(sourceRoot)
+	if err != nil {
+		resolvedRoot = sourceRoot
+	}
+	localPath := func(p string) string {
+		if p == "" {
 			return p
 		}
-		return filepath.Join(base, p)
+		if !filepath.IsAbs(p) && base != "" {
+			p = filepath.Join(base, p)
+		}
+		return respellUnder(sourceRoot, resolvedRoot, p)
 	}
 
 	for _, fd := range result.GetFiles() {
-		fd.FilePath = absolute(fd.GetFilePath())
+		fd.FilePath = localPath(fd.GetFilePath())
 		cache.files[fd.GetFilePath()] = fd
 	}
 
 	for typeName, filePath := range result.GetTypeFileMap() {
-		cache.typeMap[typeName] = []string{absolute(filePath)}
+		cache.typeMap[typeName] = []string{localPath(filePath)}
 	}
 
 	slog.Debug("Loaded index store cache",

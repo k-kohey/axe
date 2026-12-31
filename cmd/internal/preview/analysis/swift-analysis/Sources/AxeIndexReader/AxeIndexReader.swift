@@ -70,8 +70,10 @@ func readIndexStore(
     throw ValidationError("Failed to open index store at \(indexStorePath): \(error)")
   }
 
+  // Compare real paths: one store can mix spellings of the same directory, such as /tmp and
+  // /private/tmp for the app and its local packages.
   let resolvedRoot: String? = sourceRoot.map {
-    URL(fileURLWithPath: $0).standardized.path
+    URL(fileURLWithPath: $0).resolvingSymlinksInPath().path
   }
 
   let typeKinds: Set<SymbolKind> = [.struct, .class, .enum]
@@ -94,7 +96,7 @@ func readIndexStore(
 
     // If sourceRoot is specified, only include files under it.
     if let root = resolvedRoot {
-      let resolvedMain = URL(fileURLWithPath: mainFile).standardized.path
+      let resolvedMain = URL(fileURLWithPath: mainFile).resolvingSymlinksInPath().path
       guard resolvedMain.hasPrefix(root) else { continue }
     }
 
