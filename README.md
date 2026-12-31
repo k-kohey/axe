@@ -151,6 +151,8 @@ The `preview` command has several subcommands:
 | `axe preview watch <file>` | Watch for file changes and hot-reload |
 | `axe preview serve` | Run as multi-stream IDE backend (JSON Lines protocol) |
 | `axe preview report` | Capture screenshots of all `#Preview` blocks |
+| `axe preview defaults` | Read and write the UserDefaults of a running preview (see [UserDefaults and Keychain](#userdefaults-and-keychain)) |
+| `axe preview keychain` | Read and write the keychain items of a running preview (see [UserDefaults and Keychain](#userdefaults-and-keychain)) |
 | `axe preview simulator` | Manage simulators for preview |
 
 #### Oneshot Mode (default)
@@ -507,6 +509,38 @@ The first rule that matches a request wins. A request that matches no rule goes 
 - The rules cover `URLSession`. They do not cover background sessions, `WKWebView`, `Network.framework` or WebSockets.
 
 See the [nethook README](cmd/internal/nethook/README.md) for every field, HTTPS proxies and the full list of limits.
+
+## UserDefaults and Keychain
+
+While `axe preview watch`, `serve` or the VS Code extension shows a preview, other commands can change what the app has stored:
+
+```bash
+axe preview watch SettingsView.swift       # in one terminal
+
+axe preview defaults set isDarkMode true   # in another one: the preview changes at once
+axe preview defaults set userName Hoge --suite group.com.example.app
+axe preview defaults get isDarkMode
+axe preview defaults list
+axe preview defaults delete isDarkMode
+
+axe preview keychain set token abc123 --service com.example.app
+axe preview keychain get token --service com.example.app
+axe preview keychain list
+axe preview keychain delete token --service com.example.app
+```
+
+**The values stay.** They are in the app's real storage on the simulator, so the next preview of the app on this simulator has them too, also with `--fresh` and in oneshot mode and `report`. Use `delete` to get rid of them.
+
+- `defaults set` takes the type from the value: `true` and `false`, numbers, and arrays and objects in JSON syntax. Everything else is a string. `@AppStorage` ignores a value of another type than its own, so pass `--type string` for a string that looks like a number. `--type` also takes `int`, `float`, `bool`, `date`, `data`, `array` and `dict`.
+- `@AppStorage` and other observers show a new value at once. A view that reads a value only once needs `--relaunch`, which restarts the app.
+- `keychain set` and `delete` always restart the app, because iOS does not tell an app that a keychain item has changed. `--relaunch=false` leaves that out. A restart resets the app's state, such as scroll position and `@State` values.
+- `keychain set token --service com.example.app < token.txt` reads the content from standard input, which keeps a real secret out of the shell history.
+- The keychain commands cover generic passwords. The app has to be built with code signing, as Xcode does it for simulators by default. Without `--access-group`, a new item goes to the app's default access group.
+- In a preview, the app's bundle identifier starts with `axe.`. An app that uses it as the keychain service has another service here; `keychain list` shows it.
+- If a value makes the preview crash, set another one or delete it. The commands start a crashed app again.
+- With several previews running, pass `--device <UDID>`. Without it the command lists them.
+
+The part that works inside the app does not depend on axe. See the [storehook README](cmd/internal/storehook/README.md) to use it in another tool.
 
 ## Other Build Systems (BuildInfo)
 

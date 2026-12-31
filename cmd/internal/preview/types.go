@@ -14,6 +14,7 @@ import (
 	"github.com/k-kohey/axe/internal/preview/codegen"
 	pb "github.com/k-kohey/axe/internal/preview/previewproto"
 	"github.com/k-kohey/axe/internal/preview/protocol"
+	"github.com/k-kohey/axe/internal/preview/remote"
 )
 
 // ProjectConfig is an alias for build.ProjectConfig, kept here for backward
@@ -149,13 +150,21 @@ type watchContext struct {
 // while session-specific resources live under devices/<udid>/.
 type previewDirs struct {
 	build.ProjectDirs
-	Session string // Root/devices/<device-udid>
-	Thunk   string // Session/thunk
-	Loader  string // Session/loader
-	Nethook string // Session/nethook
-	Staging string // Session/staging
-	Socket  string // Session/loader.sock
+	Session   string // Root/devices/<device-udid>
+	Thunk     string // Session/thunk
+	Loader    string // Session/loader
+	Nethook   string // Session/nethook
+	Storehook string // Session/storehook
+	Staging   string // Session/staging
+	Socket    string // Session/loader.sock
+
+	// Sockets in RunningDir: for commands to axe, and to the app's UserDefaults and keychain.
+	Remote  string
+	Storage string
 }
+
+// RunningDir returns the directory with the sockets of all running previews, for remote.List.
+func RunningDir() string { return filepath.Join(build.CacheDir(), "running") }
 
 // maxSunPathLen is the maximum length of sockaddr_un.sun_path on macOS.
 // connect() returns EINVAL if the path exceeds this limit.
@@ -188,13 +197,19 @@ func newPreviewDirs(projectPath string, deviceUDID string) (previewDirs, error) 
 			len(socketPath), maxSunPathLen, socketPath)
 	}
 
+	// Shorter than socketPath, so these two fit as well.
+	name := fmt.Sprintf("%x", sha256.Sum256([]byte(session)))[:16]
+
 	return previewDirs{
 		ProjectDirs: pd,
 		Session:     session,
 		Thunk:       filepath.Join(session, "thunk"),
 		Loader:      filepath.Join(session, "loader"),
 		Nethook:     filepath.Join(session, "nethook"),
+		Storehook:   filepath.Join(session, "storehook"),
 		Staging:     filepath.Join(session, "staging"),
 		Socket:      socketPath,
+		Remote:      remote.SocketPath(RunningDir(), name),
+		Storage:     filepath.Join(RunningDir(), name+".app"),
 	}, nil
 }

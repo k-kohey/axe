@@ -162,7 +162,7 @@ func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream
 		// the ones that other streams kept. Fixing the mistake updates all streams.
 		s.networkRules = sm.networkRules.Latest()
 	}
-	s.injection, err = prepareInjection(ctx, s.dirs, bs.DeploymentTarget, s.networkRules, sm.toolchain)
+	s.injection, err = prepareLiveInjection(ctx, s.dirs, bs.DeploymentTarget, s.networkRules, sm.toolchain)
 	if err != nil {
 		s.sendStopped(sm.ew, "build_error", err.Error(), "")
 		return

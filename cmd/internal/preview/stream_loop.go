@@ -78,6 +78,9 @@ func runEventLoop(ctx context.Context, cfg *eventLoopConfig) error {
 	defer stopInput()
 	go forwardInput(inputCtx, cfg.inputCh, cfg.hid)
 
+	control := serveRemote(cfg.dirs, cfg.wctx.device, sourceFile)
+	defer closeRemote(control, cfg.dirs)
+
 	db := watch.NewDebouncer()
 	defer db.Stop()
 
@@ -129,6 +132,7 @@ func runEventLoop(ctx context.Context, cfg *eventLoopConfig) error {
 				db.Reset() // the new preview is up to date
 			}
 			sourceFile = shown
+			control.SetFile(sourceFile)
 			catchUp()
 
 		case <-cfg.nextPreviewCh:
@@ -141,6 +145,10 @@ func runEventLoop(ctx context.Context, cfg *eventLoopConfig) error {
 
 		case rules := <-cfg.rulesCh:
 			applyRules(ctx, rules, cfg.bs, cfg.dirs, &cfg.wctx, cfg.ws)
+			catchUp()
+
+		case request := <-control.Relaunches():
+			request.Finish(relaunchOnRequest(ctx, cfg.bs, cfg.dirs, cfg.wctx, cfg.ws))
 			catchUp()
 
 		case <-cfg.bootDiedCh:
@@ -170,24 +178,29 @@ func runEventLoop(ctx context.Context, cfg *eventLoopConfig) error {
 // applyRules restarts the app with new network rules. The rules of a running app
 // never change, so no request can see half of an update. A restart also drops the
 // responses that the app keeps in memory.
-//
-// A failed launch is tried once more. The old app is gone by then, and saving the
-// same rules again would not count as a change.
 func applyRules(ctx context.Context, rules *nethook.Rules, bs *build.Settings, dirs previewDirs, wctx *watchContext, ws *watchState) {
 	fmt.Fprintln(os.Stderr, "\nNetwork rules changed, relaunching...")
-	inj, err := prepareInjection(ctx, dirs, bs.DeploymentTarget, rules, wctx.toolchain)
+	inj, err := prepareLiveInjection(ctx, dirs, bs.DeploymentTarget, rules, wctx.toolchain)
 	if err == nil {
 		wctx.injection = inj
-		thunk := ws.thunkDylib
-		err = relaunch(ctx, thunk, dirs, bs, *wctx, ws)
-		if err != nil && ctx.Err() == nil {
-			slog.Warn("Relaunch failed, trying once more", "err", err)
-			err = relaunch(ctx, thunk, dirs, bs, *wctx, ws)
-		}
+		err = relaunchCurrent(ctx, bs, dirs, *wctx, ws)
 	}
 	if err != nil && ctx.Err() == nil {
 		slog.Warn("Failed to apply the network rules", "err", err)
 	}
+}
+
+// relaunchCurrent restarts the app with the preview that it shows. A failed launch is
+// tried once more. The old app is gone by then, and asking for the same change again
+// would have no effect.
+func relaunchCurrent(ctx context.Context, bs *build.Settings, dirs previewDirs, wctx watchContext, ws *watchState) error {
+	thunk := ws.thunkDylib
+	err := relaunch(ctx, thunk, dirs, bs, wctx, ws)
+	if err != nil && ctx.Err() == nil {
+		slog.Warn("Relaunch failed, trying once more", "err", err)
+		err = relaunch(ctx, thunk, dirs, bs, wctx, ws)
+	}
+	return err
 }
 
 // runStreamLoop is the per-stream event loop for multi-stream mode.

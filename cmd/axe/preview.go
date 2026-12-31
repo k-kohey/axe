@@ -53,6 +53,9 @@ var previewCmd = &cobra.Command{
 	proxies the app's URLSession requests without changing its code. In watch
 	and serve mode, saving the file relaunches the app with the new rules.
 
+	While watch or serve shows a preview, 'axe preview defaults' and 'axe preview keychain'
+	read and write what the app has stored.
+
 	By default the command runs in oneshot mode: build, launch, capture a screenshot
 	to stdout (PNG), then clean up and exit. Exit 0 on success, exit 1 on failure.
 

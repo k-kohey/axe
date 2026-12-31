@@ -9,24 +9,20 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/k-kohey/axe/internal/nethook"
 	"github.com/k-kohey/axe/internal/simdylib"
+	"github.com/k-kohey/axe/internal/simdylib/simdylibtest"
 )
 
 // These tests need no simulator. They build the real hook source for macOS and
-// inject it into testdata/probe.m, a small URLSession client. Both are built
-// with Thread Sanitizer, which makes the probe exit with an error when it finds
-// a data race, so every test here is also a race test.
-//
-// The probe is an app bundle because App Transport Security ignores bare
-// executables. Without the bundle, requests succeed here that fail on iOS.
+// inject it into testdata/probe.m, a small URLSession client. It is an app bundle
+// because App Transport Security ignores bare executables. Without the bundle,
+// requests succeed here that fail on iOS.
 
 const deploymentTarget = "17.0"
 
@@ -36,97 +32,22 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	probePath = filepath.Join(dir, "Probe.app", "Contents", "MacOS", "probe")
+	buildProbe = sync.OnceValues(func() (string, error) {
+		executable, err := simdylibtest.BuildProbe(dir, "testdata/probe.m")
+		if err != nil {
+			return "", err
+		}
+		return simdylibtest.BundleProbe(executable, dir, "com.example.nethook.probe")
+	})
 	code := m.Run()
 	_ = os.RemoveAll(dir)
 	os.Exit(code)
 }
 
 var (
-	probePath  string
-	buildProbe = sync.OnceValue(func() error {
-		if err := os.MkdirAll(filepath.Dir(probePath), 0o755); err != nil {
-			return err
-		}
-		if err := os.WriteFile(filepath.Join(filepath.Dir(probePath), "..", "Info.plist"), []byte(probeInfoPlist), 0o600); err != nil {
-			return err
-		}
-		_, err := clang("-fobjc-arc", "-fsanitize=thread", "-g", "-framework", "Foundation", "-o", probePath, "testdata/probe.m")
-		return err
-	})
+	buildProbe func() (string, error) // returns the path of the executable
+	host       = &simdylibtest.Host{}
 )
-
-const probeInfoPlist = `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-	<key>CFBundleIdentifier</key><string>com.example.nethook.probe</string>
-	<key>CFBundleExecutable</key><string>probe</string>
-	<key>CFBundlePackageType</key><string>APPL</string>
-</dict></plist>
-`
-
-func clang(args ...string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, "xcrun", append([]string{"clang"}, args...)...).CombinedOutput()
-	if err != nil {
-		return out, fmt.Errorf("clang: %w\n%s", err, out)
-	}
-	return out, nil
-}
-
-func requireXcode(t *testing.T) {
-	t.Helper()
-	if _, err := sdkPath("macosx"); err != nil {
-		t.Skipf("Xcode not available: %v", err)
-	}
-}
-
-var sdkPath = func() func(string) (string, error) {
-	var cache sync.Map
-	return func(sdk string) (string, error) {
-		if path, ok := cache.Load(sdk); ok {
-			return path.(string), nil
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		out, err := exec.CommandContext(ctx, "xcrun", "--sdk", sdk, "--show-sdk-path").Output()
-		if err != nil {
-			return "", err
-		}
-		path := strings.TrimSpace(string(out))
-		cache.Store(sdk, path)
-		return path, nil
-	}
-}()
-
-// hostToolchain runs the compiler command that simdylib asks for, with the
-// target changed to macOS. It compiles once and hands out copies.
-type hostToolchain struct {
-	once  sync.Once
-	dylib []byte
-	err   error
-}
-
-var host = &hostToolchain{}
-
-func (*hostToolchain) SDKPath(context.Context, string) (string, error) { return sdkPath("macosx") }
-func (*hostToolchain) Codesign(context.Context, string) error          { return nil } // the linker already signed it
-
-func (h *hostToolchain) CompileC(_ context.Context, args []string) ([]byte, error) {
-	output := args[slices.Index(args, "-o")+1]
-	h.once.Do(func() {
-		args := slices.Clone(args[2:]) // without "xcrun clang"
-		args[slices.Index(args, "-target")+1] = map[string]string{"arm64": "arm64", "amd64": "x86_64"}[runtime.GOARCH] + "-apple-macos14.0"
-		if _, h.err = clang(append(args, "-fsanitize=thread", "-g")...); h.err == nil {
-			h.dylib, h.err = os.ReadFile(output)
-		}
-	})
-	if h.err != nil {
-		return nil, h.err
-	}
-	return nil, os.WriteFile(output, h.dylib, 0o755)
-}
 
 // request and outcome are the JSON that testdata/probe.m reads and prints.
 type request struct {
@@ -171,7 +92,7 @@ func send(t *testing.T, rulesPath string, requests ...request) ([]outcome, strin
 // prepare runs the real Load and Prepare for the host.
 func prepare(t *testing.T, rulesPath string) nethook.Injection {
 	t.Helper()
-	requireXcode(t)
+	simdylibtest.RequireXcode(t, "macosx")
 	rules, err := nethook.Load(rulesPath)
 	if err != nil {
 		t.Fatal(err)
@@ -185,8 +106,9 @@ func prepare(t *testing.T, rulesPath string) nethook.Injection {
 
 func runProbe(t *testing.T, env []string, requests []request) ([]outcome, string, error) {
 	t.Helper()
-	requireXcode(t)
-	if err := buildProbe(); err != nil {
+	simdylibtest.RequireXcode(t, "macosx")
+	probe, err := buildProbe()
+	if err != nil {
 		t.Fatal(err)
 	}
 	stdin, err := json.Marshal(requests)
@@ -196,8 +118,7 @@ func runProbe(t *testing.T, env []string, requests []request) ([]outcome, string
 
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	defer cancel()
-	// The probe is started directly: /usr/bin/env and /bin/sh would drop DYLD_INSERT_LIBRARIES.
-	cmd := exec.CommandContext(ctx, probePath)
+	cmd := exec.CommandContext(ctx, probe)
 	cmd.Env = append(os.Environ(), env...)
 	cmd.Stdin = bytes.NewReader(stdin)
 	var stdout, stderr bytes.Buffer
@@ -216,30 +137,14 @@ func runProbe(t *testing.T, env []string, requests []request) ([]outcome, string
 	return outcomes, stderr.String(), nil
 }
 
-// simulatorToolchain builds the way a real caller does, and treats warnings as errors.
-type simulatorToolchain struct{}
-
-func (simulatorToolchain) SDKPath(_ context.Context, sdk string) (string, error) { return sdkPath(sdk) }
-
-func (simulatorToolchain) CompileC(_ context.Context, args []string) ([]byte, error) {
-	return clang(append(slices.Clone(args[2:]), "-Wall", "-Werror")...)
-}
-
-func (simulatorToolchain) Codesign(ctx context.Context, path string) error {
-	return exec.CommandContext(ctx, "codesign", "--force", "--sign", "-", path).Run()
-}
-
 func TestPrepareBuildsForAnOldSimulatorTarget(t *testing.T) {
-	requireXcode(t)
-	if _, err := sdkPath("iphonesimulator"); err != nil {
-		t.Skipf("simulator SDK not available: %v", err)
-	}
+	simdylibtest.RequireXcode(t, "iphonesimulator")
 
 	rules, err := nethook.Load(writeRules(t, `{"rules": []}`, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := rules.Prepare(t.Context(), t.TempDir(), "15.0", simulatorToolchain{}); err != nil {
+	if _, err := rules.Prepare(t.Context(), t.TempDir(), "15.0", simdylibtest.Simulator{}); err != nil {
 		t.Fatal(err)
 	}
 }
