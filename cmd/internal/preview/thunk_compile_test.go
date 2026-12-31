@@ -242,24 +242,15 @@ func runThunkTestWithSharedModule(t *testing.T, sdk string,
 	var files []analysis.FileThunkData
 	for name := range sources {
 		path := filepath.Join(parseDir, name)
-		var types []analysis.TypeInfo
-		var imports []string
-		var err error
+		parse := analysis.DependencyFile
 		if name == target {
-			types, imports, err = analysis.SourceFile(path, remappedCache)
-		} else {
-			types, imports, err = analysis.DependencyFile(path, remappedCache)
+			parse = analysis.SourceFile
 		}
+		file, err := parse(path, remappedCache, "")
 		if err != nil {
 			t.Fatal(err)
 		}
-		files = append(files, analysis.FileThunkData{
-			FileName:   name,
-			AbsPath:    path,
-			Types:      types,
-			Imports:    imports,
-			ModuleName: remappedCache.FileModuleName(path),
-		})
+		files = append(files, file)
 	}
 	thunkPaths = generateTestThunks(t, files, thunkDir, targetPath)
 
@@ -685,8 +676,7 @@ enum AppError: Error, Equatable {
 
 class DelegateViewModel: ObservableObject {
     // Stored property with the same name as the delegate method.
-    // Index Store reports this as kind=INSTANCE_PROPERTY with isComputed=true,
-    // causing combineWithIndexStore to misidentify the method as a property.
+    // The Index Store lists a getter for it, although it is not computed.
     var handleError: ((any Error) -> Void)? = nil
 }
 
@@ -1118,21 +1108,13 @@ func TestThunkCompilation_PathEscaping(t *testing.T) {
 	}
 	remappedCache := analysis.NewIndexStoreCache(remappedFiles, map[string][]string{})
 
-	types, imports, err := analysis.SourceFile(srcPath, remappedCache)
+	file, err := analysis.SourceFile(srcPath, remappedCache, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	dirs := previewDirs{Thunk: filepath.Join(t.TempDir(), "thunk")}
-	files := []analysis.FileThunkData{
-		{
-			FileName:   filepath.Base(srcPath),
-			AbsPath:    srcPath,
-			Types:      types,
-			Imports:    imports,
-			ModuleName: remappedCache.FileModuleName(srcPath),
-		},
-	}
+	files := []analysis.FileThunkData{file}
 	thunkPaths := generateTestThunks(t, files, dirs.Thunk, srcPath)
 
 	typecheckGeneratedThunks(t, thunkPaths, moduleDir, compileTestModuleName, sdk)

@@ -80,6 +80,8 @@ func FetchSettings(ctx context.Context, pc ProjectConfig, dirs ProjectDirs, r Ru
 		BuiltProductsDir: builtProductsDir,
 		DeploymentTarget: keys["IPHONEOS_DEPLOYMENT_TARGET"],
 		SwiftVersion:     keys["SWIFT_VERSION"],
+		SwiftFlags:       flagsFromBuildSettings(keys),
+		SwiftFlagsModule: keys["PRODUCT_MODULE_NAME"],
 	}
 
 	if s.TargetName == "" {

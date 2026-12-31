@@ -27,7 +27,7 @@ var previewServeCmd = &cobra.Command{
 }
 
 func init() {
-	previewServeCmd.Flags().BoolVar(&serveStrict, "strict", false, "require full thunk compilation (no degraded fallback)")
+	previewServeCmd.Flags().BoolVar(&serveStrict, "strict", false, "fail instead of excluding code that cannot be hot-reloaded")
 	previewServeCmd.Flags().IntVar(&serveMaxThunkFiles, "max-thunk-files", 32, "maximum number of tracked files for incremental thunk generation")
 	previewServeCmd.Flags().IntVar(&servePreThunkDepth, "pre-thunk-depth", 0, "dependency depth for initial thunk generation (0=target only, 1=direct deps)")
 	previewCmd.AddCommand(previewServeCmd)

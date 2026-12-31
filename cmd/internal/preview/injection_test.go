@@ -229,8 +229,7 @@ func serveOneStream(t *testing.T, rules *nethook.Rules, edits ...func()) []map[s
 	return envs
 }
 
-// The stream loop is entered directly: a stream that starts without an index
-// store, as every stream here does, is degraded and refuses to rebuild.
+// The stream loop is entered directly, because only the relaunch matters here.
 func TestRelaunchAfterRebuildInjectsNetworkRules(t *testing.T) {
 	injectionCases(t, func(t *testing.T, rules *nethook.Rules, check func(*testing.T, map[string]string)) {
 		s, sm, bs, runtime := launchedStream(t, rules)
@@ -254,9 +253,6 @@ func TestChangedRulesRelaunchThePreview(t *testing.T) {
 		"serve": func(ctx context.Context, s *stream, sm *StreamManager, bs *build.Settings) error {
 			return runStreamLoop(ctx, s, sm, bs, nil)
 		},
-		"degraded serve": func(ctx context.Context, s *stream, sm *StreamManager, bs *build.Settings) error {
-			return runDegradedStreamLoop(ctx, s, sm, bs, nil)
-		},
 		"watch": func(ctx context.Context, s *stream, sm *StreamManager, bs *build.Settings) error {
 			wctx := watchContext{device: s.deviceUDID, injection: s.injection, networkRules: s.networkRules,
 				toolchain: sm.toolchain, app: s.appRunner, copier: sm.copier, sources: sm.sources}
@@ -270,7 +266,7 @@ func TestChangedRulesRelaunchThePreview(t *testing.T) {
 
 			// The app shows the result of a hot reload when the rules change.
 			startFakeWatchSocket(t, s.dirs.Socket)
-			if err := deploy(t.Context(), "/thunks/thunk_1.dylib", s.dirs, bs, watchContext{}, s.ws); err != nil {
+			if _, err := deploy(t.Context(), "/thunks/thunk_1.dylib", hotReloadedMessage, s.dirs, bs, watchContext{}, s.ws); err != nil {
 				t.Fatal(err)
 			}
 
@@ -372,7 +368,7 @@ func TestThunkAfterAFailedDeploy(t *testing.T) {
 	before := s.ws.thunkDylib
 	runtime.failLaunches = 1
 
-	err := deploy(t.Context(), "/thunks/thunk_1.dylib", s.dirs, bs, watchContext{app: s.appRunner}, s.ws)
+	_, err := deploy(t.Context(), "/thunks/thunk_1.dylib", hotReloadedMessage, s.dirs, bs, watchContext{app: s.appRunner}, s.ws)
 	if err == nil {
 		t.Fatal("deploy succeeded, want the error of the launch")
 	}
@@ -399,6 +395,19 @@ func TestChangedRulesSurviveAFailedLaunch(t *testing.T) {
 	}
 }
 
+// There is no app anymore, so any save has to bring it back, not only one that changes code.
+func TestChangedRulesThatNeverLaunchAreNotUpToDate(t *testing.T) {
+	_, rules := writeTestRules(t, "https://hoge.invalid/one")
+	s, sm, bs, runtime := launchedStream(t, rules)
+	runtime.failLaunches = 2
+	wctx := newStreamWatchContext(s, sm)
+
+	applyRules(t.Context(), rules, bs, s.dirs, &wctx, s.ws)
+	if s.ws.upToDate() {
+		t.Error("the preview counts as up to date without an app")
+	}
+}
+
 // launchedStream returns a stream as it is after the first launch of its app,
 // which is not counted in the launches of the returned runtime.
 func launchedStream(t *testing.T, rules *nethook.Rules) (*stream, *StreamManager, *build.Settings, *fakeSimRuntimeManager) {
@@ -420,7 +429,8 @@ func launchedStream(t *testing.T, rules *nethook.Rules) (*stream, *StreamManager
 	s.deviceUDID = session.DeviceUDID
 	s.networkRules = rules
 	s.appRunner = newSimRuntimeAppRunner(runtime, session.ID)
-	s.ws = &watchState{previewSelector: "0", trackedFiles: []string{s.file}, thunkDylib: "/thunks/thunk_0.dylib"}
+	s.ws = newTestWatchState(nil)
+	s.ws.thunkDylib = "/thunks/thunk_0.dylib"
 	if s.dirs, err = newPreviewDirs(pc.PrimaryPath(), session.DeviceUDID); err != nil {
 		t.Fatal(err)
 	}

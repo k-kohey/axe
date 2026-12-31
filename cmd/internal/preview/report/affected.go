@@ -71,7 +71,8 @@ func reportTypes(root string, paths []string, cache *analysis.IndexStoreCache) m
 			add(typ)
 		}
 		for _, typ := range data.GetTypes() {
-			add(typ.GetName())
+			name := typ.GetName()
+			add(name[strings.LastIndex(name, ".")+1:]) // references do not name enclosing types
 		}
 	}
 	return types

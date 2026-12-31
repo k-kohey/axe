@@ -17,11 +17,12 @@ func TestDeploy(t *testing.T) {
 		// firstResponse answers the hot reload; a relaunched app always answers OK.
 		firstResponse string
 		wantLaunches  int
+		wantShown     bool
 	}{
-		{"shown", "OK\n", 0},
-		{"loaded but not shown", "PREVIEW_ERR:not available\n", 0},
-		{"not loaded", "ERR:symbol not found\n", 1},
-		{"app crashed", "", 1},
+		{"shown", "OK\n", 0, true},
+		{"loaded but not shown", "PREVIEW_ERR:not available\n", 0, false},
+		{"not loaded", "ERR:symbol not found\n", 1, true},
+		{"app crashed", "", 1, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -50,9 +51,12 @@ func TestDeploy(t *testing.T) {
 
 			app := &fakeAppRunner{onLaunch: func() { launches++ }}
 			ws := &watchState{thunkDylib: "/tmp/thunk_0.dylib"}
-			err = deploy(t.Context(), "/tmp/thunk_1.dylib", dirs, &build.Settings{}, watchContext{app: app}, ws)
+			shown, err := deploy(t.Context(), "/tmp/thunk_1.dylib", hotReloadedMessage, dirs, &build.Settings{}, watchContext{app: app}, ws)
 			if err != nil {
-				t.Errorf("deploy() = %v, want nil because the thunk is in the app", err)
+				t.Errorf("deploy() = %v, want no error because the thunk is in the app", err)
+			}
+			if shown != tt.wantShown {
+				t.Errorf("shown = %v, want %v", shown, tt.wantShown)
 			}
 			if ws.thunkDylib != "/tmp/thunk_1.dylib" {
 				t.Errorf("thunk = %q, want the one that is in the app", ws.thunkDylib)

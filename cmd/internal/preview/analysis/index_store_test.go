@@ -1,6 +1,7 @@
 package analysis
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -124,6 +125,50 @@ func TestIndexStoreCache_LookupHandlesPrivateTmpAlias(t *testing.T) {
 	}
 	if got := cache.DefinedTypes(path); len(got) != 1 || got[0] != "FeatureView" {
 		t.Fatalf("DefinedTypes = %v, want [FeatureView]", got)
+	}
+}
+
+func TestRespellUnder(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	real, link, other := filepath.Join(dir, "real"), filepath.Join(dir, "link"), filepath.Join(dir, "realOther")
+	for _, d := range []string{filepath.Join(real, "Sources"), other} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	inProject, outside := filepath.Join("Sources", "HogeView.swift"), filepath.Join(other, "FugaView.swift")
+	for _, f := range []string{filepath.Join(real, inProject), outside} {
+		if err := os.WriteFile(f, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A symlinked file keeps the path it has in the project.
+	linkedFile := filepath.Join(real, "Linked.swift")
+	if err := os.Symlink(filepath.Join(real, inProject), linkedFile); err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct{ name, root, path, want string }{
+		{"recorded with the real path", link, filepath.Join(real, inProject), filepath.Join(link, inProject)},
+		{"recorded through the symlink", real, filepath.Join(link, inProject), filepath.Join(real, inProject)},
+		{"same spelling", link, filepath.Join(link, inProject), filepath.Join(link, inProject)},
+		{"symlinked file", real, linkedFile, linkedFile},
+		{"outside the root", real, outside, outside},
+		{"deleted file", link, filepath.Join(real, "Gone.swift"), filepath.Join(real, "Gone.swift")},
+		{"no root", "", filepath.Join(real, inProject), filepath.Join(real, inProject)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := respellUnder(tt.root, real, tt.path); got != tt.want {
+				t.Errorf("respellUnder(%q, %q) = %q, want %q", tt.root, tt.path, got, tt.want)
+			}
+		})
 	}
 }
 

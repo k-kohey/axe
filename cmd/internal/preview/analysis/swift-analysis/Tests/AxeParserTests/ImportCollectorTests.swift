@@ -86,46 +86,35 @@ struct ImportCollectorTests {
       ])
   }
 
-  @Test("#if os / #if DEBUG imports are skipped")
-  func nonCanImportSkipped() {
+  @Test("Imports keep whatever condition they are under")
+  func otherConditionsCollected() {
     let source = """
       import SwiftUI
       import Foundation
       #if os(iOS)
       import UIKit
       #endif
-      #if DEBUG
+      #if DEBUG && canImport(OSLog)
       import OSLog
+      #else
+      import os
       #endif
       """
     let tree = Parser.parse(source: source)
     let collector = ImportCollector()
     collector.walk(tree)
 
-    #expect(collector.imports == ["import Foundation"])
+    #expect(
+      collector.imports == [
+        "import Foundation",
+        "#if os(iOS)\nimport UIKit\n#endif",
+        "#if DEBUG && canImport(OSLog)\nimport OSLog\n#else\nimport os\n#endif",
+      ])
   }
 
-  @Test("Mixed chain with non-canImport clause is skipped entirely")
-  func mixedChainSkipped() {
+  @Test("Clauses without imports are kept so that the chain selects the same branch")
+  func clauseWithoutImportKept() {
     let source = """
-      import Foundation
-      #if os(macOS)
-      import AppKit
-      #elseif canImport(UIKit)
-      import UIKit
-      #endif
-      """
-    let tree = Parser.parse(source: source)
-    let collector = ImportCollector()
-    collector.walk(tree)
-
-    #expect(collector.imports == ["import Foundation"])
-  }
-
-  @Test("Mixed chain is skipped even when non-canImport clause has no imports")
-  func mixedChainNoImportClauseSkipped() {
-    let source = """
-      import Foundation
       #if os(macOS)
       let sentinel = 1
       #elseif canImport(UIKit)
@@ -136,6 +125,44 @@ struct ImportCollectorTests {
     let collector = ImportCollector()
     collector.walk(tree)
 
-    #expect(collector.imports == ["import Foundation"])
+    #expect(
+      collector.imports == ["#if os(macOS)\n#elseif canImport(UIKit)\nimport UIKit\n#endif"])
+  }
+
+  @Test("Nested conditional imports are collected")
+  func nestedConditionsCollected() {
+    let source = """
+      #if canImport(UIKit)
+      #if DEBUG
+      import OSLog
+      #endif
+      import UIKit
+      #endif
+      """
+    let tree = Parser.parse(source: source)
+    let collector = ImportCollector()
+    collector.walk(tree)
+
+    #expect(
+      collector.imports == [
+        "#if canImport(UIKit)\n#if DEBUG\nimport OSLog\n#endif\nimport UIKit\n#endif"
+      ])
+  }
+
+  @Test("Conditional blocks without imports are ignored")
+  func blockWithoutImportsIgnored() {
+    let source = """
+      #if canImport(SwiftUI)
+      import SwiftUI
+      #endif
+      #if DEBUG
+      let sentinel = 1
+      #endif
+      """
+    let tree = Parser.parse(source: source)
+    let collector = ImportCollector()
+    collector.walk(tree)
+
+    #expect(collector.imports.isEmpty)
   }
 }

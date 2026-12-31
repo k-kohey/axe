@@ -408,26 +408,23 @@ struct MissingIndexDep {
 	// No remapping for dep — Index Store has no data
 	remappedCache := analysis.NewIndexStoreCache(remappedFiles, map[string][]string{})
 
-	typesTarget, importsTarget, err := analysis.SourceFile(targetPath, remappedCache)
+	fileTarget, err := analysis.SourceFile(targetPath, remappedCache, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	// DependencyFile with no Index Store data → should return empty types
-	typesDep, importsDep, err := analysis.DependencyFile(depPath, remappedCache)
+	fileDep, err := analysis.DependencyFile(depPath, remappedCache, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	t.Logf("Dep types count: %d (expected 0 — no Index Store data)", len(typesDep))
-	if len(typesDep) > 0 {
+	t.Logf("Dep types count: %d (expected 0 — no Index Store data)", len(fileDep.Types))
+	if len(fileDep.Types) > 0 {
 		t.Log("Dependency returned types without Index Store data — unexpected")
 	}
 
-	files := []analysis.FileThunkData{
-		{FileName: "MissingIndexHost.swift", AbsPath: targetPath, Types: typesTarget, Imports: importsTarget},
-		{FileName: "MissingIndexDep.swift", AbsPath: depPath, Types: typesDep, Imports: importsDep},
-	}
+	files := []analysis.FileThunkData{fileTarget, fileDep}
 
 	thunkDir := filepath.Join(t.TempDir(), "thunk")
 	thunkPaths := generateTestThunks(t, files, thunkDir, targetPath)

@@ -814,8 +814,8 @@ struct ClassUserView: View {
 
 	t.Run("StaticProperty_FilteredOut", func(t *testing.T) {
 		t.Parallel()
-		// Static members are filtered out by combineWithIndexStore
-		// (only INSTANCE_PROPERTY/INSTANCE_METHOD pass).
+		// The parser does not report static members
+		// (their code belongs to the skeleton).
 		thunkPaths, _ := runThunkTestWithSharedModule(t, sdk,
 			map[string]string{"StaticPropView.swift": fixtureLimitStaticProperty},
 			"StaticPropView.swift",
@@ -1065,24 +1065,15 @@ func runThunkCompileTestWithPaths(t *testing.T, sdk string, sources map[string]s
 	var files []analysis.FileThunkData
 	for name := range sources {
 		path := filepath.Join(parseDir, name)
-		var types []analysis.TypeInfo
-		var imports []string
-		var err error
+		parse := analysis.DependencyFile
 		if name == target {
-			types, imports, err = analysis.SourceFile(path, remappedCache)
-		} else {
-			types, imports, err = analysis.DependencyFile(path, remappedCache)
+			parse = analysis.SourceFile
 		}
+		file, err := parse(path, remappedCache, "")
 		if err != nil {
 			t.Fatal(err)
 		}
-		files = append(files, analysis.FileThunkData{
-			FileName:   name,
-			AbsPath:    path,
-			Types:      types,
-			Imports:    imports,
-			ModuleName: remappedCache.FileModuleName(path),
-		})
+		files = append(files, file)
 	}
 	thunkPaths = generateTestThunks(t, files, thunkDir, targetPath)
 

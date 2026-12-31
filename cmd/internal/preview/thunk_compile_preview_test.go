@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -91,9 +92,34 @@ struct HogeBackportView: View {
 	}
 }
 
+// Thunks are compiled with the language features of the project. New projects of Xcode 26 use all
+// of these.
+func TestPreviewForms_LanguageFeatures(t *testing.T) {
+	sdk := simulatorSDKPath(t)
+	src := writeFixtureFile(t, t.TempDir(), "HogeView.swift", `import SwiftUI
+import UIKit
+#Preview("A", traits: .landscapeLeft) {
+    @Previewable @State var on = true
+    @Previewable @FocusState var focused: Bool
+    Toggle("", isOn: $on).focused($focused)
+}
+`)
+	module := writeFixtureFile(t, t.TempDir(), "Module.swift", "import SwiftUI\n")
+	flags := []string{"-default-isolation", "MainActor"}
+	for _, feature := range []string{
+		"DisableOutwardActorInference", "ExistentialAny", "GlobalActorIsolatedTypesUsability", "InferIsolatedConformances",
+		"InferSendableFromCaptures", "InternalImportsByDefault", "MemberImportVisibility", "NonisolatedNonsendingByDefault",
+	} {
+		flags = append(flags, "-enable-upcoming-feature", feature)
+	}
+	if out, err := compilePreviewForm(t, src, module, t.TempDir(), sdk, compileTestTarget, "5", flags...); err != nil {
+		t.Errorf("%v\n%s", err, out)
+	}
+}
+
 // compilePreviewForm typechecks the main thunk of src. The macro does not refer to the
 // user's module here, so its import is dropped and moduleSrc is compiled along instead.
-func compilePreviewForm(t *testing.T, src, moduleSrc, dir, sdk, target, swiftVersion string) ([]byte, error) {
+func compilePreviewForm(t *testing.T, src, moduleSrc, dir, sdk, target, swiftVersion string, flags ...string) ([]byte, error) {
 	t.Helper()
 	preview, err := analysis.FindPreview(src, "")
 	if err != nil {
@@ -118,7 +144,7 @@ func compilePreviewForm(t *testing.T, src, moduleSrc, dir, sdk, target, swiftVer
 		"swiftc", "-typecheck", "-parse-as-library", "-DDEBUG",
 		"-module-name", "Thunk", "-sdk", sdk, "-target", target, "-swift-version", swiftVersion,
 		moduleSrc,
-	}, paths...)
+	}, slices.Concat(flags, paths)...)
 	return exec.CommandContext(ctx, "xcrun", args...).CombinedOutput()
 }
 

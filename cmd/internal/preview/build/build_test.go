@@ -82,6 +82,72 @@ func TestFetchSettings_ParsesAllFields(t *testing.T) {
 	}
 }
 
+func TestFetchSettings_SwiftFlags(t *testing.T) {
+	t.Parallel()
+
+	const required = "TARGET_NAME = TestModule\nFULL_PRODUCT_NAME = TestModule.app\nPRODUCT_MODULE_NAME = TestModule\nPRODUCT_BUNDLE_IDENTIFIER = com.example.TestModule\nIPHONEOS_DEPLOYMENT_TARGET = 17.0\n"
+	const noRegex = "SWIFT_ENABLE_BARE_SLASH_REGEX = NO\n"
+	tests := []struct {
+		name     string
+		settings string
+		want     []string
+	}{
+		{"defaults", "", []string{"-enable-bare-slash-regex"}},
+		{
+			"custom", "SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG HOGE\nOTHER_SWIFT_FLAGS = -DFUGA -Xfrontend -debug\nSWIFT_ENABLE_BARE_SLASH_REGEX = NO\n",
+			[]string{"-D", "DEBUG", "-D", "HOGE", "-DFUGA"},
+		},
+		{
+			"approachable concurrency", noRegex + "SWIFT_APPROACHABLE_CONCURRENCY = YES\nSWIFT_DEFAULT_ACTOR_ISOLATION = MainActor\n",
+			[]string{
+				"-enable-upcoming-feature", "DisableOutwardActorInference",
+				"-enable-upcoming-feature", "GlobalActorIsolatedTypesUsability",
+				"-enable-upcoming-feature", "InferSendableFromCaptures",
+				"-enable-upcoming-feature", "InferIsolatedConformances",
+				"-enable-upcoming-feature", "NonisolatedNonsendingByDefault",
+				"-default-isolation", "MainActor",
+			},
+		},
+		{
+			"features override approachable concurrency", noRegex + `SWIFT_APPROACHABLE_CONCURRENCY = YES
+SWIFT_UPCOMING_FEATURE_DISABLE_OUTWARD_ACTOR_ISOLATION = NO
+SWIFT_UPCOMING_FEATURE_GLOBAL_ACTOR_ISOLATED_TYPES_USABILITY = NO
+SWIFT_UPCOMING_FEATURE_INFER_SENDABLE_FROM_CAPTURES = NO
+SWIFT_UPCOMING_FEATURE_NONISOLATED_NONSENDING_BY_DEFAULT = MIGRATE
+`,
+			[]string{"-enable-upcoming-feature", "InferIsolatedConformances"},
+		},
+		{
+			"single features", noRegex + `SWIFT_APPROACHABLE_CONCURRENCY = NO
+SWIFT_UPCOMING_FEATURE_NONISOLATED_NONSENDING_BY_DEFAULT = YES
+SWIFT_UPCOMING_FEATURE_FORWARD_TRAILING_CLOSURES = YES
+OTHER_SWIFT_FLAGS = -enable-upcoming-feature ImplicitOpenExistentials
+`,
+			[]string{
+				"-enable-upcoming-feature", "NonisolatedNonsendingByDefault",
+				"-enable-upcoming-feature", "ForwardTrailingClosures",
+				"-enable-upcoming-feature", "ImplicitOpenExistentials",
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := &fakeRunner{fetchOutput: []byte(required + tt.settings)}
+			pc := ProjectConfig{Project: "/tmp/TestProject.xcodeproj", Scheme: "TestScheme"}
+			bs, err := FetchSettings(context.Background(), pc, ProjectDirs{Build: t.TempDir()}, r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(bs.SwiftFlags, tt.want) {
+				t.Errorf("SwiftFlags = %v, want %v", bs.SwiftFlags, tt.want)
+			}
+			if bs.SwiftFlagsModule != "TestModule" {
+				t.Errorf("SwiftFlagsModule = %q, want TestModule", bs.SwiftFlagsModule)
+			}
+		})
+	}
+}
+
 func TestFetchSettings_BuiltProductsDir(t *testing.T) {
 	t.Parallel()
 

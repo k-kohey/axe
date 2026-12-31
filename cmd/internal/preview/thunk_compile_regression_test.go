@@ -1,11 +1,14 @@
 package preview
 
 import (
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/k-kohey/axe/internal/preview/analysis"
 	pb "github.com/k-kohey/axe/internal/preview/analysisproto"
+	"github.com/k-kohey/axe/internal/preview/codegen"
 )
 
 func TestRegression_MethodIncluded(t *testing.T) {
@@ -312,7 +315,7 @@ extension ExtOnlyTarget {
 		remappedFiles[parseExt] = d
 	}
 	remappedCache := analysis.NewIndexStoreCache(remappedFiles, map[string][]string{})
-	if _, _, err := analysis.SourceFile(parseExt, remappedCache); err != nil {
+	if _, err := analysis.SourceFile(parseExt, remappedCache, ""); err != nil {
 		t.Fatalf("expected extension-only target to be accepted, got: %v", err)
 	}
 }
@@ -391,5 +394,108 @@ struct ConditionalImportView: View {
 
 	if err := typecheckThunks(t, thunkPaths, moduleDir, compileTestModuleName, sdk); err != nil {
 		t.Fatalf("per-file thunk should compile but failed: %v", err)
+	}
+}
+
+// macOS file systems are case-insensitive by default, so ItemView.swift and itemView.swift must
+// not end up in the same thunk file.
+func TestRegression_CaseInsensitiveFileCollision(t *testing.T) {
+	// Detect case sensitivity of the filesystem.
+	tmpDir := t.TempDir()
+	testUpper := filepath.Join(tmpDir, "CaseTest.txt")
+	testLower := filepath.Join(tmpDir, "casetest.txt")
+	if err := os.WriteFile(testUpper, []byte("upper"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(testLower, []byte("lower"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	upperData, _ := os.ReadFile(testUpper)
+	if string(upperData) != "lower" {
+		t.Skip("Filesystem is case-sensitive")
+	}
+
+	sdk := simulatorSDKPath(t)
+
+	fixtureUpper := `import SwiftUI
+
+struct UpperItemView: View {
+    var body: some View { Text("Upper") }
+}
+`
+	fixtureLower := `import SwiftUI
+
+struct LowerItemView: View {
+    var body: some View { Text("Lower") }
+}
+`
+
+	parseDir := t.TempDir()
+	moduleSrcDir := t.TempDir()
+	dirA := filepath.Join(parseDir, "upper")
+	dirB := filepath.Join(parseDir, "lower")
+	if err := os.MkdirAll(dirA, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dirB, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	srcPathA := filepath.Join(dirA, "ItemView.swift")
+	srcPathB := filepath.Join(dirB, "itemView.swift")
+	if err := os.WriteFile(srcPathA, []byte(fixtureUpper), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(srcPathB, []byte(fixtureLower), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	modA := filepath.Join(moduleSrcDir, "ItemView.swift")
+	modB := filepath.Join(moduleSrcDir, "itemView2.swift")
+	if err := os.WriteFile(modA, []byte(stripPreviewBlocks(fixtureUpper)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(modB, []byte(stripPreviewBlocks(fixtureLower)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, cache := buildFixtureModule(t, []string{modA, modB}, compileTestModuleName, sdk)
+
+	remappedFiles := make(map[string]*pb.IndexFileData)
+	if data := cache.FileData(modA); data != nil {
+		remappedFiles[srcPathA] = data
+	}
+	if data := cache.FileData(modB); data != nil {
+		remappedFiles[srcPathB] = data
+	}
+	remappedCache := analysis.NewIndexStoreCache(remappedFiles, map[string][]string{})
+
+	fileA, _ := analysis.DependencyFile(srcPathA, remappedCache, "")
+	fileB, _ := analysis.DependencyFile(srcPathB, remappedCache, "")
+
+	files := []analysis.FileThunkData{fileA, fileB}
+
+	thunkDir := filepath.Join(t.TempDir(), "thunk")
+	thunkPaths, err := codegen.GenerateThunks(files, compileTestModuleName, thunkDir, "", srcPathA, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	perFileThunks := []string{}
+	for _, p := range thunkPaths {
+		if !strings.Contains(filepath.Base(p), "_main") {
+			perFileThunks = append(perFileThunks, p)
+		}
+	}
+	if len(perFileThunks) != 2 {
+		t.Fatalf("per-file thunks = %v, want 2", perFileThunks)
+	}
+	for i, want := range []string{"UpperItemView", "LowerItemView"} {
+		data, err := os.ReadFile(perFileThunks[i])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(data), "extension "+want) {
+			t.Errorf("%s should replace %s, got:\n%s", perFileThunks[i], want, data)
+		}
 	}
 }
