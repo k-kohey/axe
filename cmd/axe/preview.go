@@ -35,8 +35,8 @@ var previewCmd = &cobra.Command{
 	Use:   "preview <source-file.swift>",
 	Short: "Launch a SwiftUI preview via dynamic replacement",
 	Long: `Aiming to reproduce the behavior of Xcode Previews,
-	this command builds the project, extracts the View body from the source file, generates a @_dynamicReplacement thunk,
-	compiles it into a dylib, and launches the app on a headless simulator with the dylib injected.
+	this command builds the project, compiles the #Preview of the source file into a dylib,
+	and launches the app on a headless simulator with the dylib injected.
 	The simulator is managed automatically in axe's dedicated device set and shut down on exit.
 
 	The project is resolved in this order:

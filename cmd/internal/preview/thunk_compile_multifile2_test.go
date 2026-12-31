@@ -13,7 +13,6 @@ import (
 
 	"github.com/k-kohey/axe/internal/preview/analysis"
 	pb "github.com/k-kohey/axe/internal/preview/analysisproto"
-	"github.com/k-kohey/axe/internal/preview/codegen"
 )
 
 // ============================================================
@@ -90,7 +89,7 @@ func TestMultiFile2_SameTypeExtendedInMultipleFiles(t *testing.T) {
 	foundA := false
 	foundB := false
 	for _, p := range thunkPaths {
-		if strings.Contains(filepath.Base(p), "_main") {
+		if !isPerFileThunk(p) {
 			continue
 		}
 		data, _ := os.ReadFile(p)
@@ -165,7 +164,7 @@ func TestMultiFile2_DependencyAlsoHasPreview(t *testing.T) {
 	// The dependency's title property should be in its thunk.
 	foundTitle := false
 	for _, p := range thunkPaths {
-		if strings.Contains(filepath.Base(p), "_main") {
+		if !isPerFileThunk(p) {
 			continue
 		}
 		data, _ := os.ReadFile(p)
@@ -257,7 +256,7 @@ func TestMultiFile2_DepPreviewBeforeExtensionProperties(t *testing.T) {
 	foundTop := false
 	foundBottom := false
 	for _, p := range thunkPaths {
-		if strings.Contains(filepath.Base(p), "_main") {
+		if !isPerFileThunk(p) {
 			continue
 		}
 		data, _ := os.ReadFile(p)
@@ -338,7 +337,7 @@ func TestMultiFile2_ConditionalCompilationMembers(t *testing.T) {
 	foundTitle := false
 	foundDebug := false
 	for _, p := range thunkPaths {
-		if strings.Contains(filepath.Base(p), "_main") {
+		if !isPerFileThunk(p) {
 			continue
 		}
 		data, _ := os.ReadFile(p)
@@ -431,10 +430,7 @@ struct MissingIndexDep {
 	}
 
 	thunkDir := filepath.Join(t.TempDir(), "thunk")
-	thunkPaths, err := codegen.GenerateThunks(files, compileTestModuleName, thunkDir, "", targetPath, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
+	thunkPaths := generateTestThunks(t, files, thunkDir, targetPath)
 
 	// Should still compile (dep thunk just has no extensions)
 	typecheckGeneratedThunks(t, thunkPaths, moduleDir, compileTestModuleName, sdk)
@@ -505,7 +501,7 @@ func TestMultiFile2_DepWithManyPreviewsBeforeExtension(t *testing.T) {
 	// exact match fails → fallback should work (unique name "label" in type)
 	foundLabel := false
 	for _, p := range thunkPaths {
-		if strings.Contains(filepath.Base(p), "_main") {
+		if !isPerFileThunk(p) {
 			continue
 		}
 		data, _ := os.ReadFile(p)
@@ -646,7 +642,7 @@ func TestMultiFile2_SamePropertyNameAcrossFiles(t *testing.T) {
 	// Each file's thunk should have its own __preview__title
 	titleCount := 0
 	for _, p := range thunkPaths {
-		if strings.Contains(filepath.Base(p), "_main") {
+		if !isPerFileThunk(p) {
 			continue
 		}
 		data, _ := os.ReadFile(p)

@@ -121,7 +121,8 @@ func (m *RuntimeManager) startSession(ctx context.Context, s *Session, req Creat
 	}
 
 	s.publish(Event{SessionID: s.id, Time: time.Now(), Status: &StatusEvent{Phase: "booting"}})
-	if req.NoHeadless {
+	if req.NoHeadless && m.deviceSetPath == "" {
+		// A device of Xcode's own set may be in use elsewhere, so it outlives the session.
 		if err := m.simctl.Boot(ctx, s.deviceUDID); err != nil {
 			return fmt.Errorf("booting simulator: %w", err)
 		}
@@ -131,6 +132,11 @@ func (m *RuntimeManager) startSession(ctx context.Context, s *Session, req Creat
 			return fmt.Errorf("booting simulator: %w", err)
 		}
 		s.bootCompanion = bootCompanion
+		if req.NoHeadless {
+			if err := showWindow(ctx, s.deviceUDID, m.deviceSetPath); err != nil {
+				slog.Warn("Preview runs without a window", "reason", err)
+			}
+		}
 	}
 
 	s.publish(Event{SessionID: s.id, Time: time.Now(), Status: &StatusEvent{Phase: "starting_idb"}})

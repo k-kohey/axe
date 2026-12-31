@@ -59,6 +59,10 @@ func runEventLoop(ctx context.Context, cfg *eventLoopConfig) error {
 	trackedSet := buildTrackedSet(cfg.ws.trackedFiles)
 	cfg.ws.mu.Unlock()
 
+	inputCtx, stopInput := context.WithCancel(ctx)
+	defer stopInput()
+	go forwardInput(inputCtx, cfg.inputCh, cfg.hid)
+
 	db := watch.NewDebouncer()
 	defer db.Stop()
 
@@ -138,11 +142,6 @@ func runEventLoop(ctx context.Context, cfg *eventLoopConfig) error {
 
 		case rules := <-cfg.rulesCh:
 			applyRules(ctx, rules, cfg.bs, cfg.dirs, &cfg.wctx, cfg.ws)
-
-		case input := <-cfg.inputCh:
-			if cfg.hid != nil {
-				cfg.hid.HandleInput(ctx, input)
-			}
 
 		case <-cfg.bootDiedCh:
 			msg := "simulator crashed unexpectedly"
@@ -246,7 +245,7 @@ func newStreamWatchContext(s *stream, sm *StreamManager) watchContext {
 }
 
 // runDegradedStreamLoop handles a degraded stream where hot-reload is unavailable.
-// Only Input events and fatal runtime events are processed.
+// Only changes of the network rules and fatal runtime events are processed.
 // SwitchFile, NextPreview, and ForceRebuild commands are rejected with a
 // "degraded" status re-send to inform the extension.
 func runDegradedStreamLoop(ctx context.Context, s *stream, sm *StreamManager, bs *build.Settings, idbErrCh <-chan error) error {
@@ -260,6 +259,10 @@ func runDegradedStreamLoop(ctx context.Context, s *stream, sm *StreamManager, bs
 			slog.Warn("Failed to re-send degraded status", "streamId", s.id, "err", err)
 		}
 	}
+
+	inputCtx, stopInput := context.WithCancel(ctx)
+	defer stopInput()
+	go forwardInput(inputCtx, s.inputCh, s.hid)
 
 	for {
 		select {
@@ -280,11 +283,6 @@ func runDegradedStreamLoop(ctx context.Context, s *stream, sm *StreamManager, bs
 
 		case rules := <-rulesCh: // needs no compiler, so it works here too
 			applyRules(ctx, rules, bs, s.dirs, &wctx, s.ws)
-
-		case input := <-s.inputCh:
-			if s.hid != nil {
-				s.hid.HandleInput(ctx, input)
-			}
 
 		case err, ok := <-idbErrCh:
 			if ok && err != nil {

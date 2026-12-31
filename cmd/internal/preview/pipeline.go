@@ -2,6 +2,7 @@ package preview
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -229,8 +230,19 @@ func compileMainOnlyPipeline(
 }
 
 // deploy attempts hot-reload via socket, falling back to full app relaunch.
+// It returns nil once the thunk is in the app, even if its preview cannot be shown.
 func deploy(ctx context.Context, dylibPath string, dirs previewDirs, bs *build.Settings, wctx watchContext, ws *watchState) error {
-	if err := codegen.SendReloadCommand(ctx, dirs.Socket, dylibPath); err != nil {
+	err := codegen.SendReloadCommand(ctx, dirs.Socket, dylibPath)
+	var previewErr *codegen.PreviewError
+	if errors.As(err, &previewErr) {
+		ws.setThunkDylib(dylibPath)
+		reportPreviewFailure(ctx, err)
+		return nil
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil {
 		slog.Warn("Hot-reload failed, falling back to full relaunch", "err", err)
 		return relaunch(ctx, dylibPath, dirs, bs, wctx, ws)
 	}
@@ -239,13 +251,18 @@ func deploy(ctx context.Context, dylibPath string, dirs previewDirs, bs *build.S
 	return nil
 }
 
-// relaunch restarts the installed app with the given thunk.
+// relaunch restarts the installed app with the given thunk. Like deploy, it returns
+// nil once the thunk is in the app.
 func relaunch(ctx context.Context, dylibPath string, dirs previewDirs, bs *build.Settings, wctx watchContext, ws *watchState) error {
 	terminateApp(ctx, bs, wctx.device, wctx.deviceSetPath, wctx.app)
 	if err := launchWithHotReload(ctx, bs, wctx.injection, dylibPath, dirs.Socket, wctx.device, wctx.deviceSetPath, wctx.app); err != nil {
 		return fmt.Errorf("launch: %w", err)
 	}
 	ws.setThunkDylib(dylibPath)
+	if err := waitForPreview(ctx, dirs.Socket, dylibPath); err != nil {
+		reportPreviewFailure(ctx, err)
+		return nil
+	}
 	fmt.Fprintln(os.Stderr, "Preview relaunched (full restart).")
 	return nil
 }

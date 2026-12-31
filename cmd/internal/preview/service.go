@@ -16,7 +16,6 @@ import (
 	"github.com/k-kohey/axe/internal/platform"
 	"github.com/k-kohey/axe/internal/preview/analysis"
 	"github.com/k-kohey/axe/internal/preview/build"
-	"github.com/k-kohey/axe/internal/preview/codegen"
 	pb "github.com/k-kohey/axe/internal/preview/previewproto"
 	"github.com/k-kohey/axe/internal/preview/protocol"
 	"github.com/k-kohey/axe/internal/preview/runner"
@@ -92,6 +91,11 @@ func Run(opts RunOptions) error {
 	}
 
 	br, tc, ar, fc, sl := defaultRunners()
+
+	// Fail before the slow build and boot if there is nothing to preview.
+	if _, err := analysis.FindPreview(opts.SourceFile, opts.PreviewSelector); err != nil {
+		return err
+	}
 
 	// Oneshot mode: delegate to PreviewSession for a single Build+Boot cycle.
 	if !opts.Watch && !opts.Serve {
@@ -279,6 +283,13 @@ func Run(opts RunOptions) error {
 		sendStopped("runtime_error", err.Error(), "")
 		return err
 	}
+	previewErr := waitForPreview(ctx, dirs.Socket, dylibPath)
+	if previewErr != nil && compileResult.Degraded && ctx.Err() == nil {
+		// Nothing can reload the preview after an edit, so there is nothing to wait for.
+		sendStopped("runtime_error", previewErr.Error(), "")
+		return previewErr
+	}
+	reportPreviewFailure(ctx, previewErr)
 
 	// Count previews for StreamStarted.
 	previewCount := 0
@@ -320,10 +331,6 @@ func Run(opts RunOptions) error {
 	if compileResult.Degraded {
 		sendStatus("degraded")
 		slog.Warn("Running in degraded mode: hot-reload not available")
-		if err := codegen.WaitForReady(ctx, dirs.Socket); err != nil {
-			sendStopped("runtime_error", err.Error(), "")
-			return err
-		}
 		fmt.Fprintln(os.Stderr, "Preview launched in degraded mode (hot-reload disabled).")
 
 		// Block until termination signal or fatal event.
@@ -378,7 +385,9 @@ func Run(opts RunOptions) error {
 		lastUsed:        initialLastUsed,
 	}
 
-	fmt.Fprintln(os.Stderr, "Preview launched with hot-reload support.")
+	if previewErr == nil {
+		fmt.Fprintln(os.Stderr, "Preview launched with hot-reload support.")
+	}
 	return runWatcher(ctx, opts.SourceFile, opts.PC, bs, dirs, wctx, ws, runtimeHID, idbErrCh, nil)
 }
 
@@ -433,7 +442,7 @@ func runOneshot(ctx context.Context, opts RunOptions, br BuildRunner, tc Toolcha
 	})
 	if err == nil && opts.OnScreenshot != nil {
 		var data []byte
-		data, err = sess.Screenshot(ctx)
+		data, err = sess.StillScreenshot(ctx)
 		if err == nil {
 			err = opts.OnScreenshot(ctx, data)
 		}

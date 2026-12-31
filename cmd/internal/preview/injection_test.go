@@ -186,6 +186,12 @@ func serveOneStream(t *testing.T, rules *nethook.Rules, edits ...func()) []map[s
 		t.Fatal(err)
 	}
 
+	dirs, err := newPreviewDirs(pc.PrimaryPath(), "SIMRUNTIME-UDID")
+	if err != nil {
+		t.Fatal(err)
+	}
+	startFakeSocket(t, dirs.Socket)
+
 	runtime := newFakeSimRuntimeManager()
 	in, commands := io.Pipe()
 	served := make(chan error, 1)
@@ -228,6 +234,7 @@ func serveOneStream(t *testing.T, rules *nethook.Rules, edits ...func()) []map[s
 func TestRelaunchAfterRebuildInjectsNetworkRules(t *testing.T) {
 	injectionCases(t, func(t *testing.T, rules *nethook.Rules, check func(*testing.T, map[string]string)) {
 		s, sm, bs, runtime := launchedStream(t, rules)
+		startFakeSocket(t, s.dirs.Socket)
 		s.forceRebuildCh = make(chan struct{}, 1)
 
 		ctx, cancel := context.WithCancel(t.Context())
@@ -306,6 +313,7 @@ func TestChangedRulesRelaunchThePreview(t *testing.T) {
 func TestChangedRulesKeepTheThunkOfTheLastRebuild(t *testing.T) {
 	path, rules := writeTestRules(t, "https://hoge.invalid/one")
 	s, sm, bs, runtime := launchedStream(t, rules)
+	startFakeSocket(t, s.dirs.Socket)
 	s.forceRebuildCh = make(chan struct{}, 1)
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
@@ -328,6 +336,7 @@ func TestChangedRulesKeepTheThunkOfTheLastRebuild(t *testing.T) {
 func TestChangedRulesAfterARebuildThatCouldNotLaunch(t *testing.T) {
 	path, rules := writeTestRules(t, "https://hoge.invalid/one")
 	s, sm, bs, runtime := launchedStream(t, rules)
+	startFakeSocket(t, s.dirs.Socket)
 	runtime.failLaunches = 1
 	s.forceRebuildCh = make(chan struct{}, 1)
 	ctx, cancel := context.WithCancel(t.Context())
@@ -335,7 +344,7 @@ func TestChangedRulesAfterARebuildThatCouldNotLaunch(t *testing.T) {
 	go func() { done <- runStreamLoop(ctx, s, sm, bs, nil) }()
 
 	s.forceRebuildCh <- struct{}{}
-	waitForCondition(t, 30*time.Second, func() bool {
+	waitForCondition(t, 5*time.Minute, func() bool { // see waitForLaunches
 		runtime.mu.Lock()
 		defer runtime.mu.Unlock()
 		return runtime.failLaunches == 0
@@ -375,6 +384,7 @@ func TestThunkAfterAFailedDeploy(t *testing.T) {
 func TestChangedRulesSurviveAFailedLaunch(t *testing.T) {
 	path, rules := writeTestRules(t, "https://hoge.invalid/one")
 	s, sm, bs, runtime := launchedStream(t, rules)
+	startFakeSocket(t, s.dirs.Socket)
 	runtime.failLaunches = 1
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
@@ -432,7 +442,8 @@ func removeProjectCache(t *testing.T, pc ProjectConfig) {
 
 func waitForLaunches(t *testing.T, runtime *fakeSimRuntimeManager, n int) {
 	t.Helper()
-	waitForCondition(t, 30*time.Second, func() bool { return len(takeLaunches(runtime)) >= n })
+	// Without prebuilt helpers, as on CI, the first launch waits until they are built.
+	waitForCondition(t, 5*time.Minute, func() bool { return len(takeLaunches(runtime)) >= n })
 }
 
 func takeLaunches(runtime *fakeSimRuntimeManager) []runtimeLaunchCall {

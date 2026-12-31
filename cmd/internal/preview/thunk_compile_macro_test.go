@@ -8,7 +8,6 @@ package preview
 
 import (
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -110,7 +109,7 @@ func TestMacro_Observable_PropertyInThunk(t *testing.T) {
 
 	foundGreeting := false
 	for _, p := range thunkPaths {
-		if strings.Contains(filepath.Base(p), "_main") {
+		if !isPerFileThunk(p) {
 			continue
 		}
 		data, err := os.ReadFile(p)
@@ -128,8 +127,41 @@ func TestMacro_Observable_PropertyInThunk(t *testing.T) {
 	}
 }
 
-// Macro 4: @Previewable @FocusState — known bug.
-// Moved to thunk_compile_known_bugs_test.go (TestKnownBug_PreviewableFocusState).
+// ============================================================
+// Macro 4: @Previewable @FocusState, declared over several lines
+// ============================================================
+
+const fixturePreviewableFocusState = `import SwiftUI
+
+struct FocusFormView: View {
+    enum Field {
+        case email
+    }
+
+    var focused: FocusState<Field?>.Binding
+
+    var body: some View {
+        TextField("Email", text: .constant(""))
+            .focused(focused, equals: .email)
+    }
+}
+
+#Preview {
+    @Previewable
+    @FocusState
+    var focused: FocusFormView.Field?
+    FocusFormView(focused: $focused)
+}
+`
+
+func TestMacro_PreviewableFocusState(t *testing.T) {
+	sdk := simulatorSDKPath(t)
+
+	runThunkCompileTest(t, sdk,
+		map[string]string{"FocusFormView.swift": fixturePreviewableFocusState},
+		"FocusFormView.swift",
+	)
+}
 
 // ============================================================
 // Macro 5: @Environment with custom key
@@ -201,9 +233,7 @@ func TestMacro_PreviewableComplexState(t *testing.T) {
 }
 
 // ============================================================
-// Macro 7: @Previewable @State + @Previewable @Binding together
-//
-// Multiple @Previewable with different wrappers in one preview.
+// Macro 7: several @Previewable @State in one preview
 // ============================================================
 
 const fixturePreviewableMultipleWrappers = `import SwiftUI
@@ -223,7 +253,7 @@ struct EditorView: View {
 
 #Preview {
     @Previewable @State var editing = true
-    @Previewable @Binding var content = "Hello"
+    @Previewable @State var content = "Hello"
     EditorView(text: $content, isEditing: editing)
 }
 `

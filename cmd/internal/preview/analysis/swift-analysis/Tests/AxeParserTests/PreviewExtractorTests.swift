@@ -124,15 +124,39 @@ struct PreviewExtractorTests {
     #expect(extractor.previews.isEmpty)
   }
 
-  @Test("Single-line preview body is extracted correctly")
-  func singleLinePreviewBody() {
-    let source = """
-      #Preview { HogeView() }
-      """
-    let extractor = extract(from: source)
+  @Test(
+    "source is the macro as written",
+    arguments: [
+      "#Preview { HogeView() }",
+      "#Preview(\"A\", traits: .landscapeLeft) { HogeView() }",
+      "@available(iOS 18.0, *)\n#Preview {\n    @Previewable @State var n =\n        1\n    HogeView(n: n)\n}",
+      "#Preview(\"A\", body: { HogeView() })",
+      "#Preview(body: makeView)",
+    ])
+  func sourceAsWritten(macro: String) {
+    let extractor = extract(from: "// Leading comment\n\(macro)  // trailing comment\n")
 
-    #expect(extractor.previews.count == 1)
-    #expect(extractor.previews[0].source == "HogeView()")
+    #expect(extractor.previews.map(\.source) == [macro])
+    #expect(extractor.previews.map(\.startLine) == [2])
+  }
+
+  @Test(
+    "title is the value of the string literal",
+    arguments: [
+      (##"#Preview("say \"hi\"") { V() }"##, #"say "hi""#),
+      (##"#Preview(#"C:\dir"#) { V() }"##, #"C:\dir"#),
+      (##"#Preview("日本語 😀") { V() }"##, "日本語 😀"),
+      (##"#Preview("n = \(n)") { V() }"##, #"n = \(n)"#),
+      (##"#Preview(traits: .portrait) { V() }"##, ""),
+    ])
+  func titleValue(source: String, title: String) {
+    #expect(extract(from: source).previews.map(\.title) == [title])
+  }
+
+  @Test("Body passed as an argument counts as a body range")
+  func bodyArgumentRange() {
+    #expect(extract(from: "#Preview(\"A\", body: { HogeView() })").bodyRanges.count == 1)
+    #expect(extract(from: "#Preview(body: makeView)").bodyRanges.isEmpty)
   }
 
   @Test("#if DEBUG wrapping #Preview is handled")
