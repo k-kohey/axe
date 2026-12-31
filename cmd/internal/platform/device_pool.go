@@ -16,8 +16,6 @@ import (
 
 const gcMaxAge = 14 * 24 * time.Hour // 2 weeks
 
-const simctlTimeout = 30 * time.Second
-
 // deviceMeta is persisted as <deviceSetPath>/<udid>.meta.json.
 type deviceMeta struct {
 	LastUsed time.Time `json:"lastUsed"`

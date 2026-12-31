@@ -15,9 +15,13 @@ import (
 	"time"
 )
 
-// simctlContext returns a context with a 30-second timeout for simctl calls.
+// simctlTimeout only has to catch a simctl that hangs. The first call after the Mac has started
+// waits until macOS has prepared the runtimes, which took more than 30 seconds on GitHub's runners.
+const simctlTimeout = 3 * time.Minute
+
+// simctlContext returns a context that limits a simctl call.
 func simctlContext() (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.Background(), 30*time.Second)
+	return context.WithTimeout(context.Background(), simctlTimeout)
 }
 
 // Device states as simctl prints them.
