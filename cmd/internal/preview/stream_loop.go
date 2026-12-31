@@ -172,7 +172,8 @@ func runEventLoop(ctx context.Context, cfg *eventLoopConfig) error {
 // never change, so no request can see half of an update. A restart also drops the
 // responses that the app keeps in memory.
 //
-// On an error the preview is left as it is, and the next change tries again.
+// A failed launch is tried once more. The old app is gone by then, and saving the
+// same rules again would not count as a change.
 func applyRules(ctx context.Context, rules *nethook.Rules, bs *build.Settings, dirs previewDirs, wctx *watchContext, ws *watchState) {
 	fmt.Fprintln(os.Stderr, "\nNetwork rules changed, relaunching...")
 	inj, err := prepareInjection(ctx, dirs, bs.DeploymentTarget, rules, wctx.toolchain)
@@ -182,6 +183,10 @@ func applyRules(ctx context.Context, rules *nethook.Rules, bs *build.Settings, d
 		thunk := ws.thunkDylib
 		ws.mu.Unlock()
 		err = relaunch(ctx, thunk, dirs, bs, *wctx, ws)
+		if err != nil && ctx.Err() == nil {
+			slog.Warn("Relaunch failed, trying once more", "err", err)
+			err = relaunch(ctx, thunk, dirs, bs, *wctx, ws)
+		}
 	}
 	if err != nil && ctx.Err() == nil {
 		slog.Warn("Failed to apply the network rules", "err", err)

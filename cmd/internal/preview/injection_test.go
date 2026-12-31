@@ -44,6 +44,13 @@ func rewriteTestRules(t *testing.T, path, url string) {
 	}
 }
 
+// thunkIn returns the thunk that an app launched with env loads.
+func thunkIn(t *testing.T, env map[string]string) string {
+	t.Helper()
+	libraries := strings.Split(env["SIMCTL_CHILD_DYLD_INSERT_LIBRARIES"], ":")
+	return libraries[len(libraries)-1]
+}
+
 // planIn returns what nethook reads in an app launched with env.
 func planIn(t *testing.T, env map[string]string) string {
 	t.Helper()
@@ -140,7 +147,7 @@ func TestSessionLaunchInjectsNetworkRules(t *testing.T) {
 
 func TestServeLaunchInjectsNetworkRules(t *testing.T) {
 	injectionCases(t, func(t *testing.T, rules *nethook.Rules, check func(*testing.T, map[string]string)) {
-		check(t, serveOneStream(t, rules))
+		check(t, serveOneStream(t, rules)[0])
 	})
 }
 
@@ -148,13 +155,23 @@ func TestServeStartsAStreamWithTheRulesOfThatMoment(t *testing.T) {
 	path, rules := writeTestRules(t, "https://hoge.invalid/at-start")
 	rewriteTestRules(t, path, "https://hoge.invalid/later")
 
-	if plan := planIn(t, serveOneStream(t, rules)); !strings.Contains(plan, "invalid/later") {
+	if plan := planIn(t, serveOneStream(t, rules)[0]); !strings.Contains(plan, "invalid/later") {
 		t.Errorf("plan = %s, want the rules that the file has now", plan)
 	}
 }
 
-// serveOneStream runs serve with one stream and returns the environment of its launch.
-func serveOneStream(t *testing.T, rules *nethook.Rules) map[string]string {
+func TestServeKeepsTheThunkWhenTheRulesChange(t *testing.T) {
+	path, rules := writeTestRules(t, "https://hoge.invalid/one")
+	launches := serveOneStream(t, rules, func() { rewriteTestRules(t, path, "https://hoge.invalid/two") })
+
+	if before, after := thunkIn(t, launches[0]), thunkIn(t, launches[1]); before != after {
+		t.Errorf("relaunched with %q, want %q", after, before)
+	}
+}
+
+// serveOneStream runs serve with one stream and returns the environment of each
+// launch. Every edit has to cause one more launch.
+func serveOneStream(t *testing.T, rules *nethook.Rules, edits ...func()) []map[string]string {
 	t.Helper()
 	dir := t.TempDir()
 	pc, _, copier := setupSimRuntimeStreamTestProject(t, dir)
@@ -190,12 +207,20 @@ func serveOneStream(t *testing.T, rules *nethook.Rules) map[string]string {
 	if _, err := fmt.Fprintln(commands, command); err != nil {
 		t.Fatal(err)
 	}
-	waitForCondition(t, 30*time.Second, func() bool { return len(takeLaunches(runtime)) == 1 })
+	waitForLaunches(t, runtime, 1)
+	for i, edit := range edits {
+		edit()
+		waitForLaunches(t, runtime, i+2)
+	}
 	_ = commands.Close()
 	if err := <-served; err != nil {
 		t.Fatalf("runServeWithDeps: %v", err)
 	}
-	return takeLaunches(runtime)[0].env
+	var envs []map[string]string
+	for _, launch := range takeLaunches(runtime) {
+		envs = append(envs, launch.env)
+	}
+	return envs
 }
 
 // The stream loop is entered directly: a stream that starts without an index
@@ -209,7 +234,7 @@ func TestRelaunchAfterRebuildInjectsNetworkRules(t *testing.T) {
 		done := make(chan error, 1)
 		go func() { done <- runStreamLoop(ctx, s, sm, bs, nil) }()
 		s.forceRebuildCh <- struct{}{}
-		waitForCondition(t, 30*time.Second, func() bool { return len(takeLaunches(runtime)) == 1 })
+		waitForLaunches(t, runtime, 1)
 		cancel()
 		<-done
 		check(t, takeLaunches(runtime)[0].env)
@@ -253,7 +278,7 @@ func TestChangedRulesRelaunchThePreview(t *testing.T) {
 			}()
 
 			rewriteTestRules(t, path, "https://hoge.invalid/two")
-			waitForCondition(t, 30*time.Second, func() bool { return len(takeLaunches(runtime)) == 1 })
+			waitForLaunches(t, runtime, 1)
 			env := takeLaunches(runtime)[0].env
 			if plan := planIn(t, env); !strings.Contains(plan, "invalid/two") {
 				t.Errorf("plan = %s, want the new rule", plan)
@@ -269,12 +294,51 @@ func TestChangedRulesRelaunchThePreview(t *testing.T) {
 			}
 			time.Sleep(time.Second) // longer than the watcher needs to see it
 			rewriteTestRules(t, path, "https://hoge.invalid/three")
-			waitForCondition(t, 30*time.Second, func() bool { return len(takeLaunches(runtime)) >= 2 })
+			waitForLaunches(t, runtime, 2)
 			launches := takeLaunches(runtime)
 			if plan := planIn(t, launches[len(launches)-1].env); len(launches) != 2 || !strings.Contains(plan, "invalid/three") {
 				t.Errorf("%d launches, plan = %s, want 2 and the last rule", len(launches), plan)
 			}
 		})
+	}
+}
+
+func TestChangedRulesKeepTheThunkOfTheLastRebuild(t *testing.T) {
+	path, rules := writeTestRules(t, "https://hoge.invalid/one")
+	s, sm, bs, runtime := launchedStream(t, rules)
+	s.forceRebuildCh = make(chan struct{}, 1)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- runStreamLoop(ctx, s, sm, bs, nil) }()
+
+	s.forceRebuildCh <- struct{}{}
+	waitForLaunches(t, runtime, 1)
+	rewriteTestRules(t, path, "https://hoge.invalid/two")
+	waitForLaunches(t, runtime, 2)
+	cancel()
+	<-done
+
+	launches := takeLaunches(runtime)
+	rebuilt, relaunched := thunkIn(t, launches[0].env), thunkIn(t, launches[1].env)
+	if rebuilt == "/thunks/thunk_0.dylib" || relaunched != rebuilt {
+		t.Errorf("rebuilt with %q and relaunched with %q, want the same new thunk", rebuilt, relaunched)
+	}
+}
+
+func TestChangedRulesSurviveAFailedLaunch(t *testing.T) {
+	path, rules := writeTestRules(t, "https://hoge.invalid/one")
+	s, sm, bs, runtime := launchedStream(t, rules)
+	runtime.failLaunches = 1
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- runStreamLoop(ctx, s, sm, bs, nil) }()
+
+	rewriteTestRules(t, path, "https://hoge.invalid/two")
+	waitForLaunches(t, runtime, 1)
+	cancel()
+	<-done
+	if plan := planIn(t, takeLaunches(runtime)[0].env); !strings.Contains(plan, "invalid/two") {
+		t.Errorf("plan = %s, want the new rule", plan)
 	}
 }
 
@@ -317,6 +381,11 @@ func removeProjectCache(t *testing.T, pc ProjectConfig) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dirs.Root) })
+}
+
+func waitForLaunches(t *testing.T, runtime *fakeSimRuntimeManager, n int) {
+	t.Helper()
+	waitForCondition(t, 30*time.Second, func() bool { return len(takeLaunches(runtime)) >= n })
 }
 
 func takeLaunches(runtime *fakeSimRuntimeManager) []runtimeLaunchCall {

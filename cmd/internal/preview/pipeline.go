@@ -242,10 +242,10 @@ func deploy(ctx context.Context, dylibPath string, dirs previewDirs, bs *build.S
 // relaunch restarts the installed app with the given thunk.
 func relaunch(ctx context.Context, dylibPath string, dirs previewDirs, bs *build.Settings, wctx watchContext, ws *watchState) error {
 	terminateApp(ctx, bs, wctx.device, wctx.deviceSetPath, wctx.app)
+	ws.setThunkDylib(dylibPath)
 	if err := launchWithHotReload(ctx, bs, wctx.injection, dylibPath, dirs.Socket, wctx.device, wctx.deviceSetPath, wctx.app); err != nil {
 		return fmt.Errorf("launch: %w", err)
 	}
-	ws.setThunkDylib(dylibPath)
 	fmt.Fprintln(os.Stderr, "Preview relaunched (full restart).")
 	return nil
 }

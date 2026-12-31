@@ -115,7 +115,8 @@ injection, err := rules.Prepare(ctx, dir, "17.0", toolchain)
 - `"17.0"` is the deployment target of the app.
 - `toolchain` implements `simdylib.Toolchain`, which wraps three commands: `xcrun --show-sdk-path`, `xcrun clang` and `codesign`.
 - One `*Rules` value can be used by many goroutines.
-- `rules.Watch` reports new rules when the file, or a file that it refers to, gets new content. Call `Prepare` with them and restart the app.
+- `rules.Watch` follows the file until its context ends, so run it in a goroutine. It calls your function with new rules when the file, or a file that it refers to, gets new content. Call `Prepare` with them and restart the app. When the new content has a mistake, your function gets an error instead, and the rules from before still hold.
+- `rules.Latest` reads the file again and returns the rules it has now. If the file has a mistake, it returns `rules`.
 
 Pass the result to the app at launch. `simctl` forwards variables with the prefix `SIMCTL_CHILD_`:
 

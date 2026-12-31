@@ -118,7 +118,7 @@ const defaultStaleThreshold = 5
 type watchState struct {
 	mu              sync.Mutex
 	reloadCounter   int
-	thunkDylib      string // the thunk that the app runs
+	thunkDylib      string // matches the installed app: what it runs, or has to be launched with
 	previewSelector string
 	previewIndex    int                       // current 0-based preview index
 	previewCount    int                       // total number of #Preview blocks (0 = unknown)

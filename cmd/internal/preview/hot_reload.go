@@ -337,10 +337,10 @@ func rebuildAndRelaunch(ctx context.Context, sourceFile string, pc ProjectConfig
 	}
 
 	sendWatchStatus(wctx, "running")
+	ws.setThunkDylib(dylibPath)
 	if err := launchWithHotReload(ctx, bs, wctx.injection, dylibPath, dirs.Socket, wctx.device, wctx.deviceSetPath, wctx.app); err != nil {
 		return fmt.Errorf("launch: %w", err)
 	}
-	ws.setThunkDylib(dylibPath)
 
 	// Recompute transitive dependency graph after rebuild.
 	// Skip if context is cancelled; the caller will handle shutdown.
