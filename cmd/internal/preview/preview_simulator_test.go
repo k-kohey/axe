@@ -446,7 +446,7 @@ func TestShowPreview_ReportsValuesThatTheAppCannotStore(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	loader, storage := filepath.Join(dir, "s.sock"), filepath.Join(dir, "s.app")
-	startFakeSocketCustom(t, loader, func(conn net.Conn) { _, _ = fmt.Fprintln(conn, "OK") })
+	startFakeWatchSocket(t, loader)
 	startFakeSocketCustom(t, storage, func(conn net.Conn) {
 		_, _ = io.Copy(io.Discard, conn)
 		_, _ = fmt.Fprint(conn, `<plist version="1.0"><dict><key>error</key><string>keychain[0]: no entitlement</string></dict></plist>`)
