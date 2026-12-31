@@ -422,6 +422,8 @@ func TestRegression_CaseInsensitiveFileCollision(t *testing.T) {
 struct UpperItemView: View {
     var body: some View { Text("Upper") }
 }
+
+#Preview { UpperItemView() }
 `
 	fixtureLower := `import SwiftUI
 
@@ -475,20 +477,11 @@ struct LowerItemView: View {
 	files := []analysis.FileThunkData{fileA, fileB}
 
 	thunkDir := filepath.Join(t.TempDir(), "thunk")
-	thunkPaths, err := codegen.GenerateThunks(files, compileTestModuleName, thunkDir, "", srcPathA, 0)
-	if err != nil {
+	if _, err := codegen.GenerateThunks(files, compileTestModuleName, thunkDir, "", srcPathA, 0); err != nil {
 		t.Fatal(err)
 	}
 
-	perFileThunks := []string{}
-	for _, p := range thunkPaths {
-		if !strings.Contains(filepath.Base(p), "_main") {
-			perFileThunks = append(perFileThunks, p)
-		}
-	}
-	if len(perFileThunks) != 2 {
-		t.Fatalf("per-file thunks = %v, want 2", perFileThunks)
-	}
+	perFileThunks := codegen.PerFileThunkPaths(files, thunkDir, 0)
 	for i, want := range []string{"UpperItemView", "LowerItemView"} {
 		data, err := os.ReadFile(perFileThunks[i])
 		if err != nil {
