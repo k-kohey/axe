@@ -325,6 +325,53 @@ func TestChangedRulesKeepTheThunkOfTheLastRebuild(t *testing.T) {
 	}
 }
 
+func TestChangedRulesAfterARebuildThatCouldNotLaunch(t *testing.T) {
+	path, rules := writeTestRules(t, "https://hoge.invalid/one")
+	s, sm, bs, runtime := launchedStream(t, rules)
+	runtime.failLaunches = 1
+	s.forceRebuildCh = make(chan struct{}, 1)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- runStreamLoop(ctx, s, sm, bs, nil) }()
+
+	s.forceRebuildCh <- struct{}{}
+	waitForCondition(t, 30*time.Second, func() bool {
+		runtime.mu.Lock()
+		defer runtime.mu.Unlock()
+		return runtime.failLaunches == 0
+	})
+	rewriteTestRules(t, path, "https://hoge.invalid/two")
+	waitForLaunches(t, runtime, 1)
+	s.forceRebuildCh <- struct{}{}
+	waitForLaunches(t, runtime, 2)
+	cancel()
+	<-done
+
+	launches := takeLaunches(runtime)
+	rebuilt, next := thunkIn(t, launches[0].env), thunkIn(t, launches[1].env)
+	if rebuilt == "/thunks/thunk_0.dylib" {
+		t.Errorf("relaunched with %q, want the thunk that was compiled for the installed app", rebuilt)
+	}
+	if next == rebuilt {
+		t.Errorf("compiled over %q while the app was running it", next)
+	}
+}
+
+// The installed app is still the old one, so the thunk from before still fits it.
+func TestThunkAfterAFailedDeploy(t *testing.T) {
+	s, _, bs, runtime := launchedStream(t, nil)
+	before := s.ws.thunkDylib
+	runtime.failLaunches = 1
+
+	err := deploy(t.Context(), "/thunks/thunk_1.dylib", s.dirs, bs, watchContext{app: s.appRunner}, s.ws)
+	if err == nil {
+		t.Fatal("deploy succeeded, want the error of the launch")
+	}
+	if s.ws.thunkDylib != before {
+		t.Errorf("thunk = %q, want %q", s.ws.thunkDylib, before)
+	}
+}
+
 func TestChangedRulesSurviveAFailedLaunch(t *testing.T) {
 	path, rules := writeTestRules(t, "https://hoge.invalid/one")
 	s, sm, bs, runtime := launchedStream(t, rules)

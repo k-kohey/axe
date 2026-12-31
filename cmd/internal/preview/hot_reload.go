@@ -336,8 +336,15 @@ func rebuildAndRelaunch(ctx context.Context, sourceFile string, pc ProjectConfig
 		return fmt.Errorf("install: %w", err)
 	}
 
+	// Only this thunk matches the app that is installed now, even if the launch fails. Its
+	// number is used up for the same reason: a later launch may run it, and compiling over
+	// a thunk that an app has loaded has no effect.
+	ws.mu.Lock()
+	ws.thunkDylib = dylibPath
+	ws.reloadCounter++
+	ws.mu.Unlock()
+
 	sendWatchStatus(wctx, "running")
-	ws.setThunkDylib(dylibPath)
 	if err := launchWithHotReload(ctx, bs, wctx.injection, dylibPath, dirs.Socket, wctx.device, wctx.deviceSetPath, wctx.app); err != nil {
 		return fmt.Errorf("launch: %w", err)
 	}
@@ -377,7 +384,6 @@ func rebuildAndRelaunch(ctx context.Context, sourceFile string, pc ProjectConfig
 	}
 
 	ws.mu.Lock()
-	ws.reloadCounter++
 	ws.depGraph = newGraph
 	ws.trackedFiles = newTracked
 	ws.incrementalCount = 0
