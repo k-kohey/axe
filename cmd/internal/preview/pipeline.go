@@ -229,17 +229,24 @@ func compileMainOnlyPipeline(
 }
 
 // deploy attempts hot-reload via socket, falling back to full app relaunch.
-func deploy(ctx context.Context, dylibPath string, dirs previewDirs, bs *build.Settings, wctx watchContext) error {
+func deploy(ctx context.Context, dylibPath string, dirs previewDirs, bs *build.Settings, wctx watchContext, ws *watchState) error {
 	if err := codegen.SendReloadCommand(ctx, dirs.Socket, dylibPath); err != nil {
 		slog.Warn("Hot-reload failed, falling back to full relaunch", "err", err)
-		terminateApp(ctx, bs, wctx.device, wctx.deviceSetPath, wctx.app)
-		if err := launchWithHotReload(ctx, bs, wctx.injection, dylibPath, dirs.Socket, wctx.device, wctx.deviceSetPath, wctx.app); err != nil {
-			return fmt.Errorf("launch: %w", err)
-		}
-		fmt.Fprintln(os.Stderr, "Preview relaunched (full restart).")
-		return nil
+		return relaunch(ctx, dylibPath, dirs, bs, wctx, ws)
 	}
+	ws.setThunkDylib(dylibPath)
 	fmt.Fprintln(os.Stderr, "Preview hot-reloaded.")
+	return nil
+}
+
+// relaunch restarts the installed app with the given thunk.
+func relaunch(ctx context.Context, dylibPath string, dirs previewDirs, bs *build.Settings, wctx watchContext, ws *watchState) error {
+	terminateApp(ctx, bs, wctx.device, wctx.deviceSetPath, wctx.app)
+	if err := launchWithHotReload(ctx, bs, wctx.injection, dylibPath, dirs.Socket, wctx.device, wctx.deviceSetPath, wctx.app); err != nil {
+		return fmt.Errorf("launch: %w", err)
+	}
+	ws.setThunkDylib(dylibPath)
+	fmt.Fprintln(os.Stderr, "Preview relaunched (full restart).")
 	return nil
 }
 

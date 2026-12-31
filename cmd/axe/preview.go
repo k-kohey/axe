@@ -45,8 +45,8 @@ var previewCmd = &cobra.Command{
 	  3. PROJECT / WORKSPACE in .axerc
 
 	--network-rules (or NETWORK_RULES in .axerc) names a JSON file that stubs, fails or
-	proxies the app's URLSession requests without changing its code. The file is read once
-	at startup, so restart the command after editing it.
+	proxies the app's URLSession requests without changing its code. In watch
+	and serve mode, saving the file relaunches the app with the new rules.
 
 	By default the command runs in oneshot mode: build, launch, capture a screenshot
 	to stdout (PNG), then clean up and exit. Exit 0 on success, exit 1 on failure.

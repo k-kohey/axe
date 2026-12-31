@@ -85,6 +85,7 @@ func runWatcher(ctx context.Context, sourceFile string, pc ProjectConfig,
 		nextPreviewCh:  nextPreviewCh,
 		forceRebuildCh: forceRebuildCh,
 		inputCh:        inputCh,
+		rulesCh:        watchRules(ctx, wctx.networkRules),
 		idbErrCh:       idbErrCh,
 		bootDiedCh:     bootDiedCh,
 		onCancel: func() {
@@ -131,7 +132,7 @@ func reloadMultiFile(ctx context.Context, sourceFile string, bs *build.Settings,
 		return err
 	}
 
-	if err := deploy(ctx, dylibPath, dirs, bs, wctx); err != nil {
+	if err := deploy(ctx, dylibPath, dirs, bs, wctx, ws); err != nil {
 		return err
 	}
 	sendWatchStatus(wctx, "running")
@@ -223,7 +224,7 @@ func switchFile(ctx context.Context, newSourceFile string, pc ProjectConfig, bs 
 		}
 	}
 
-	if err := deploy(ctx, dylibPath, dirs, bs, wctx); err != nil {
+	if err := deploy(ctx, dylibPath, dirs, bs, wctx, ws); err != nil {
 		return err
 	}
 
@@ -339,6 +340,7 @@ func rebuildAndRelaunch(ctx context.Context, sourceFile string, pc ProjectConfig
 	if err := launchWithHotReload(ctx, bs, wctx.injection, dylibPath, dirs.Socket, wctx.device, wctx.deviceSetPath, wctx.app); err != nil {
 		return fmt.Errorf("launch: %w", err)
 	}
+	ws.setThunkDylib(dylibPath)
 
 	// Recompute transitive dependency graph after rebuild.
 	// Skip if context is cancelled; the caller will handle shutdown.
@@ -541,7 +543,7 @@ func tryIncrementalReload(
 		return false
 	}
 
-	if err := deploy(ctx, dylibPath, dirs, bs, wctx); err != nil {
+	if err := deploy(ctx, dylibPath, dirs, bs, wctx, ws); err != nil {
 		slog.Warn("Incremental deploy failed, rolling back", "err", err)
 		rollback()
 		return false

@@ -148,7 +148,10 @@ func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream
 		return
 	}
 
-	s.injection, err = prepareInjection(ctx, s.dirs, bs.DeploymentTarget, sm.networkRules, sm.toolchain)
+	if sm.networkRules != nil {
+		s.networkRules = sm.networkRules.Latest() // the file may have changed since serve started
+	}
+	s.injection, err = prepareInjection(ctx, s.dirs, bs.DeploymentTarget, s.networkRules, sm.toolchain)
 	if err != nil {
 		s.sendStopped(sm.ew, "build_error", err.Error(), "")
 		return
@@ -177,7 +180,8 @@ func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream
 
 	if s.degraded {
 		sendStatus("degraded")
-		if err := runDegradedStreamLoop(ctx, s, sm, idbErrCh); err != nil {
+		s.ws = &watchState{thunkDylib: dylibPath}
+		if err := runDegradedStreamLoop(ctx, s, sm, bs, idbErrCh); err != nil {
 			slog.Info("Degraded stream loop exited", "streamId", s.id, "err", err)
 		}
 		return
@@ -189,6 +193,7 @@ func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream
 	}
 	s.ws = &watchState{
 		reloadCounter:   1,
+		thunkDylib:      dylibPath,
 		previewSelector: "0",
 		previewIndex:    0,
 		previewCount:    previewCount,

@@ -573,7 +573,7 @@ func useFastSimRuntimeLauncher(t *testing.T, sm *StreamManager, bs *build.Settin
 			return
 		}
 
-		if err := runDegradedStreamLoop(ctx, s, sm, idbErrCh); err != nil {
+		if err := runDegradedStreamLoop(ctx, s, sm, &build.Settings{}, idbErrCh); err != nil {
 			return
 		}
 	}

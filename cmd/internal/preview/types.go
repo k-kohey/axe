@@ -118,6 +118,7 @@ const defaultStaleThreshold = 5
 type watchState struct {
 	mu              sync.Mutex
 	reloadCounter   int
+	thunkDylib      string // the thunk that the app runs
 	previewSelector string
 	previewIndex    int                       // current 0-based preview index
 	previewCount    int                       // total number of #Preview blocks (0 = unknown)
@@ -137,14 +138,22 @@ type watchState struct {
 	lastUsed  map[string]int64
 }
 
-// watchContext holds immutable configuration for the watch loop.
-// These values are set once during initialization and never modified.
+func (ws *watchState) setThunkDylib(path string) {
+	ws.mu.Lock()
+	defer ws.mu.Unlock()
+	ws.thunkDylib = path
+}
+
+// watchContext holds the configuration for the watch loop. It is set once during
+// initialization, except for injection, which the event loop replaces when the
+// network rules change.
 type watchContext struct {
 	device        string // simulator device identifier for simctl
 	deviceSetPath string // custom device set path for simctl --set
 	injection     injection
-	streamID      string // protocol stream id in serve mode
-	serve         bool   // true when running in serve mode (IDE integration)
+	networkRules  *nethook.Rules // the rules at launch, whose file the loop follows
+	streamID      string         // protocol stream id in serve mode
+	serve         bool           // true when running in serve mode (IDE integration)
 	ew            *protocol.EventWriter
 
 	// Injected runners for testability.
