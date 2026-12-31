@@ -649,12 +649,12 @@ func TestStreamManager_CleanupOnError(t *testing.T) {
 	sm := newTestStreamManagerWithRunners(ew)
 	runtime := sm.runtime.(*fakeSimRuntimeManager)
 
-	launcherDone := make(chan struct{})
+	launched := make(chan *stream, 1)
 	sm.StreamLauncher = func(ctx context.Context, sm *StreamManager, s *stream) {
 		udid, _ := startTestRuntimeSession(ctx, sm, s)
 		s.deviceUDID = udid
 		s.sendStopped(sm.ew, "build_error", "failed", "")
-		close(launcherDone)
+		launched <- s
 	}
 
 	ctx := context.Background()
@@ -663,14 +663,12 @@ func TestStreamManager_CleanupOnError(t *testing.T) {
 		Payload:  &pb.Command_AddStream{AddStream: &pb.AddStream{File: "/path/to/HogeView.swift", DeviceType: "iPhone-16-Pro", Runtime: "iOS-18-2"}},
 	})
 
+	// The stream leaves the map before its cleanup, so wait for done.
 	select {
-	case <-launcherDone:
-	case <-time.After(2 * time.Second):
-		t.Fatal("launcher did not complete")
+	case <-(<-launched).done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("stream did not finish")
 	}
-
-	// Wait for runStream's defer to complete cleanup.
-	waitForStreamCount(t, sm, 0, 2*time.Second)
 
 	runtime.mu.Lock()
 	stopped := len(runtime.stopped)
