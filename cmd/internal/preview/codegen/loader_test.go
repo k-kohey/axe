@@ -5,24 +5,12 @@ import (
 	"errors"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
-
-func withLoaderBackoffs(t *testing.T, waitBackoffs, reloadBackoffs []time.Duration) {
-	t.Helper()
-
-	prevWait := waitForReadyBackoffs
-	prevReload := sendReloadBackoffs
-	waitForReadyBackoffs = waitBackoffs
-	sendReloadBackoffs = reloadBackoffs
-	t.Cleanup(func() {
-		waitForReadyBackoffs = prevWait
-		sendReloadBackoffs = prevReload
-	})
-}
 
 func TestSendReloadCommand_OK(t *testing.T) {
 	dir := t.TempDir()
@@ -111,16 +99,21 @@ func TestSendReloadCommand_Error(t *testing.T) {
 	}
 }
 
-// startLoader listens like the loader and gives each connection to handler.
-func startLoader(t *testing.T, handler func(net.Conn)) (socketPath string) {
+// shortTempDir is for sockets: the path of one must be short, so t.TempDir() is not usable.
+func shortTempDir(t *testing.T) string {
 	t.Helper()
-	// A Unix socket path must be short, so t.TempDir() is not usable.
 	dir, err := os.MkdirTemp("", "axe")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	socketPath = filepath.Join(dir, "s.sock")
+	return dir
+}
+
+// startLoader listens like the loader and gives each connection to handler.
+func startLoader(t *testing.T, handler func(net.Conn)) (socketPath string) {
+	t.Helper()
+	socketPath = filepath.Join(shortTempDir(t), "s.sock")
 	ln, err := net.Listen("unix", socketPath)
 	if err != nil {
 		t.Fatal(err)
@@ -196,125 +189,84 @@ func TestSendReloadCommand_NoSocket(t *testing.T) {
 	}
 }
 
-func TestWaitForReady_OK(t *testing.T) {
-	dir := t.TempDir()
-	sockPath := filepath.Join(dir, "test.sock")
+func TestDialLaunchedApp(t *testing.T) {
+	t.Parallel()
 
-	ln, err := net.Listen("unix", sockPath)
-	if err != nil {
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	tests := []struct {
+		name         string
+		ctx          context.Context
+		running      bool
+		listensAfter time.Duration // 0: never
+		timeout      time.Duration
+		wantErr      string
+	}{
+		{"slow launch", context.Background(), true, 300 * time.Millisecond, time.Minute, ""},
+		{"crash at launch", context.Background(), false, 0, time.Minute, "the app exited while it was launching"},
+		{"app without the loader", context.Background(), true, 0, 100 * time.Millisecond, "the app is running but did not load the preview within 100ms"},
+		{"canceled", canceled, true, 0, time.Minute, "context canceled"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			socketPath := filepath.Join(shortTempDir(t), "s.sock")
+			if tt.listensAfter > 0 {
+				timer := time.AfterFunc(tt.listensAfter, func() {
+					ln, err := net.Listen("unix", socketPath)
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					t.Cleanup(func() { _ = ln.Close() })
+				})
+				t.Cleanup(func() { timer.Stop() })
+			}
+
+			start := time.Now()
+			conn, err := dialLaunchedApp(tt.ctx, socketPath, func() bool { return tt.running }, tt.timeout)
+			if conn != nil {
+				_ = conn.Close()
+			}
+			switch {
+			case tt.wantErr == "" && err != nil:
+				t.Errorf("unexpected error: %v", err)
+			case tt.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErr)):
+				t.Errorf("error = %v, want %q", err, tt.wantErr)
+			}
+			if elapsed := time.Since(start); elapsed > 30*time.Second {
+				t.Errorf("returned after %v, want as soon as the outcome is known", elapsed)
+			}
+		})
+	}
+}
+
+func TestShowAtLaunch_NoticesThatTheProcessExited(t *testing.T) {
+	t.Parallel()
+
+	exited := exec.Command("true")
+	if err := exited.Run(); err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = ln.Close() }()
-
-	// Accept and immediately close (simulating loader behavior on disconnect).
-	go func() {
-		conn, err := ln.Accept()
-		if err != nil {
-			return
-		}
-		_ = conn.Close()
-	}()
-
-	if err := WaitForReady(context.Background(), sockPath); err != nil {
-		t.Fatalf("WaitForReady returned error: %v", err)
+	socketPath := filepath.Join(shortTempDir(t), "s.sock")
+	err := ShowAtLaunch(t.Context(), socketPath, "/tmp/thunk_0.dylib", exited.Process.Pid)
+	if err == nil || !strings.Contains(err.Error(), "exited while it was launching") {
+		t.Errorf("error = %v, want that the app exited", err)
 	}
 }
 
-func TestWaitForReady_NoSocket(t *testing.T) {
-	dir := t.TempDir()
-	sockPath := filepath.Join(dir, "nonexistent.sock")
+func TestShowAtLaunch_ReturnsTheAnswerOfTheLoader(t *testing.T) {
+	t.Parallel()
 
-	err := WaitForReady(context.Background(), sockPath)
-	if err == nil {
-		t.Fatal("expected error when socket does not exist")
-	}
-}
-
-func TestWaitForReady_ContextCancelled(t *testing.T) {
-	dir := t.TempDir()
-	sockPath := filepath.Join(dir, "nonexistent.sock")
-
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel() // Cancel immediately.
-
-	err := WaitForReady(ctx, sockPath)
-	if err == nil {
-		t.Fatal("expected error when context is cancelled")
-	}
-	if !strings.Contains(err.Error(), "context canceled") {
-		t.Errorf("error = %q, want to contain 'context canceled'", err.Error())
-	}
-}
-
-func TestWaitForReady_Retry(t *testing.T) {
-	dir := t.TempDir()
-	sockPath := filepath.Join(dir, "test.sock")
-
-	// Start the listener after a short delay so the first dial attempt fails.
-	go func() {
-		time.Sleep(100 * time.Millisecond)
-		ln, err := net.Listen("unix", sockPath)
-		if err != nil {
-			return
-		}
-		defer func() { _ = ln.Close() }()
-		conn, err := ln.Accept()
-		if err != nil {
-			return
-		}
-		_ = conn.Close()
-	}()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	if err := WaitForReady(ctx, sockPath); err != nil {
-		t.Fatalf("WaitForReady returned error: %v", err)
-	}
-}
-
-func TestLoaderSocketBackoffPolicies_SplitBehavior(t *testing.T) {
-	sockPath := filepath.Join("/tmp", "axe-loader-split.sock")
-	_ = os.Remove(sockPath)
-	t.Cleanup(func() { _ = os.Remove(sockPath) })
-	withLoaderBackoffs(t,
-		[]time.Duration{20 * time.Millisecond, 40 * time.Millisecond, 80 * time.Millisecond},
-		[]time.Duration{10 * time.Millisecond, 10 * time.Millisecond},
-	)
-
-	go func() {
-		time.Sleep(60 * time.Millisecond)
-		ln, err := net.Listen("unix", sockPath)
-		if err != nil {
-			return
-		}
-		defer func() { _ = ln.Close() }()
-		for {
-			conn, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			go func(c net.Conn) {
-				defer func() { _ = c.Close() }()
-				buf := make([]byte, 4096)
-				n, _ := c.Read(buf)
-				if n == 0 {
-					return
-				}
-				_, _ = c.Write([]byte("OK\n"))
-			}(conn)
-		}
-	}()
-
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-
-	if err := SendReloadCommand(ctx, sockPath, "/tmp/thunk_0.dylib"); err == nil {
-		t.Fatal("expected SendReloadCommand to fail with shorter reload backoff")
-	}
-
-	if err := WaitForReady(ctx, sockPath); err != nil {
-		t.Fatalf("WaitForReady should succeed with longer ready backoff: %v", err)
+	socketPath := startLoader(t, func(conn net.Conn) {
+		_, _ = conn.Read(make([]byte, 64))
+		_, _ = conn.Write([]byte("PREVIEW_ERR:not available\n"))
+	})
+	err := ShowAtLaunch(t.Context(), socketPath, "/tmp/thunk_0.dylib", os.Getpid())
+	var previewErr *PreviewError
+	if !errors.As(err, &previewErr) || previewErr.Message != "not available" {
+		t.Errorf("error = %v, want the PreviewError of the loader", err)
 	}
 }
 

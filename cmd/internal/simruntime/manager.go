@@ -166,7 +166,7 @@ func (m *RuntimeManager) startSession(ctx context.Context, s *Session, req Creat
 	s.bundleID = bundleID
 	if bundleID != "" {
 		s.publish(Event{SessionID: s.id, Time: time.Now(), Status: &StatusEvent{Phase: "launching"}})
-		if err := m.launchApp(ctx, s.deviceUDID, bundleID, nil, nil); err != nil {
+		if _, err := m.launchApp(ctx, s.deviceUDID, bundleID, nil, nil); err != nil {
 			return err
 		}
 	}
@@ -263,23 +263,24 @@ func (m *RuntimeManager) InstallApp(ctx context.Context, id, appPath string) err
 	return m.installApp(ctx, s.deviceUDID, appPath)
 }
 
-func (m *RuntimeManager) LaunchApp(ctx context.Context, id, bundleID string, env map[string]string, args []string) error {
+func (m *RuntimeManager) LaunchApp(ctx context.Context, id, bundleID string, env map[string]string, args []string) (int, error) {
 	s, err := m.lookup(id)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if bundleID == "" {
-		return fmt.Errorf("bundle id is required")
+		return 0, fmt.Errorf("bundle id is required")
 	}
 	s.publish(Event{SessionID: id, Time: time.Now(), Status: &StatusEvent{Phase: "launching"}})
-	if err := m.launchApp(ctx, s.deviceUDID, bundleID, env, args); err != nil {
-		return err
+	pid, err := m.launchApp(ctx, s.deviceUDID, bundleID, env, args)
+	if err != nil {
+		return 0, err
 	}
 	s.mu.Lock()
 	s.bundleID = bundleID
 	s.mu.Unlock()
 	s.publish(Event{SessionID: id, Time: time.Now(), Status: &StatusEvent{Phase: "running"}})
-	return nil
+	return pid, nil
 }
 
 func (m *RuntimeManager) TerminateApp(ctx context.Context, id, bundleID string) error {
@@ -477,15 +478,12 @@ func (m *RuntimeManager) terminateApp(ctx context.Context, udid, bundleID string
 	return nil
 }
 
-func (m *RuntimeManager) launchApp(ctx context.Context, udid, bundleID string, env map[string]string, args []string) error {
-	if bundleID == "" {
-		return nil
-	}
+func (m *RuntimeManager) launchApp(ctx context.Context, udid, bundleID string, env map[string]string, args []string) (int, error) {
 	launchArgs := []string{"simctl"}
 	if m.deviceSetPath != "" {
 		launchArgs = append(launchArgs, "--set", m.deviceSetPath)
 	}
-	launchArgs = append(launchArgs, "launch", udid, bundleID)
+	launchArgs = append(launchArgs, platform.LaunchArgs(udid, bundleID)...)
 	launchArgs = append(launchArgs, args...)
 	cmd := procgroup.Command(ctx, "xcrun", launchArgs...)
 	cmd.Env = os.Environ()
@@ -494,9 +492,9 @@ func (m *RuntimeManager) launchApp(ctx context.Context, udid, bundleID string, e
 	}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("simctl launch: %w\n%s", err, out)
+		return 0, fmt.Errorf("simctl launch: %w\n%s", err, out)
 	}
-	return nil
+	return platform.LaunchedPID(out, bundleID), nil
 }
 
 func bootHeadlessWithRetry(ctx context.Context, udid, deviceSetPath string) (*idb.Companion, error) {

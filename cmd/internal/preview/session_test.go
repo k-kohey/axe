@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -294,7 +295,7 @@ func TestCapturePreview_SingleCapture(t *testing.T) {
 	sess, cfg, sourceFile := newTestSession(t)
 	defer sess.Close()
 
-	// Create a fake Unix socket listener so WaitForReady succeeds.
+	// Create a fake Unix socket listener that answers for the loader.
 	startFakeSocket(t, sess.dirs.Socket)
 
 	var onReadyCalled bool
@@ -389,8 +390,7 @@ func TestCapturePreview_HotReloadFailure_FallsBackToColdStart(t *testing.T) {
 
 	// Socket that responds with ERR: on the second reload to simulate
 	// hot-reload failure. Connection sequence:
-	// 1st = WaitForReady, 2nd = initial reload, 3rd = hot-reload (ERR),
-	// 4th = fallback WaitForReady, 5th = fallback initial reload.
+	// 1st = mount at launch, 2nd = hot-reload (ERR), 3rd = mount at fallback launch.
 	var connCount atomic.Int32
 	var reloadCount atomic.Int32
 	startFakeSocketCustom(t, sess.dirs.Socket, func(conn net.Conn) {
@@ -406,10 +406,9 @@ func TestCapturePreview_HotReloadFailure_FallsBackToColdStart(t *testing.T) {
 				_, _ = fmt.Fprintf(conn, "OK\n")
 			}
 		}
-		// WaitForReady: client connected without sending data; just close.
 	})
 
-	// 1st capture: cold start (WaitForReady).
+	// 1st capture: cold start.
 	err := sess.CapturePreview(t.Context(), CaptureRequest{
 		SourceFile:      sourceFile,
 		PreviewSelector: "0",
@@ -460,8 +459,7 @@ func TestCapturePreview_ContextCanceled_NoFallback(t *testing.T) {
 		t.Fatalf("CapturePreview(0) error: %v", err)
 	}
 
-	// Remove socket so SendReloadCommand's dialWithRetry fails on first dial,
-	// then checks ctx.Done() between retries.
+	// Without the socket, only the canceled context keeps the session from relaunching.
 	_ = os.Remove(sess.dirs.Socket)
 
 	cancelCtx, cancel := context.WithCancel(t.Context())
@@ -495,7 +493,7 @@ func captureOutcomes(t *testing.T, sess *PreviewSession, sourceFile string, capt
 		next <- r
 	}
 	startFakeSocketCustom(t, sess.dirs.Socket, func(conn net.Conn) {
-		if scanner := bufio.NewScanner(conn); scanner.Scan() { // otherwise WaitForReady
+		if scanner := bufio.NewScanner(conn); scanner.Scan() {
 			_, _ = fmt.Fprint(conn, <-next)
 		}
 	})
@@ -563,6 +561,27 @@ func TestCapturePreview_ReportsCrashAfterThePreviewWasShown(t *testing.T) {
 	}
 }
 
+func TestCapturePreview_ReportsCrashAtLaunchAtOnce(t *testing.T) {
+	t.Parallel()
+	sess, cfg, sourceFile := newTestSession(t)
+	defer sess.Close()
+
+	exited := exec.Command("true")
+	if err := exited.Run(); err != nil {
+		t.Fatal(err)
+	}
+	cfg.RuntimeManager.(*fakeSimRuntimeManager).launchPID = exited.Process.Pid
+
+	// No loader listens, as in an app that crashes before main.
+	err := sess.CapturePreview(t.Context(), CaptureRequest{SourceFile: sourceFile, PreviewSelector: "0"})
+	if err == nil || !strings.Contains(err.Error(), "exited while it was launching") {
+		t.Errorf("error = %v, want that the app exited", err)
+	}
+	if sess.appLaunched {
+		t.Error("the next capture would try to reload an app that is gone")
+	}
+}
+
 func TestClose_StopsRuntimeSession(t *testing.T) {
 	t.Parallel()
 
@@ -623,8 +642,7 @@ func startFakeSocketCustom(t *testing.T, socketPath string, handler func(net.Con
 }
 
 // startFakeSocket creates a Unix domain socket listener that simulates the
-// loader socket. It handles both WaitForReady (empty request → close) and
-// SendReloadCommand (reads dylib path → responds "OK\n").
+// loader socket: it reads a dylib path and responds "OK\n".
 // The optional onReload callback is invoked with each received dylib path.
 func startFakeSocket(t *testing.T, socketPath string, onReload ...func(string)) {
 	t.Helper()
@@ -648,9 +666,6 @@ func startFakeSocket(t *testing.T, socketPath string, onReload ...func(string)) 
 			if err != nil {
 				return // listener closed
 			}
-			// Try to read a dylib path. If the client sends data, respond
-			// with "OK\n" (hot-reload protocol). If the client disconnects
-			// without sending, this is a WaitForReady probe.
 			scanner := bufio.NewScanner(conn)
 			if scanner.Scan() {
 				path := scanner.Text()
