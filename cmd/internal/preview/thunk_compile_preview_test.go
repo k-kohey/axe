@@ -31,6 +31,7 @@ func TestPreviewForms(t *testing.T) {
 		"conditional":         "#if DEBUG\n#Preview { Text(\"a\") }\n#endif",
 		"UIView":              `#Preview { let l = UILabel(); l.text = "a"; return l }`,
 		"UIViewController":    `#Preview("A", traits: .portrait) { UIViewController() }`,
+		"qualified resource":  `#Preview { Image(DeveloperToolsSupport.ImageResource(name: "a", bundle: .main)) }`,
 		"UIView subclass":     `#Preview { UIStackView(arrangedSubviews: []) }`,
 		"comments and string": "#Preview {\n    // } not the end\n    Text(\"} {\") /* { */\n}",
 	}
@@ -46,7 +47,40 @@ func TestPreviewForms(t *testing.T) {
 			src := writeFixtureFile(t, dir, "HogeView.swift", "import SwiftUI\nimport UIKit\n"+macro+"\n")
 			module := writeFixtureFile(t, dir, "Module.swift", "import SwiftUI\n"+helper+"\n")
 			for _, v := range []string{"5", "6"} {
-				if out, err := compilePreviewForm(t, src, module, dir, sdk, v); err != nil {
+				if out, err := compilePreviewForm(t, src, module, dir, sdk, compileTestTarget, v); err != nil {
+					t.Errorf("Swift %s: %v\n%s", v, err, out)
+				}
+			}
+		})
+	}
+}
+
+// A thunk keeps the deployment target of the app, because the app's code may depend on it.
+func TestPreviewForms_LowDeploymentTarget(t *testing.T) {
+	sdk := simulatorSDKPath(t)
+	// The app compiles this view only while its deployment target is below iOS 17.
+	const module = `import SwiftUI
+extension View {
+    @available(iOS, obsoleted: 17.0) func hogeBackport() -> some View { self }
+}
+struct HogeBackportView: View {
+    var body: some View { Text("a").hogeBackport() }
+}
+`
+	forms := map[string]string{
+		"plain":       `#Preview("A") { HogeBackportView() }`,
+		"traits":      "@available(iOS 17.0, *)\n#Preview(traits: .landscapeLeft) { HogeBackportView() }",
+		"previewable": "@available(iOS 17.0, *)\n#Preview { @Previewable @State var on = true; Toggle(\"\", isOn: $on) }",
+		"UIView":      "@available(iOS 17.0, *)\n#Preview { UILabel() }",
+	}
+	for name, form := range forms {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			src := writeFixtureFile(t, dir, "HogeView.swift", "import SwiftUI\nimport UIKit\n"+form+"\n")
+			modulePath := writeFixtureFile(t, dir, "Module.swift", module)
+			for _, v := range []string{"5", "6"} {
+				if out, err := compilePreviewForm(t, src, modulePath, dir, sdk, "arm64-apple-ios15.0-simulator", v); err != nil {
 					t.Errorf("Swift %s: %v\n%s", v, err, out)
 				}
 			}
@@ -56,7 +90,7 @@ func TestPreviewForms(t *testing.T) {
 
 // compilePreviewForm typechecks the main thunk of src. The macro does not refer to the
 // user's module here, so its import is dropped and moduleSrc is compiled along instead.
-func compilePreviewForm(t *testing.T, src, moduleSrc, dir, sdk, swiftVersion string) ([]byte, error) {
+func compilePreviewForm(t *testing.T, src, moduleSrc, dir, sdk, target, swiftVersion string) ([]byte, error) {
 	t.Helper()
 	paths, err := codegen.GenerateMainOnlyThunk("Unused", filepath.Join(dir, "thunk"+swiftVersion), src, "", []string{"import UIKit"}, 0)
 	if err != nil {
@@ -75,7 +109,7 @@ func compilePreviewForm(t *testing.T, src, moduleSrc, dir, sdk, swiftVersion str
 	defer cancel()
 	args := append([]string{
 		"swiftc", "-typecheck", "-parse-as-library", "-DDEBUG",
-		"-module-name", "Thunk", "-sdk", sdk, "-target", compileTestTarget, "-swift-version", swiftVersion,
+		"-module-name", "Thunk", "-sdk", sdk, "-target", target, "-swift-version", swiftVersion,
 		moduleSrc,
 	}, paths...)
 	return exec.CommandContext(ctx, "xcrun", args...).CombinedOutput()

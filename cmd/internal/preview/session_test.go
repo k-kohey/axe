@@ -3,14 +3,17 @@ package preview
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/k-kohey/axe/internal/preview/build"
+	"github.com/k-kohey/axe/internal/preview/codegen"
 )
 
 // sessionToolchainRunner creates output files at the -o path for CompileSwift/CompileC.
@@ -167,10 +170,11 @@ func sessionPreparer(t *testing.T, pc build.ProjectConfig, buildDir string, bs *
 	return build.NewPreparer(pc, dirs, true, br)
 }
 
-func TestNewPreviewSession_Success(t *testing.T) {
-	t.Parallel()
-
-	cfg := setupSessionTest(t)
+// newTestSession creates a session with fake runners, and a source file with a #Preview
+// that it can capture. The caller has to close the session.
+func newTestSession(t *testing.T) (sess *PreviewSession, cfg SessionConfig, sourceFile string) {
+	t.Helper()
+	cfg = setupSessionTest(t)
 
 	tmpDir := t.TempDir()
 	buildDir := filepath.Join(tmpDir, "build")
@@ -195,14 +199,31 @@ func TestNewPreviewSession_Success(t *testing.T) {
 		DeploymentTarget: "17.0",
 		SwiftVersion:     "5.9",
 	}
-
 	cfg.Copier = &sessionFileCopier{bs: bs, src: appDir}
 	cfg.Preparer = sessionPreparer(t, cfg.PC, buildDir, bs)
+
+	sourceFile = filepath.Join(tmpDir, "HogeView.swift")
+	swiftSource := `import SwiftUI
+struct HogeView: View {
+    var body: some View { Text("Hello") }
+}
+#Preview { HogeView() }
+`
+	if err := os.WriteFile(sourceFile, []byte(swiftSource), 0o644); err != nil {
+		t.Fatal(err)
+	}
 
 	sess, err := NewPreviewSession(t.Context(), cfg)
 	if err != nil {
 		t.Fatalf("NewPreviewSession() error: %v", err)
 	}
+	return sess, cfg, sourceFile
+}
+
+func TestNewPreviewSession_Success(t *testing.T) {
+	t.Parallel()
+
+	sess, _, _ := newTestSession(t)
 	defer sess.Close()
 
 	if sess.bs == nil {
@@ -273,57 +294,14 @@ func TestNewPreviewSession_CreateSessionFailure(t *testing.T) {
 func TestCapturePreview_SingleCapture(t *testing.T) {
 	t.Parallel()
 
-	cfg := setupSessionTest(t)
-
-	tmpDir := t.TempDir()
-	buildDir := filepath.Join(tmpDir, "build")
-	builtProducts := filepath.Join(buildDir, "Build", "Products", "Debug-iphonesimulator")
-	appDir := filepath.Join(builtProducts, "TestModule.app")
-	if err := os.MkdirAll(appDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	plistContent := `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-<key>CFBundleIdentifier</key><string>com.example.TestModule</string>
-</dict></plist>`
-	if err := os.WriteFile(filepath.Join(appDir, "Info.plist"), []byte(plistContent), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	bs := &build.Settings{
-		ModuleName:       "TestModule",
-		BundleID:         "axe.com.example.TestModule",
-		BuiltProductsDir: builtProducts,
-		DeploymentTarget: "17.0",
-		SwiftVersion:     "5.9",
-	}
-	cfg.Copier = &sessionFileCopier{bs: bs, src: appDir}
-	cfg.Preparer = sessionPreparer(t, cfg.PC, buildDir, bs)
-
-	sess, err := NewPreviewSession(t.Context(), cfg)
-	if err != nil {
-		t.Fatalf("NewPreviewSession() error: %v", err)
-	}
+	sess, cfg, sourceFile := newTestSession(t)
 	defer sess.Close()
-
-	// Create a fake Swift source file with a #Preview block.
-	sourceFile := filepath.Join(tmpDir, "HogeView.swift")
-	swiftSource := `import SwiftUI
-struct HogeView: View {
-    var body: some View { Text("Hello") }
-}
-#Preview { HogeView() }
-`
-	if err := os.WriteFile(sourceFile, []byte(swiftSource), 0o644); err != nil {
-		t.Fatal(err)
-	}
 
 	// Create a fake Unix socket listener so WaitForReady succeeds.
 	startFakeSocket(t, sess.dirs.Socket)
 
 	var onReadyCalled bool
-	err = sess.CapturePreview(t.Context(), CaptureRequest{
+	err := sess.CapturePreview(t.Context(), CaptureRequest{
 		SourceFile:      sourceFile,
 		PreviewSelector: "0",
 		OnReady: func(_ context.Context, device, setPath string) error {
@@ -345,52 +323,9 @@ struct HogeView: View {
 func TestCapturePreview_MultipleCaptures_UsesHotReload(t *testing.T) {
 	t.Parallel()
 
-	cfg := setupSessionTest(t)
-
-	tmpDir := t.TempDir()
-	buildDir := filepath.Join(tmpDir, "build")
-	builtProducts := filepath.Join(buildDir, "Build", "Products", "Debug-iphonesimulator")
-	appDir := filepath.Join(builtProducts, "TestModule.app")
-	if err := os.MkdirAll(appDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	plistContent := `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-<key>CFBundleIdentifier</key><string>com.example.TestModule</string>
-</dict></plist>`
-	if err := os.WriteFile(filepath.Join(appDir, "Info.plist"), []byte(plistContent), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	bs := &build.Settings{
-		ModuleName:       "TestModule",
-		BundleID:         "axe.com.example.TestModule",
-		BuiltProductsDir: builtProducts,
-		DeploymentTarget: "17.0",
-		SwiftVersion:     "5.9",
-	}
-	cfg.Copier = &sessionFileCopier{bs: bs, src: appDir}
-	cfg.Preparer = sessionPreparer(t, cfg.PC, buildDir, bs)
-
-	runtime := cfg.RuntimeManager.(*fakeSimRuntimeManager)
-
-	sess, err := NewPreviewSession(t.Context(), cfg)
-	if err != nil {
-		t.Fatalf("NewPreviewSession() error: %v", err)
-	}
+	sess, cfg, sourceFile := newTestSession(t)
 	defer sess.Close()
-
-	sourceFile := filepath.Join(tmpDir, "HogeView.swift")
-	swiftSource := `import SwiftUI
-struct HogeView: View {
-    var body: some View { Text("Hello") }
-}
-#Preview { HogeView() }
-`
-	if err := os.WriteFile(sourceFile, []byte(swiftSource), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	runtime := cfg.RuntimeManager.(*fakeSimRuntimeManager)
 
 	// Track hot-reload commands received by the fake socket.
 	var reloadCount atomic.Int32
@@ -440,52 +375,9 @@ struct HogeView: View {
 func TestCapturePreview_HotReloadFailure_FallsBackToColdStart(t *testing.T) {
 	t.Parallel()
 
-	cfg := setupSessionTest(t)
-
-	tmpDir := t.TempDir()
-	buildDir := filepath.Join(tmpDir, "build")
-	builtProducts := filepath.Join(buildDir, "Build", "Products", "Debug-iphonesimulator")
-	appDir := filepath.Join(builtProducts, "TestModule.app")
-	if err := os.MkdirAll(appDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	plistContent := `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-<key>CFBundleIdentifier</key><string>com.example.TestModule</string>
-</dict></plist>`
-	if err := os.WriteFile(filepath.Join(appDir, "Info.plist"), []byte(plistContent), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	bs := &build.Settings{
-		ModuleName:       "TestModule",
-		BundleID:         "axe.com.example.TestModule",
-		BuiltProductsDir: builtProducts,
-		DeploymentTarget: "17.0",
-		SwiftVersion:     "5.9",
-	}
-	cfg.Copier = &sessionFileCopier{bs: bs, src: appDir}
-	cfg.Preparer = sessionPreparer(t, cfg.PC, buildDir, bs)
-
-	runtime := cfg.RuntimeManager.(*fakeSimRuntimeManager)
-
-	sess, err := NewPreviewSession(t.Context(), cfg)
-	if err != nil {
-		t.Fatalf("NewPreviewSession() error: %v", err)
-	}
+	sess, cfg, sourceFile := newTestSession(t)
 	defer sess.Close()
-
-	sourceFile := filepath.Join(tmpDir, "HogeView.swift")
-	swiftSource := `import SwiftUI
-struct HogeView: View {
-    var body: some View { Text("Hello") }
-}
-#Preview { HogeView() }
-`
-	if err := os.WriteFile(sourceFile, []byte(swiftSource), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	runtime := cfg.RuntimeManager.(*fakeSimRuntimeManager)
 
 	// Socket that responds with ERR: on the second reload to simulate
 	// hot-reload failure. Connection sequence:
@@ -510,7 +402,7 @@ struct HogeView: View {
 	})
 
 	// 1st capture: cold start (WaitForReady).
-	err = sess.CapturePreview(t.Context(), CaptureRequest{
+	err := sess.CapturePreview(t.Context(), CaptureRequest{
 		SourceFile:      sourceFile,
 		PreviewSelector: "0",
 	})
@@ -545,57 +437,14 @@ struct HogeView: View {
 func TestCapturePreview_ContextCanceled_NoFallback(t *testing.T) {
 	t.Parallel()
 
-	cfg := setupSessionTest(t)
-
-	tmpDir := t.TempDir()
-	buildDir := filepath.Join(tmpDir, "build")
-	builtProducts := filepath.Join(buildDir, "Build", "Products", "Debug-iphonesimulator")
-	appDir := filepath.Join(builtProducts, "TestModule.app")
-	if err := os.MkdirAll(appDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	plistContent := `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-<key>CFBundleIdentifier</key><string>com.example.TestModule</string>
-</dict></plist>`
-	if err := os.WriteFile(filepath.Join(appDir, "Info.plist"), []byte(plistContent), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	bs := &build.Settings{
-		ModuleName:       "TestModule",
-		BundleID:         "axe.com.example.TestModule",
-		BuiltProductsDir: builtProducts,
-		DeploymentTarget: "17.0",
-		SwiftVersion:     "5.9",
-	}
-	cfg.Copier = &sessionFileCopier{bs: bs, src: appDir}
-	cfg.Preparer = sessionPreparer(t, cfg.PC, buildDir, bs)
-
-	runtime := cfg.RuntimeManager.(*fakeSimRuntimeManager)
-
-	sess, err := NewPreviewSession(t.Context(), cfg)
-	if err != nil {
-		t.Fatalf("NewPreviewSession() error: %v", err)
-	}
+	sess, cfg, sourceFile := newTestSession(t)
 	defer sess.Close()
-
-	sourceFile := filepath.Join(tmpDir, "HogeView.swift")
-	swiftSource := `import SwiftUI
-struct HogeView: View {
-    var body: some View { Text("Hello") }
-}
-#Preview { HogeView() }
-`
-	if err := os.WriteFile(sourceFile, []byte(swiftSource), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	runtime := cfg.RuntimeManager.(*fakeSimRuntimeManager)
 
 	startFakeSocket(t, sess.dirs.Socket)
 
 	// 1st capture: cold start succeeds.
-	err = sess.CapturePreview(t.Context(), CaptureRequest{
+	err := sess.CapturePreview(t.Context(), CaptureRequest{
 		SourceFile:      sourceFile,
 		PreviewSelector: "0",
 	})
@@ -629,42 +478,88 @@ struct HogeView: View {
 	}
 }
 
+// captureOutcomes has a fake loader answer each request with the next of responses, and
+// takes the given number of captures with a screenshot. It returns the result of each.
+func captureOutcomes(t *testing.T, sess *PreviewSession, sourceFile string, captures int, responses ...string) []error {
+	t.Helper()
+	next := make(chan string, len(responses))
+	for _, r := range responses {
+		next <- r
+	}
+	startFakeSocketCustom(t, sess.dirs.Socket, func(conn net.Conn) {
+		if scanner := bufio.NewScanner(conn); scanner.Scan() { // otherwise WaitForReady
+			_, _ = fmt.Fprint(conn, <-next)
+		}
+	})
+	var errs []error
+	for range captures {
+		errs = append(errs, sess.CapturePreview(t.Context(), CaptureRequest{
+			SourceFile:      sourceFile,
+			PreviewSelector: "0",
+			OnReady: func(ctx context.Context, _, _ string) error {
+				_, err := sess.Screenshot(ctx)
+				return err
+			},
+		}))
+	}
+	if len(next) != 0 {
+		t.Errorf("%d responses of the loader were not asked for", len(next))
+	}
+	return errs
+}
+
+func TestCapturePreview_PreviewErrorKeepsTheApp(t *testing.T) {
+	t.Parallel()
+	sess, cfg, sourceFile := newTestSession(t)
+	defer sess.Close()
+
+	errs := captureOutcomes(t, sess, sourceFile, 3,
+		"PREVIEW_ERR:first\n",  // cold start
+		"PREVIEW_ERR:second\n", // hot reload
+		"OK\n", "OK\n",         // hot reload, ping
+	)
+	for i, want := range []string{"first", "second"} {
+		var previewErr *codegen.PreviewError
+		if !errors.As(errs[i], &previewErr) || previewErr.Message != want {
+			t.Errorf("capture %d = %v, want the PreviewError %q", i, errs[i], want)
+		}
+	}
+	if errs[2] != nil {
+		t.Errorf("capture 2 = %v, want success", errs[2])
+	}
+	if got := len(cfg.RuntimeManager.(*fakeSimRuntimeManager).launches); got != 1 {
+		t.Errorf("launches = %d, want 1 because the app kept running", got)
+	}
+	if sess.reloadCounter != 3 {
+		t.Errorf("reloadCounter = %d, want 3 because the app loaded every dylib", sess.reloadCounter)
+	}
+}
+
+func TestCapturePreview_ReportsCrashAfterThePreviewWasShown(t *testing.T) {
+	t.Parallel()
+	sess, cfg, sourceFile := newTestSession(t)
+	defer sess.Close()
+
+	errs := captureOutcomes(t, sess, sourceFile, 2,
+		"OK\n", "", // cold start, no answer to the ping
+		"OK\n", "OK\n", // cold start, ping
+	)
+	if errs[0] == nil || !strings.Contains(errs[0].Error(), "did not survive") {
+		t.Errorf("capture 0 = %v, want the crash", errs[0])
+	}
+	if errs[1] != nil {
+		t.Errorf("capture 1 = %v, want success", errs[1])
+	}
+	if got := len(cfg.RuntimeManager.(*fakeSimRuntimeManager).launches); got != 2 {
+		t.Errorf("launches = %d, want 2 because the app was gone", got)
+	}
+}
+
 func TestClose_StopsRuntimeSession(t *testing.T) {
 	t.Parallel()
 
-	cfg := setupSessionTest(t)
+	sess, cfg, _ := newTestSession(t)
 	runtime := cfg.RuntimeManager.(*fakeSimRuntimeManager)
-
-	tmpDir := t.TempDir()
-	buildDir := filepath.Join(tmpDir, "build")
-	builtProducts := filepath.Join(buildDir, "Build", "Products", "Debug-iphonesimulator")
-	appDir := filepath.Join(builtProducts, "TestModule.app")
-	if err := os.MkdirAll(appDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	plistContent := `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-<key>CFBundleIdentifier</key><string>com.example.TestModule</string>
-</dict></plist>`
-	if err := os.WriteFile(filepath.Join(appDir, "Info.plist"), []byte(plistContent), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	bs := &build.Settings{
-		ModuleName:       "TestModule",
-		BundleID:         "axe.com.example.TestModule",
-		BuiltProductsDir: builtProducts,
-		DeploymentTarget: "17.0",
-		SwiftVersion:     "5.9",
-	}
-	cfg.Copier = &sessionFileCopier{bs: bs, src: appDir}
-	cfg.Preparer = sessionPreparer(t, cfg.PC, buildDir, bs)
-
-	sess, err := NewPreviewSession(t.Context(), cfg)
-	if err != nil {
-		t.Fatalf("NewPreviewSession() error: %v", err)
-	}
 
 	// Create the socket file so Close can remove it.
 	if err := os.MkdirAll(filepath.Dir(sess.dirs.Socket), 0o755); err != nil {
@@ -751,7 +646,7 @@ func startFakeSocket(t *testing.T, socketPath string, onReload ...func(string)) 
 			scanner := bufio.NewScanner(conn)
 			if scanner.Scan() {
 				path := scanner.Text()
-				if len(onReload) > 0 && onReload[0] != nil {
+				if path != "PING" && len(onReload) > 0 && onReload[0] != nil {
 					onReload[0](path)
 				}
 				_, _ = fmt.Fprintf(conn, "OK\n")

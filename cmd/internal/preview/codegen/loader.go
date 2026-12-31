@@ -172,21 +172,10 @@ func SendReloadCommand(ctx context.Context, socketPath, dylibPath string) error 
 	}
 	defer func() { _ = conn.Close() }()
 
-	_ = conn.SetDeadline(time.Now().Add(reloadTimeout))
-
-	if _, err := fmt.Fprintf(conn, "%s\n", dylibPath); err != nil {
-		return fmt.Errorf("sending dylib path: %w", err)
+	resp, err := request(ctx, conn, dylibPath, reloadTimeout)
+	if err != nil {
+		return err
 	}
-
-	scanner := bufio.NewScanner(conn)
-	if !scanner.Scan() {
-		if err := scanner.Err(); err != nil {
-			return fmt.Errorf("reading response: %w", err)
-		}
-		return fmt.Errorf("no response from loader: the app may have crashed while showing the preview")
-	}
-
-	resp := scanner.Text()
 	if after, ok := strings.CutPrefix(resp, "PREVIEW_ERR:"); ok {
 		return &PreviewError{Message: after}
 	}
@@ -202,4 +191,43 @@ func SendReloadCommand(ctx context.Context, socketPath, dylibPath string) error 
 	}
 
 	return nil
+}
+
+// pingTimeout is generous: the loader answers from its own thread, even while the main
+// thread of the app is busy.
+const pingTimeout = 5 * time.Second
+
+// Ping returns an error if the app is gone. A preview may crash after it was shown, for
+// example in onAppear or in a task.
+func Ping(ctx context.Context, socketPath string) error {
+	conn, err := net.DialTimeout("unix", socketPath, time.Second)
+	if err != nil {
+		return fmt.Errorf("connecting to loader socket: %w", err)
+	}
+	defer func() { _ = conn.Close() }()
+	_, err = request(ctx, conn, "PING", pingTimeout)
+	return err
+}
+
+// request sends a line to the loader and returns the line it answers.
+func request(ctx context.Context, conn net.Conn, line string, timeout time.Duration) (string, error) {
+	_ = conn.SetDeadline(time.Now().Add(timeout))
+	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Now()) })
+	defer stop()
+
+	_, err := fmt.Fprintf(conn, "%s\n", line)
+	if err == nil {
+		scanner := bufio.NewScanner(conn)
+		if scanner.Scan() {
+			return scanner.Text(), nil
+		}
+		err = scanner.Err()
+	}
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	if err != nil {
+		return "", fmt.Errorf("talking to loader: %w", err)
+	}
+	return "", fmt.Errorf("no response from loader: the app may have crashed while showing the preview")
 }

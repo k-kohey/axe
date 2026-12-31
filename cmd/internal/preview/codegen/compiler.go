@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 
 	"github.com/k-kohey/axe/internal/preview/buildlock"
@@ -23,17 +22,6 @@ func ReplacementModuleName(moduleName, sourceFileName string, counter int) strin
 	return fmt.Sprintf("%s_PreviewReplacement_%s_%d", moduleName, base, counter)
 }
 
-// thunkDeploymentTarget raises the app's deployment target to iOS 17, the first version
-// with #Preview. The thunk only runs on the simulator, never on the app's oldest OS.
-func thunkDeploymentTarget(appTarget string) string {
-	const minimum = 17
-	major, _, _ := strings.Cut(appTarget, ".")
-	if v, err := strconv.Atoi(major); err == nil && v < minimum {
-		return fmt.Sprintf("%d.0", minimum)
-	}
-	return appTarget
-}
-
 // CompileThunk compiles multiple thunk Swift files into a signed dylib.
 // The compile and link steps are unified into a single swiftc invocation
 // that takes multiple .swift files and produces a .dylib directly.
@@ -42,7 +30,7 @@ func CompileThunk(ctx context.Context, thunkPaths []string, cfg CompileConfig, t
 	if err != nil {
 		return "", fmt.Errorf("getting simulator SDK path: %w", err)
 	}
-	target := fmt.Sprintf("arm64-apple-ios%s-simulator", thunkDeploymentTarget(cfg.DeploymentTarget))
+	target := fmt.Sprintf("arm64-apple-ios%s-simulator", cfg.DeploymentTarget)
 
 	replacementModule := ReplacementModuleName(cfg.ModuleName, sourceFileName, reloadCounter)
 

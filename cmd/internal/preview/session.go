@@ -238,8 +238,27 @@ func (s *PreviewSession) coldStart(ctx context.Context, dylibPath string) error 
 	return err
 }
 
+// Screenshot captures the screen at once.
 func (s *PreviewSession) Screenshot(ctx context.Context) ([]byte, error) {
+	return s.pictureOfApp(ctx, s.captureScreen)
+}
+
+func (s *PreviewSession) captureScreen(ctx context.Context) ([]byte, error) {
 	return s.runtime.Screenshot(ctx, s.sessionID)
+}
+
+// pictureOfApp returns the picture that capture takes, or an error if the app is gone by
+// then: a picture of the home screen must not pass for the preview.
+func (s *PreviewSession) pictureOfApp(ctx context.Context, capture func(context.Context) ([]byte, error)) ([]byte, error) {
+	picture, err := capture(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := codegen.Ping(ctx, s.dirs.Socket); err != nil {
+		s.appLaunched = false
+		return nil, fmt.Errorf("the app did not survive the preview: %w", err)
+	}
+	return picture, nil
 }
 
 // Pace of StillScreenshot. The launch animation takes well under a second; the timeout is
@@ -253,7 +272,9 @@ const (
 // does not show the app fading in. A preview that keeps moving is captured as it is
 // after stillTimeout.
 func (s *PreviewSession) StillScreenshot(ctx context.Context) ([]byte, error) {
-	return captureStill(ctx, s.Screenshot, stillInterval, stillTimeout)
+	return s.pictureOfApp(ctx, func(ctx context.Context) ([]byte, error) {
+		return captureStill(ctx, s.captureScreen, stillInterval, stillTimeout)
+	})
 }
 
 // captureStill calls capture until two pictures in a row are identical or timeout has passed,

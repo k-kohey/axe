@@ -23,6 +23,7 @@ import (
 	"github.com/k-kohey/axe/internal/preview"
 	"github.com/k-kohey/axe/internal/preview/analysis"
 	"github.com/k-kohey/axe/internal/preview/build"
+	"github.com/k-kohey/axe/internal/preview/codegen"
 )
 
 // ReportOptions holds parameters for the preview report command.
@@ -370,6 +371,12 @@ func captureLoop(opts ReportOptions, blocks []fileBlocks, preparer *build.Prepar
 
 const captureMaxRetries = 3
 
+// isPermanent reports whether capturing the preview again cannot help.
+func isPermanent(err error) bool {
+	var previewErr *codegen.PreviewError
+	return errors.As(err, &previewErr)
+}
+
 // captureLoopPartial creates a single session and iterates all preview blocks,
 // capturing screenshots with retries and continuing past individual errors.
 // Used by runReportDocument (MD/HTML) to produce partial reports.
@@ -394,7 +401,9 @@ func captureLoopPartial(opts ReportOptions, blocks []fileBlocks, preparer *build
 			}
 			var png []byte
 			var lastErr error
+			attempts := 0
 			for attempt := range captureMaxRetries {
+				attempts++
 				fmt.Fprintf(os.Stderr, "Capturing %s (preview %d)\n", filepath.Base(fb.file), i)
 				slog.Info("preview report capture", "file", fb.file, "previewIndex", i, "attempt", attempt+1)
 				png, lastErr = captureWithSession(ctx, sess, fb.file, i, opts)
@@ -404,6 +413,9 @@ func captureLoopPartial(opts ReportOptions, blocks []fileBlocks, preparer *build
 				slog.Warn("preview capture failed",
 					"file", filepath.Base(fb.file), "previewIndex", i,
 					"attempt", attempt+1, "maxRetries", captureMaxRetries, "err", lastErr)
+				if isPermanent(lastErr) {
+					break
+				}
 				if attempt < captureMaxRetries-1 {
 					if sleepErr := sleepWithContext(ctx, time.Duration(attempt+1)*500*time.Millisecond); sleepErr != nil {
 						break
@@ -412,8 +424,8 @@ func captureLoopPartial(opts ReportOptions, blocks []fileBlocks, preparer *build
 			}
 
 			if lastErr != nil {
-				fmt.Fprintf(os.Stderr, "  Failed after %d attempts: %s preview %d: %v\n",
-					captureMaxRetries, filepath.Base(fb.file), i, lastErr)
+				fmt.Fprintf(os.Stderr, "  Failed after %d attempt(s): %s preview %d: %v\n",
+					attempts, filepath.Base(fb.file), i, lastErr)
 				result.failures = append(result.failures, captureFailure{
 					file:      fb.file,
 					index:     i,

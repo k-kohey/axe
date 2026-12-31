@@ -164,6 +164,11 @@ func switchFile(ctx context.Context, newSourceFile string, pc ProjectConfig, bs 
 	}
 	ws.mu.Unlock()
 
+	// A file without a #Preview is not worth the rebuilds below.
+	if _, err := analysis.FindPreview(newSourceFile, "0"); err != nil {
+		return err
+	}
+
 	// 1. Resolve dependencies for the new file using index store.
 	var cache *analysis.IndexStoreCache
 	if ws.indexCache != nil {
@@ -339,7 +344,8 @@ func rebuildAndRelaunch(ctx context.Context, sourceFile string, pc ProjectConfig
 	if err := launchWithHotReload(ctx, bs, wctx.loaderPath, dylibPath, dirs.Socket, wctx.device, wctx.deviceSetPath, wctx.app); err != nil {
 		return fmt.Errorf("launch: %w", err)
 	}
-	reportPreviewFailure(ctx, waitForPreview(ctx, dirs.Socket, dylibPath))
+	previewErr := waitForPreview(ctx, dirs.Socket, dylibPath)
+	reportPreviewFailure(ctx, previewErr)
 
 	// Recompute transitive dependency graph after rebuild.
 	// Skip if context is cancelled; the caller will handle shutdown.
@@ -389,7 +395,9 @@ func rebuildAndRelaunch(ctx context.Context, sourceFile string, pc ProjectConfig
 	cleanOldDylibs(dirs.Thunk, counter-1)
 	ws.mu.Unlock()
 
-	fmt.Fprintln(os.Stderr, "Preview rebuilt and relaunched.")
+	if previewErr == nil {
+		fmt.Fprintln(os.Stderr, "Preview rebuilt and relaunched.")
+	}
 	return nil
 }
 

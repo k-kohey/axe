@@ -102,6 +102,12 @@ func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream
 		}
 	}
 
+	// Fail before the slow boot and build if there is nothing to preview.
+	if _, err := analysis.FindPreview(s.file, "0"); err != nil {
+		s.sendStopped(sm.ew, "build_error", err.Error(), "")
+		return
+	}
+
 	sendStatus("booting")
 	info, err := sm.runtime.CreateSession(ctx, simruntime.CreateSessionRequest{
 		DeviceType: s.deviceType,
@@ -161,7 +167,13 @@ func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream
 		s.sendStopped(sm.ew, "runtime_error", err.Error(), "")
 		return
 	}
-	reportPreviewFailure(ctx, waitForPreview(ctx, s.dirs.Socket, dylibPath))
+	if err := waitForPreview(ctx, s.dirs.Socket, dylibPath); err != nil {
+		if s.degraded {
+			s.sendStopped(sm.ew, "runtime_error", err.Error(), "")
+			return
+		}
+		reportPreviewFailure(ctx, err)
+	}
 
 	previewCount := 0
 	if blocks, parseErr := analysis.PreviewBlocks(s.file); parseErr == nil {

@@ -11,8 +11,8 @@
 // Shows the preview. Returns the reply to axe, which the caller must free.
 typedef char *(*RefreshFunc)(void);
 
-// Main thread only. Set once a preview has been mounted, so that the refresh at launch
-// neither repeats nor resets one that a reload command has already mounted.
+// Main thread only. Set once a preview is shown, so that the refresh at launch neither
+// repeats nor resets one that a reload command has already mounted.
 static BOOL didMount = NO;
 
 // Whether the app has set up its UI, so that it does not replace the preview afterwards.
@@ -25,24 +25,44 @@ static BOOL appIsReady(void) {
     return NO;
 }
 
-// How often to check appIsReady, and for how long. The app may never become active, e.g.
-// while it asks for a permission; then the preview is mounted into whatever window exists.
-static const useconds_t readyPollMicros = 50 * 1000;
+static BOOL appHasWindow(void) {
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if ([scene isKindOfClass:[UIWindowScene class]] && ((UIWindowScene *)scene).windows.count > 0) return YES;
+    }
+    return NO;
+}
+
+static const useconds_t pollMicros = 50 * 1000;
+// The app may never become active, e.g. while it asks for a permission. After 3 seconds the
+// preview is mounted into whatever window exists.
 static const int readyPollCount = 60;
+// Without any window there is nowhere to mount it. Give up after 12 seconds, which is before
+// axe stops waiting for the reply.
+static const int windowPollCount = 240;
+
+// Main thread only. Whether to mount the preview at the given poll, counted from 0.
+static BOOL shouldMount(int poll) {
+    if (didMount || appIsReady() || poll >= windowPollCount) return YES;
+    return poll >= readyPollCount && appHasWindow();
+}
 
 static char *mount(RefreshFunc refresh) {
-    didMount = YES;
     char *result = refresh();
+    if (strncmp(result, "OK", 2) == 0) didMount = YES;
     LOG("Preview refresh: %s", result);
     return result;
 }
 
 static void reply(int client, const char *prefix, const char *message) {
     // One line per response.
-    NSString *line = [[NSString stringWithFormat:@"%s%s", prefix, message]
-        stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
-    const char *utf8 = [line stringByAppendingString:@"\n"].UTF8String;
-    write(client, utf8, strlen(utf8));
+    char *line = NULL;
+    int length = asprintf(&line, "%s%s\n", prefix, message);
+    if (length < 0) return;
+    for (int i = 0; i < length - 1; i++) {
+        if (line[i] == '\n') line[i] = ' ';
+    }
+    write(client, line, length);
+    free(line);
 }
 
 static void load(int client, const char *path) {
@@ -61,10 +81,9 @@ static void load(int client, const char *path) {
     }
 
     __block BOOL ready = NO;
-    for (int i = 0; i < readyPollCount; i++) {
-        dispatch_sync(dispatch_get_main_queue(), ^{ ready = didMount || appIsReady(); });
-        if (ready) break;
-        usleep(readyPollMicros);
+    for (int poll = 0; !ready; poll++) {
+        if (poll > 0) usleep(pollMicros);
+        dispatch_sync(dispatch_get_main_queue(), ^{ ready = shouldMount(poll); });
     }
     __block char *result = NULL;
     dispatch_sync(dispatch_get_main_queue(), ^{ result = mount(refresh); });
@@ -111,18 +130,22 @@ static void *listener_thread(void *arg) {
         // Trim trailing newline
         while (n > 0 && (buf[n-1] == '\n' || buf[n-1] == '\r')) { buf[--n] = '\0'; }
 
-        @autoreleasepool { load(client, buf); }
+        if (strcmp(buf, "PING") == 0) {
+            reply(client, "", "OK");
+        } else {
+            @autoreleasepool { load(client, buf); }
+        }
         close(client);
     }
     return NULL;
 }
 
 // Mounts the preview injected at launch, unless a reload command does so first.
-static void mountAtLaunch(int attempt) {
+static void mountAtLaunch(int poll) {
     if (didMount) return;
-    if (!appIsReady() && attempt < readyPollCount) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, readyPollMicros * NSEC_PER_USEC),
-                       dispatch_get_main_queue(), ^{ mountAtLaunch(attempt + 1); });
+    if (!shouldMount(poll)) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, pollMicros * NSEC_PER_USEC),
+                       dispatch_get_main_queue(), ^{ mountAtLaunch(poll + 1); });
         return;
     }
     RefreshFunc refresh = (RefreshFunc)dlsym(RTLD_DEFAULT, "axe_preview_refresh");

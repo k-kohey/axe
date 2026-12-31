@@ -18,9 +18,22 @@ import MachO
 import SwiftUI
 import UIKit
 
+@available(iOS 17.0, *)
 typealias _AxePreviewTrait = PreviewTrait<Preview.ViewTraits>
+@available(iOS 17.0, *)
+typealias _AxeImageResource = ImageResource
+@available(iOS 17.0, *)
+typealias _AxeColorResource = ColorResource
 
+// The thunk keeps the deployment target of the app, which may be older than #Preview.
 enum DeveloperToolsSupport {
+    // Types of Apple's module that code may refer to by their full name.
+    @available(iOS 17.0, *)
+    typealias ImageResource = _AxeImageResource
+    @available(iOS 17.0, *)
+    typealias ColorResource = _AxeColorResource
+
+    @available(iOS 17.0, *)
     protocol PreviewRegistry {
         static var fileID: String { get }
         static var line: Int { get }
@@ -34,6 +47,7 @@ enum DeveloperToolsSupport {
     }
 
     // Traits are accepted but have no effect: SwiftUI has no public API to apply them.
+    @available(iOS 17.0, *)
     @MainActor
     struct Preview {
         let traits: [_AxePreviewTrait]
@@ -103,6 +117,7 @@ private func _axeRelative(_ p: UnsafeRawPointer) -> UnsafeRawPointer? {
 
 /// Finds the expansion of the #Preview through the protocol conformance records that the
 /// compiler emits into this image.
+@available(iOS 17.0, *)
 private func _axePreviewRegistry() -> (any DeveloperToolsSupport.PreviewRegistry.Type)? {
     let header = #dsohandle.assumingMemoryBound(to: mach_header_64.self)
     var size: UInt = 0
@@ -133,9 +148,13 @@ private func _axePreviewRegistry() -> (any DeveloperToolsSupport.PreviewRegistry
 /// and frees it: "OK", "OK:<warning>" or "PREVIEW_ERR:<why the preview cannot be shown>".
 @_cdecl("axe_preview_refresh")
 public func _axePreviewRefresh() -> UnsafeMutablePointer<CChar>? {
-    strdup(MainActor.assumeIsolated { _axeShowPreview() })
+    guard #available(iOS 17.0, *) else {
+        return strdup("PREVIEW_ERR:#Preview needs a simulator with iOS 17 or later")
+    }
+    return strdup(MainActor.assumeIsolated { _axeShowPreview() })
 }
 
+@available(iOS 17.0, *)
 @MainActor
 private func _axeShowPreview() -> String {
     let screen: UIViewController
@@ -157,6 +176,9 @@ private func _axeShowPreview() -> String {
         guard let window = (scene as? UIWindowScene)?.windows.first else { continue }
         window.rootViewController = screen
         window.makeKeyAndVisible()
+        // SwiftUI evaluates the views in the next layout pass. Run it now, because most
+        // crashes of a preview happen there, and axe must not be told "OK" before them.
+        CATransaction.flush()
         return reply
     }
     return "PREVIEW_ERR:the app has no window to show the preview in"

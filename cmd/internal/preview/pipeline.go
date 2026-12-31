@@ -238,6 +238,9 @@ func deploy(ctx context.Context, dylibPath string, dirs previewDirs, bs *build.S
 		reportPreviewFailure(ctx, err)
 		return nil
 	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	if err != nil {
 		slog.Warn("Hot-reload failed, falling back to full relaunch", "err", err)
 		terminateApp(ctx, bs, wctx.device, wctx.deviceSetPath, wctx.app)

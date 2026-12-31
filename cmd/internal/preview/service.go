@@ -283,7 +283,13 @@ func Run(opts RunOptions) error {
 		sendStopped("runtime_error", err.Error(), "")
 		return err
 	}
-	reportPreviewFailure(ctx, waitForPreview(ctx, dirs.Socket, dylibPath))
+	previewErr := waitForPreview(ctx, dirs.Socket, dylibPath)
+	if previewErr != nil && compileResult.Degraded && ctx.Err() == nil {
+		// Nothing can reload the preview after an edit, so there is nothing to wait for.
+		sendStopped("runtime_error", previewErr.Error(), "")
+		return previewErr
+	}
+	reportPreviewFailure(ctx, previewErr)
 
 	// Count previews for StreamStarted.
 	previewCount := 0
@@ -371,7 +377,9 @@ func Run(opts RunOptions) error {
 		lastUsed:        initialLastUsed,
 	}
 
-	fmt.Fprintln(os.Stderr, "Preview launched with hot-reload support.")
+	if previewErr == nil {
+		fmt.Fprintln(os.Stderr, "Preview launched with hot-reload support.")
+	}
 	return runWatcher(ctx, opts.SourceFile, opts.PC, bs, dirs, wctx, ws, runtimeHID, idbErrCh, nil)
 }
 

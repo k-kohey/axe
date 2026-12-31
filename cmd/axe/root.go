@@ -18,8 +18,9 @@ var rootCmd = &cobra.Command{
 	Short: "Alternative Xcode Environment — command-line development tools for iOS simulators",
 	Long:  "axe (Alternative Xcode Environment) provides command-line development tools for iOS simulators.",
 	PersistentPreRun: func(cmd *cobra.Command, _ []string) {
-		// The arguments are valid from here on, so the usage would only bury the error.
-		cmd.SilenceUsage = true
+		// Once the command line is known to be valid, the usage would only bury the error.
+		// Cobra checks the required flags only after this hook.
+		cmd.SilenceUsage = cmd.ValidateRequiredFlags() == nil
 	},
 }
 
