@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // --- Fake Runner ---
@@ -413,12 +414,10 @@ func TestExtractCompilerPaths_IncludePaths(t *testing.T) {
 }
 
 func TestExtractCompilerPaths_SkipsHmapAndBuiltProducts(t *testing.T) {
-	bs, dirs := setupRespFile(t, `-I/products/dir
+	bs, dirs := setupRespFile(t, `-I/products/Debug-iphonesimulator
 -I/path/to/target.hmap
 -I/other/headers
 `)
-	bs.BuiltProductsDir = "/products/dir"
-
 	ExtractCompilerPaths(context.Background(), bs, dirs)
 
 	if len(bs.ExtraIncludePaths) != 1 {
@@ -431,33 +430,32 @@ func TestExtractCompilerPaths_SkipsHmapAndBuiltProducts(t *testing.T) {
 
 func TestExtractCompilerPaths_FrameworkPaths(t *testing.T) {
 	bs, dirs := setupRespFile(t, `-F
-/products/dir
+/products/Debug-iphonesimulator
 -F
-/products/dir/PackageFrameworks
+/products/Debug-iphonesimulator/PackageFrameworks
 `)
-	bs.BuiltProductsDir = "/products/dir"
-
 	ExtractCompilerPaths(context.Background(), bs, dirs)
 
 	if len(bs.ExtraFrameworkPaths) != 1 {
 		t.Fatalf("ExtraFrameworkPaths count = %d, want 1", len(bs.ExtraFrameworkPaths))
 	}
-	if bs.ExtraFrameworkPaths[0] != "/products/dir/PackageFrameworks" {
+	if bs.ExtraFrameworkPaths[0] != "/products/Debug-iphonesimulator/PackageFrameworks" {
 		t.Errorf("ExtraFrameworkPaths[0] = %q", bs.ExtraFrameworkPaths[0])
 	}
 }
 
 func TestExtractCompilerPaths_ModuleMapFiles(t *testing.T) {
-	bs, dirs := setupRespFile(t, `-fmodule-map-file=/path/to/FirebaseCore.modulemap
--fmodule-map-file=/path/to/nanopb.modulemap
-`)
+	dir := t.TempDir()
+	first := writeFile(t, filepath.Join(dir, "HogeCore.modulemap"), "module HogeCore {}")
+	second := writeFile(t, filepath.Join(dir, "fuga.modulemap"), "module fuga {}")
+	missing := filepath.Join(dir, "missing.modulemap")
+	bs, dirs := setupRespFile(t, "-fmodule-map-file="+first+"\n-fmodule-map-file="+missing+"\n-fmodule-map-file="+second+"\n")
+
 	ExtractCompilerPaths(context.Background(), bs, dirs)
 
-	if len(bs.ExtraModuleMapFiles) != 2 {
-		t.Fatalf("ExtraModuleMapFiles count = %d, want 2", len(bs.ExtraModuleMapFiles))
-	}
-	if bs.ExtraModuleMapFiles[0] != "/path/to/FirebaseCore.modulemap" {
-		t.Errorf("ExtraModuleMapFiles[0] = %q", bs.ExtraModuleMapFiles[0])
+	// clang fails on a -fmodule-map-file= that does not exist, so it must be dropped.
+	if want := []string{first, second}; !slices.Equal(bs.ExtraModuleMapFiles, want) {
+		t.Errorf("ExtraModuleMapFiles = %v, want %v", bs.ExtraModuleMapFiles, want)
 	}
 }
 
@@ -502,8 +500,8 @@ arm64-apple-ios17.0-simulator
 	}
 }
 
-func TestExtractCompilerPaths_DependencyManifestFallback(t *testing.T) {
-	bs, dirs := setupDependencyManifest(t)
+func TestExtractCompilerPaths_DependencyFileFramework(t *testing.T) {
+	bs, dirs := setupDependencyFile(t)
 
 	// Place framework inside buildDir so it passes the ownership check.
 	frameworkRoot := filepath.Join(dirs.Build, "SourcePackages", "artifacts", "FirebaseCore.framework")
@@ -530,9 +528,7 @@ func TestExtractCompilerPaths_DependencyManifestFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	writeDependencyManifest(t, dirs, bs.ModuleName, []dependencyManifestEntry{
-		{ClangModuleMapPath: moduleMapPath},
-	})
+	writeDependencyFile(t, dirs, moduleMapPath)
 
 	ExtractCompilerPaths(context.Background(), bs, dirs)
 
@@ -548,8 +544,8 @@ func TestExtractCompilerPaths_DependencyManifestFallback(t *testing.T) {
 	}
 }
 
-func TestExtractCompilerPaths_DependencyManifestRelativeUmbrellaPath(t *testing.T) {
-	bs, dirs := setupDependencyManifest(t)
+func TestExtractCompilerPaths_DependencyFileRelativeUmbrellaPath(t *testing.T) {
+	bs, dirs := setupDependencyFile(t)
 
 	// Place module inside buildDir so it passes the ownership check.
 	moduleMapDir := filepath.Join(dirs.Build, "SourcePackages", "checkouts", "RelativeModule")
@@ -567,9 +563,7 @@ func TestExtractCompilerPaths_DependencyManifestRelativeUmbrellaPath(t *testing.
 		t.Fatal(err)
 	}
 
-	writeDependencyManifest(t, dirs, bs.ModuleName, []dependencyManifestEntry{
-		{ClangModuleMapPath: moduleMapPath},
-	})
+	writeDependencyFile(t, dirs, moduleMapPath)
 
 	ExtractCompilerPaths(context.Background(), bs, dirs)
 
@@ -581,8 +575,8 @@ func TestExtractCompilerPaths_DependencyManifestRelativeUmbrellaPath(t *testing.
 	}
 }
 
-func TestExtractCompilerPaths_DependencyManifestIncludesNonSDKPathsOutsideBuildDir(t *testing.T) {
-	bs, dirs := setupDependencyManifest(t)
+func TestExtractCompilerPaths_DependencyFileIncludesNonSDKPathsOutsideBuildDir(t *testing.T) {
+	bs, dirs := setupDependencyFile(t)
 
 	moduleMapDir := filepath.Join(t.TempDir(), "GeneratedProject", ".build", "derived", "ModuleMaps", "VendorCAuth")
 	if err := os.MkdirAll(moduleMapDir, 0o755); err != nil {
@@ -600,9 +594,7 @@ func TestExtractCompilerPaths_DependencyManifestIncludesNonSDKPathsOutsideBuildD
 		t.Fatal(err)
 	}
 
-	writeDependencyManifest(t, dirs, bs.ModuleName, []dependencyManifestEntry{
-		{ClangModuleMapPath: moduleMapPath},
-	})
+	writeDependencyFile(t, dirs, moduleMapPath)
 
 	ExtractCompilerPaths(context.Background(), bs, dirs)
 
@@ -614,8 +606,8 @@ func TestExtractCompilerPaths_DependencyManifestIncludesNonSDKPathsOutsideBuildD
 	}
 }
 
-func TestExtractCompilerPaths_DependencyManifestHeaderDirective(t *testing.T) {
-	bs, dirs := setupDependencyManifest(t)
+func TestExtractCompilerPaths_DependencyFileHeaderDirective(t *testing.T) {
+	bs, dirs := setupDependencyFile(t)
 
 	moduleMapDir := filepath.Join(t.TempDir(), "vendor-c-runtime", "config")
 	headerDir := filepath.Join(moduleMapDir, "vendor", "common")
@@ -634,9 +626,7 @@ func TestExtractCompilerPaths_DependencyManifestHeaderDirective(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	writeDependencyManifest(t, dirs, bs.ModuleName, []dependencyManifestEntry{
-		{ClangModuleMapPath: moduleMapPath},
-	})
+	writeDependencyFile(t, dirs, moduleMapPath)
 
 	ExtractCompilerPaths(context.Background(), bs, dirs)
 
@@ -648,8 +638,8 @@ func TestExtractCompilerPaths_DependencyManifestHeaderDirective(t *testing.T) {
 	}
 }
 
-func TestExtractCompilerPaths_DependencyManifestSkipsSDKPaths(t *testing.T) {
-	bs, dirs := setupDependencyManifest(t)
+func TestExtractCompilerPaths_DependencyFileSkipsSDKPaths(t *testing.T) {
+	bs, dirs := setupDependencyFile(t)
 
 	// Create a module map inside buildDir (should be included).
 	spmModuleDir := filepath.Join(dirs.Build, "SourcePackages", "checkouts", "some-pkg", "Sources", "CModule")
@@ -689,10 +679,7 @@ func TestExtractCompilerPaths_DependencyManifestSkipsSDKPaths(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	writeDependencyManifest(t, dirs, bs.ModuleName, []dependencyManifestEntry{
-		{ClangModuleMapPath: spmModuleMapPath},
-		{ClangModuleMapPath: sdkModuleMapPath},
-	})
+	writeDependencyFile(t, dirs, spmModuleMapPath, sdkModuleMapPath)
 
 	ExtractCompilerPaths(context.Background(), bs, dirs)
 
@@ -718,18 +705,9 @@ func TestExtractCompilerPaths_DependencyManifestSkipsSDKPaths(t *testing.T) {
 	}
 }
 
-func TestExtractCompilerPaths_DependencyManifestInvalidJSON(t *testing.T) {
-	bs, dirs := setupDependencyManifest(t)
-
-	depDir := filepath.Join(dirs.Build, "Build", "Intermediates.noindex",
-		"TestProject.build", "Debug-iphonesimulator",
-		bs.ModuleName+".build", "Objects-normal", "arm64")
-	if err := os.MkdirAll(depDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(depDir, "TestModule-dependencies-1.json"), []byte(`{invalid`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+func TestExtractCompilerPaths_InvalidOutputFileMap(t *testing.T) {
+	bs, dirs := setupDependencyFile(t)
+	writeObjectsFile(t, dirs, "TestModule-OutputFileMap.json", `{invalid`)
 
 	// Should not panic; paths remain empty.
 	ExtractCompilerPaths(context.Background(), bs, dirs)
@@ -742,10 +720,9 @@ func TestExtractCompilerPaths_DependencyManifestInvalidJSON(t *testing.T) {
 	}
 }
 
-func TestExtractCompilerPaths_DependencyManifestEmptyArray(t *testing.T) {
-	bs, dirs := setupDependencyManifest(t)
-
-	writeDependencyManifest(t, dirs, bs.ModuleName, []dependencyManifestEntry{})
+func TestExtractCompilerPaths_DependencyFileWithoutModuleMaps(t *testing.T) {
+	bs, dirs := setupDependencyFile(t)
+	writeDependencyFile(t, dirs, "/path/to/HogeView.swift")
 
 	ExtractCompilerPaths(context.Background(), bs, dirs)
 
@@ -754,12 +731,119 @@ func TestExtractCompilerPaths_DependencyManifestEmptyArray(t *testing.T) {
 	}
 }
 
-func TestExtractCompilerPaths_DependencyManifestNonExistentModuleMap(t *testing.T) {
-	bs, dirs := setupDependencyManifest(t)
+func TestExtractCompilerPaths_DependencyFileEscapedPath(t *testing.T) {
+	bs, dirs := setupDependencyFile(t)
+	moduleMapPath := writeFile(t, filepath.Join(t.TempDir(), "Hoge App #1 $x", "module.modulemap"), "module Hoge {}")
+	writeDependencyFile(t, dirs, moduleMapPath)
 
-	writeDependencyManifest(t, dirs, bs.ModuleName, []dependencyManifestEntry{
-		{ClangModuleMapPath: "/nonexistent/path/module.modulemap"},
+	ExtractCompilerPaths(context.Background(), bs, dirs)
+
+	if want := []string{moduleMapPath}; !slices.Equal(bs.ExtraModuleMapFiles, want) {
+		t.Errorf("ExtraModuleMapFiles = %v, want %v", bs.ExtraModuleMapFiles, want)
+	}
+}
+
+// clang rejects a private module map that comes before its public one, and loads it
+// by itself after the public one.
+func TestExtractCompilerPaths_DependencyFileSkipsPrivateModuleMap(t *testing.T) {
+	bs, dirs := setupDependencyFile(t)
+	dir := t.TempDir()
+	private := writeFile(t, filepath.Join(dir, "module.private.modulemap"), "explicit module Hoge.Private {}")
+	public := writeFile(t, filepath.Join(dir, "module.modulemap"), "module Hoge {}")
+	writeDependencyFile(t, dirs, private, public)
+
+	ExtractCompilerPaths(context.Background(), bs, dirs)
+
+	if want := []string{public}; !slices.Equal(bs.ExtraModuleMapFiles, want) {
+		t.Errorf("ExtraModuleMapFiles = %v, want %v", bs.ExtraModuleMapFiles, want)
+	}
+}
+
+// A whole-module build writes another .d file than an incremental one, and its output
+// file map names both.
+func TestExtractCompilerPaths_WholeModuleAfterIncrementalBuild(t *testing.T) {
+	bs, dirs := setupDependencyFile(t)
+	dir := t.TempDir()
+	old := writeFile(t, filepath.Join(dir, "Old.modulemap"), "module Old {}")
+	current := writeFile(t, filepath.Join(dir, "Current.modulemap"), "module Current {}")
+	incremental := writeDependencyFile(t, dirs, old)
+	setAge(t, incremental, time.Hour)
+	wholeModule := writeObjectsFile(t, dirs, "TestModule-primary.d", "TestModule.o : "+current+"\n")
+	writeOutputFileMap(t, dirs, map[string]string{
+		"emit-module-dependencies": incremental,
+		"dependencies":             wholeModule,
 	})
+
+	ExtractCompilerPaths(context.Background(), bs, dirs)
+
+	if want := []string{current}; !slices.Equal(bs.ExtraModuleMapFiles, want) {
+		t.Errorf("ExtraModuleMapFiles = %v, want %v", bs.ExtraModuleMapFiles, want)
+	}
+}
+
+// swift-driver never deletes response files, so one of an earlier build stays when the
+// arguments drop below the limit (e.g. Swift 6.3 raised it).
+func TestExtractCompilerPaths_StaleRespFile(t *testing.T) {
+	dir := t.TempDir()
+	kept := writeFile(t, filepath.Join(dir, "Kept.modulemap"), "module Kept {}")
+	added := writeFile(t, filepath.Join(dir, "Added.modulemap"), "module Added {}")
+	removed := filepath.Join(dir, "Removed.modulemap")
+	bs, dirs := setupRespFile(t, "-fmodule-map-file="+removed+"\n-fmodule-map-file="+kept+"\n")
+	setAge(t, filepath.Join(objectsDir(dirs), "arguments-abc123.resp"), time.Hour)
+	writeDependencyFile(t, dirs, kept, added)
+
+	ExtractCompilerPaths(context.Background(), bs, dirs)
+
+	if want := []string{kept, added}; !slices.Equal(bs.ExtraModuleMapFiles, want) {
+		t.Errorf("ExtraModuleMapFiles = %v, want %v", bs.ExtraModuleMapFiles, want)
+	}
+}
+
+func TestExtractCompilerPaths_NewestRespFile(t *testing.T) {
+	bs, dirs := setupRespFile(t, "-I/old/headers\n")
+	// The names are random, so the older file may well come first.
+	setAge(t, filepath.Join(objectsDir(dirs), "arguments-abc123.resp"), time.Hour)
+	writeObjectsFile(t, dirs, "arguments-def456.resp", "-I/new/headers\n")
+
+	ExtractCompilerPaths(context.Background(), bs, dirs)
+
+	if want := []string{"/new/headers"}; !slices.Equal(bs.ExtraIncludePaths, want) {
+		t.Errorf("ExtraIncludePaths = %v, want %v", bs.ExtraIncludePaths, want)
+	}
+}
+
+func TestExtractCompilerPaths_RespFileAddsToDependencyFile(t *testing.T) {
+	bs, dirs := setupRespFile(t, "-I/unused/headers\n")
+	moduleMapPath := writeFile(t, filepath.Join(t.TempDir(), "Hoge.modulemap"), "module Hoge {}")
+	writeDependencyFile(t, dirs, moduleMapPath)
+
+	ExtractCompilerPaths(context.Background(), bs, dirs)
+
+	if want := []string{moduleMapPath}; !slices.Equal(bs.ExtraModuleMapFiles, want) {
+		t.Errorf("ExtraModuleMapFiles = %v, want %v", bs.ExtraModuleMapFiles, want)
+	}
+	if want := []string{"/unused/headers"}; !slices.Equal(bs.ExtraIncludePaths, want) {
+		t.Errorf("ExtraIncludePaths = %v, want %v", bs.ExtraIncludePaths, want)
+	}
+}
+
+func TestExtractCompilerPaths_IgnoresOtherConfiguration(t *testing.T) {
+	bs, dirs := setupRespFile(t, "-I/debug/headers\n")
+	setAge(t, filepath.Join(objectsDir(dirs), "arguments-abc123.resp"), time.Hour)
+	releaseDir := strings.Replace(objectsDir(dirs), "Debug-", "Release-", 1)
+	writeFile(t, filepath.Join(releaseDir, "arguments-def456.resp"), "-I/release/headers\n")
+
+	ExtractCompilerPaths(context.Background(), bs, dirs)
+
+	if want := []string{"/debug/headers"}; !slices.Equal(bs.ExtraIncludePaths, want) {
+		t.Errorf("ExtraIncludePaths = %v, want %v", bs.ExtraIncludePaths, want)
+	}
+}
+
+func TestExtractCompilerPaths_DependencyFileNonExistentModuleMap(t *testing.T) {
+	bs, dirs := setupDependencyFile(t)
+
+	writeDependencyFile(t, dirs, "/nonexistent/path/module.modulemap")
 
 	// Should not panic; non-existent paths are silently skipped.
 	ExtractCompilerPaths(context.Background(), bs, dirs)
@@ -798,50 +882,76 @@ func TestHasPreviousBuild_False(t *testing.T) {
 
 // --- Helpers ---
 
+// objectsDir is where xcodebuild leaves the per-target files that the tests mimic.
+func objectsDir(dirs ProjectDirs) string {
+	return filepath.Join(dirs.Build, "Build", "Intermediates.noindex",
+		"TestProject.build", "Debug-iphonesimulator",
+		"TestModule.build", "Objects-normal", "arm64")
+}
+
+func writeFile(t *testing.T, path, content string) string {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func writeObjectsFile(t *testing.T, dirs ProjectDirs, name, content string) string {
+	t.Helper()
+	return writeFile(t, filepath.Join(objectsDir(dirs), name), content)
+}
+
+// setAge makes path look as if it was written age ago.
+func setAge(t *testing.T, path string, age time.Duration) {
+	t.Helper()
+	mtime := time.Now().Add(-age)
+	if err := os.Chtimes(path, mtime, mtime); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // setupRespFile creates a temporary directory structure mimicking the xcodebuild
 // intermediates layout and writes content as a swiftc response file.
 func setupRespFile(t *testing.T, content string) (*Settings, ProjectDirs) {
 	t.Helper()
-	root := t.TempDir()
-	dirs := ProjectDirs{Build: root}
-	bs := &Settings{ModuleName: "TestModule", BuiltProductsDir: "/products/dir"}
-
-	respDir := filepath.Join(root, "Build", "Intermediates.noindex",
-		"TestProject.build", "Debug-iphonesimulator",
-		"TestModule.build", "Objects-normal", "arm64")
-	if err := os.MkdirAll(respDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	respPath := filepath.Join(respDir, "arguments-abc123.resp")
-	if err := os.WriteFile(respPath, []byte(content), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	bs, dirs := setupDependencyFile(t)
+	writeObjectsFile(t, dirs, "arguments-abc123.resp", content)
 	return bs, dirs
 }
 
-func setupDependencyManifest(t *testing.T) (*Settings, ProjectDirs) {
+func setupDependencyFile(t *testing.T) (*Settings, ProjectDirs) {
 	t.Helper()
-	root := t.TempDir()
-	dirs := ProjectDirs{Build: root}
-	bs := &Settings{ModuleName: "TestModule", BuiltProductsDir: "/products/dir"}
+	dirs := ProjectDirs{Build: t.TempDir()}
+	bs := &Settings{ModuleName: "TestModule", BuiltProductsDir: "/products/Debug-iphonesimulator"}
 	return bs, dirs
 }
 
-func writeDependencyManifest(t *testing.T, dirs ProjectDirs, moduleName string, entries []dependencyManifestEntry) string {
+// writeDependencyFile writes the .d file of an incremental build that depends on paths,
+// escaped like swiftc does, and the output file map that names it.
+func writeDependencyFile(t *testing.T, dirs ProjectDirs, paths ...string) string {
 	t.Helper()
-	depDir := filepath.Join(dirs.Build, "Build", "Intermediates.noindex",
-		"TestProject.build", "Debug-iphonesimulator",
-		moduleName+".build", "Objects-normal", "arm64")
-	if err := os.MkdirAll(depDir, 0o755); err != nil {
-		t.Fatal(err)
+	escape := strings.NewReplacer(" ", `\ `, "#", `\#`, "$", "$$")
+	fields := []string{"TestModule.swiftmodule", ":"}
+	for _, p := range paths {
+		fields = append(fields, escape.Replace(p))
 	}
-	data, err := json.Marshal(entries)
+	path := writeObjectsFile(t, dirs, "TestModule-primary-emit-module.d", strings.Join(fields, " ")+"\n")
+	writeOutputFileMap(t, dirs, map[string]string{"emit-module-dependencies": path})
+	return path
+}
+
+func writeOutputFileMap(t *testing.T, dirs ProjectDirs, module map[string]string) {
+	t.Helper()
+	data, err := json.Marshal(map[string]map[string]string{
+		"":                        module,
+		"/path/to/HogeView.swift": {"dependencies": "/path/to/HogeView.d"},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	manifestPath := filepath.Join(depDir, "TestModule-dependencies-1.json")
-	if err := os.WriteFile(manifestPath, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return manifestPath
+	writeObjectsFile(t, dirs, "TestModule-OutputFileMap.json", string(data))
 }
