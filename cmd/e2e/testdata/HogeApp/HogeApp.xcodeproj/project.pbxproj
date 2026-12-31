@@ -1,0 +1,151 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+		A0000000000000000000000C /* HogeUI in Frameworks */ = {
+			isa = PBXBuildFile;
+			productRef = A00000000000000000000010 /* HogeUI */;
+		};
+		A0000000000000000000000D /* HogeC in Frameworks */ = {
+			isa = PBXBuildFile;
+			productRef = A00000000000000000000011 /* HogeC */;
+		};
+		A00000000000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			buildConfigurationList = A00000000000000000000007;
+			compatibilityVersion = "Xcode 16.0";
+			developmentRegion = en;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = A00000000000000000000002;
+			packageReferences = (
+				A0000000000000000000000E /* XCLocalSwiftPackageReference "Packages/HogeUI" */,
+				A0000000000000000000000F /* XCLocalSwiftPackageReference "Packages/HogeC" */,
+			);
+			productRefGroup = A00000000000000000000004 /* Products */;
+			targets = (
+				A00000000000000000000006 /* HogeApp */,
+			);
+		};
+		A00000000000000000000002 = {
+			isa = PBXGroup;
+			children = (
+				A00000000000000000000003 /* HogeApp */,
+				A00000000000000000000004 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		A00000000000000000000003 /* HogeApp */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = HogeApp;
+			sourceTree = "<group>";
+		};
+		A00000000000000000000004 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				A00000000000000000000005 /* HogeApp.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		A00000000000000000000005 /* HogeApp.app */ = {
+			isa = PBXFileReference;
+			explicitFileType = wrapper.application;
+			includeInIndex = 0;
+			path = HogeApp.app;
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
+		A00000000000000000000006 /* HogeApp */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A00000000000000000000009;
+			buildPhases = (
+				A0000000000000000000000B /* Sources */,
+				A00000000000000000000012 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				A00000000000000000000003 /* HogeApp */,
+			);
+			name = HogeApp;
+			packageProductDependencies = (
+				A00000000000000000000010 /* HogeUI */,
+				A00000000000000000000011 /* HogeC */,
+			);
+			productName = HogeApp;
+			productReference = A00000000000000000000005 /* HogeApp.app */;
+			productType = "com.apple.product-type.application";
+		};
+		A00000000000000000000007 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A00000000000000000000008 /* Debug */,
+			);
+			defaultConfigurationName = Debug;
+		};
+		A00000000000000000000008 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		A00000000000000000000009 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A0000000000000000000000A /* Debug */,
+			);
+			defaultConfigurationName = Debug;
+		};
+		A0000000000000000000000A /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = com.example.HogeApp;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		A0000000000000000000000B /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+		};
+		A0000000000000000000000E /* XCLocalSwiftPackageReference "Packages/HogeUI" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/HogeUI;
+		};
+		A0000000000000000000000F /* XCLocalSwiftPackageReference "Packages/HogeC" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/HogeC;
+		};
+		A00000000000000000000010 /* HogeUI */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = HogeUI;
+		};
+		A00000000000000000000011 /* HogeC */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = HogeC;
+		};
+		A00000000000000000000012 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			files = (
+				A0000000000000000000000C /* HogeUI in Frameworks */,
+				A0000000000000000000000D /* HogeC in Frameworks */,
+			);
+		};
+	};
+	rootObject = A00000000000000000000001 /* Project object */;
+}

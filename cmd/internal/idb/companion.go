@@ -16,6 +16,10 @@ import (
 	"github.com/k-kohey/axe/internal/procgroup"
 )
 
+// portTimeout only has to catch an idb_companion that hangs, because one that exits is noticed at
+// once. Right after the first boot of a simulator a slow Mac needs more than 10 seconds.
+const portTimeout = time.Minute
+
 // Commander abstracts exec.Command for testing.
 type Commander interface {
 	Command(name string, args ...string) CmdRunner
@@ -177,11 +181,11 @@ func StartWith(cmdr Commander, udid, deviceSetPath string) (*Companion, error) {
 		}
 		c.startMonitor()
 		return c, nil
-	case <-time.After(10 * time.Second):
+	case <-time.After(portTimeout):
 		if proc := cmd.Process(); proc != nil {
 			_ = procgroup.KillProcess(proc)
 		}
-		return nil, fmt.Errorf("timed out waiting for idb_companion port")
+		return nil, fmt.Errorf("timed out waiting for idb_companion port (%v)", portTimeout)
 	}
 }
 

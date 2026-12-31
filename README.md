@@ -551,6 +551,7 @@ Contributions are welcome! Bug reports, feature requests, and pull requests are 
 mise install   # Set up dependencies
 mise run test  # Run tests
 mise run check # Lint
+mise run test:e2e # Test hot reload in a real simulator (needs Xcode and idb_companion)
 ```
 
 Running `mise install` sets up the full development environment.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"testing"
 )
 
@@ -459,4 +460,27 @@ func TestRemove_WithFakeRunner(t *testing.T) {
 			t.Fatal("expected error, got nil")
 		}
 	})
+}
+
+// deviceSetCheckingRunner rejects a device set that does not exist, like simctl does.
+type deviceSetCheckingRunner struct{ managerFakeSimctlRunner }
+
+func (f *deviceSetCheckingRunner) Create(ctx context.Context, name, deviceType, runtime, deviceSetPath string) (string, error) {
+	if _, err := os.Stat(deviceSetPath); err != nil {
+		return "", err
+	}
+	return f.managerFakeSimctlRunner.Create(ctx, name, deviceType, runtime, deviceSetPath)
+}
+
+func TestAdd_FirstUseOfAxe(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	runner := &deviceSetCheckingRunner{managerFakeSimctlRunner{createdUDID: "AAA"}}
+
+	added, err := Add(runner, "device-type", testRuntime, false, NewConfigStoreWithPath(t.TempDir()+"/config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if added.UDID != "AAA" {
+		t.Errorf("UDID = %q, want AAA", added.UDID)
+	}
 }

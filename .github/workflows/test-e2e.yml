@@ -1,0 +1,66 @@
+name: Test E2E
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "cmd/**"
+      - ".mise/tasks/**"
+      - ".github/workflows/test-e2e.yml"
+  # Too slow for every pull request, but a change to the E2E tests has to prove itself.
+  pull_request:
+    paths:
+      - "cmd/e2e/**"
+      - ".mise/tasks/install-cli"
+      - ".mise/tasks/test/e2e"
+      - ".github/workflows/test-e2e.yml"
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: macos-26
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: jdx/mise-action@a5ec3d509d64a7ab52a24d42140b1d69468bb72d # v5.7.1
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-${{ hashFiles('cmd/go.sum') }}
+          restore-keys: go-
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: cmd/internal/preview/analysis/swift-analysis/.build
+          key: swift-analysis-${{ hashFiles('cmd/internal/preview/analysis/swift-analysis/Package.resolved') }}
+          restore-keys: swift-analysis-
+
+      - name: Install idb_companion
+        run: if ! command -v idb_companion >/dev/null; then brew install facebook/fb/idb-companion; fi
+
+      - name: Run E2E tests
+        id: first-attempt
+        continue-on-error: true
+        run: mise run test:e2e
+
+      # The simulator can fail for reasons that have nothing to do with axe. The retry is here and
+      # not in the test, so that a flaky run stays visible.
+      - name: Run E2E tests again
+        if: steps.first-attempt.outcome == 'failure'
+        run: |
+          echo "::warning title=E2E tests needed a second attempt::The first attempt failed. Its logs and screenshots are in the e2e artifact."
+          mise run test:e2e
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && steps.first-attempt.outcome == 'failure'
+        with:
+          name: e2e
+          include-hidden-files: true # .output
+          path: |
+            .output/e2e
+            !.output/e2e/bin
