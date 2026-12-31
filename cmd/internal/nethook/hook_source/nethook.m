@@ -249,7 +249,8 @@ static NSData *NHReadAll(NSInputStream *stream) {
 // A login challenge or a 307 makes the forwarding session send the body again,
 // so a body of known length is read first. An app can also stream such a body
 // and take its time. The thread that calls startLoading serves every request in
-// the process, so the wait happens on another one.
+// the process, so the wait happens on another one. It is a thread of its own,
+// because the app may need the threads of a dispatch queue to produce the body.
 // A body of unknown length stays a stream, see needNewBodyStream below.
 - (void)forward {
     NSInputStream *stream = self.request.HTTPBodyStream;
@@ -257,13 +258,13 @@ static NSData *NHReadAll(NSInputStream *stream) {
         [self forwardWithBody:nil];
         return;
     }
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+    [NSThread detachNewThreadWithBlock:^{
         NSData *body = NHReadAll(stream);
         [self deliver:^{
             if (body) [self forwardWithBody:body];
             else [self.client URLProtocol:self didFailWithError:stream.streamError ?: NHError(NSURLErrorRequestBodyStreamExhausted, self.request.URL)];
         }];
-    });
+    }];
 }
 
 // Each request gets its own session. A shared one would reuse connections, but
