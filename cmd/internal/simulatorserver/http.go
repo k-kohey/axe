@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/k-kohey/axe/internal/simruntime"
+	"github.com/k-kohey/axe/internal/webguard"
 	simulatorv1 "github.com/k-kohey/axe/pkg/simulatorapi/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -41,7 +42,7 @@ func NewHTTPServer(runtime simruntime.Manager, version string) *HTTPServer {
 }
 
 func (s *HTTPServer) Handler() http.Handler {
-	return RejectWebsites(s.mux)
+	return webguard.RejectWebsites(s.mux)
 }
 
 func (s *HTTPServer) routes() {
