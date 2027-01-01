@@ -4,9 +4,32 @@
 (() => {
 	/** What all pages show, see card in server.go. Without a file yet, there is only a device. */
 	let card = {};
-	const fileMenu = document.createElement("select");
-	const deviceMenu = document.createElement("select");
-	const notice = document.createElement("div");
+	const fileMenu = createMenu("File to preview");
+	const deviceMenu = createMenu("Device to show the preview on");
+	let notice;
+
+	/** A menu of the system, which shows what is chosen like a button of the page. */
+	function createMenu(title) {
+		const menu = document.createElement("select");
+		menu.title = title;
+		const button = document.createElement("span");
+		button.className = "menu";
+		button.innerHTML = `
+			<span class="choice" aria-hidden="true"></span><span class="detail" aria-hidden="true"></span>
+			<svg viewBox="0 0 16 16"><path d="m5.25 6 2.75-2.75L10.75 6M5.25 10 8 12.75 10.75 10"/></svg>`;
+		button.append(menu);
+		return menu;
+	}
+
+	/** Shows the choice on the button. The groups of the devices are their iOS versions. */
+	function showChoice(menu) {
+		const option = menu.selectedOptions[0];
+		const { label } = option?.closest("optgroup") ?? { label: "" };
+		const button = menu.parentElement;
+		button.querySelector(".choice").textContent = option?.text ?? "";
+		button.querySelector(".detail").textContent =
+			menu === deviceMenu ? label : "";
+	}
 
 	const tellPage = (message) =>
 		window.dispatchEvent(new MessageEvent("message", { data: message }));
@@ -15,7 +38,9 @@
 	const problems = { connection: "", command: "" };
 	function showProblem(kind, text) {
 		problems[kind] = text;
-		notice.textContent = problems.connection || problems.command;
+		const problem = problems.connection || problems.command;
+		notice.lastElementChild.textContent = problem;
+		notice.hidden = !problem;
 	}
 	const noAnswer = "axe does not answer. Is axe preview web still running?";
 
@@ -88,6 +113,8 @@
 		if (!card.deviceType) return; // not connected yet
 		select(fileMenu, card.file, baseName(card.file));
 		select(deviceMenu, deviceKey(card), card.deviceName);
+		document.body.classList.toggle("empty", !card.streamId);
+		document.body.classList.add("ready");
 	}
 
 	function select(menu, value, label) {
@@ -96,6 +123,7 @@
 			menu.add(new Option(label, value));
 		}
 		menu.value = value;
+		showChoice(menu);
 	}
 
 	const loaded = new Map();
@@ -116,11 +144,16 @@
 	function loadMenus() {
 		load("files", fileMenu, (files) => {
 			const hint = files.length
-				? "Choose a file…"
+				? "Choose a file"
 				: "No file with #Preview found";
+			fileMenu.disabled = files.length === 0;
 			const first = new Option(hint, "");
 			first.disabled = true;
-			return [first, ...files.map(({ path, name }) => new Option(name, path))];
+			const entries = files.map(({ path, name }) => [
+				name.split("/").slice(0, -1).join("/"),
+				new Option(baseName(name), path),
+			]);
+			return [first, ...toGroups(entries)];
 		});
 		// Asking simctl takes a while, and it hardly ever knows another device.
 		if (!loaded.has("devices")) load("devices", deviceMenu, toDeviceGroups);
@@ -128,22 +161,29 @@
 
 	/** Lists the devices under each runtime, from the latest one on. */
 	function toDeviceGroups(devices) {
-		const groups = new Map();
-		for (const { identifier, name, runtimes } of devices) {
-			for (const runtime of runtimes) {
-				let group = groups.get(runtime.name);
-				if (!group) {
-					group = document.createElement("optgroup");
-					group.label = runtime.name;
-					groups.set(runtime.name, group);
-				}
+		const entries = devices.flatMap(({ identifier, name, runtimes }) =>
+			runtimes.map((runtime) => {
 				const key = { deviceType: identifier, runtime: runtime.identifier };
-				group.append(new Option(`${name} (${runtime.name})`, deviceKey(key)));
-			}
-		}
-		return [...groups.values()].sort((a, b) =>
+				return [runtime.name, new Option(name, deviceKey(key))];
+			}),
+		);
+		return toGroups(entries).sort((a, b) =>
 			b.label.localeCompare(a.label, "en", { numeric: true }),
 		);
+	}
+
+	/** Puts options with the same label in front of them under one heading. */
+	function toGroups(entries) {
+		const groups = new Map();
+		for (const [label, option] of entries) {
+			if (!groups.has(label)) {
+				const group = document.createElement("optgroup");
+				group.label = label;
+				groups.set(label, group);
+			}
+			groups.get(label).append(option);
+		}
+		return [...groups.values()];
 	}
 
 	function connect() {
@@ -157,36 +197,77 @@
 
 	document.addEventListener("DOMContentLoaded", () => {
 		const style = document.createElement("style");
-		// A menu stands in for the button that changes the device, and the last card cannot go away.
+		// The menus lie over the bar of the card, whose names they replace. The last card cannot go away.
 		style.textContent = `
-			body { display: flex; flex-direction: column; gap: 8px; }
-			.grid { flex: 1 1 0; min-height: 0; }
-			.btn-device, .btn-remove { display: none !important; }
-			.menus { display: flex; flex-wrap: wrap; gap: 8px; }
-			.menus select { max-width: 100%; background: #3c3c3c; color: #ccc; border: none; border-radius: 4px; padding: 4px 8px; }
-			.notice { color: #e88; }
-			.notice:empty { display: none; }
+			body { display: flex; flex-direction: column; }
+			.names, .btn-device, .btn-remove { display: none; }
+			.grid { order: 1; flex: 1 1 0; min-height: 0; margin-top: calc(var(--bar) * -1); }
+			#axe { order: 2; }
+
+			.menus {
+				z-index: 1; align-self: flex-start;
+				max-width: calc(100% - 76px); height: var(--bar); padding-left: 8px;
+				display: flex; align-items: center; gap: 2px;
+				visibility: hidden;
+			}
+			.ready .menus { visibility: visible; }
+			.menus h1, .menus p { display: none; }
+			.menu {
+				position: relative; min-width: 0; height: 28px; padding: 0 4px 0 8px;
+				display: flex; align-items: center; gap: 6px;
+				border-radius: 7px; white-space: nowrap;
+			}
+			.menu:hover { background: var(--fill); }
+			.menu:active { background: var(--fill-pressed); }
+			.menu:has(:focus-visible) { outline: 2px solid var(--focus); }
+			.menu span { overflow: hidden; text-overflow: ellipsis; }
+			.menu svg { color: var(--secondary); }
+			.choice { font-weight: 500; }
+			.detail { color: var(--secondary); }
+			.detail:empty { display: none; }
+			.menu select { position: absolute; inset: 0; width: 100%; opacity: 0; font: inherit; }
+			@media (max-width: 460px) { .ready:not(.empty) .detail { display: none; } }
+
+			.empty .grid { display: none; }
+			.empty .menus {
+				margin: auto; max-width: min(100%, 360px); height: auto; padding: 24px;
+				flex-direction: column; gap: 10px; text-align: center;
+			}
+			.empty .menus h1 { display: block; margin: 0; font-size: 20px; font-weight: 600; letter-spacing: -0.01em; }
+			.empty .menus p { display: block; margin: -4px 0 10px; color: var(--secondary); }
+			.empty .menu { max-width: 100%; }
+			.empty .menu:first-of-type { height: 34px; padding: 0 9px 0 15px; border-radius: 17px; background: var(--accent); color: #fff; }
+			.empty .menu:first-of-type svg { color: inherit; }
+			.empty .menu:has(select:disabled) { background: var(--fill); color: var(--secondary); }
 		`;
 		document.head.append(style);
 
 		const typeIntoApp = () =>
 			document.getElementById("typing").focus({ preventScroll: true });
-		fileMenu.title = "File to preview";
 		fileMenu.addEventListener("change", () => {
+			showChoice(fileMenu);
 			send({ switchFile: { file: fileMenu.value } });
 			typeIntoApp();
 		});
-		deviceMenu.title = "Device to show the preview on";
 		deviceMenu.addEventListener("change", () => {
+			showChoice(deviceMenu);
 			const [deviceType, runtime] = JSON.parse(deviceMenu.value);
 			send({ addStream: { deviceType, runtime } });
 			typeIntoApp();
 		});
 		const menus = document.createElement("div");
 		menus.className = "menus";
-		menus.append(fileMenu, deviceMenu);
+		menus.innerHTML = `
+			<h1>Preview a SwiftUI view</h1>
+			<p>Choose a file with a #Preview.<br>It updates whenever you save.</p>`;
+		menus.append(fileMenu.parentElement, deviceMenu.parentElement);
+		// Looks like the line of a card that tells why input does not reach the app.
+		notice = document
+			.getElementById("card-template")
+			.content.querySelector(".notice")
+			.cloneNode(true);
+		notice.id = "axe";
 		notice.className = "notice";
-		notice.setAttribute("role", "status");
 		document.body.prepend(menus, notice);
 
 		// Before the menus: the preview must not wait for them.

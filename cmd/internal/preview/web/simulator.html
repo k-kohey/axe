@@ -1,206 +1,233 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
+  <meta name="viewport" content="width=device-width">
   <style>
-    * { box-sizing: border-box; }
-    html { height: 100%; }
-    body {
-      margin: 0; padding: 8px;
-      height: 100%;
-      background: #1e1e1e; color: #ccc;
-      font-family: -apple-system, BlinkMacSystemFont, sans-serif;
-      font-size: 12px;
+    /* VS Code has colors and fonts of its own. In a browser the page looks like an app of the system. */
+    :root {
+      color-scheme: light dark;
+      --canvas: var(--vscode-editor-background, #f5f5f7);
+      --raised: var(--vscode-editorWidget-background, #fff);
+      --text: var(--vscode-foreground, #1d1d1f);
+      --secondary: var(--vscode-descriptionForeground, #6e6e73);
+      --red: var(--vscode-errorForeground, #d70015);
+      --focus: var(--vscode-focusBorder, #0071e3);
+      --accent: #0071e3;
+      --fill: color-mix(in srgb, var(--text) 7%, transparent);
+      --fill-pressed: color-mix(in srgb, var(--text) 13%, transparent);
+      --separator: color-mix(in srgb, var(--text) 11%, transparent);
+      --metal: #a8a8ad;
+      --bar: 44px;
     }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --canvas: var(--vscode-editor-background, #1c1c1e);
+        --raised: var(--vscode-editorWidget-background, #2a2a2c);
+        --text: var(--vscode-foreground, #f5f5f7);
+        --secondary: var(--vscode-descriptionForeground, #a1a1a6);
+        --red: var(--vscode-errorForeground, #ff6961);
+        --focus: var(--vscode-focusBorder, #2997ff);
+        --metal: #636368;
+      }
+    }
+    body.vscode-light { color-scheme: light; --metal: #a8a8ad; }
+    body.vscode-dark { color-scheme: dark; --metal: #636368; }
+
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    html, body { height: 100%; }
+    body {
+      margin: 0; padding: 0;
+      background: var(--canvas); color: var(--text);
+      font: 13px/1.4 var(--vscode-font-family, -apple-system, BlinkMacSystemFont, sans-serif);
+      -webkit-font-smoothing: antialiased;
+      user-select: none;
+    }
+    svg {
+      flex: none; width: 16px; height: 16px;
+      fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round;
+    }
+    button {
+      display: inline-flex; align-items: center; justify-content: center;
+      border: none; background: none; color: inherit; font: inherit;
+    }
+    :focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+
     .grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
-      grid-template-rows: 1fr;
-      gap: 12px;
-      height: calc(100% - 16px);
+      grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr));
+      grid-auto-rows: minmax(320px, 1fr);
+      gap: 1px;
+      height: 100%;
       overflow-y: auto;
     }
     .card {
-      background: #2d2d2d; border-radius: 8px;
-      overflow: hidden; display: flex; flex-direction: column;
-      min-height: 0;
+      display: flex; flex-direction: column;
+      min-width: 0; min-height: 0;
+      outline: 1px solid var(--separator); /* only seen between two cards */
     }
 
-    /* Centering wrapper — fills card, centers the device frame */
-    .card .preview-container {
-      flex: 1 1 0;
-      min-height: 0;
-      display: flex;
-      justify-content: center;
-      align-items: center;
-      padding: 10px 14px;
-      overflow: hidden;
+    .bar {
+      flex: none; height: var(--bar); padding: 0 8px 0 14px;
+      display: flex; align-items: center; gap: 12px;
     }
+    .names { flex: 1; min-width: 0; display: flex; gap: 8px; white-space: nowrap; }
+    .names span { overflow: hidden; text-overflow: ellipsis; }
+    .file-name { font-weight: 600; }
+    .device-name { color: var(--secondary); }
+    .actions { display: flex; gap: 2px; margin-left: auto; }
+    .actions button { width: 28px; height: 28px; border-radius: 7px; color: var(--secondary); }
+    .actions button:hover { background: var(--fill); color: var(--text); }
+    .actions button:active { background: var(--fill-pressed); }
 
-    /* Device bezel — takes full height, shrink-wraps width to image */
-    .card .device-frame {
-      position: relative;
-      height: 100%;
-      max-width: 100%;
-      padding: 6px;
-      border-radius: 44px;
-      background: linear-gradient(145deg, #4a4a4e 0%, #2a2a2c 40%, #3a3a3e 100%);
-      box-shadow:
-        0 0 0 1px #1a1a1c,
-        0 4px 20px rgba(0, 0, 0, 0.4),
-        inset 0 1px 0 rgba(255, 255, 255, 0.08);
-      display: flex;
+    /* The device takes all the room that the shape of its screen allows. */
+    .stage {
+      flex: 1 1 0; min-height: 0;
+      margin: 12px 24px 28px;
+      container-type: size;
+      display: grid; place-items: center;
     }
-    /* Volume buttons (left side) */
-    .card .device-frame::before {
-      content: '';
-      position: absolute;
-      left: -3px;
-      top: 22%;
-      width: 3px;
-      height: 26px;
-      background: linear-gradient(180deg, #48484a, #2c2c2e);
-      border-radius: 2px 0 0 2px;
-      box-shadow: 0 34px 0 #3a3a3c;
+    .device {
+      --height: min(100cqh, 100cqw / var(--ratio), var(--sharp));
+      --width: calc(var(--height) * var(--ratio));
+      --short: min(var(--width), var(--height));
+      --bezel: max(5px, var(--short) * 0.026);
+      --corner: calc(var(--short) * 0.14);
+      position: relative; isolation: isolate;
+      display: grid; place-items: center;
+      width: var(--width); height: var(--height);
     }
-    /* Power button (right side) */
-    .card .device-frame::after {
-      content: '';
-      position: absolute;
-      right: -3px;
-      top: 18%;
-      width: 3px;
-      height: 44px;
-      background: linear-gradient(180deg, #48484a, #2c2c2e);
-      border-radius: 0 2px 2px 0;
-    }
-
-    /* Screen area — stretches to frame height, shrink-wraps width to image */
-    .card .device-screen {
-      position: relative;
-      overflow: hidden;
+    /* Rounder corners would cut off the status bar. */
+    .device.square { --corner: calc(var(--short) * 0.02); }
+    .device::before {
+      content: ''; position: absolute; z-index: -1;
+      inset: calc(var(--bezel) * -1);
+      border-radius: calc(var(--corner) + var(--bezel));
       background: #000;
-      border-radius: 38px;
-      display: flex;
-      flex-direction: column;
-      justify-content: center;
-      align-items: center;
-      min-height: 200px;
-      min-width: 120px;
+      box-shadow: 0 0 0 1.5px var(--metal), 0 12px 40px rgb(0 0 0 / 0.25);
     }
-    /* Rounder ones would cut off the status bar. */
-    .card .device-frame.square { border-radius: 10px; }
-    .card .device-frame.square .device-screen { border-radius: 4px; }
+    .preview-image {
+      display: block; width: 100%; height: 100%;
+      border-radius: var(--corner);
+      -webkit-user-drag: none;
+    }
+    .preview-image, .progress { transition: opacity 0.2s, visibility 0.2s; }
+    /* The picture is about to be replaced. Most reloads are over before the delay is. */
+    .busy .preview-image, .busy .progress { transition-delay: 0.4s; }
+    .busy .preview-image { opacity: 0.45; pointer-events: none; }
+    .busy .progress { opacity: 1; visibility: visible; }
 
-    .card img {
-      display: block;
-      width: auto;
-      height: auto;
-      max-height: 100%;
-      max-width: 100%;
-      user-select: none; -webkit-user-drag: none;
+    .progress {
+      position: absolute;
+      max-width: calc(100% - 16px); padding: 8px 14px 8px 11px;
+      display: flex; align-items: center; gap: 8px;
+      border-radius: 18px;
+      background: rgb(44 44 46 / 0.82); color: #f5f5f7;
+      backdrop-filter: blur(20px) saturate(1.6);
+      opacity: 0; visibility: hidden;
     }
-    /* Status text shown while device frame is hidden (booting / building / error) */
-    .card .status-overlay {
-      display: flex; flex-direction: column; align-items: center; gap: 12px;
-      color: #aaa; font-size: 14px;
+    .spinner { animation: turn 0.8s steps(8) infinite; }
+    @keyframes turn { to { transform: rotate(1turn); } }
+
+    .problem, .notice {
+      flex: 0 1 auto; align-self: center;
+      width: min(100% - 24px, 720px); margin: 0 0 12px; padding: 12px 14px;
+      border-radius: 12px;
+      background: var(--raised);
+      box-shadow: 0 0 0 1px var(--separator), 0 4px 16px rgb(0 0 0 / 0.08);
+      user-select: text;
     }
-    .card .status-overlay .spinner {
-      width: 28px; height: 28px;
-      border: 3px solid #444;
-      border-top-color: #aaa;
-      border-radius: 50%;
-      animation: spin 0.8s linear infinite;
+    .problem {
+      max-height: 42%;
+      display: grid; grid-template: auto minmax(0, 1fr) / auto 1fr auto; column-gap: 10px;
     }
-    .card .status-overlay.failed .spinner { display: none; }
-    .card .status-text { padding: 0 12px; overflow-wrap: anywhere; }
-    @keyframes spin { to { transform: rotate(360deg); } }
-    .card .card-info {
-      padding: 8px 12px; display: flex; flex-direction: column; gap: 2px;
+    .problem > svg, .notice > svg { margin-top: 1px; color: var(--red); }
+    .problem:has(.diagnostic:not([hidden])) { min-height: 120px; }
+    .problem h2 { margin: 0; font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+    .problem p { margin: 2px 0 0; color: var(--secondary); overflow-wrap: anywhere; }
+    .problem p::first-letter { text-transform: uppercase; } /* errors of Go begin with a small one */
+    .problem button {
+      align-self: start; padding: 4px 11px; border-radius: 7px;
+      background: var(--fill); font-weight: 500;
     }
-    .card .device-name { font-weight: 600; color: #eee; }
-    .card .file-name { color: #888; font-size: 11px; }
-    .card .status-mini {
-      color: #a0a0a0;
-      font-size: 10px;
-      letter-spacing: 0.04em;
-      text-transform: uppercase;
-    }
-    .card .status-mini.loading {
-      animation: statusPulse 1.1s ease-in-out infinite;
-    }
-    .card .status-mini.failed { color: #e88; }
-    .card .diagnostic {
-      flex: 0 1 auto;
-      max-height: 30%;
-      min-height: 3em;
-      margin: 0; padding: 8px 12px;
+    .problem button:hover { background: var(--fill-pressed); }
+    .diagnostic {
+      grid-column: 1 / -1;
+      position: relative; /* for the place of the first error */
+      margin: 10px -14px -12px; padding: 10px 14px 12px;
+      border-top: 1px solid var(--separator); border-radius: 0 0 12px 12px;
       overflow: auto;
-      background: #1a1a1a; color: #e8b0b0;
-      font: 11px/1.4 ui-monospace, Menlo, monospace;
+      color: var(--secondary);
+      font: 11.5px/1.55 var(--vscode-editor-font-family, ui-monospace, Menlo, monospace);
       white-space: pre-wrap; overflow-wrap: anywhere;
     }
-    .card .input-error {
-      color: #e88; font-size: 11px;
+    .diagnostic b { color: var(--text); font-weight: 600; }
+    /* Without a preview there is nothing else to look at. */
+    .stage[hidden] ~ .problem { margin: auto; max-height: calc(100% - var(--bar) - 24px); }
+
+    .notice { flex: none; display: flex; gap: 10px; }
+    .notice span {
       display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
       overflow: hidden; overflow-wrap: anywhere;
     }
-    [hidden] { display: none !important; }
-    @keyframes statusPulse {
-      0% { opacity: 0.45; }
-      50% { opacity: 1; }
-      100% { opacity: 0.45; }
-    }
-    .card .card-actions {
-      padding: 4px 12px 8px; display: flex; gap: 8px;
-    }
-    .card .card-actions button {
-      background: #3c3c3c; border: none; color: #ccc;
-      padding: 4px 8px; border-radius: 4px; cursor: pointer; font-size: 11px;
-    }
-    .card .card-actions button:hover { background: #4c4c4c; }
-    .card .card-actions .btn-remove { margin-left: auto; color: #e88; }
 
     /* Takes what the user types. An input method shows its text here before it is complete. */
     #typing {
-      position: fixed; left: 50%; bottom: 12px; transform: translateX(-50%);
-      width: min(90%, 320px); height: 2.2em; padding: 4px 8px;
-      background: #3c3c3c; color: #eee; border: 1px solid #666; border-radius: 4px;
-      font: 14px -apple-system, BlinkMacSystemFont, sans-serif;
+      position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%);
+      width: min(100% - 32px, 320px); height: 38px; padding: 8px 14px;
+      border: none; border-radius: 19px; outline: none;
+      background: var(--raised); color: var(--text);
+      box-shadow: 0 0 0 1px var(--separator), 0 8px 30px rgb(0 0 0 / 0.25);
+      font: 15px/22px -apple-system, BlinkMacSystemFont, sans-serif;
       resize: none; overflow: hidden;
       opacity: 0; pointer-events: none;
     }
     #typing.composing { opacity: 1; }
+
+    @media (prefers-reduced-motion: reduce) {
+      .preview-image, .progress { transition-duration: 0s; }
+      .spinner { animation-duration: 2.4s; }
+    }
   </style>
 </head>
 <body>
   <div class="grid" id="grid"></div>
   <textarea id="typing" tabindex="-1" aria-label="Text for the app" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
 
+  <svg hidden><symbol id="warning" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.5"/><path d="M8 4.75v3.75M8 11.2v.05"/></symbol></svg>
+
   <template id="card-template">
-    <div class="card">
-      <div class="preview-container">
-        <div class="status-overlay"><div class="spinner"></div><span class="status-text">Initializing...</span></div>
-        <div class="device-frame" style="display:none">
-          <div class="device-screen">
-            <img class="preview-image" />
+    <section class="card busy">
+      <header class="bar">
+        <div class="names"><span class="file-name"></span><span class="device-name"></span></div>
+        <div class="actions">
+          <!-- Shown if the file has several previews. -->
+          <button class="btn-next" title="Next preview" aria-label="Next preview" hidden><svg viewBox="0 0 16 16"><path d="m6 3.5 4.5 4.5L6 12.5"/></svg></button>
+          <button class="btn-rebuild" title="Rebuild" aria-label="Rebuild"><svg viewBox="0 0 16 16"><path d="M13.2 8.6A5.2 5.2 0 1 1 11.9 4.5M12.4 1.8v3.1H9.3"/></svg></button>
+          <button class="btn-device" title="Change device" aria-label="Change device"><svg viewBox="0 0 16 16"><rect x="4.25" y="1.5" width="7.5" height="13" rx="1.9"/><path d="M7.25 3.75h1.5"/></svg></button>
+          <button class="btn-remove" title="Close preview" aria-label="Close preview"><svg viewBox="0 0 16 16"><path d="m4 4 8 8M12 4l-8 8"/></svg></button>
+        </div>
+      </header>
+      <div class="stage">
+        <div class="device">
+          <img class="preview-image" alt="Preview" hidden>
+          <div class="progress" role="status">
+            <svg class="spinner" viewBox="0 0 16 16"><path d="M8 1.5v3"/><path d="M8 1.5v3" transform="rotate(45 8 8)" opacity=".2"/><path d="M8 1.5v3" transform="rotate(90 8 8)" opacity=".25"/><path d="M8 1.5v3" transform="rotate(135 8 8)" opacity=".35"/><path d="M8 1.5v3" transform="rotate(180 8 8)" opacity=".45"/><path d="M8 1.5v3" transform="rotate(225 8 8)" opacity=".55"/><path d="M8 1.5v3" transform="rotate(270 8 8)" opacity=".7"/><path d="M8 1.5v3" transform="rotate(315 8 8)" opacity=".85"/></svg>
+            <span class="progress-text"></span>
           </div>
         </div>
       </div>
-      <pre class="diagnostic" hidden></pre>
-      <div class="card-info">
-        <span class="device-name"></span>
-        <span class="file-name"></span>
-        <span class="status-mini loading">INITIALIZING...</span>
-        <span class="input-error" hidden></span>
-      </div>
-      <div class="card-actions">
-        <button class="btn-device">Device</button>
+      <section class="problem" role="alert" hidden>
+        <svg><use href="#warning"/></svg>
+        <div><h2 class="problem-title"></h2><p class="problem-text"></p></div>
         <button class="btn-rebuild">Rebuild</button>
-        <!-- Shown if the file has several previews. -->
-        <button class="btn-next" style="display:none">Next</button>
-        <button class="btn-remove">&times;</button>
+        <pre class="diagnostic" tabindex="0" hidden></pre>
+      </section>
+      <div class="notice input-error" role="status" hidden>
+        <svg><use href="#warning"/></svg>
+        <span></span>
       </div>
-    </div>
+    </section>
   </template>
 
   <script>
@@ -239,67 +266,62 @@
 
     function phaseLabel(phase) {
       switch (phase) {
-        case 'booting': return 'Booting simulator...';
-        case 'reusing_build': return 'Reusing previous build...';
-        case 'compiling_thunk': return 'Compiling preview thunk...';
-        case 'building': return 'Building project...';
-        case 'installing': return 'Installing app...';
-        case 'running': return 'Launching app...';
-        case 'build_failed': return 'Build failed. Showing the previous preview.';
-        default: return phase || 'Initializing...';
+        case 'booting': return 'Starting the simulator…';
+        case 'reusing_build': return 'Using the last build…';
+        case 'compiling_thunk': return 'Updating the preview…';
+        case 'building': return 'Building…';
+        case 'installing': return 'Installing…';
+        case 'running': return 'Opening the preview…';
+        default: return 'Preparing…';
       }
     }
 
-    function ensureStableButtons(streamId) {
-      const rebuild = queryCard(streamId, '.btn-rebuild');
-      if (rebuild) rebuild.style.display = '';
-      const device = queryCard(streamId, '.btn-device');
-      if (device) device.style.display = '';
+    /** Shows what goes on, over the picture that it will replace. */
+    function showProgress(card, label) {
+      card.querySelector('.problem').hidden = true;
+      card.querySelector('.stage').hidden = false;
+      card.querySelector('.progress-text').textContent = label;
+      card.classList.add('busy');
     }
 
-    /** Shows what goes on, or with failed, what is wrong. The details of that come from a compiler, say. */
-    function showStatus(streamId, label, failed, details) {
-      const text = queryCard(streamId, '.status-text');
-      if (text) text.textContent = label;
-      const overlay = queryCard(streamId, '.status-overlay');
-      if (overlay) overlay.classList.toggle('failed', failed);
-      const mini = queryCard(streamId, '.status-mini');
-      if (mini) {
-        mini.textContent = label;
-        mini.classList.toggle('loading', !failed);
-        mini.classList.toggle('failed', failed);
-      }
-      const diagnostic = queryCard(streamId, '.diagnostic');
-      if (diagnostic) {
-        diagnostic.textContent = details || '';
-        diagnostic.hidden = !details;
-      }
-      ensureStableButtons(streamId);
+    /** Shows what is wrong. The details come from a compiler, say, and the picture stays if the app still runs. */
+    function showProblem(card, title, text, details, stillRuns) {
+      card.classList.remove('busy');
+      card.querySelector('.stage').hidden = !stillRuns;
+      card.querySelector('.problem').hidden = false;
+      card.querySelector('.problem-title').textContent = title;
+      card.querySelector('.problem-text').textContent = text;
+      const diagnostic = card.querySelector('.diagnostic');
+      diagnostic.hidden = !details;
+      diagnostic.replaceChildren(...details.split(/(?<=\n)/).map((line) => {
+        if (!/\berror:/.test(line)) return line;
+        const error = document.createElement('b');
+        error.textContent = line;
+        return error;
+      }));
+      // The tools print much else before it.
+      const firstError = diagnostic.querySelector('b');
+      diagnostic.scrollTop = firstError ? firstError.offsetTop - 4 : 0;
     }
 
-    function hideFrame(streamId) {
-      const frame = queryCard(streamId, '.device-frame');
-      if (frame) frame.style.display = 'none';
-      const overlay = queryCard(streamId, '.status-overlay');
-      if (overlay) overlay.style.display = '';
+    /** Gives the device the shape of its screen. Larger than the picture, it would be blurred. */
+    function setScreen(card, width, height) {
+      const device = card.querySelector('.device');
+      device.style.setProperty('--ratio', width / height);
+      device.style.setProperty('--sharp', height + 'px');
+      // The iPhones with a home button and the iPads have square or nearly square corners.
+      device.classList.toggle('square', Math.min(width, height) > Math.max(width, height) / 2);
     }
 
-    function showFrame(streamId, data) {
-      const img = queryCard(streamId, '.preview-image');
-      if (!img) return;
+    function showFrame(card, data) {
+      // Before axe has opened the app, the simulator may show its home screen.
+      if (card.classList.contains('busy') && card.dataset.phase !== 'running') return;
+      card.classList.remove('busy');
+      const img = card.querySelector('.preview-image');
       // Most frames are equal to the one before. To decode them again would keep the browser busy.
       const src = 'data:image/jpeg;base64,' + data;
       if (img.src !== src) img.src = src;
-      const frame = queryCard(streamId, '.device-frame');
-      if (frame) frame.style.display = '';
-      const overlay = queryCard(streamId, '.status-overlay');
-      if (overlay) overlay.style.display = 'none';
-      const mini = queryCard(streamId, '.status-mini');
-      if (mini && mini.textContent === 'Launching app...') {
-        mini.textContent = 'LIVE';
-        mini.classList.remove('loading');
-      }
-      ensureStableButtons(streamId);
+      img.hidden = false;
     }
 
     /** Shows an event of axe, as preview.proto describes them. */
@@ -308,32 +330,36 @@
       // A frame can still follow the end of its stream. It would hide why the stream has ended.
       if (!card || card.dataset.stopped) return;
       if (frame) {
-        showFrame(streamId, frame.data);
+        showFrame(card, frame.data);
       } else if (streamStarted) {
-        card.querySelector('.btn-next').style.display = streamStarted.previewCount > 1 ? '' : 'none';
+        card.querySelector('.btn-next').hidden = streamStarted.previewCount <= 1;
       } else if (streamStatus) {
         const { phase, diagnostic } = streamStatus;
-        showInputError(streamId, ''); // was about what the app has shown before
-        // Then nothing is in progress, and the app keeps running with what it could show last.
-        const failed = phase === 'build_failed' || Boolean(diagnostic);
-        const label = failed && phase === 'running' ? 'The preview has a problem.' : phaseLabel(phase);
-        showStatus(streamId, label, failed, diagnostic);
-        if (!failed) hideFrame(streamId);
+        card.dataset.phase = phase;
+        showInputError(card, ''); // was about what the app has shown before
+        // In both cases nothing is in progress, and the app keeps running with what it could show last.
+        if (phase === 'build_failed') {
+          showProblem(card, 'Build failed', 'This is the last preview that worked. Save a fix to update it.', diagnostic, true);
+        } else if (diagnostic) {
+          const isLong = diagnostic.includes('\n');
+          showProblem(card, 'The preview has a problem', isLong ? '' : diagnostic, isLong ? diagnostic : '', true);
+        } else {
+          showProgress(card, phaseLabel(phase));
+        }
       } else if (streamStopped) {
         card.dataset.stopped = 'true';
         const { reason, message, diagnostic } = streamStopped;
-        const text = [message || reason, diagnostic].filter(Boolean).join('\n');
-        const [summary] = text.split('\n', 1);
-        showStatus(streamId, 'Error: ' + summary, true, summary === text ? '' : text);
-        hideFrame(streamId);
+        const [title, ...details] = [message || reason, diagnostic].filter(Boolean).join('\n').split('\n');
+        if (details[0] === title) details.shift();
+        showProblem(card, title, 'Rebuild to try again.', details.join('\n'), false);
       } else if (inputStatus) {
-        showInputError(streamId, inputStatus.error);
+        showInputError(card, inputStatus.error);
       }
     }
 
-    function showInputError(streamId, error) {
-      const line = queryCard(streamId, '.input-error');
-      line.textContent = error ? 'Input does not reach the app: ' + error : '';
+    function showInputError(card, error) {
+      const line = card.querySelector('.input-error');
+      line.querySelector('span').textContent = error ? 'Input does not reach the app: ' + error : '';
       line.title = error; // the line can be too short for it
       line.hidden = !error;
     }
@@ -349,7 +375,11 @@
           card.querySelector('.file-name').textContent = msg.fileName || '';
           grid.appendChild(card);
           setupCardEvents(card, msg.streamId);
-          ensureStableButtons(msg.streamId);
+          // A guess until the first picture comes.
+          const isPad = /^iPad/.test(msg.deviceName);
+          const hasHomeButton = /^iPhone (SE|8)/.test(msg.deviceName);
+          setScreen(card, ...(isPad ? [820, 1180] : hasHomeButton ? [375, 667] : [630, 1368]));
+          showProgress(card, phaseLabel());
           break;
         }
         case 'setFile': {
@@ -372,9 +402,7 @@
     function setupCardEvents(card, streamId) {
       const img = card.querySelector('.preview-image');
       img.addEventListener('load', () => {
-        // The iPhones with a home button and the iPads, whose screens have square or nearly square corners.
-        const [short, long] = [img.naturalWidth, img.naturalHeight].sort((a, b) => a - b);
-        card.querySelector('.device-frame').classList.toggle('square', short > long / 2);
+        setScreen(card, img.naturalWidth, img.naturalHeight);
       });
 
       // Touch events with streamId.
@@ -417,9 +445,11 @@
       card.querySelector('.btn-device').addEventListener('click', () => {
         vscode.postMessage({ type: 'changeDevice', streamId });
       });
-      card.querySelector('.btn-rebuild').addEventListener('click', () => {
-        vscode.postMessage({ type: 'forceRebuild', streamId });
-      });
+      for (const button of card.querySelectorAll('.btn-rebuild')) {
+        button.addEventListener('click', () => {
+          vscode.postMessage({ type: 'forceRebuild', streamId });
+        });
+      }
       card.querySelector('.btn-next').addEventListener('click', () => {
         vscode.postMessage({ type: 'nextPreview', streamId });
       });
@@ -431,7 +461,8 @@
     let composingStreamId;
 
     function typingCard() {
-      return queryCard(composingStreamId || typingStreamId) || document.querySelector('.card');
+      if (composingStreamId) return queryCard(composingStreamId);
+      return queryCard(typingStreamId) || document.querySelector('.card');
     }
 
     function focusTyping() {

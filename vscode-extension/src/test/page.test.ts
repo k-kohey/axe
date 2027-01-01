@@ -49,13 +49,24 @@ class Page {
 	}
 
 	isVisible(selector: string): boolean {
-		const element = this.find(selector);
-		return !element.hidden && element.style.display !== "none";
+		return !this.find(selector).closest("[hidden]");
 	}
 
-	/** The label under the preview. */
-	get label(): string {
-		return this.find(".status-mini").textContent ?? "";
+	/** What goes on, or "" if nothing does. */
+	get progress(): string {
+		const text = this.document.querySelector(".busy .progress-text");
+		return text?.textContent ?? "";
+	}
+
+	/** What is wrong, or "" if nothing is. */
+	get problem(): string {
+		const title = this.find(".problem-title").textContent ?? "";
+		return this.isVisible(".problem") ? title : "";
+	}
+
+	/** Whether the picture is that of the running app, which takes touches. */
+	get isLive(): boolean {
+		return this.isVisible(".preview-image") && !this.progress;
 	}
 
 	mouse(type: string, x: number, y: number): void {
@@ -113,9 +124,12 @@ class Page {
 		button.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
 	}
 
-	choose(title: RegExp, label: string): void {
+	choose(title: RegExp, label: string, group = ""): void {
 		const menu = this.menu(title);
-		const option = [...menu.options].find((o) => o.text === label);
+		const option = [...menu.options].find(
+			(o) =>
+				o.text === label && (!group || o.closest("optgroup")?.label === group),
+		);
 		assert.ok(
 			option,
 			`${label} is not in ${[...menu.options].map((o) => o.text)}`,
@@ -163,41 +177,64 @@ suite("simulator.html", () => {
 		return { page, sent, post, add, show };
 	}
 
-	test("a failed build keeps the previous preview on screen, and tells why", () => {
+	test("shows the progress until the app is on screen", () => {
 		const { page, show } = openCard();
-		show(running());
+		assert.match(page.progress, /Preparing/);
+		for (const [phase, label] of [
+			["booting", /Starting the simulator/],
+			["building", /Building/],
+			["a_later_one", /Preparing/],
+			["running", /Opening/],
+		] as const) {
+			show(status(phase));
+			assert.match(page.progress, label);
+			assert.ok(!page.isVisible(".preview-image"));
+		}
 		show(frame());
-		assert.strictEqual(page.label, "LIVE");
-		assert.ok(!page.isVisible(".diagnostic"));
-
-		show(status("building"));
-		assert.ok(!page.isVisible(".device-frame"));
-		show(frame());
-
-		const error = "HogeView.swift:5: error: <b>no such</b> module";
-		show(status("build_failed", error));
-		show(frame());
-		assert.ok(page.isVisible(".device-frame"));
-		assert.match(page.label, /Build failed. Showing the previous preview/);
-		assert.strictEqual(page.find(".diagnostic").textContent, error);
-		assert.ok(page.isVisible(".diagnostic"));
-		assert.ok(!page.find(".status-mini").classList.contains("loading"));
-
-		show(running());
-		show(frame());
-		assert.strictEqual(page.label, "LIVE");
-		assert.ok(!page.isVisible(".diagnostic"));
-		assert.ok(!page.find(".status-mini").classList.contains("failed"));
+		assert.ok(page.isLive);
+		assert.strictEqual(page.problem, "");
 	});
 
-	test("a failed build at launch waits for the first frame", () => {
+	test("the picture stays during a reload", () => {
 		const { page, show } = openCard();
-		show(status("build_failed"));
-		assert.ok(!page.isVisible(".device-frame"));
-		assert.ok(page.isVisible(".status-overlay"));
+		const image = page.find<HTMLImageElement>(".preview-image");
+		show(running());
+		show(frame("AAAA"));
+		show(status("installing"));
+		assert.match(page.progress, /Installing/);
+		show(frame("BBBB")); // the home screen
+		assert.match(page.progress, /Installing/);
+		assert.ok(page.isVisible(".preview-image"));
+		assert.match(image.src, /AAAA$/);
+		show(running());
 		show(frame());
-		assert.ok(page.isVisible(".device-frame"));
-		assert.ok(!page.isVisible(".status-overlay"));
+		assert.ok(page.isLive);
+	});
+
+	test("a failed build keeps the previous preview on screen, and tells why", () => {
+		const { page, show, sent } = openCard();
+		show(running());
+		show(frame());
+		show(status("building"));
+
+		const error = "note: 1\nHogeView.swift:5: error: <i>no such</i> module\n";
+		show(status("build_failed", error));
+		assert.ok(page.isLive);
+		assert.strictEqual(page.problem, "Build failed");
+		assert.ok(page.isVisible(".diagnostic"));
+		assert.strictEqual(page.find(".diagnostic").textContent, error);
+		const errors = page.document.querySelectorAll(".diagnostic b");
+		assert.deepStrictEqual(
+			[...errors].map((e) => e.textContent),
+			["HogeView.swift:5: error: <i>no such</i> module\n"],
+		);
+		page.click(".problem .btn-rebuild");
+		assert.deepStrictEqual(sent, [{ type: "forceRebuild", streamId: "a" }]);
+
+		show(running());
+		show(frame());
+		assert.ok(page.isLive);
+		assert.strictEqual(page.problem, "");
 	});
 
 	test("an app that cannot show the preview stays on screen with the reason", () => {
@@ -205,9 +242,12 @@ suite("simulator.html", () => {
 		show(running());
 		show(frame());
 		show(running("HogeModel is missing"));
-		assert.ok(page.isVisible(".device-frame"));
-		show(frame());
-		assert.strictEqual(page.label, "The preview has a problem.");
+		assert.ok(page.isLive);
+		assert.strictEqual(page.problem, "The preview has a problem");
+		assert.match(page.find(".problem-text").textContent ?? "", /HogeModel/);
+		assert.ok(!page.isVisible(".diagnostic"), "one line needs no room");
+
+		show(running("HogeModel is missing\nstack"));
 		assert.match(page.find(".diagnostic").textContent ?? "", /HogeModel/);
 	});
 
@@ -222,15 +262,14 @@ suite("simulator.html", () => {
 		});
 		show(status("building"));
 		show(frame());
-		show(stopped("error: no such module"));
+		show(stopped("Build failed\nerror: no such module"));
 		show(frame()); // was already on its way
 		show(running());
-		assert.strictEqual(page.label, "Error: Build failed");
-		assert.match(page.find(".diagnostic").textContent ?? "", /no such module/);
-		assert.ok(!page.isVisible(".device-frame"));
-		assert.ok(page.isVisible(".status-overlay"));
-		const overlay = page.find(".status-overlay");
-		assert.ok(overlay.classList.contains("failed"), "hides the spinner");
+		assert.strictEqual(page.problem, "Build failed");
+		const details = page.find(".diagnostic").textContent;
+		assert.strictEqual(details, "error: no such module", "no title twice");
+		assert.ok(!page.isVisible(".preview-image"));
+		assert.strictEqual(page.progress, "");
 
 		const other = openCard();
 		other.show(stopped(""));
@@ -249,13 +288,15 @@ suite("simulator.html", () => {
 				changes++;
 			},
 		});
+		show(running());
 		for (const data of ["AAAA", "AAAA", "BBBB"]) show(frame(data));
 		assert.strictEqual(changes, 2);
 	});
 
-	test("the corners of the frame do not cut off a screen with square ones", () => {
-		const { page, show } = openCard();
+	test("the device has the shape of its screen", () => {
+		const { page, show, post } = openCard();
 		const image = page.find<HTMLImageElement>(".preview-image");
+		const { classList, style } = page.find(".device");
 		for (const [device, width, height, isSquare] of [
 			["iPhone SE", 375, 667, true],
 			["iPhone Air", 630, 1368, false],
@@ -268,9 +309,15 @@ suite("simulator.html", () => {
 				naturalHeight: { value: height, configurable: true },
 			});
 			image.dispatchEvent(new page.window.Event("load"));
-			const { classList } = page.find(".device-frame");
+			const ratio = Number(style.getPropertyValue("--ratio"));
+			assert.strictEqual(ratio, width / height, device);
+			// Round ones would cut off the status bar.
 			assert.strictEqual(classList.contains("square"), isSquare, device);
 		}
+
+		post({ type: "addCard", streamId: "b", deviceName: "iPad Air" });
+		const [, second] = page.document.querySelectorAll(".device");
+		assert.ok(second.classList.contains("square"), "before the first picture");
 	});
 
 	test("a card goes on to another file", () => {
@@ -416,6 +463,19 @@ suite("simulator.html", () => {
 			]);
 		});
 
+		test("does not go to another card if the one of the input method is gone", () => {
+			const { page, sent, post, add } = openCard();
+			add("b");
+			const [, second] = page.document.querySelectorAll(".preview-image");
+			second.dispatchEvent(new page.window.MouseEvent("mousedown"));
+			page.compose("compositionstart");
+			page.insert("漢", true);
+			post({ type: "removeCard", streamId: "b" });
+			page.compose("compositionend");
+			page.press("1");
+			assert.deepStrictEqual(typed(sent), [["a", "1"]]);
+		});
+
 		test("goes on after a click on a button, which keeps its keys", () => {
 			const { page, sent } = openCard();
 			page.click(".btn-rebuild");
@@ -507,8 +567,17 @@ suite("bridge.js", () => {
 			show: (event: object) =>
 				(source.onmessage as (e: unknown) => void)(message("message", event)),
 			disconnect: () => (source.onerror as () => void)(),
-			chosen: (title: RegExp) => page.menu(title).selectedOptions[0]?.text,
-			notice: () => page.find(".notice").textContent,
+			/** What the button of a menu shows. */
+			chosen: (title: RegExp) => {
+				const button = page.menu(title).parentElement;
+				const parts = button?.querySelectorAll(".choice, .detail") ?? [];
+				return [...parts]
+					.map((part) => part.textContent)
+					.join(" ")
+					.trim();
+			},
+			notice: () =>
+				page.isVisible("#axe") ? page.find("#axe").textContent?.trim() : "",
 		};
 	}
 
@@ -525,13 +594,13 @@ suite("bridge.js", () => {
 		showCard(hoge);
 		show({ streamId: "a", ...running() });
 		show({ streamId: "a", ...frame() });
-		assert.strictEqual(page.label, "LIVE");
+		assert.ok(page.isLive);
 		assert.strictEqual(page.find(".device-name").textContent, "iPhone 17");
 		assert.strictEqual(chosen(/File/), "HogeView.swift");
 
 		await settle();
 		assert.strictEqual(chosen(/File/), "HogeView.swift");
-		assert.strictEqual(chosen(/Device/), "iPhone 17 (iOS 26.0)");
+		assert.strictEqual(chosen(/Device/), "iPhone 17 iOS 26.0");
 		const groups = [...page.menu(/Device/).children].map((group) => [
 			(group as HTMLOptGroupElement).label,
 			group.children.length,
@@ -547,14 +616,14 @@ suite("bridge.js", () => {
 		showCard(noCard);
 		await settle();
 		assert.strictEqual(page.document.querySelector(".card"), null);
-		assert.strictEqual(chosen(/File/), "Choose a file…");
+		assert.strictEqual(chosen(/File/), "Choose a file");
 
-		page.choose(/Device/, "iPad (iOS 26.0)"); // for the file to come
+		page.choose(/Device/, "iPad"); // for the file to come
 		const iPad = { deviceType: "iPad", runtime: "iOS-26.0" };
 		showCard({ ...noCard, ...iPad, deviceName: "iPad" });
 		assert.strictEqual(page.document.querySelector(".card"), null);
-		assert.strictEqual(chosen(/Device/), "iPad (iOS 26.0)");
-		page.choose(/File/, "Piyo/PiyoView.swift");
+		assert.strictEqual(chosen(/Device/), "iPad iOS 26.0");
+		page.choose(/File/, "PiyoView.swift", "Piyo");
 		await settle();
 		assert.deepStrictEqual(commands, [
 			{ addStream: iPad },
@@ -564,8 +633,8 @@ suite("bridge.js", () => {
 
 	test("a choice says only what is new, so that it fits to one just before", async () => {
 		const { page, commands, showCard, settle } = await openHoge();
-		page.choose(/File/, "Piyo/PiyoView.swift");
-		page.choose(/Device/, "iPhone 17 (iOS 9.3)");
+		page.choose(/File/, "PiyoView.swift", "Piyo");
+		page.choose(/Device/, "iPhone 17", "iOS 9.3");
 		await settle();
 		const file = files[1].path;
 		assert.deepStrictEqual(commands, [
@@ -606,7 +675,7 @@ suite("bridge.js", () => {
 	test("a choice that axe does not accept is undone", async () => {
 		const { page, answers, settle, chosen, notice } = await openHoge();
 		answers.commands = { status: 503, body: "the preview is busy, try again" };
-		page.choose(/File/, "Piyo/PiyoView.swift");
+		page.choose(/File/, "PiyoView.swift", "Piyo");
 		await settle();
 		assert.strictEqual(chosen(/File/), "HogeView.swift");
 		assert.match(notice() ?? "", /busy/);
@@ -617,22 +686,23 @@ suite("bridge.js", () => {
 		assert.strictEqual(notice(), "");
 
 		answers.commands = { status: 0, body: "" };
-		page.choose(/Device/, "iPad (iOS 26.0)");
+		page.choose(/Device/, "iPad");
 		await settle();
-		assert.strictEqual(chosen(/Device/), "iPhone 17 (iOS 26.0)");
+		assert.strictEqual(chosen(/Device/), "iPhone 17 iOS 26.0");
 		assert.match(notice() ?? "", /does not answer/);
 	});
 
 	test("says when axe is gone, and goes on when it is back", async () => {
 		const { page, showCard, show, disconnect, notice, settle } =
 			await openHoge();
+		show({ streamId: "a", ...running() });
 		show({ streamId: "a", ...frame() });
 		disconnect();
 		assert.match(notice() ?? "", /does not answer/);
 		page.touch();
 		await settle();
 		assert.match(notice() ?? "", /does not answer/, "the picture is still old");
-		assert.ok(page.isVisible(".device-frame"));
+		assert.ok(page.isVisible(".preview-image"));
 		showCard(hoge);
 		assert.strictEqual(notice(), "");
 		assert.strictEqual(page.document.querySelectorAll(".card").length, 1);
@@ -653,7 +723,7 @@ suite("bridge.js", () => {
 		await comeBack();
 		const names = [...page.menu(/File/).options].map((o) => o.text);
 		assert.deepStrictEqual(names, [
-			"Choose a file…",
+			"Choose a file",
 			"FugaView.swift",
 			"HogeView.swift",
 		]);
@@ -675,6 +745,6 @@ suite("bridge.js", () => {
 		answers.devices = { body: devices };
 		page.window.dispatchEvent(new page.window.Event("focus"));
 		await settle();
-		assert.strictEqual(chosen(/Device/), "iPhone 17 (iOS 26.0)");
+		assert.strictEqual(chosen(/Device/), "iPhone 17 iOS 26.0");
 	});
 });
