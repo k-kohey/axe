@@ -110,7 +110,7 @@ func screen(t *testing.T) map[string]any {
 func pngData(t *testing.T) []byte {
 	t.Helper()
 	var buf bytes.Buffer
-	if err := png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 2, 3))); err != nil {
+	if err := png.Encode(&buf, image.NewGray(image.Rect(0, 0, 2, 3))); err != nil {
 		t.Fatal(err)
 	}
 	return buf.Bytes()
@@ -164,7 +164,8 @@ func TestTree(t *testing.T) {
 
 func TestDetail(t *testing.T) {
 	t.Run("view", func(t *testing.T) {
-		detail, err := inspect(t, &fakeLLDB{hierarchy: screen(t)}).detail("0x4", "compact")
+		lldb := &fakeLLDB{hierarchy: screen(t), swiftUI: swiftUITree}
+		detail, err := inspect(t, lldb).detail("0x4", "compact")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -172,10 +173,13 @@ func TestDetail(t *testing.T) {
 		if got := detail.UIKit; got.Class != "UIButton" || got.Snapshot != "" || detail.SwiftUI != nil {
 			t.Errorf("detail = %+v", detail)
 		}
+		if want := []string{"fetch_hierarchy"}; !reflect.DeepEqual(lldb.commands, want) {
+			t.Errorf("LLDB got %v last, want %v", lldb.commands, want)
+		}
 		expectTempFiles(t)
 	})
 	t.Run("picture", func(t *testing.T) {
-		detail, err := inspect(t, &fakeLLDB{hierarchy: screen(t)}).detail("0x2", "none")
+		detail, err := inspect(t, &fakeLLDB{hierarchy: screen(t), swiftUI: swiftUITree}).detail("0x2", "none")
 		if err != nil {
 			t.Fatal(err)
 		}

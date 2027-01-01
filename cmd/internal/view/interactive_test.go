@@ -25,10 +25,10 @@ func startTUI(t *testing.T, lldb *fakeLLDB, setUp ...func(*browser)) *tui {
 		t.Fatal(err)
 	}
 	ui.screen.SetSize(100, 30)
-	ui.browser.app.SetScreen(ui.screen)
 	for _, f := range setUp {
 		f(ui.browser)
 	}
+	ui.browser.app.SetScreen(ui.screen)
 	go func() { ui.ended <- ui.browser.run() }()
 	t.Cleanup(ui.browser.app.Stop)
 	return ui
@@ -225,6 +225,31 @@ func TestInteractiveCyclesThroughTheSwiftUITree(t *testing.T) {
 	ui.press("s")
 	ui.waitFor("s swiftui ")
 	ui.expectNot("SwiftUI Tree")
+
+	// This view has none.
+	ui.press("s", "<esc>", "<down>", "<enter>")
+	ui.waitFor("Detail: UILabel")
+	ui.expectNot("SwiftUI Tree")
+	lldb.commands = nil
+	ui.press("s")
+	ui.expectNot("SwiftUI")
+	if lldb.commands != nil {
+		t.Errorf("LLDB got %v for a view without SwiftUI", lldb.commands)
+	}
+}
+
+func TestInteractiveFetchesTheSwiftUITreeOfEachView(t *testing.T) {
+	ui := startTUI(t, &fakeLLDB{swiftUI: swiftUITree, hierarchy: makeBplistMap([]map[string]any{
+		{"class": "_UIHostingView<A>", "address": "0xa"},
+		{"class": "_UIHostingView<B>", "address": "0xb"},
+	}, nil)})
+	ui.waitFor("_UIHostingView<A>")
+	ui.press("<enter>", "s")
+	ui.waitFor(`value: "0xa"`)
+	ui.press("<esc>", "<down>", "<enter>")
+	ui.waitFor("s swiftui ")
+	ui.press("s")
+	ui.waitFor(`value: "0xb"`)
 }
 
 func TestInteractiveReportsAMissingSwiftUITree(t *testing.T) {
@@ -256,6 +281,18 @@ func TestInteractiveOpensTheSnapshot(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Error("nothing was opened")
 	}
+}
+
+func TestInteractiveShowsTheSnapshotInTerminalsWithImages(t *testing.T) {
+	ui := startTUI(t, &fakeLLDB{hierarchy: screen(t)}, func(b *browser) { *b = *newBrowser(b.inspector, true) })
+	ui.waitFor("UIWindow")
+	ui.press("<enter>")
+	ui.waitFor("Detail: UIWindow")
+	ui.waitFor("Snapshot ─")
+	ui.expectNot("▄")
+	ui.press("<esc>", "<down>", "<enter>")
+	ui.waitFor("Snapshot (o: open)")
+	ui.waitFor("▄") // a part of the picture
 }
 
 func TestInteractiveSelectsWhatTheFilterPicks(t *testing.T) {
@@ -310,7 +347,8 @@ func TestInteractiveShowsBracketsOfTheApp(t *testing.T) {
 	hierarchy := makeBplistMap([]map[string]any{{
 		"class": "_TtMangled", "address": "0x2",
 		"layer":       map[string]any{"class": "Layer<[B]>", "address": "0x9"},
-		"constraints": []any{map[string]any{"firstItem": "0x2", "secondItem": "0x2", "priority": 1000.0, "multiplier": 1.0}},
+		"constraints": []any{map[string]any{"firstItem": "0x2", "secondItem": "0x3", "priority": 1000.0, "multiplier": 1.0}},
+		"subviews":    []any{map[string]any{"class": "UILabel", "address": "0x3"}},
 	}}, map[string]string{"_TtMangled": "UIHostingView<[A]>/UIView"})
 	lldb := &fakeLLDB{hierarchy: hierarchy, swiftUI: `[{"type":"SwiftUI.Text","value":"[OK]","size":"(1, 1)"}]`}
 	offered := make(chan []string, 1)
@@ -327,6 +365,6 @@ func TestInteractiveShowsBracketsOfTheApp(t *testing.T) {
 	ui.waitFor("Detail: HostingView<[Int]>")
 	ui.waitFor("UIHostingView<[A]>/UIView")
 	ui.waitFor("Layer<[B]>")
-	ui.waitFor("HostingView<[Int]>.notAnAttribute == HostingView<[Int]>.notAnAttribute")
+	ui.waitFor("HostingView<[Int]>.notAnAttribute == UILabel.notAnAttribute")
 	ui.waitFor("[OK]")
 }
