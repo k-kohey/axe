@@ -492,6 +492,41 @@ func TestPrepare_BuildError(t *testing.T) {
 	}
 }
 
+// interruptedRunner is xcodebuild while the user stops axe.
+type interruptedRunner struct{ interrupt func() }
+
+func (r interruptedRunner) FetchBuildSettings(context.Context, []string) ([]byte, error) {
+	r.interrupt()
+	return []byte("half of the output"), errors.New("signal: killed")
+}
+
+func (r interruptedRunner) Build(ctx context.Context, args []string) ([]byte, error) {
+	return r.FetchBuildSettings(ctx, args)
+}
+
+// An interrupt is no failure of xcodebuild, whose output would only hide that.
+func TestInterrupted(t *testing.T) {
+	t.Parallel()
+	pc := ProjectConfig{Project: "/tmp/TestProject.xcodeproj", Scheme: "TestScheme"}
+	for name, run := range map[string]func(context.Context, Runner) error{
+		"settings": func(ctx context.Context, r Runner) error {
+			_, err := FetchSettings(ctx, pc, ProjectDirs{}, r)
+			return err
+		},
+		"build": func(ctx context.Context, r Runner) error {
+			return Run(ctx, pc, ProjectDirs{Build: t.TempDir()}, r)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithCancel(t.Context())
+			if err := run(ctx, interruptedRunner{cancel}); err != context.Canceled { //nolint:errorlint // nothing may be added
+				t.Errorf("error = %v, want %v", err, context.Canceled)
+			}
+		})
+	}
+}
+
 // --- ExtractCompilerPaths tests ---
 
 func TestExtractCompilerPaths_RespFile(t *testing.T) {

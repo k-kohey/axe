@@ -59,6 +59,9 @@ func FetchSettings(ctx context.Context, pc ProjectConfig, dirs ProjectDirs, r Ru
 	args = append(args, "-destination", "generic/platform=iOS Simulator")
 
 	out, err := r.FetchBuildSettings(ctx, args)
+	if ctx.Err() != nil {
+		return nil, ctx.Err() // xcodebuild was killed, so its output tells nothing
+	}
 	if err != nil {
 		return nil, fmt.Errorf("xcodebuild -showBuildSettings failed: %w\n%s", err, out)
 	}
@@ -177,6 +180,9 @@ func Run(ctx context.Context, pc ProjectConfig, dirs ProjectDirs, r Runner) erro
 	)
 
 	out, err := r.Build(ctx, args)
+	if ctx.Err() != nil {
+		return ctx.Err() // xcodebuild was killed, so its output tells nothing
+	}
 	if err != nil {
 		return fmt.Errorf("xcodebuild build failed: %w\n%s", err, out)
 	}
