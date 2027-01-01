@@ -4,319 +4,189 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/k-kohey/axe/internal/preview/buildlock"
 )
 
-// --- Fake ToolchainRunner ---
+// fakeToolchain notes what it is asked for.
+type fakeToolchain struct {
+	sdkErr, compileErr, signErr error
 
-type fakeToolchainRunner struct {
-	sdkPathResult string
-	sdkPathErr    error
+	output    string // of the compiler
+	compiling func() // is called meanwhile
 
-	compileSwiftErr error
-	compileCErr     error
-	codesignErr     error
-
-	// Captured args for assertions.
-	compileSwiftArgs []string
-	compileCArgs     []string
-	codesignPath     string
-
-	// Call order tracking.
-	callOrder []string
+	compiled []string // arguments of swiftc
+	signed   string
 }
 
-func (f *fakeToolchainRunner) SDKPath(_ context.Context, sdk string) (string, error) {
-	f.callOrder = append(f.callOrder, "SDKPath")
-	if f.sdkPathErr != nil {
-		return "", f.sdkPathErr
+func (f *fakeToolchain) SDKPath(_ context.Context, sdk string) (string, error) {
+	return "/sdks/" + sdk, f.sdkErr
+}
+
+func (f *fakeToolchain) CompileSwift(_ context.Context, args []string) ([]byte, error) {
+	f.compiled = args
+	if f.compiling != nil {
+		f.compiling()
 	}
-	return f.sdkPathResult, nil
+	return []byte(f.output), f.compileErr
 }
 
-func (f *fakeToolchainRunner) CompileSwift(_ context.Context, args []string) ([]byte, error) {
-	f.callOrder = append(f.callOrder, "CompileSwift")
-	f.compileSwiftArgs = args
-	return nil, f.compileSwiftErr
+func (f *fakeToolchain) CompileC(context.Context, []string) ([]byte, error) {
+	return nil, nil
 }
 
-func (f *fakeToolchainRunner) CompileC(_ context.Context, args []string) ([]byte, error) {
-	f.callOrder = append(f.callOrder, "CompileC")
-	f.compileCArgs = args
-	return nil, f.compileCErr
+func (f *fakeToolchain) Codesign(_ context.Context, path string) error {
+	f.signed = path
+	return f.signErr
 }
 
-func (f *fakeToolchainRunner) Codesign(_ context.Context, path string) error {
-	f.callOrder = append(f.callOrder, "Codesign")
-	f.codesignPath = path
-	return f.codesignErr
+// valuesOf returns the arguments that follow flag.
+func valuesOf(args []string, flag string) []string {
+	var values []string
+	for i, arg := range args[:len(args)-1] {
+		if arg == flag {
+			values = append(values, args[i+1])
+		}
+	}
+	return values
 }
 
-// --- CompileThunk tests ---
-
-func TestCompileThunk_FullFlow(t *testing.T) {
+func TestCompileThunk(t *testing.T) {
 	t.Parallel()
 
-	tmpDir := t.TempDir()
-	tc := &fakeToolchainRunner{sdkPathResult: "/sdk/iphonesimulator"}
+	thunkDir := t.TempDir()
+	tc := &fakeToolchain{}
+	thunks := []string{"/thunks/thunk_3_HogeView.swift", "/thunks/thunk_3__main.swift"}
 	cfg := CompileConfig{
-		ModuleName:       "TestModule",
-		BuiltProductsDir: filepath.Join(tmpDir, "products"),
-		DeploymentTarget: "17.0",
-		SwiftVersion:     "5.0",
+		ModuleName:          "Hoge",
+		BuiltProductsDir:    "/products",
+		DeploymentTarget:    "15.0",
+		SwiftVersion:        "6.0",
+		SwiftFlags:          []string{"-enable-upcoming-feature", "ExistentialAny", "-DHOGE"},
+		ExtraIncludePaths:   []string{"/include/a", "/include/b"},
+		ExtraFrameworkPaths: []string{"/frameworks"},
+		ExtraModuleMapFiles: []string{"/maps/a.modulemap", "/maps/b.modulemap"},
 	}
-	thunkDir := filepath.Join(tmpDir, "thunk")
-	buildDir := tmpDir
-
-	thunkPaths := []string{
-		filepath.Join(tmpDir, "thunk_0_HogeView.swift"),
-		filepath.Join(tmpDir, "thunk_0__main.swift"),
-	}
-
-	dylibPath, err := CompileThunk(
-		context.Background(),
-		thunkPaths,
-		cfg, thunkDir, buildDir, 0, "HogeView.swift",
-		tc,
-	)
+	dylib, err := CompileThunk(t.Context(), thunks, cfg, thunkDir, t.TempDir(), 3, "Views/HogeView.swift", tc)
 	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+		t.Fatal(err)
 	}
 
-	// Verify the call order: SDKPath -> CompileSwift -> Codesign.
-	wantOrder := []string{"SDKPath", "CompileSwift", "Codesign"}
-	if len(tc.callOrder) != len(wantOrder) {
-		t.Fatalf("callOrder = %v, want %v", tc.callOrder, wantOrder)
+	if want := filepath.Join(thunkDir, "thunk_3.dylib"); dylib != want || tc.signed != want {
+		t.Errorf("dylib = %s, signed = %s, want %s for both", dylib, tc.signed, want)
 	}
-	for i, want := range wantOrder {
-		if tc.callOrder[i] != want {
-			t.Errorf("callOrder[%d] = %q, want %q", i, tc.callOrder[i], want)
+	for flag, want := range map[string][]string{
+		"-o":                       {dylib},
+		"-sdk":                     {"/sdks/iphonesimulator"},
+		"-target":                  {"arm64-apple-ios15.0-simulator"},
+		"-module-name":             {"Hoge_PreviewReplacement_HogeView_3"},
+		"-swift-version":           {"6"},
+		"-I":                       {"/products", "/include/a", "/include/b"},
+		"-F":                       {"/products", "/frameworks"},
+		"-L":                       {"/products"},
+		"-Xcc":                     {"-fmodule-map-file=/maps/a.modulemap", "-fmodule-map-file=/maps/b.modulemap"},
+		"-enable-upcoming-feature": {"ExistentialAny"},
+	} {
+		if got := valuesOf(tc.compiled, flag); !slices.Equal(got, want) {
+			t.Errorf("%s = %q, want %q", flag, got, want)
+		}
+	}
+	// The thunk replaces private members, and symbols of the app are only found at runtime.
+	for _, flag := range append([]string{"-emit-library", "-parse-as-library", "-enable-private-imports", "suppress", "-flat_namespace", "-DDEBUG", "-DHOGE"}, thunks...) {
+		if !slices.Contains(tc.compiled, flag) {
+			t.Errorf("swiftc is not given %s", flag)
+		}
+	}
+	if slices.Contains(tc.compiled, "-continue-building-after-errors") {
+		t.Error("swiftc goes on after an error, although nobody asked for all errors")
+	}
+}
+
+func TestCompileThunk_OptionalSettings(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		cfg  CompileConfig
+		want []string // at the end of the command
+	}{
+		{"none", CompileConfig{}, nil},
+		// swiftc takes only these language versions, while SWIFT_VERSION can also name a compiler.
+		{"Swift 6.0", CompileConfig{SwiftVersion: "6.0"}, []string{"-swift-version", "6"}},
+		{"Swift 6", CompileConfig{SwiftVersion: "6"}, []string{"-swift-version", "6"}},
+		{"Swift 5.10", CompileConfig{SwiftVersion: "5.10"}, []string{"-swift-version", "5"}},
+		{"Swift 4.2", CompileConfig{SwiftVersion: "4.2"}, []string{"-swift-version", "4.2"}},
+		{"Swift 4.0", CompileConfig{SwiftVersion: "4.0"}, []string{"-swift-version", "4"}},
+		{"all errors", CompileConfig{ReportAllErrors: true}, []string{"-continue-building-after-errors"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			tc := &fakeToolchain{}
+			if _, err := CompileThunk(t.Context(), []string{"/main.swift"}, tt.cfg, "/thunks", t.TempDir(), 0, "HogeView.swift", tc); err != nil {
+				t.Fatal(err)
+			}
+			if got := tc.compiled[slices.Index(tc.compiled, "/main.swift")+1:]; !slices.Equal(got, tt.want) {
+				t.Errorf("arguments = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestCompileThunk_Errors(t *testing.T) {
+	t.Parallel()
+	failure := errors.New("exit status 1")
+	for name, tc := range map[string]*fakeToolchain{
+		"no SDK":     {sdkErr: failure},
+		"not signed": {signErr: failure},
+	} {
+		if dylib, err := CompileThunk(t.Context(), nil, CompileConfig{}, "/thunks", t.TempDir(), 0, "HogeView.swift", tc); !errors.Is(err, failure) {
+			t.Errorf("%s: CompileThunk() = %q, %v, want %v", name, dylib, err, failure)
 		}
 	}
 
-	// Verify dylib path format.
-	if !strings.HasSuffix(dylibPath, "thunk_0.dylib") {
-		t.Errorf("dylibPath = %q, want suffix %q", dylibPath, "thunk_0.dylib")
+	const output = "/src/HogeView.swift:1:2: error: x"
+	tc := &fakeToolchain{compileErr: failure, output: output}
+	_, err := CompileThunk(t.Context(), nil, CompileConfig{}, "/thunks", t.TempDir(), 0, "HogeView.swift", tc)
+	var compileErr *CompileError
+	if !errors.As(err, &compileErr) || compileErr.Output != output || !errors.Is(err, failure) || !strings.Contains(err.Error(), output) {
+		t.Errorf("error = %v, want a CompileError with what swiftc printed", err)
 	}
-
-	// Verify codesign was called on the dylib.
-	if tc.codesignPath != dylibPath {
-		t.Errorf("codesignPath = %q, want %q", tc.codesignPath, dylibPath)
-	}
-}
-
-func TestCompileThunk_CompileSwiftArgs(t *testing.T) {
-	t.Parallel()
-
-	tmpDir := t.TempDir()
-	tc := &fakeToolchainRunner{sdkPathResult: "/sdk/iphonesimulator"}
-	cfg := CompileConfig{
-		ModuleName:          "TestModule",
-		BuiltProductsDir:    filepath.Join(tmpDir, "products"),
-		DeploymentTarget:    "15.0",
-		SwiftVersion:        "6.0",
-		ExtraIncludePaths:   []string{"/extra/include"},
-		ExtraFrameworkPaths: []string{"/extra/framework"},
-		ExtraModuleMapFiles: []string{"/extra/module.modulemap"},
-	}
-	thunkDir := filepath.Join(tmpDir, "thunk")
-	buildDir := tmpDir
-
-	thunkPaths := []string{
-		filepath.Join(tmpDir, "thunk_0_HogeView.swift"),
-		filepath.Join(tmpDir, "thunk_0__main.swift"),
-	}
-
-	_, err := CompileThunk(
-		context.Background(),
-		thunkPaths,
-		cfg, thunkDir, buildDir, 3, "HogeView.swift",
-		tc,
-	)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	compileArgs := strings.Join(tc.compileSwiftArgs, " ")
-
-	// Verify unified compile+link args.
-	if !strings.Contains(compileArgs, "-emit-library") {
-		t.Error("compile args should contain -emit-library")
-	}
-	if !strings.Contains(compileArgs, "-sdk /sdk/iphonesimulator") {
-		t.Error("compile args should contain -sdk")
-	}
-	if !strings.Contains(compileArgs, "-target arm64-apple-ios15.0-simulator") {
-		t.Errorf("compile args should contain target, got: %s", compileArgs)
-	}
-	if !strings.Contains(compileArgs, "-module-name TestModule_PreviewReplacement_HogeView_3") {
-		t.Errorf("compile args should contain replacement module name, got: %s", compileArgs)
-	}
-	if !strings.Contains(compileArgs, "-I /extra/include") {
-		t.Error("compile args should contain extra include path")
-	}
-	if !strings.Contains(compileArgs, "-F /extra/framework") {
-		t.Error("compile args should contain extra framework path")
-	}
-	if !strings.Contains(compileArgs, "-fmodule-map-file=/extra/module.modulemap") {
-		t.Error("compile args should contain extra module map file")
-	}
-	if !strings.Contains(compileArgs, "-swift-version 6") {
-		t.Errorf("compile args should contain -swift-version 6, got: %s", compileArgs)
-	}
-
-	// Verify -enable-private-imports for per-file @_private scoping.
-	if !strings.Contains(compileArgs, "-enable-private-imports") {
-		t.Error("compile args should contain -enable-private-imports")
-	}
-	if strings.Contains(compileArgs, "-disable-access-control") {
-		t.Error("compile args should NOT contain -disable-access-control")
-	}
-
-	// Verify linker flags are included in the unified invocation.
-	if !strings.Contains(compileArgs, "-flat_namespace") {
-		t.Error("compile args should contain -flat_namespace")
-	}
-	if !strings.Contains(compileArgs, "-L "+cfg.BuiltProductsDir) {
-		t.Error("compile args should contain -L for BuiltProductsDir")
-	}
-
-	// Verify both thunk paths are present.
-	if !strings.Contains(compileArgs, "thunk_0_HogeView.swift") {
-		t.Error("compile args should contain per-file thunk path")
-	}
-	if !strings.Contains(compileArgs, "thunk_0__main.swift") {
-		t.Error("compile args should contain main thunk path")
+	if tc.signed != "" {
+		t.Error("signed a dylib that was not built")
 	}
 }
 
-func TestCompileThunk_SwiftVersionTrimming(t *testing.T) {
+// swiftc must not read the built products while xcodebuild writes them, and the other way around.
+func TestCompileThunk_LocksTheBuild(t *testing.T) {
 	t.Parallel()
+	buildDir := t.TempDir()
+	build := buildlock.New(buildDir)
+	impatient, cancel := context.WithCancel(t.Context())
+	cancel()
 
-	tests := []struct {
-		name        string
-		swiftVer    string
-		wantVersion string
-	}{
-		{"6.0 trims to 6", "6.0", "6"},
-		{"5.0 trims to 5", "5.0", "5"},
-		{"5.9 trims to 5", "5.9", "5"},
-		{"4.0 trims to 4", "4.0", "4"},
-		{"4.2 stays as 4.2", "4.2", "4.2"},
-		{"empty omits flag", "", ""},
+	tc := &fakeToolchain{compiling: func() {
+		if err := build.Lock(impatient); err == nil {
+			build.Unlock()
+			t.Error("a build can start while the thunk is compiled")
+		}
+	}}
+	compile := func(ctx context.Context) error {
+		_, err := CompileThunk(ctx, nil, CompileConfig{}, "/thunks", buildDir, 0, "HogeView.swift", tc)
+		return err
+	}
+	if err := compile(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			tmpDir := t.TempDir()
-			tc := &fakeToolchainRunner{sdkPathResult: "/sdk/iphonesimulator"}
-			cfg := CompileConfig{
-				ModuleName:       "TestModule",
-				BuiltProductsDir: filepath.Join(tmpDir, "products"),
-				DeploymentTarget: "17.0",
-				SwiftVersion:     tt.swiftVer,
-			}
-			thunkDir := filepath.Join(tmpDir, "thunk")
-			buildDir := tmpDir
-
-			thunkPaths := []string{filepath.Join(tmpDir, "thunk.swift")}
-
-			_, err := CompileThunk(
-				context.Background(),
-				thunkPaths,
-				cfg, thunkDir, buildDir, 0, "HogeView.swift",
-				tc,
-			)
-			if err != nil {
-				t.Fatalf("unexpected error: %v", err)
-			}
-
-			compileArgs := strings.Join(tc.compileSwiftArgs, " ")
-			if tt.wantVersion == "" {
-				if strings.Contains(compileArgs, "-swift-version") {
-					t.Error("compile args should not contain -swift-version for empty version")
-				}
-			} else {
-				want := "-swift-version " + tt.wantVersion
-				if !strings.Contains(compileArgs, want) {
-					t.Errorf("compile args should contain %q, got: %s", want, compileArgs)
-				}
-			}
-		})
+	if err := build.Lock(impatient); err != nil {
+		t.Fatalf("no build can start after the thunk was compiled: %v", err)
 	}
-}
-
-func TestCompileThunk_ErrorPropagation(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name      string
-		tc        *fakeToolchainRunner
-		wantError string
-		wantCalls int // expected number of calls before failure
-	}{
-		{
-			name: "SDKPath failure",
-			tc: &fakeToolchainRunner{
-				sdkPathErr: errors.New("xcrun not found"),
-			},
-			wantError: "getting simulator SDK path",
-			wantCalls: 1,
-		},
-		{
-			name: "CompileSwift failure",
-			tc: &fakeToolchainRunner{
-				sdkPathResult:   "/sdk/iphonesimulator",
-				compileSwiftErr: errors.New("compilation error"),
-			},
-			wantError: "compiling thunk",
-			wantCalls: 2,
-		},
-		{
-			name: "Codesign failure",
-			tc: &fakeToolchainRunner{
-				sdkPathResult: "/sdk/iphonesimulator",
-				codesignErr:   errors.New("signing error"),
-			},
-			wantError: "codesigning dylib",
-			wantCalls: 3,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			tmpDir := t.TempDir()
-			cfg := CompileConfig{
-				ModuleName:       "TestModule",
-				BuiltProductsDir: filepath.Join(tmpDir, "products"),
-				DeploymentTarget: "17.0",
-			}
-			thunkDir := filepath.Join(tmpDir, "thunk")
-			buildDir := tmpDir
-
-			thunkPaths := []string{filepath.Join(tmpDir, "thunk.swift")}
-
-			_, err := CompileThunk(
-				context.Background(),
-				thunkPaths,
-				cfg, thunkDir, buildDir, 0, "HogeView.swift",
-				tt.tc,
-			)
-			if err == nil {
-				t.Fatal("expected error, got nil")
-			}
-			if !strings.Contains(err.Error(), tt.wantError) {
-				t.Errorf("error = %q, want to contain %q", err.Error(), tt.wantError)
-			}
-			if len(tt.tc.callOrder) != tt.wantCalls {
-				t.Errorf("callOrder length = %d, want %d (calls: %v)",
-					len(tt.tc.callOrder), tt.wantCalls, tt.tc.callOrder)
-			}
-		})
+	defer build.Unlock()
+	tc.compiled = nil
+	if err := compile(impatient); !errors.Is(err, context.Canceled) || tc.compiled != nil {
+		t.Errorf("error = %v, arguments of swiftc = %q, want the thunk to wait for the build", err, tc.compiled)
 	}
 }

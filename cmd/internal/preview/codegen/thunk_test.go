@@ -3,6 +3,7 @@ package codegen
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -10,6 +11,7 @@ import (
 )
 
 func TestReplacementModuleName(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		moduleName     string
 		sourceFileName string
@@ -33,639 +35,250 @@ func TestReplacementModuleName(t *testing.T) {
 	}
 }
 
-func TestGenerateThunks_MultiFile(t *testing.T) {
-	dir := t.TempDir()
-	thunkDir := filepath.Join(dir, "thunk")
-
-	// Create target source file with #Preview
-	targetContent := `import SwiftUI
-
-struct HogeView: View {
-    var body: some View {
-        FugaView()
-    }
+// readCode returns the lines of a file without indentation and empty lines.
+func readCode(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return trimCode(string(data))
 }
 
-#Preview {
+func trimCode(code string) string {
+	var lines []string
+	for line := range strings.Lines(code) {
+		if line = strings.TrimSpace(line); line != "" {
+			lines = append(lines, line)
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+func names(paths []string) []string {
+	var names []string
+	for _, path := range paths {
+		names = append(names, filepath.Base(path))
+	}
+	return names
+}
+
+// That swiftc accepts such code, and that it replaces the members, is tested in the package preview.
+func TestGenerateThunks(t *testing.T) {
+	t.Parallel()
+	dir := filepath.Join(t.TempDir(), `with "quotes"`)
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(dir, `Hoge\View.swift`)
+	const source = `import SwiftUI
+
+#Preview("other") { EmptyView() }
+
+#Preview("Dark \"mode\"", traits: .landscapeLeft) {
+    @Previewable @State var model =
+        Model()
     HogeView()
 }
 `
-	targetPath := filepath.Join(dir, "HogeView.swift")
-	if err := os.WriteFile(targetPath, []byte(targetContent), 0o644); err != nil {
+	if err := os.WriteFile(target, []byte(source), 0o600); err != nil {
 		t.Fatal(err)
 	}
-
-	// Create dependency source file
-	depContent := `import SwiftUI
-
-struct FugaView: View {
-    var body: some View {
-        Text("Child")
-    }
-}
-`
-	depPath := filepath.Join(dir, "FugaView.swift")
-	if err := os.WriteFile(depPath, []byte(depContent), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
+	iOS18 := analysis.ExtensionContext{Attributes: "@available(iOS 18, *)", Requirements: "Content == Text"}
 	files := []analysis.FileThunkData{
 		{
-			FileName: "HogeView.swift",
-			AbsPath:  targetPath,
+			FileName: `Hoge\View.swift`, AbsPath: target, Imports: []string{"import HogeKit", "import Charts"},
 			Types: []analysis.TypeInfo{
 				{
-					Name:           "HogeView",
-					Kind:           "struct",
-					InheritedTypes: []string{"View"},
+					Name: "HogeView.Row",
 					Properties: []analysis.PropertyInfo{
-						{Name: "body", TypeExpr: "some View", BodyLine: 5, Source: "        FugaView()"},
+						{Name: "body", TypeExpr: "some View", BodyLine: 9, Source: `Text("row")`, Replacement: analysis.Replacement{Line: 8}},
+					},
+				},
+				{
+					Name: "HogeView",
+					Properties: []analysis.PropertyInfo{
+						{Name: "body", TypeExpr: "some View", BodyLine: 21, Source: "Row()\n    .padding()"},
+						{Name: "`default`", TypeExpr: "Int", BodyLine: 30, Source: "1", Replacement: analysis.Replacement{Context: iOS18, Modifiers: "@MainActor static"}},
+					},
+					Methods: []analysis.MethodInfo{
+						{Name: "greet", Selector: "greet(name:)", Signature: "(name: String) -> String", BodyLine: 41, Source: `"Hello \(name)"`, Replacement: analysis.Replacement{Line: 40, Modifiers: "mutating"}},
+						{Name: "old", Selector: "old()", Signature: "()", BodyLine: 50, Source: "", Replacement: analysis.Replacement{Context: iOS18}},
 					},
 				},
 			},
 		},
+		{FileName: "Model.swift", AbsPath: "/src/Model.swift", Imports: []string{"import MapKit"}}, // nothing to replace
 		{
-			FileName: "FugaView.swift",
-			AbsPath:  depPath,
-			Types: []analysis.TypeInfo{
-				{
-					Name:           "FugaView",
-					Kind:           "struct",
-					InheritedTypes: []string{"View"},
-					Properties: []analysis.PropertyInfo{
-						{Name: "body", TypeExpr: "some View", BodyLine: 5, Source: "        Text(\"Child\")"},
-					},
-				},
-			},
+			FileName: "FugaView.swift", AbsPath: "/lib/FugaView.swift", ModuleName: "FugaUI", Imports: []string{"import Charts", "import FugaKit"},
+			Types: []analysis.TypeInfo{{Name: "FugaView", Properties: []analysis.PropertyInfo{{Name: "body", TypeExpr: "some View", BodyLine: 5, Source: "Chart()"}}}},
 		},
 	}
 
-	thunkPaths, err := GenerateThunks(files, "MyApp", thunkDir, "", targetPath, 0)
+	paths, err := GenerateThunks(files, "MyApp", filepath.Join(dir, "thunks"), "1", target, 7)
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	// Expect 3 files: per-file for HogeView, per-file for FugaView, main.
-	if len(thunkPaths) != 4 {
-		t.Fatalf("thunkPaths count = %d, want 4 (2 per-file + main + support)", len(thunkPaths))
+	if want := []string{`thunk_7_Hoge\View.swift`, "thunk_7_FugaView.swift", "thunk_7__main.swift", "thunk_7__support.swift"}; !slices.Equal(names(paths), want) {
+		t.Fatalf("thunks = %q, want %q", names(paths), want)
 	}
 
-	// Read per-file thunks.
-	hogeThunk, err := os.ReadFile(thunkPaths[0])
-	if err != nil {
-		t.Fatal(err)
-	}
-	hogeContent := string(hogeThunk)
-
-	fugaThunk, err := os.ReadFile(thunkPaths[1])
-	if err != nil {
-		t.Fatal(err)
-	}
-	fugaContent := string(fugaThunk)
-
-	mainThunk, err := os.ReadFile(thunkPaths[2])
-	if err != nil {
-		t.Fatal(err)
-	}
-	mainContent := string(mainThunk)
-
-	// Per-file thunk for HogeView should only have HogeView's @_private import.
-	if !strings.Contains(hogeContent, `@_private(sourceFile: "HogeView.swift") import MyApp`) {
-		t.Errorf("HogeView thunk missing its @_private import\n\nGot:\n%s", hogeContent)
-	}
-	if strings.Contains(hogeContent, `@_private(sourceFile: "FugaView.swift")`) {
-		t.Errorf("HogeView thunk should NOT contain FugaView's @_private import\n\nGot:\n%s", hogeContent)
-	}
-	if !strings.Contains(hogeContent, `extension HogeView {`) {
-		t.Errorf("HogeView thunk missing extension\n\nGot:\n%s", hogeContent)
-	}
-	if strings.Contains(hogeContent, `extension FugaView {`) {
-		t.Errorf("HogeView thunk should NOT contain FugaView extension\n\nGot:\n%s", hogeContent)
-	}
-
-	// Per-file thunk for FugaView should only have FugaView's @_private import.
-	if !strings.Contains(fugaContent, `@_private(sourceFile: "FugaView.swift") import MyApp`) {
-		t.Errorf("FugaView thunk missing its @_private import\n\nGot:\n%s", fugaContent)
-	}
-	if strings.Contains(fugaContent, `@_private(sourceFile: "HogeView.swift")`) {
-		t.Errorf("FugaView thunk should NOT contain HogeView's @_private import\n\nGot:\n%s", fugaContent)
-	}
-	if !strings.Contains(fugaContent, `extension FugaView {`) {
-		t.Errorf("FugaView thunk missing extension\n\nGot:\n%s", fugaContent)
-	}
-
-	// Main thunk should use @_private import for the target file (not @testable).
-	if !strings.Contains(mainContent, `@_private(sourceFile: "HogeView.swift") import MyApp`) {
-		t.Errorf("main thunk missing @_private import for target file\n\nGot:\n%s", mainContent)
-	}
-	if strings.Contains(mainContent, `@testable import`) {
-		t.Errorf("main thunk should NOT contain @testable import\n\nGot:\n%s", mainContent)
-	}
-	// Main thunk should NOT have @_private for dependency files.
-	if strings.Contains(mainContent, `@_private(sourceFile: "FugaView.swift")`) {
-		t.Errorf("main thunk should NOT contain @_private for dependency files\n\nGot:\n%s", mainContent)
-	}
-	if !strings.Contains(mainContent, `#Preview`) {
-		t.Errorf("main thunk missing #Preview\n\nGot:\n%s", mainContent)
-	}
-	if got := filepath.Base(thunkPaths[3]); got != "thunk_0__support.swift" {
-		t.Errorf("last thunk = %s, want the preview support", got)
-	}
+	escape := strings.NewReplacer("FILE", strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(target))
+	for i, want := range []string{
+		`@_private(sourceFile: "Hoge\\View.swift") import MyApp
+import SwiftUI
+import HogeKit
+import Charts
+extension HogeView.Row {
+#sourceLocation(file: "FILE", line: 8)
+@_dynamicReplacement(for: body) private var __preview__body: some View {
+#sourceLocation(file: "FILE", line: 9)
+Text("row")
 }
-
-func TestGenerateThunks_SingleFile(t *testing.T) {
-	// helper: create dirs and generate thunks from a single fileThunkData.
-	generate := func(t *testing.T, srcFileName, srcContent string, ftd analysis.FileThunkData, moduleName string) (perFileContent string, mainContent string) {
-		t.Helper()
-		if !strings.Contains(srcContent, "#Preview") {
-			srcContent += "\n#Preview { EmptyView() }\n"
-		}
-		dir := t.TempDir()
-		thunkDir := filepath.Join(dir, "thunk")
-
-		srcPath := filepath.Join(dir, srcFileName)
-		if err := os.MkdirAll(filepath.Dir(srcPath), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(srcPath, []byte(srcContent), 0o644); err != nil {
-			t.Fatal(err)
-		}
-
-		ftd.AbsPath = srcPath
-		files := []analysis.FileThunkData{ftd}
-
-		thunkPaths, err := GenerateThunks(files, moduleName, thunkDir, "", srcPath, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		if len(thunkPaths) != 3 {
-			t.Fatalf("thunkPaths count = %d, want 3 (per-file + main + support)", len(thunkPaths))
-		}
-
-		perFile, err := os.ReadFile(thunkPaths[0])
-		if err != nil {
-			t.Fatal(err)
-		}
-		main, err := os.ReadFile(thunkPaths[1])
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(perFile), string(main)
-	}
-
-	t.Run("Basic", func(t *testing.T) {
-		perFile, _ := generate(t, "HogeView.swift",
-			"import SwiftUI\nstruct HogeView: View {\n    var body: some View { Text(\"Hello\") }\n}\n",
-			analysis.FileThunkData{
-				FileName: "HogeView.swift",
-				Types: []analysis.TypeInfo{
-					{
-						Name:           "HogeView",
-						Kind:           "struct",
-						InheritedTypes: []string{"View"},
-						Properties: []analysis.PropertyInfo{
-							{Name: "body", TypeExpr: "some View", BodyLine: 5, Source: "        Text(\"Hello\")\n            .padding()"},
-						},
-					},
-				},
-				Imports: []string{"import SomeFramework"},
-			},
-			"MyModule",
-		)
-
-		checks := []string{
-			`@_private(sourceFile: "HogeView.swift") import MyModule`,
-			`import SwiftUI`,
-			`import SomeFramework`,
-			`extension HogeView {`,
-			`@_dynamicReplacement(for: body) private var __preview__body: some View {`,
-			`#sourceLocation(file: "`,
-			`Text("Hello")`,
-			`.padding()`,
-			`#sourceLocation()`,
-		}
-		for _, c := range checks {
-			if !strings.Contains(perFile, c) {
-				t.Errorf("per-file thunk missing %q\n\nGot:\n%s", c, perFile)
-			}
-		}
-	})
-
-	t.Run("PathEscaping", func(t *testing.T) {
-		dir := t.TempDir()
-		thunkDir := filepath.Join(dir, "thunk")
-
-		weirdDir := filepath.Join(dir, `path with "quotes"`)
-		if err := os.MkdirAll(weirdDir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		srcPath := filepath.Join(weirdDir, `My\View.swift`)
-		if err := os.WriteFile(srcPath, []byte("import SwiftUI\nstruct MyView: View {\n    var body: some View { Text(\"Hi\") }\n}\n#Preview { MyView() }\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-
-		files := []analysis.FileThunkData{
-			{
-				FileName: `My\View.swift`,
-				AbsPath:  srcPath,
-				Types: []analysis.TypeInfo{
-					{
-						Name:           "MyView",
-						Kind:           "struct",
-						InheritedTypes: []string{"View"},
-						Properties: []analysis.PropertyInfo{
-							{Name: "body", TypeExpr: "some View", BodyLine: 3, Source: "        Text(\"Hi\")"},
-						},
-					},
-				},
-			},
-		}
-
-		thunkPaths, err := GenerateThunks(files, "MyApp", thunkDir, "", srcPath, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		data, err := os.ReadFile(thunkPaths[0])
-		if err != nil {
-			t.Fatal(err)
-		}
-		content := string(data)
-
-		if strings.Contains(content, `"quotes"`) {
-			t.Errorf("thunk contains unescaped quotes in path\n\nGot:\n%s", content)
-		}
-		if !strings.Contains(content, `\"quotes\"`) {
-			t.Errorf("thunk missing escaped quotes in path\n\nGot:\n%s", content)
-		}
-		if !strings.Contains(content, `My\\View.swift`) {
-			t.Errorf("thunk missing escaped backslash in path\n\nGot:\n%s", content)
-		}
-	})
-
-	t.Run("MultipleProperties", func(t *testing.T) {
-		perFile, _ := generate(t, "HogeView.swift",
-			"import SwiftUI\nstruct HogeView: View {\n    var body: some View { Text(\"Hi\") }\n}\n",
-			analysis.FileThunkData{
-				FileName: "HogeView.swift",
-				Types: []analysis.TypeInfo{
-					{
-						Name:           "HogeView",
-						Kind:           "struct",
-						InheritedTypes: []string{"View"},
-						Properties: []analysis.PropertyInfo{
-							{Name: "backgroundColor", TypeExpr: "Color", BodyLine: 4, Source: "        Color.blue"},
-							{Name: "body", TypeExpr: "some View", BodyLine: 7, Source: "        Text(\"Hello\")"},
-						},
-					},
-				},
-			},
-			"MyApp",
-		)
-
-		if !strings.Contains(perFile, `@_dynamicReplacement(for: backgroundColor) private var __preview__backgroundColor: Color {`) {
-			t.Errorf("thunk missing backgroundColor replacement\n\nGot:\n%s", perFile)
-		}
-		if !strings.Contains(perFile, `@_dynamicReplacement(for: body) private var __preview__body: some View {`) {
-			t.Errorf("thunk missing body replacement\n\nGot:\n%s", perFile)
-		}
-	})
-
-	t.Run("PreviewAsWritten", func(t *testing.T) {
-		preview := "#Preview(\"Dark \\\"mode\\\"\", traits: .landscapeLeft) {\n    @Previewable @State var someModel =\n        SomeModel()\n    HogeView()\n        .environment(someModel)\n}"
-		srcContent := "import SwiftUI\nimport SomeTheme\n\nstruct HogeView: View {\n    var body: some View {\n        Text(\"Hello\")\n    }\n}\n\n" + preview + "\n"
-		_, mainContent := generate(t, "HogeView.swift", srcContent,
-			analysis.FileThunkData{
-				FileName: "HogeView.swift",
-				Types: []analysis.TypeInfo{
-					{
-						Name:           "HogeView",
-						Kind:           "struct",
-						InheritedTypes: []string{"View"},
-						Properties: []analysis.PropertyInfo{
-							{Name: "body", TypeExpr: "some View", BodyLine: 5, Source: "        Text(\"Hello\")"},
-						},
-					},
-				},
-				Imports: []string{"import SomeTheme"},
-			},
-			"MyModule",
-		)
-
-		checks := []string{
-			"\", line: 10)\n" + preview + "\n#sourceLocation()",
-			// Extra imports from target file should be in main thunk so that
-			// #Preview bodies can reference types from those modules.
-			`import SomeTheme`,
-		}
-		for _, c := range checks {
-			if !strings.Contains(mainContent, c) {
-				t.Errorf("main thunk missing %q\n\nGot:\n%s", c, mainContent)
-			}
-		}
-	})
-
-	t.Run("WithMethods", func(t *testing.T) {
-		perFile, _ := generate(t, "HogeView.swift",
-			"import SwiftUI\nstruct HogeView: View {\n    var body: some View { Text(\"Hi\") }\n    func greet(name: String) -> String { \"Hello\" }\n}\n",
-			analysis.FileThunkData{
-				FileName: "HogeView.swift",
-				Types: []analysis.TypeInfo{
-					{
-						Name:           "HogeView",
-						Kind:           "struct",
-						InheritedTypes: []string{"View"},
-						Properties: []analysis.PropertyInfo{
-							{Name: "body", TypeExpr: "some View", BodyLine: 5, Source: "        Text(\"Hi\")"},
-						},
-						Methods: []analysis.MethodInfo{
-							{
-								Name:      "greet",
-								Selector:  "greet(name:)",
-								Signature: "(name: String) -> String",
-								BodyLine:  8,
-								Source:    "        return \"Hello, \\(name)\"",
-							},
-						},
-					},
-				},
-			},
-			"MyApp",
-		)
-
-		checks := []string{
-			`@_dynamicReplacement(for: greet(name:))`,
-			`private func __preview__greet(name: String) -> String {`,
-			`#sourceLocation(file: "`,
-			`return "Hello, \(name)"`,
-			`#sourceLocation()`,
-		}
-		for _, c := range checks {
-			if !strings.Contains(perFile, c) {
-				t.Errorf("per-file thunk missing %q\n\nGot:\n%s", c, perFile)
-			}
-		}
-	})
-
-	t.Run("MultipleViews", func(t *testing.T) {
-		srcContent := "import SwiftUI\n\nstruct HogeView: View {\n    var body: some View {\n        TextField(\"\", text: .constant(\"\"))\n    }\n}\n\nstruct FugaViewView: View {\n    var body: some View {\n        SecureField(\"\", text: .constant(\"\"))\n    }\n}\n\n#Preview(\"title\") {\n    HogeView()\n}\n"
-		perFile, mainContent := generate(t, "Views.swift", srcContent,
-			analysis.FileThunkData{
-				FileName: "Views.swift",
-				Types: []analysis.TypeInfo{
-					{
-						Name:           "HogeView",
-						Kind:           "struct",
-						InheritedTypes: []string{"View"},
-						Properties: []analysis.PropertyInfo{
-							{Name: "body", TypeExpr: "some View", BodyLine: 5, Source: "        TextField(\"\", text: .constant(\"\"))"},
-						},
-					},
-					{
-						Name:           "FugaViewView",
-						Kind:           "struct",
-						InheritedTypes: []string{"View"},
-						Properties: []analysis.PropertyInfo{
-							{Name: "body", TypeExpr: "some View", BodyLine: 11, Source: "        SecureField(\"\", text: .constant(\"\"))"},
-						},
-					},
-				},
-			},
-			"MyApp",
-		)
-
-		perFileChecks := []string{
-			`extension HogeView {`,
-			`extension FugaViewView {`,
-			`@_dynamicReplacement(for: body) private var __preview__body: some View {`,
-			`TextField("", text: .constant(""))`,
-			`SecureField("", text: .constant(""))`,
-		}
-		for _, c := range perFileChecks {
-			if !strings.Contains(perFile, c) {
-				t.Errorf("per-file thunk missing %q\n\nGot:\n%s", c, perFile)
-			}
-		}
-
-		mainChecks := []string{
-			`@_private(sourceFile: "Views.swift") import MyApp`,
-			`#Preview("title") {`,
-		}
-		for _, c := range mainChecks {
-			if !strings.Contains(mainContent, c) {
-				t.Errorf("main thunk missing %q\n\nGot:\n%s", c, mainContent)
-			}
-		}
-	})
-
-	t.Run("NestedViews", func(t *testing.T) {
-		srcContent := "import SwiftUI\n\nstruct OuterView: View {\n    struct InnerView: View {\n        var body: some View {\n            Text(\"Inner\")\n        }\n    }\n    var body: some View {\n        InnerView()\n    }\n}\n\n#Preview {\n    OuterView()\n}\n"
-		perFile, mainContent := generate(t, "OuterView.swift", srcContent,
-			analysis.FileThunkData{
-				FileName: "OuterView.swift",
-				Types: []analysis.TypeInfo{
-					{
-						Name:           "OuterView.InnerView",
-						Kind:           "struct",
-						InheritedTypes: []string{"View"},
-						Properties: []analysis.PropertyInfo{
-							{Name: "body", TypeExpr: "some View", BodyLine: 6, Source: "            Text(\"Inner\")"},
-						},
-					},
-					{
-						Name:           "OuterView",
-						Kind:           "struct",
-						InheritedTypes: []string{"View"},
-						Properties: []analysis.PropertyInfo{
-							{Name: "body", TypeExpr: "some View", BodyLine: 11, Source: "        InnerView()"},
-						},
-					},
-				},
-			},
-			"MyApp",
-		)
-
-		if !strings.Contains(perFile, `extension OuterView.InnerView {`) {
-			t.Errorf("per-file thunk missing nested extension\n\nGot:\n%s", perFile)
-		}
-		if !strings.Contains(perFile, `extension OuterView {`) {
-			t.Errorf("per-file thunk missing outer extension\n\nGot:\n%s", perFile)
-		}
-		if !strings.Contains(mainContent, `@_private(sourceFile: "OuterView.swift") import MyApp`) {
-			t.Errorf("main thunk missing @_private import\n\nGot:\n%s", mainContent)
-		}
-	})
-
-	t.Run("ExtraImports", func(t *testing.T) {
-		perFile, _ := generate(t, "HogeView.swift",
-			"import SwiftUI\nimport SomeFramework\nstruct HogeView: View {\n    var body: some View { Text(\"Hello\") }\n}\n",
-			analysis.FileThunkData{
-				FileName: "HogeView.swift",
-				Types: []analysis.TypeInfo{
-					{
-						Name:           "HogeView",
-						Kind:           "struct",
-						InheritedTypes: []string{"View"},
-						Properties: []analysis.PropertyInfo{
-							{Name: "body", TypeExpr: "some View", BodyLine: 4, Source: "        Text(\"Hello\")"},
-						},
-					},
-				},
-				Imports: []string{"import SomeFramework"},
-			},
-			"MyModule",
-		)
-
-		if !strings.Contains(perFile, `import SomeFramework`) {
-			t.Errorf("per-file thunk missing extra import from fileThunkData.Imports\n\nGot:\n%s", perFile)
-		}
-		if !strings.Contains(perFile, `@_private(sourceFile: "HogeView.swift") import MyModule`) {
-			t.Errorf("per-file thunk missing @_private import\n\nGot:\n%s", perFile)
-		}
-	})
+#sourceLocation()
 }
-
-func TestGenerateThunks_MainThunkImportsUnionFromAllFiles(t *testing.T) {
-	dir := t.TempDir()
-	thunkDir := filepath.Join(dir, "thunk")
-
-	targetContent := `import SwiftUI
-struct MainView: View {
-    var body: some View { DepView() }
+extension HogeView {
+@_dynamicReplacement(for: body) private var __preview__body: some View {
+#sourceLocation(file: "FILE", line: 21)
+Row()
+.padding()
 }
-#Preview {
-    MainView()
-}`
-	targetPath := filepath.Join(dir, "MainView.swift")
-	if err := os.WriteFile(targetPath, []byte(targetContent), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	depContent := `import SwiftUI
+#sourceLocation()
+#sourceLocation(file: "FILE", line: 40)
+@_dynamicReplacement(for: greet(name:)) mutating private func __preview__greet(name: String) -> String {
+#sourceLocation(file: "FILE", line: 41)
+"Hello \(name)"
+}
+#sourceLocation()
+}
+@available(iOS 18, *)
+extension HogeView where Content == Text {
+@_dynamicReplacement(for: ` + "`default`) @MainActor static private var `__preview__default`" + `: Int {
+#sourceLocation(file: "FILE", line: 30)
+1
+}
+#sourceLocation()
+@_dynamicReplacement(for: old()) private func __preview__old() {
+#sourceLocation(file: "FILE", line: 50)
+}
+#sourceLocation()
+}`,
+		`@_private(sourceFile: "FugaView.swift") import FugaUI
+import SwiftUI
+import Charts
+import FugaKit
+extension FugaView {
+@_dynamicReplacement(for: body) private var __preview__body: some View {
+#sourceLocation(file: "/lib/FugaView.swift", line: 5)
+Chart()
+}
+#sourceLocation()
+}`,
+		// The preview can use what its dependencies import.
+		`import SwiftUI
+import HogeKit
+import Charts
 import MapKit
-
-struct DepView: View {
-    var body: some View { Map() }
-}`
-	depPath := filepath.Join(dir, "DepView.swift")
-	if err := os.WriteFile(depPath, []byte(depContent), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	files := []analysis.FileThunkData{
-		{
-			FileName: "MainView.swift",
-			AbsPath:  targetPath,
-			Types: []analysis.TypeInfo{
-				{
-					Name:           "MainView",
-					Kind:           "struct",
-					InheritedTypes: []string{"View"},
-					Properties:     []analysis.PropertyInfo{{Name: "body", TypeExpr: "some View", BodyLine: 3, Source: "        DepView()"}},
-				},
-			},
-		},
-		{
-			FileName: "DepView.swift",
-			AbsPath:  depPath,
-			Types: []analysis.TypeInfo{
-				{
-					Name:           "DepView",
-					Kind:           "struct",
-					InheritedTypes: []string{"View"},
-					Properties:     []analysis.PropertyInfo{{Name: "body", TypeExpr: "some View", BodyLine: 5, Source: "        Map()"}},
-				},
-			},
-			Imports: []string{"import MapKit"},
-		},
-	}
-
-	thunkPaths, err := GenerateThunks(files, "MyApp", thunkDir, "", targetPath, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	mainThunk, err := os.ReadFile(thunkPaths[2])
-	if err != nil {
-		t.Fatal(err)
-	}
-	content := string(mainThunk)
-	if !strings.Contains(content, "import MapKit") {
-		t.Fatalf("main thunk missing dependency-only import\n\n%s", content)
+import FugaKit
+@_private(sourceFile: "Hoge\\View.swift") import MyApp
+#sourceLocation(file: "FILE", line: 5)
+#Preview("Dark \"mode\"", traits: .landscapeLeft) {
+@Previewable @State var model =
+Model()
+HogeView()
+}
+#sourceLocation()`,
+	} {
+		if got, want := readCode(t, paths[i]), escape.Replace(want); got != want {
+			t.Errorf("%s:\n%s\n\nwant:\n%s", filepath.Base(paths[i]), got, want)
+		}
 	}
 }
 
-func TestGenerateThunks_DuplicateBasenames(t *testing.T) {
+func TestGenerateThunks_PreviewNotFound(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
-	thunkDir := filepath.Join(dir, "thunk")
-
-	// Two files with the same basename from different directories.
-	dir1 := filepath.Join(dir, "a")
-	dir2 := filepath.Join(dir, "b")
-	if err := os.MkdirAll(dir1, 0o755); err != nil {
+	target := filepath.Join(dir, "HogeView.swift")
+	if err := os.WriteFile(target, []byte("#Preview { EmptyView() }\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(dir2, 0o755); err != nil {
-		t.Fatal(err)
+	if paths, err := GenerateThunks(nil, "MyApp", filepath.Join(dir, "thunks"), "Dark", target, 0); err == nil {
+		t.Errorf("thunks = %q, want an error for a preview that does not exist", paths)
 	}
+}
 
-	srcContent := "import SwiftUI\nstruct V: View { var body: some View { Text(\"Hi\") } }\n#Preview { V() }\n"
-	src1 := filepath.Join(dir1, "V.swift")
-	src2 := filepath.Join(dir2, "V.swift")
-	if err := os.WriteFile(src1, []byte(srcContent), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(src2, []byte(srcContent), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	files := []analysis.FileThunkData{
-		{
-			FileName: "V.swift",
-			AbsPath:  src1,
-			Types: []analysis.TypeInfo{
-				{Name: "V1", Kind: "struct", InheritedTypes: []string{"View"},
-					Properties: []analysis.PropertyInfo{{Name: "body", TypeExpr: "some View", BodyLine: 2, Source: "Text(\"Hi\")"}}},
-			},
-		},
-		{
-			FileName: "V.swift",
-			AbsPath:  src2,
-			Types: []analysis.TypeInfo{
-				{Name: "V2", Kind: "struct", InheritedTypes: []string{"View"},
-					Properties: []analysis.PropertyInfo{{Name: "body", TypeExpr: "some View", BodyLine: 2, Source: "Text(\"Hi\")"}}},
-			},
-		},
-	}
-
-	thunkPaths, err := GenerateThunks(files, "MyApp", thunkDir, "", src1, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// 2 per-file + main + support = 4.
-	if len(thunkPaths) != 4 {
-		t.Fatalf("thunkPaths count = %d, want 4", len(thunkPaths))
-	}
-
-	// Verify the filenames are unique.
-	names := make(map[string]bool)
-	for _, p := range thunkPaths {
-		base := filepath.Base(p)
-		if names[base] {
-			t.Errorf("duplicate thunk filename: %s", base)
+func TestGenerateMainOnlyThunk(t *testing.T) {
+	t.Parallel()
+	dir := filepath.Join(t.TempDir(), "thunks")
+	generate := func(source string, counter int) []string {
+		t.Helper()
+		preview := analysis.PreviewBlock{StartLine: 12, Source: source}
+		paths, err := GenerateMainOnlyThunk("MyApp", dir, "/src/HogeView.swift", preview, []string{"import HogeKit"}, counter)
+		if err != nil {
+			t.Fatal(err)
 		}
-		names[base] = true
+		return paths
+	}
+	paths := generate("#Preview { HogeView() }", 2)
+	if want := []string{"thunk_2__main.swift", "thunk_2__support.swift"}; !slices.Equal(names(paths), want) {
+		t.Fatalf("thunks = %q, want %q", names(paths), want)
+	}
+	want := `import SwiftUI
+import HogeKit
+@_private(sourceFile: "HogeView.swift") import MyApp
+#sourceLocation(file: "/src/HogeView.swift", line: 12)
+#Preview { HogeView() }
+#sourceLocation()`
+	if got := readCode(t, paths[0]); got != want {
+		t.Errorf("main thunk:\n%s\n\nwant:\n%s", got, want)
+	}
+	if got := readCode(t, paths[1]); got != trimCode(previewSupportSource) {
+		t.Errorf("preview support:\n%s", got)
+	}
+
+	// An attempt with the same number replaces the thunks of the last one, and only those.
+	generate("#Preview { FugaView() }", 1)
+	leftover := filepath.Join(dir, "thunk_2_HogeView.swift")
+	if err := os.WriteFile(leftover, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	generate("#Preview { PiyoView() }", 2)
+	if got := readCode(t, paths[0]); !strings.Contains(got, "PiyoView()") {
+		t.Errorf("main thunk was not replaced:\n%s", got)
+	}
+	if _, err := os.Stat(leftover); !os.IsNotExist(err) {
+		t.Errorf("a thunk of the last attempt is left: %v", err)
+	}
+	if got := readCode(t, filepath.Join(dir, "thunk_1__main.swift")); !strings.Contains(got, "FugaView()") {
+		t.Errorf("the thunk of another attempt was changed:\n%s", got)
+	}
+}
+
+func TestGenerateMainOnlyThunk_UnusableDirectory(t *testing.T) {
+	t.Parallel()
+	file := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	readOnly := t.TempDir()
+	if err := os.Chmod(readOnly, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{filepath.Join(file, "thunks"), readOnly} {
+		if paths, err := GenerateMainOnlyThunk("MyApp", dir, "/src/HogeView.swift", analysis.PreviewBlock{}, nil, 0); err == nil {
+			t.Errorf("thunks in %s = %q, want an error", dir, paths)
+		}
 	}
 }
 
 func TestPerFileThunkPaths_AreUnique(t *testing.T) {
+	t.Parallel()
 	var files []analysis.FileThunkData
 	for _, path := range []string{"/a/Hoge.swift", "/b/Hoge.swift", "/c/Hoge_1.swift", "/d/hoge.swift", "/e/hoge_1.swift"} {
 		files = append(files, analysis.FileThunkData{AbsPath: path, Types: []analysis.TypeInfo{{Name: "Hoge"}}})
 	}
-	seen := make(map[string]string)
+	files = append(files, analysis.FileThunkData{AbsPath: "/f/_main.swift", Types: files[0].Types})
+	seen := map[string]string{"/thunks/thunk_0__main.swift": "the main thunk"}
 	for i, path := range PerFileThunkPaths(files, "/thunks", 0) {
 		key := strings.ToLower(path) // macOS file systems ignore case by default
 		if previous, ok := seen[key]; ok {
@@ -675,91 +288,8 @@ func TestPerFileThunkPaths_AreUnique(t *testing.T) {
 	}
 }
 
-func TestGenerateThunks_CrossModuleDependency(t *testing.T) {
-	dir := t.TempDir()
-	thunkDir := filepath.Join(dir, "thunk")
-
-	// Target file in MainApp
-	targetContent := "import SwiftUI\nstruct HogeView: View {\n    var body: some View { HelperView() }\n}\n#Preview { HogeView() }\n"
-	targetPath := filepath.Join(dir, "HogeView.swift")
-	if err := os.WriteFile(targetPath, []byte(targetContent), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	// Dependency file in HelperLib (different module)
-	depContent := "import SwiftUI\nstruct HelperView: View {\n    var body: some View { Text(\"Helper\") }\n}\n"
-	depPath := filepath.Join(dir, "HelperView.swift")
-	if err := os.WriteFile(depPath, []byte(depContent), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	files := []analysis.FileThunkData{
-		{
-			FileName: "HogeView.swift",
-			AbsPath:  targetPath,
-			// No ModuleName → falls back to global "MainApp"
-			Types: []analysis.TypeInfo{
-				{
-					Name:           "HogeView",
-					Kind:           "struct",
-					InheritedTypes: []string{"View"},
-					Properties: []analysis.PropertyInfo{
-						{Name: "body", TypeExpr: "some View", BodyLine: 3, Source: "        HelperView()"},
-					},
-				},
-			},
-		},
-		{
-			FileName:   "HelperView.swift",
-			AbsPath:    depPath,
-			ModuleName: "HelperLib", // Cross-module dependency
-			Types: []analysis.TypeInfo{
-				{
-					Name:           "HelperView",
-					Kind:           "struct",
-					InheritedTypes: []string{"View"},
-					Properties: []analysis.PropertyInfo{
-						{Name: "body", TypeExpr: "some View", BodyLine: 3, Source: "        Text(\"Helper\")"},
-					},
-				},
-			},
-		},
-	}
-
-	thunkPaths, err := GenerateThunks(files, "MainApp", thunkDir, "", targetPath, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if len(thunkPaths) != 4 {
-		t.Fatalf("thunkPaths count = %d, want 4", len(thunkPaths))
-	}
-
-	// Target file thunk should import MainApp (fallback from empty ModuleName).
-	hogeThunk, err := os.ReadFile(thunkPaths[0])
-	if err != nil {
-		t.Fatal(err)
-	}
-	hogeContent := string(hogeThunk)
-	if !strings.Contains(hogeContent, `@_private(sourceFile: "HogeView.swift") import MainApp`) {
-		t.Errorf("target thunk should import MainApp\n\nGot:\n%s", hogeContent)
-	}
-
-	// Cross-module dependency thunk should import HelperLib (not MainApp).
-	helperThunk, err := os.ReadFile(thunkPaths[1])
-	if err != nil {
-		t.Fatal(err)
-	}
-	helperContent := string(helperThunk)
-	if !strings.Contains(helperContent, `@_private(sourceFile: "HelperView.swift") import HelperLib`) {
-		t.Errorf("cross-module dep thunk should import HelperLib\n\nGot:\n%s", helperContent)
-	}
-	if strings.Contains(helperContent, `import MainApp`) {
-		t.Errorf("cross-module dep thunk should NOT import MainApp\n\nGot:\n%s", helperContent)
-	}
-}
-
 func TestHasBaseNameCollision(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name     string
 		newFile  string
@@ -802,28 +332,6 @@ func TestHasBaseNameCollision(t *testing.T) {
 			got := HasBaseNameCollision(tt.newFile, tt.existing)
 			if got != tt.want {
 				t.Errorf("HasBaseNameCollision(%q, %v) = %v, want %v", tt.newFile, tt.existing, got, tt.want)
-			}
-		})
-	}
-}
-
-func TestTypeInfo_IsView(t *testing.T) {
-	tests := []struct {
-		name string
-		ti   analysis.TypeInfo
-		want bool
-	}{
-		{"View conformance", analysis.TypeInfo{InheritedTypes: []string{"View"}}, true},
-		{"SwiftUI.View conformance", analysis.TypeInfo{InheritedTypes: []string{"SwiftUI.View"}}, true},
-		{"Multiple protocols with View", analysis.TypeInfo{InheritedTypes: []string{"Identifiable", "View"}}, true},
-		{"No conformance", analysis.TypeInfo{InheritedTypes: []string{}}, false},
-		{"Non-View protocol", analysis.TypeInfo{InheritedTypes: []string{"Codable"}}, false},
-		{"Nil inherited types", analysis.TypeInfo{}, false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := tt.ti.IsView(); got != tt.want {
-				t.Errorf("isView() = %v, want %v", got, tt.want)
 			}
 		})
 	}

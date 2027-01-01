@@ -12,6 +12,7 @@ import (
 )
 
 func TestFailingMembers(t *testing.T) {
+	t.Parallel()
 	property := func(member, line, bodyLine int, source string) analysis.PropertyInfo {
 		return analysis.PropertyInfo{BodyLine: bodyLine, Source: source, Replacement: analysis.Replacement{Member: member, Line: line}}
 	}
@@ -26,6 +27,11 @@ func TestFailingMembers(t *testing.T) {
 				{BodyLine: 21, Source: "3", Replacement: analysis.Replacement{Member: 4, Line: 20}},
 			},
 		}}},
+		{AbsPath: "/src/PiyoView.swift", Types: []analysis.TypeInfo{
+			// The members of a nested type come first.
+			{Properties: []analysis.PropertyInfo{property(0, 6, 7, "Text(a)")}},
+			{Properties: []analysis.PropertyInfo{property(1, 2, 3, "struct Nested {\n\n"), property(2, 20, 20, "1"), property(3, 20, 20, "2")}},
+		}},
 		{AbsPath: "/src/FugaView.swift", Types: []analysis.TypeInfo{{
 			Properties: []analysis.PropertyInfo{property(0, 4, 5, "Text(b)")},
 		}}},
@@ -49,6 +55,12 @@ func TestFailingMembers(t *testing.T) {
 			"several files", "/src/HogeView.swift:8:5: error: x\n  1 | code\n/src/FugaView.swift:5:1: error: y",
 			map[string][]int{"/src/HogeView.swift": {1}, "/src/FugaView.swift": {0}},
 		},
+		{"nested type on the closing line of an earlier member", "/src/PiyoView.swift:6:5: error: x", map[string][]int{"/src/PiyoView.swift": {0}}},
+		{"two members in one line", "/src/PiyoView.swift:20:5: error: x", map[string][]int{"/src/PiyoView.swift": {2, 3}}},
+		{
+			"several members", "/src/HogeView.swift:4:5: error: x\n/src/HogeView.swift:8:5: error: y",
+			map[string][]int{"/src/HogeView.swift": {0, 1}},
+		},
 		{"generated code of a file", hogeThunk + ":3:8: error: no such module", map[string][]int{"/src/HogeView.swift": {0, 1, 3, 4}}},
 		{"warning", "/src/HogeView.swift:4:5: warning: x", map[string][]int{}},
 		{"#Preview", "/src/HogeView.swift:30:5: error: x", map[string][]int{}},
@@ -57,6 +69,7 @@ func TestFailingMembers(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			err := &CompileError{Err: errors.New("exit status 1"), Output: tt.output}
 			got := make(map[string][]int)
 			for path, members := range err.FailingMembers(files, dir, 2) {
