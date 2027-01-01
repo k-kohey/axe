@@ -1,7 +1,7 @@
 ---
 name: ui-review
 description: Capture a SwiftUI preview and review its UI/UX quality. Checks layout, spacing, HIG compliance, accessibility, and visual consistency. Use when the user asks for UI feedback or wants a design review of a View.
-argument-hint: <file.swift> [--preview <title|index>]
+argument-hint: <file.swift> [--preview <title|index>] [--expr <swift expression>]
 allowed-tools: Bash(axe *), Bash(cat *), Read, Glob, Grep
 ---
 
@@ -24,6 +24,14 @@ axe preview report <path/to/File.swift> --output <output.png>
 If the file has multiple `#Preview` blocks, `--output file.png` will fail (it requires exactly one preview). In that case:
 - Use a directory as `--output` to capture all, then review each
 - Or fall back to `axe preview --preview <title|index>` (oneshot, waits at most 3 seconds for the view to settle)
+
+If the file has no `#Preview`, `axe preview report` fails. Do not add one just for the review. Pass a Swift expression that creates the View to oneshot `axe preview` instead:
+
+```bash
+axe preview <path/to/File.swift> --expr 'HogeView(title: "a", isOn: .constant(true))' > <output.png>
+```
+
+Read the View's initializer first, and use realistic sample values, because they are part of what you review. Provide every environment object that the View reads, for example with `.environmentObject(...)`, or the preview crashes. To review another state, such as a long text or an empty list, capture again with other arguments.
 
 Read the captured image with the Read tool.
 
