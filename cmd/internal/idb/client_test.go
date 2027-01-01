@@ -25,17 +25,18 @@ type fakeCompanion struct {
 	refusal    error         // of a gesture, after its first event
 	gestures   chan []string // the events of each gesture that was completed
 
-	frames     [][]byte
-	endless    bool // repeats the last frame until the client ends the stream
-	video      chan *pb.VideoStreamRequest_Start
-	videoEnded chan error
+	frames      [][]byte
+	endless     bool // repeats the last frame until the client ends the stream
+	ignoresStop bool
+	video       chan *pb.VideoStreamRequest_Start
+	videoEnded  chan string // tells how the client ended it
 }
 
 func newFakeCompanion() *fakeCompanion {
 	return &fakeCompanion{
 		gestures:   make(chan []string, 10),
 		video:      make(chan *pb.VideoStreamRequest_Start, 1),
-		videoEnded: make(chan error, 1),
+		videoEnded: make(chan string, 1),
 	}
 }
 
@@ -117,11 +118,33 @@ func (s *fakeCompanion) VideoStream(stream grpc.BidiStreamingServer[pb.VideoStre
 			return err
 		}
 	}
-	for s.endless && err == nil {
-		err = send(s.frames[len(s.frames)-1])
+	if !s.endless {
+		return nil
 	}
-	s.videoEnded <- err
-	return nil
+	end := make(chan string, 1)
+	go func() {
+		request, err := stream.Recv()
+		if request.GetStop() != nil {
+			if s.ignoresStop {
+				return
+			}
+			end <- "stop"
+		} else {
+			end <- fmt.Sprint(err)
+		}
+	}()
+	for {
+		select {
+		case how := <-end:
+			s.videoEnded <- how
+			return nil
+		default:
+		}
+		if err := send(s.frames[len(s.frames)-1]); err != nil {
+			s.videoEnded <- "canceled"
+			return err
+		}
+	}
 }
 
 func TestScreenSize(t *testing.T) {
@@ -310,19 +333,32 @@ func TestVideoStream(t *testing.T) {
 
 func TestVideoStream_Canceled(t *testing.T) {
 	t.Parallel()
-	for name, read := range map[string]int{"while reading": 10, "without reading": 0} {
-		t.Run(name, func(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		read        int // frames before it is canceled
+		ignoresStop bool
+		want        string
+	}{
+		{"while reading", 10, false, "stop"},
+		{"without reading", 0, false, "stop"},
+		{"idb_companion does not react", 0, true, "canceled"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			companion := newFakeCompanion()
-			companion.frames, companion.endless = [][]byte{[]byte("frame")}, true
+			companion.frames, companion.endless, companion.ignoresStop = [][]byte{[]byte("frame")}, true, tt.ignoresStop
+			client := companion.connect(t)
+			if tt.ignoresStop {
+				client.videoStopTimeout = 10 * time.Millisecond
+			}
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			frames, err := companion.connect(t).VideoStream(ctx, 15)
+			frames, err := client.VideoStream(ctx, 15)
 			if err != nil {
 				t.Fatal(err)
 			}
 			<-companion.video
-			for range read {
+			for range tt.read {
 				<-frames
 			}
 
@@ -337,7 +373,10 @@ func TestVideoStream_Canceled(t *testing.T) {
 				}
 			}
 			select {
-			case <-companion.videoEnded:
+			case got := <-companion.videoEnded:
+				if got != tt.want {
+					t.Errorf("the stream was ended by %q, want %q", got, tt.want)
+				}
 			case <-limit:
 				t.Fatal("idb_companion still sends frames")
 			}

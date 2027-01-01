@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"time"
 
 	pb "github.com/k-kohey/axe/internal/idb/idbproto"
 	"google.golang.org/grpc"
@@ -13,8 +14,9 @@ import (
 
 // Client wraps the idb_companion gRPC connection.
 type Client struct {
-	conn   *grpc.ClientConn
-	client pb.CompanionServiceClient
+	conn             *grpc.ClientConn
+	client           pb.CompanionServiceClient
+	videoStopTimeout time.Duration // for idb_companion to end a video stream by itself
 }
 
 // maxRecvMsgSize is the maximum gRPC receive message size.
@@ -32,8 +34,9 @@ func NewClient(addr string) (*Client, error) {
 		return nil, fmt.Errorf("connecting to idb_companion at %s: %w", addr, err)
 	}
 	return &Client{
-		conn:   conn,
-		client: pb.NewCompanionServiceClient(conn),
+		conn:             conn,
+		client:           pb.NewCompanionServiceClient(conn),
+		videoStopTimeout: 2 * time.Second,
 	}, nil
 }
 
@@ -58,15 +61,18 @@ func (c *Client) ScreenSize(ctx context.Context) (width, height int, err error) 
 
 // VideoStream starts streaming video frames at the given FPS using RBGA (raw pixel) format.
 // Returns a channel that receives raw RGBA pixel data per frame.
-// The channel is closed when the stream ends or the context is cancelled.
-// The caller must cancel ctx to stop the stream; the goroutine will send
-// a Stop message to idb_companion before closing.
+// The caller must cancel ctx to stop the stream. The channel is closed once idb_companion
+// has ended the stream.
 //
 // RBGA format is used instead of H264 because idb_companion's H264 encoder
 // produces severe ghosting artifacts during rapid screen changes.
 func (c *Client) VideoStream(ctx context.Context, fps int) (<-chan []byte, error) {
-	stream, err := c.client.VideoStream(ctx)
+	// Canceling the stream itself would end it before idb_companion gets the Stop message.
+	streamCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	cancelStart := context.AfterFunc(ctx, cancel)
+	stream, err := c.client.VideoStream(streamCtx)
 	if err != nil {
+		cancel()
 		return nil, fmt.Errorf("starting video stream: %w", err)
 	}
 
@@ -84,33 +90,34 @@ func (c *Client) VideoStream(ctx context.Context, fps int) (<-chan []byte, error
 		},
 	})
 	if err != nil {
+		cancel()
 		return nil, fmt.Errorf("sending video stream start: %w", err)
 	}
+	cancelStart()
+	forgetStop := context.AfterFunc(ctx, func() {
+		_ = stream.Send(&pb.VideoStreamRequest{
+			Control: &pb.VideoStreamRequest_Stop_{
+				Stop: &pb.VideoStreamRequest_Stop{},
+			},
+		})
+		_ = stream.CloseSend()
+		time.AfterFunc(c.videoStopTimeout, cancel)
+	})
 
 	frameCh := make(chan []byte, 4)
 	go func() {
+		defer cancel()
+		defer forgetStop()
 		defer close(frameCh)
-		defer func() {
-			// Graceful shutdown: send Stop then close the request stream.
-			_ = stream.Send(&pb.VideoStreamRequest{
-				Control: &pb.VideoStreamRequest_Stop_{
-					Stop: &pb.VideoStreamRequest_Stop{},
-				},
-			})
-			_ = stream.CloseSend()
-		}()
 		for {
 			resp, err := stream.Recv()
 			if err != nil {
 				return
 			}
-			if payload := resp.GetPayload(); payload != nil {
-				if data := payload.GetData(); len(data) > 0 {
-					select {
-					case frameCh <- data:
-					case <-ctx.Done():
-						return
-					}
+			if data := resp.GetPayload().GetData(); len(data) > 0 {
+				select {
+				case frameCh <- data:
+				case <-ctx.Done(): // the frames until the end of the stream are not needed
 				}
 			}
 		}
