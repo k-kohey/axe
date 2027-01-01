@@ -138,7 +138,7 @@ type ErrorEvent struct {
 
 type VideoFrame struct {
 	SessionID string
-	JPEG      []byte
+	JPEG      []byte // read-only, because frames with the same picture share it
 	Width     int
 	Height    int
 	Time      time.Time

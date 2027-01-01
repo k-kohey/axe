@@ -1,7 +1,6 @@
 package simruntime
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -454,8 +453,7 @@ func (m *RuntimeManager) WatchVideo(ctx context.Context, id string, fps int) (<-
 	out := make(chan VideoFrame, 2)
 	go func() {
 		defer close(out)
-		var width, height int
-		var buf bytes.Buffer
+		var encoder frameEncoder
 		for {
 			select {
 			case <-ctx.Done():
@@ -476,23 +474,13 @@ func (m *RuntimeManager) WatchVideo(ctx context.Context, id string, fps int) (<-
 						break drain
 					}
 				}
-				if width == 0 {
-					width, height = detectFrameDimensions(len(data), s.screenWidth, s.screenHeight)
-					if width == 0 {
-						continue
-					}
-				}
-				if err := validateFrameSize(data, width, height); err != nil {
+				jpeg, err := encoder.encode(data, s.screenWidth, s.screenHeight)
+				if err != nil {
 					slog.Debug("skipping invalid frame", "session", id, "err", err)
 					continue
 				}
-				jpeg, err := encodeBGRAFrame(data, width, height, &buf)
-				if err != nil {
-					slog.Debug("jpeg encode failed", "session", id, "err", err)
-					continue
-				}
 				select {
-				case out <- VideoFrame{SessionID: id, JPEG: jpeg, Width: width, Height: height, Time: time.Now()}:
+				case out <- VideoFrame{SessionID: id, JPEG: jpeg, Width: encoder.width, Height: encoder.height, Time: time.Now()}:
 				case <-ctx.Done():
 					return
 				}
