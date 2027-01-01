@@ -3,6 +3,8 @@ package analysis
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -10,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestFindPreinstalledBinaryInDir(t *testing.T) {
@@ -199,4 +202,36 @@ func TestDownloadReleaseBinary_Cache(t *testing.T) {
 
 	server.Close()
 	download("offline", 0)
+}
+
+// Another axe process that finds a binary without its checksum deletes it, while this one is
+// about to run it.
+func TestDownloadReleaseBinary_ChecksumIsThereFirst(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(&fakeRelease{files: map[string]string{releaseBinary: "#!/bin/sh\n"}})
+	defer server.Close()
+	for range 50 {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "axe-parser")
+		done := make(chan error, 1)
+		go func() {
+			_, err := downloadReleaseBinary("axe-parser", server.URL, dir)
+			done <- err
+		}()
+		for deadline := time.Now().Add(time.Minute); ; {
+			if _, err := os.Stat(path); err == nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("the binary does not appear")
+			}
+		}
+		_, sidecarErr := os.Stat(checksumSidecarPath(path))
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if errors.Is(sidecarErr, fs.ErrNotExist) {
+			t.Fatal("the binary appears before its checksum")
+		}
+	}
 }

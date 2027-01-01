@@ -195,12 +195,12 @@ func downloadReleaseBinary(product, releaseURL, binDir string) (string, error) {
 		return "", err
 	}
 
+	// The checksum comes first: another axe process deletes a binary that has none.
+	if err := os.WriteFile(checksumSidecarPath(binPath), []byte(actualHash+"\n"), 0o600); err != nil {
+		return "", fmt.Errorf("writing checksum sidecar: %w", err)
+	}
 	if err := os.Rename(tmpPath, binPath); err != nil {
 		return "", fmt.Errorf("renaming to %s: %w", binPath, err)
-	}
-	if err := os.WriteFile(checksumSidecarPath(binPath), []byte(actualHash+"\n"), 0o600); err != nil {
-		_ = os.Remove(binPath)
-		return "", fmt.Errorf("writing checksum sidecar: %w", err)
 	}
 
 	slog.Debug("Downloaded Swift binary", "product", product, "path", binPath)
