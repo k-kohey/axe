@@ -30,6 +30,8 @@ axe preview serve [flags]
 
 See how a pull request changes your UI without checking it out. The axe action posts screenshots as review comments on the diff.
 
+<img src="docs/github_actions_demo.png" alt="A review comment from the axe action with a screenshot of the changed preview" width="600">
+
 It finds the `#Preview` blocks of the app affected by the changed Swift files, including through their dependencies, and captures them. With `compare-with-base: true` it also captures them at the merge base, posts Before/After screenshots, and comments only on the ones that are new or look different.
 
 Add the action to a macOS job of a `pull_request` workflow:
