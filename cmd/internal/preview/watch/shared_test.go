@@ -15,12 +15,14 @@ import (
 type fakeDirLister struct {
 	dirs    []string
 	ignored string // name of the directories that git ignores
+	delay   time.Duration
 	err     error
 }
 
 func (l fakeDirLister) SwiftDirs(context.Context, string) ([]string, error) { return l.dirs, l.err }
 
 func (l fakeDirLister) IgnoredDirs(_ context.Context, _ string, dirs []string) (ignored []string, err error) {
+	time.Sleep(l.delay)
 	for _, dir := range dirs {
 		if filepath.Base(dir) == l.ignored {
 			ignored = append(ignored, dir)
@@ -39,8 +41,8 @@ func startWatcher(t *testing.T, root string, dl DirLister) *SharedWatcher {
 	return sw
 }
 
-func listen(sw *SharedWatcher, streamID string) <-chan string {
-	ch := make(chan string, 100)
+func listen(sw *SharedWatcher, streamID string) <-chan Change {
+	ch := make(chan Change, 100)
 	sw.AddListener(streamID, ch)
 	return ch
 }
@@ -54,14 +56,14 @@ func write(t *testing.T, path string) {
 
 // nextChange returns the next reported path that differs from ignored: the system may report
 // one write as several changes.
-func nextChange(t *testing.T, ch <-chan string, ignored string) string {
+func nextChange(t *testing.T, ch <-chan Change, ignored string) string {
 	t.Helper()
 	timeout := time.After(5 * time.Second)
 	for {
 		select {
-		case path := <-ch:
-			if path != ignored {
-				return path
+		case change := <-ch:
+			if change.Path != ignored {
+				return change.Path
 			}
 		case <-timeout:
 			t.Fatal("no change was reported")
@@ -76,10 +78,10 @@ func TestSharedWatcher_ReportsChangesToEveryListener(t *testing.T) {
 	write(t, hoge)
 	sw := startWatcher(t, dir, fakeDirLister{dirs: []string{dir}})
 	a, b := listen(sw, "a"), listen(sw, "b")
-	sw.AddListener("full", make(chan string)) // must not hold up the others
+	sw.AddListener("full", make(chan Change)) // must not hold up the others
 
 	write(t, hoge)
-	for name, ch := range map[string]<-chan string{"a": a, "b": b} {
+	for name, ch := range map[string]<-chan Change{"a": a, "b": b} {
 		if got := nextChange(t, ch, ""); got != hoge {
 			t.Errorf("listener %s: changed file = %s, want %s", name, got, hoge)
 		}
@@ -91,8 +93,8 @@ func TestSharedWatcher_ReportsChangesToEveryListener(t *testing.T) {
 	nextChange(t, a, hoge)
 	nextChange(t, a, fuga) // by now, the change of fuga would have reached b
 	for len(b) > 0 {
-		if got := <-b; got != hoge {
-			t.Errorf("removed listener was told about %s", got)
+		if got := <-b; got.Path != hoge {
+			t.Errorf("removed listener was told about %s", got.Path)
 		}
 	}
 }
@@ -186,13 +188,13 @@ func move(t *testing.T, from, to string) {
 }
 
 // expectChange waits until the file at path is reported.
-func expectChange(t *testing.T, ch <-chan string, path string) {
+func expectChange(t *testing.T, ch <-chan Change, path string) {
 	t.Helper()
 	timeout := time.After(5 * time.Second)
 	for {
 		select {
 		case got := <-ch:
-			if got == path {
+			if got.Path == path {
 				return
 			}
 		case <-timeout:
@@ -223,6 +225,19 @@ func TestSharedWatcher_WatchesNewDirectories(t *testing.T) {
 		{"replaced", func(t *testing.T, root, outside string) {
 			move(t, filepath.Join(root, "Packages"), filepath.Join(outside, "Packages"))
 			tree(t, root, "Packages/HogeUI/Sources/Piyo.swift")
+		}, "Packages/HogeUI/Sources/Piyo.swift"},
+		{"replaced twice", func(t *testing.T, root, outside string) {
+			for _, name := range []string{"First", "Second"} {
+				move(t, filepath.Join(root, "Packages"), filepath.Join(outside, name))
+				tree(t, root, "Packages/HogeUI/Sources/Piyo.swift")
+				time.Sleep(50 * time.Millisecond) // usually enough to watch the new directory
+			}
+		}, "Packages/HogeUI/Sources/Piyo.swift"},
+		{"replaced within its parent", func(t *testing.T, root, outside string) {
+			sources := filepath.Join(root, "Packages/HogeUI/Sources")
+			move(t, sources, filepath.Join(outside, "Sources"))
+			time.Sleep(50 * time.Millisecond) // usually enough to notice that it is gone
+			tree(t, sources, "Piyo.swift")
 		}, "Packages/HogeUI/Sources/Piyo.swift"},
 	} {
 		for lister, git := range map[string]func(dirs ...string) fakeDirLister{
@@ -307,9 +322,69 @@ func TestSharedWatcher_IgnoresNewDirectoriesWithoutSources(t *testing.T) {
 				}
 			}
 			want := []string{root, filepath.Join(root, "Added"), filepath.Join(root, "Last")}
-			if got := slices.Sorted(slices.Values(append(sw.watchers[0].WatchList(), sw.watchers[1].WatchList()...))); !slices.Equal(got, want) {
+			if got := watchedBy(sw); !slices.Equal(got, want) {
 				t.Errorf("watched directories = %q, want %q", got, want)
 			}
 		})
+	}
+}
+
+func watchedBy(sw *SharedWatcher) (dirs []string) {
+	for _, watcher := range sw.all {
+		dirs = append(dirs, watcher.WatchList()...)
+	}
+	slices.Sort(dirs)
+	return dirs
+}
+
+// A branch can bring in many directories, and git takes a while to start.
+func TestSharedWatcher_AsksGitOnceForManyNewDirectories(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	ch := listen(startWatcher(t, root, fakeDirLister{dirs: []string{root}, delay: 100 * time.Millisecond}), "a")
+	for i := range 200 {
+		tree(t, root, fmt.Sprint("Added", i, "/"))
+	}
+	tree(t, root, "Last/Fuga.swift")
+	expectChange(t, ch, filepath.Join(root, "Last/Fuga.swift")) // within less time than 200 delays
+}
+
+// Watching a directory takes a file descriptor for each file in it.
+func TestSharedWatcher_LimitsFilesInNewDirectories(t *testing.T) {
+	t.Parallel()
+	root, outside := t.TempDir(), t.TempDir()
+	sw := startWatcher(t, root, fakeDirLister{dirs: []string{root}})
+	views, sources := listen(sw, "views"), listen(sw, "sources")
+	for i := range maxOtherFiles {
+		tree(t, outside, fmt.Sprint("Assets/", i, ".json"), fmt.Sprint("Sources/", i, ".json"))
+	}
+	tree(t, outside, "Assets/Views/Fuga.swift", "Sources/Piyo.swift")
+	for _, name := range []string{"Assets", "Sources"} {
+		move(t, filepath.Join(outside, name), filepath.Join(root, name))
+	}
+	for name, ch := range map[string]<-chan Change{"Assets/Views/Fuga.swift": views, "Sources/Piyo.swift": sources} {
+		path := filepath.Join(root, name)
+		expectChange(t, ch, path)
+		write(t, path)
+		expectChange(t, ch, path)
+	}
+	want := []string{root, filepath.Join(root, "Assets/Views"), filepath.Join(root, "Sources")}
+	if got := watchedBy(sw); !slices.Equal(got, want) {
+		t.Errorf("watched directories = %q, want %q", got, want)
+	}
+}
+
+// Listeners compare the time with that of a build, which can start before they receive the change.
+func TestSharedWatcher_TellsWhenItNoticedAChange(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	ch := listen(startWatcher(t, root, fakeDirLister{dirs: []string{root}}), "a")
+	start := time.Now()
+	tree(t, root, "Hoge.swift", "Added/Fuga.swift")
+	for range 2 {
+		change := <-ch
+		if change.At.Before(start) || change.At.After(time.Now()) {
+			t.Errorf("%s was noticed at %v, want after %v", change.Path, change.At, start)
+		}
 	}
 }

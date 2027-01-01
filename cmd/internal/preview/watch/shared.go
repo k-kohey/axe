@@ -20,16 +20,44 @@ type SharedWatcher struct {
 	root string
 	dirs DirLister
 
-	// watchers hold the directories at an even and an odd depth, see watcherOf.
+	// watchers hold the directories at an even and an odd depth, see watch. Only the goroutine of
+	// loop uses them and the next two fields, once it runs.
 	watchers [2]*fsnotify.Watcher
+	all      []*fsnotify.Watcher // also those that were in watchers before
+	moved    map[string]bool     // directories that were moved away from a path that watchers know
+
+	notices chan notice
 
 	mu        sync.Mutex
-	listeners map[string]chan<- string // streamID → fileChangeCh
+	listeners map[string]chan<- Change // streamID → fileChangeCh
 	cancel    context.CancelFunc
-	done      chan struct{} // closed when the event loop exits
+	running   sync.WaitGroup
 }
 
-// ignoreTimeout limits how long a new directory can hold up the events of the others.
+// Change tells that a Swift file was saved, or moved to Path with the content that it had before.
+type Change struct {
+	Path string
+	// At is when the watcher noticed it. Listeners that are busy receive it later.
+	At time.Time
+}
+
+// notice is an event of SharedWatcher.watchers[watcher].
+type notice struct {
+	fsnotify.Event
+	watcher int
+	at      time.Time
+}
+
+// noticeBuffer is the number of events that can wait while new directories are examined. More hold
+// up fsnotify, but are not lost.
+const noticeBuffer = 1000
+
+// maxOtherFiles is the number of files that a new directory without Swift files may have to be
+// watched. Each of them takes a file descriptor on macOS, and axe cannot even read the source when
+// there are none left.
+const maxOtherFiles = 1000
+
+// ignoreTimeout limits how long new directories can hold up the events of the others.
 const ignoreTimeout = 5 * time.Second
 
 // NewSharedWatcher creates a SharedWatcher that monitors the directories containing
@@ -49,27 +77,24 @@ func NewSharedWatcher(ctx context.Context, watchRoot string, dl DirLister) (*Sha
 		}
 	}
 
+	ctx, cancel := context.WithCancel(ctx)
 	sw := &SharedWatcher{
 		root:      watchRoot,
 		dirs:      dl,
-		listeners: make(map[string]chan<- string),
-		done:      make(chan struct{}),
+		notices:   make(chan notice, noticeBuffer),
+		listeners: make(map[string]chan<- Change),
+		cancel:    cancel,
 	}
-	for i := range sw.watchers {
-		if sw.watchers[i], err = fsnotify.NewWatcher(); err != nil {
-			sw.closeWatchers()
-			return nil, err
-		}
+	if err := sw.renewWatchers(ctx); err != nil {
+		sw.Close()
+		return nil, err
 	}
 	for _, d := range withParents(watchRoot, watchDirs) {
-		if err := sw.watcherOf(d).Add(d); err != nil {
+		if err := sw.watch(ctx, d); err != nil {
 			slog.Debug("Cannot watch directory", "path", d, "err", err)
 		}
 	}
-
-	loopCtx, cancel := context.WithCancel(ctx)
-	sw.cancel = cancel
-	go sw.loop(loopCtx)
+	sw.running.Go(func() { sw.loop(ctx) })
 	return sw, nil
 }
 
@@ -88,16 +113,71 @@ func withParents(root string, dirs []string) []string {
 	return all
 }
 
-// watcherOf returns the watcher for dir, which is never that of its parent: on macOS, fsnotify also
-// watches the subdirectories of each directory, but only for their removal. It renews that whenever
-// the parent changes, and if this happens while the subdirectory is added to the same watcher, new
-// files in it can go unnoticed for good.
-func (sw *SharedWatcher) watcherOf(dir string) *fsnotify.Watcher {
-	return sw.watchers[strings.Count(filepath.Clean(dir), string(filepath.Separator))%2]
+// watch starts to watch dir, if it does not already.
+//
+// The watcher for dir is never that of its parent: on macOS, fsnotify also watches the
+// subdirectories of each directory, but only for their removal. It renews that whenever the parent
+// changes, and if this happens while the subdirectory is added to the same watcher, new files in it
+// can go unnoticed for good.
+func (sw *SharedWatcher) watch(ctx context.Context, dir string) error {
+	if sw.moved[dir] {
+		if err := sw.renewWatchers(ctx); err != nil {
+			return err
+		}
+	}
+	return sw.watchers[watcherOf(dir)].Add(dir)
+}
+
+func watcherOf(dir string) int {
+	return strings.Count(dir, string(filepath.Separator)) % 2
+}
+
+// renewWatchers replaces the watchers for directories that are added from now on.
+//
+// When a directory is moved away, fsnotify keeps watching its files under their old paths, and takes
+// those for the ones in a successor at the same path. Its Remove would end that, but must not be
+// called while there can be events: it closes files that another thread is waiting for, and now and
+// then that call never returns from the kernel of macOS 27. Not even SIGKILL ends the process then.
+func (sw *SharedWatcher) renewWatchers(ctx context.Context) error {
+	for i := range sw.watchers {
+		watcher, err := fsnotify.NewWatcher()
+		if err != nil {
+			return err
+		}
+		sw.watchers[i] = watcher
+		sw.all = append(sw.all, watcher)
+		sw.running.Go(func() { sw.forward(ctx, i, watcher) })
+	}
+	sw.moved = make(map[string]bool)
+	return nil
+}
+
+// forward passes on the events of watcher, which is or was sw.watchers[i].
+func (sw *SharedWatcher) forward(ctx context.Context, i int, watcher *fsnotify.Watcher) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case err, ok := <-watcher.Errors:
+			if !ok {
+				return
+			}
+			slog.Warn("Shared watcher error", "err", err)
+		case event, ok := <-watcher.Events:
+			if !ok {
+				return
+			}
+			select {
+			case sw.notices <- notice{event, i, time.Now()}:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}
 }
 
 // AddListener registers a stream to receive file change paths.
-func (sw *SharedWatcher) AddListener(streamID string, ch chan<- string) {
+func (sw *SharedWatcher) AddListener(streamID string, ch chan<- Change) {
 	sw.mu.Lock()
 	defer sw.mu.Unlock()
 	sw.listeners[streamID] = ch
@@ -110,60 +190,55 @@ func (sw *SharedWatcher) RemoveListener(streamID string) {
 	delete(sw.listeners, streamID)
 }
 
-// Close stops the event loop and releases the underlying fsnotify.Watchers.
+// Close stops the event loop and releases the underlying fsnotify.Watchers. This closes files like
+// Remove does (see renewWatchers), but only once, and it has never been seen to hang.
 func (sw *SharedWatcher) Close() {
 	sw.cancel()
-	<-sw.done
-	sw.closeWatchers()
-}
-
-func (sw *SharedWatcher) closeWatchers() {
-	for _, watcher := range sw.watchers {
-		if watcher != nil {
-			_ = watcher.Close()
-		}
+	sw.running.Wait()
+	for _, watcher := range sw.all {
+		_ = watcher.Close()
 	}
 }
 
-// loop handles the events of the watchers, one at a time.
+// loop handles all events that are waiting at once, because looking at new directories one by one
+// takes long when there are many.
 func (sw *SharedWatcher) loop(ctx context.Context) {
-	defer close(sw.done)
 	for {
-		var event fsnotify.Event
-		var err error
-		ok := true
 		select {
 		case <-ctx.Done():
 			return
-		case event, ok = <-sw.watchers[0].Events:
-		case event, ok = <-sw.watchers[1].Events:
-		case err, ok = <-sw.watchers[0].Errors:
-		case err, ok = <-sw.watchers[1].Errors:
+		case first := <-sw.notices:
+			notices := []notice{first}
+			for range len(sw.notices) {
+				notices = append(notices, <-sw.notices)
+			}
+			sw.handle(ctx, notices)
 		}
-		if !ok {
-			return
-		}
-		if err != nil {
-			slog.Warn("Shared watcher error", "err", err)
-			continue
-		}
-		sw.handle(ctx, event)
 	}
 }
 
-// handle filters for .swift Write/Create, and broadcasts the cleaned file path to all listeners
-// with non-blocking sends. It also starts to watch new directories.
-func (sw *SharedWatcher) handle(ctx context.Context, event fsnotify.Event) {
-	// A directory that was moved away or removed can have a successor already, for which there may
-	// be no event of its own.
-	if event.Has(fsnotify.Create|fsnotify.Rename|fsnotify.Remove) && isDir(event.Name) {
-		sw.watchNew(ctx, event.Name)
-		return
+// handle filters for .swift Write/Create, and broadcasts the file paths to all listeners
+// with non-blocking sends. Then it starts to watch new directories.
+func (sw *SharedWatcher) handle(ctx context.Context, notices []notice) {
+	var dirs []string
+	for _, n := range notices {
+		// Other watchers than that of the directory itself also report this, maybe much later.
+		if n.Has(fsnotify.Rename) && n.watcher == watcherOf(n.Name) {
+			sw.moved[n.Name] = true
+		}
+		// A directory that was moved away or removed can have a successor already, for which there
+		// may be no event of its own.
+		if n.Has(fsnotify.Create|fsnotify.Rename|fsnotify.Remove) && isDir(n.Name) {
+			dirs = append(dirs, n.Name)
+		} else if isSwift(n.Name) && n.Has(fsnotify.Write|fsnotify.Create) {
+			sw.broadcast(Change{n.Name, n.at})
+		}
 	}
-	if strings.HasSuffix(event.Name, ".swift") && event.Has(fsnotify.Write|fsnotify.Create) {
-		sw.broadcast(filepath.Clean(event.Name))
-	}
+	slices.Sort(dirs)
+	sw.watchNew(ctx, slices.Compact(dirs))
 }
+
+func isSwift(path string) bool { return strings.HasSuffix(path, ".swift") }
 
 // isDir returns false for symlinks: neither git nor WalkSwiftFiles follows them.
 func isDir(path string) bool {
@@ -171,17 +246,23 @@ func isDir(path string) bool {
 	return err == nil && info.IsDir()
 }
 
-// watchNew watches a directory that did not exist at the start, and all directories below it: they
+// watchNew watches directories that did not exist at the start, and all directories below them: they
 // may get their first .swift file later. It reports the files that are already there.
-func (sw *SharedWatcher) watchNew(ctx context.Context, dir string) {
-	for level := []string{filepath.Clean(dir)}; len(level) > 0; {
+func (sw *SharedWatcher) watchNew(ctx context.Context, dirs []string) {
+	for len(dirs) > 0 {
 		var below []string
-		for _, dir := range sw.withoutIgnored(ctx, level) {
-			// Before looking into it, so that nothing that is created in between is missed.
-			if err := sw.addAgain(dir); err != nil {
-				slog.Debug("Cannot watch directory", "path", dir, "err", err)
-				continue
+		for _, dir := range sw.withoutIgnored(ctx, dirs) {
+			if ctx.Err() != nil {
+				return
 			}
+			if hasManyOtherFiles(dir) {
+				slog.Info("New directory has too many files to watch it", "path", dir)
+			} else if err := sw.watch(ctx, dir); err != nil {
+				// Also if a file disappears meanwhile, like the temporary ones that many programs
+				// write before they replace a file. That is an event for which fsnotify looks again.
+				slog.Debug("Cannot watch directory", "path", dir, "err", err)
+			}
+			// After it is watched, so that nothing that is created in between is missed.
 			entries, err := os.ReadDir(dir)
 			if err != nil {
 				slog.Debug("Cannot read new directory", "path", dir, "err", err)
@@ -190,32 +271,19 @@ func (sw *SharedWatcher) watchNew(ctx context.Context, dir string) {
 				path := filepath.Join(dir, entry.Name())
 				if entry.IsDir() {
 					below = append(below, path)
-				} else if strings.HasSuffix(path, ".swift") {
-					sw.broadcast(path)
+				} else if isSwift(path) {
+					sw.broadcast(Change{path, time.Now()})
 				}
 			}
 		}
-		level = below
+		dirs = below
 	}
 }
 
-// addAgain watches dir, even if fsnotify still has watches of a directory that was at this path
-// before. When a directory is moved away, fsnotify keeps watching its files under their old paths,
-// and takes those for the ones in its successor. Only Remove ends them, but it ignores a directory
-// that is not watched itself.
-func (sw *SharedWatcher) addAgain(dir string) error {
-	watcher := sw.watcherOf(dir)
-	var err error
-	// Add gives up when a file disappears while it looks at the directory, like the temporary ones
-	// that many programs write before they replace a file.
-	for range 3 {
-		_ = watcher.Add(dir)
-		_ = watcher.Remove(dir)
-		if err = watcher.Add(dir); err == nil || !isDir(dir) {
-			break
-		}
-	}
-	return err
+func hasManyOtherFiles(dir string) bool {
+	entries, err := os.ReadDir(dir)
+	return err == nil && len(entries) > maxOtherFiles &&
+		!slices.ContainsFunc(entries, func(entry os.DirEntry) bool { return isSwift(entry.Name()) })
 }
 
 // withoutIgnored returns those of dirs that can have source code of the project. Without git, or
@@ -235,15 +303,15 @@ func (sw *SharedWatcher) withoutIgnored(ctx context.Context, dirs []string) []st
 	return slices.DeleteFunc(dirs, func(dir string) bool { return slices.Contains(ignored, dir) })
 }
 
-// broadcast sends a file path to all registered listeners.
+// broadcast sends a change to all registered listeners.
 // Non-blocking: if a listener's channel is full, the event is dropped
 // (the stream will pick up the change on the next event).
-func (sw *SharedWatcher) broadcast(path string) {
+func (sw *SharedWatcher) broadcast(change Change) {
 	sw.mu.Lock()
 	defer sw.mu.Unlock()
 	for _, ch := range sw.listeners {
 		select {
-		case ch <- path:
+		case ch <- change:
 		default:
 		}
 	}

@@ -13,6 +13,7 @@ import (
 	"strconv"
 
 	"github.com/k-kohey/axe/internal/preview/analysis"
+	"github.com/k-kohey/axe/internal/preview/watch"
 )
 
 // watchState holds mutable state for the watch loop. Only the goroutine of the loop may use it.
@@ -198,13 +199,17 @@ func (ws *watchState) upToDate() bool {
 	return !ws.previewFailed && !slices.ContainsFunc(ws.sources(ws.target), ws.outdated)
 }
 
-// relevantChanges returns those of the changed files that the loop has to react to.
-func (ws *watchState) relevantChanges(paths []string) []string {
-	for _, path := range paths {
-		ws.built.noteMoved(path)
-		ws.seen.noteMoved(path)
+// relevantChanges returns the paths of those changes that the loop has to react to.
+func (ws *watchState) relevantChanges(changes []watch.Change) []string {
+	paths := make([]string, len(changes))
+	for i, change := range changes {
+		paths[i] = change.Path
+		if !change.At.Before(ws.built.start) { // otherwise the app has it, and it was only received late
+			ws.built.noteMoved(change.Path)
+			ws.seen.noteMoved(change.Path)
+		}
 		if ws.target.depGraph == nil {
-			ws.built.content(path) // makes it one of the sources
+			ws.built.content(change.Path) // makes it one of the sources
 		}
 	}
 	if ws.upToDate() {
