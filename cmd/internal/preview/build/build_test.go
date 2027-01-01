@@ -369,7 +369,7 @@ func TestXcodebuildArguments(t *testing.T) {
 			if !slices.Equal(r.fetchArgs, fetch) {
 				t.Errorf("command for the settings = %q, want %q", r.fetchArgs, fetch)
 			}
-			build := slices.Concat([]string{"xcodebuild", "build"}, tt.want, []string{
+			build := slices.Concat([]string{"xcodebuild", "build", "-quiet"}, tt.want, []string{
 				"-destination", "generic/platform=iOS Simulator",
 				"-derivedDataPath", dirs.Build,
 				"ARCHS=arm64",

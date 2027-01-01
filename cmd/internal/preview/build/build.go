@@ -168,7 +168,9 @@ func Run(ctx context.Context, pc ProjectConfig, dirs ProjectDirs, r Runner) erro
 	defer lock.Unlock()
 
 	args := append(
-		[]string{"xcodebuild", "build"},
+		// Quiet, because the output is only shown if the build fails, and then the errors were lost
+		// in hundreds of lines. Errors of build scripts and of the linker are still in it.
+		[]string{"xcodebuild", "build", "-quiet"},
 		pc.XcodebuildArgs()...,
 	)
 	args = append(args,
