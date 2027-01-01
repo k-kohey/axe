@@ -101,7 +101,7 @@ export function activate(
 					const msg = event.streamStopped.diagnostic
 						? `${event.streamStopped.message}\n${event.streamStopped.diagnostic}`
 						: event.streamStopped.message || event.streamStopped.reason;
-					webviewPanel.postStatus(event.streamId, `Error: ${msg}`);
+					webviewPanel.postError(event.streamId, `Error: ${msg}`);
 					card.failed = true;
 				}
 			} else if (isStreamStatus(event)) {

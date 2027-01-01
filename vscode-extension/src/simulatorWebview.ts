@@ -129,6 +129,11 @@ export class SimulatorWebviewPanel {
 		this.panel?.webview.postMessage({ type: "status", streamId, phase });
 	}
 
+	/** Show on a card why its stream has ended. */
+	postError(streamId: string, text: string): void {
+		this.panel?.webview.postMessage({ type: "error", streamId, text });
+	}
+
 	/** Show the Next button on a card (when previewCount > 1). */
 	showNextButton(streamId: string): void {
 		this.panel?.webview.postMessage({ type: "showNextButton", streamId });

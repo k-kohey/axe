@@ -2,7 +2,7 @@ import * as assert from "node:assert";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as vm from "node:vm";
-import { SimulatorWebviewPanel } from "../simulatorWebview";
+import { parseMessage, SimulatorWebviewPanel } from "../simulatorWebview";
 import { host } from "./fakeVscode";
 
 const htmlPath = path.resolve(__dirname, "..", "..", "media", "simulator.html");
@@ -21,7 +21,16 @@ class FakeElement {
 		toggle: (name: string, on: boolean) =>
 			on ? this.classes.add(name) : this.classes.delete(name),
 	};
-	addEventListener(): void {}
+	private readonly listeners = new Map<string, (event: object) => void>();
+	addEventListener(type: string, listener: (event: object) => void): void {
+		this.listeners.set(type, listener);
+	}
+	fire(type: string, event: object = {}): void {
+		this.listeners.get(type)?.({ preventDefault() {}, ...event });
+	}
+	getBoundingClientRect() {
+		return { left: 10, top: 20, width: 100, height: 200 };
+	}
 	querySelector(selector: string): FakeElement {
 		const child = this.children.get(selector) ?? new FakeElement();
 		this.children.set(selector, child);
@@ -29,25 +38,33 @@ class FakeElement {
 	}
 }
 
-/** Runs the script of simulator.html with one card, and returns the card and a way to post to it. */
-function openCard(): { card: FakeElement; post: (message: object) => void } {
+/** Runs the script of simulator.html with one card. */
+function openCard() {
 	const script = /<script>([\s\S]*)<\/script>/.exec(
 		fs.readFileSync(htmlPath, "utf-8"),
 	);
 	assert.ok(script);
 	const card = new FakeElement();
 	card.querySelector(".device-frame").style.display = "none";
+	const page = new FakeElement();
+	/** What the page sends to the extension. */
+	const sent: unknown[] = [];
+	const frames: (() => void)[] = [];
 	let isAdded = false;
 	let listener: (event: { data: object }) => void = () => {};
 	vm.runInNewContext(script[1], {
-		acquireVsCodeApi: () => ({ postMessage() {} }),
+		acquireVsCodeApi: () => ({
+			postMessage: (message: object) => sent.push({ ...message }),
+		}),
+		requestAnimationFrame: (callback: () => void) => frames.push(callback),
 		window: {
 			addEventListener: (_type: string, l: typeof listener) => {
 				listener = l;
 			},
 		},
 		document: {
-			addEventListener() {},
+			addEventListener: page.addEventListener.bind(page),
+			querySelectorAll: () => [card],
 			getElementById: () => ({
 				appendChild: () => {
 					isAdded = true;
@@ -64,7 +81,10 @@ function openCard(): { card: FakeElement; post: (message: object) => void } {
 	const post = (message: object) =>
 		listener({ data: { streamId: "stream-a", ...message } });
 	post({ type: "addCard" });
-	return { card, post };
+	const drawFrame = () => {
+		for (const callback of frames.splice(0)) callback();
+	};
+	return { card, post, page, sent, drawFrame };
 }
 
 suite("simulator.html", () => {
@@ -121,6 +141,65 @@ suite("simulator.html", () => {
 		post({ type: "frame", data: "" });
 		assert.strictEqual(overlay.style.display, "none");
 	});
+
+	test("an error replaces the preview and the progress", () => {
+		const { card, post } = openCard();
+		const label = card.querySelector(".status-mini");
+		post({ type: "status", phase: "building" });
+		assert.ok(label.classes.has("loading"));
+		post({ type: "frame", data: "" });
+
+		post({ type: "error", text: "Error: no such module" });
+		const overlay = card.querySelector(".status-overlay");
+		assert.strictEqual(
+			card.querySelector(".status-text").textContent,
+			"Error: no such module",
+		);
+		assert.strictEqual(
+			card.querySelector(".device-frame").style.display,
+			"none",
+		);
+		assert.strictEqual(overlay.style.display, "");
+		assert.ok(overlay.classes.has("failed"), "hides the spinner");
+		assert.ok(!label.classes.has("loading"));
+
+		post({ type: "status", phase: "building" });
+		assert.ok(!overlay.classes.has("failed"));
+	});
+
+	test("the extension understands what the page sends", () => {
+		const { card, page, sent, drawFrame } = openCard();
+		const streamId = "stream-a";
+
+		for (const name of ["remove", "device", "rebuild", "next"]) {
+			card.querySelector(`.btn-${name}`).fire("click");
+		}
+		page.fire("keypress", { key: "Enter" });
+		page.fire("keypress", { key: "a" });
+		const image = card.querySelector(".preview-image");
+		image.fire("mousemove", { clientX: 10, clientY: 20 }); // no button pressed
+		image.fire("mousedown", { clientX: 60, clientY: 70 });
+		image.fire("mousemove", { clientX: 35, clientY: 120 });
+		image.fire("mousemove", { clientX: 36, clientY: 121 }); // same frame
+		drawFrame();
+		image.fire("mouseup", { clientX: 110, clientY: 20 });
+		image.fire("mouseleave", { clientX: 500, clientY: 20 }); // already up
+		image.fire("mousedown", { clientX: 10, clientY: 20 });
+		image.fire("mouseleave", { clientX: 500, clientY: -5 });
+
+		assert.deepStrictEqual(sent.map(parseMessage), [
+			{ type: "removeStream", streamId },
+			{ type: "changeDevice", streamId },
+			{ type: "forceRebuild", streamId },
+			{ type: "nextPreview", streamId },
+			{ type: "text", streamId, value: "a" },
+			{ type: "touchDown", streamId, x: 0.5, y: 0.25 },
+			{ type: "touchMove", streamId, x: 0.25, y: 0.5 },
+			{ type: "touchUp", streamId, x: 1, y: 0 },
+			{ type: "touchDown", streamId, x: 0, y: 0 },
+			{ type: "touchUp", streamId, x: 1, y: 0 },
+		]);
+	});
 });
 
 suite("SimulatorWebviewPanel", () => {
@@ -157,6 +236,7 @@ suite("SimulatorWebviewPanel", () => {
 		webview.addCard("a", "iPhone", "HogeView.swift");
 		webview.postStatus("a", "building");
 		webview.postFrame("a", "AAAA");
+		webview.postError("a", "Error");
 		webview.showNextButton("a");
 		webview.removeCard("a");
 		assert.deepStrictEqual(panelOf(0).posted, [
@@ -168,6 +248,7 @@ suite("SimulatorWebviewPanel", () => {
 			},
 			{ type: "status", streamId: "a", phase: "building" },
 			{ type: "frame", streamId: "a", data: "AAAA" },
+			{ type: "error", streamId: "a", text: "Error" },
 			{ type: "showNextButton", streamId: "a" },
 			{ type: "removeCard", streamId: "a" },
 		]);
