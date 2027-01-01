@@ -173,6 +173,7 @@ func TestSelectPreview(t *testing.T) {
 		{"title", "Dark", 1},
 		{"first index", "0", 0},
 		{"last index", "4", 4},
+		{"number as the title", "2024", 3},
 		{"index too high", "5", -1},
 		{"negative index", "-1", -1},
 		{"unknown title", "dark", -1},
