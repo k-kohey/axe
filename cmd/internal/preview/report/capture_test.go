@@ -452,6 +452,7 @@ func TestReport_Interrupted(t *testing.T) {
 				return wait(ctx)
 			}
 		},
+		"before it tries again": func() func(context.Context, int, string) error { return failing("A.swift#1", 1, errCrash) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			eachVariant(t, func(t *testing.T, concurrency int) {

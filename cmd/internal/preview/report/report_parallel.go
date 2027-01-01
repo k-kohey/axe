@@ -182,6 +182,7 @@ func runParallelCapture(ctx context.Context, opts ReportOptions, blocks []fileBl
 						}
 						resultMu.Unlock()
 						if err := sleepWithContext(ctx, time.Duration(job.retryCount)*500*time.Millisecond); err != nil {
+							queue.Finish() // or the other workers wait for this job
 							return
 						}
 						queue.Retry(job)
