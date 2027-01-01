@@ -83,6 +83,17 @@ Useful endpoints:
 - `GET /v1/sessions/{session_id}/events`
 - `GET /v1/sessions/{session_id}/video`
 
+Errors have a JSON body like `{"error":"invalid argument: runtime is required"}`:
+
+| HTTP status | gRPC code | Meaning |
+|---|---|---|
+| `400` | `InvalidArgument` | The request has to be changed: something is missing, the path is not that of an app, or the text has characters that a US keyboard does not have |
+| `404` | `NotFound` | There is no such session |
+| `500` | any other | Something else went wrong, such as a command of Xcode |
+
+Creating a session, installing and launching can take minutes. If a simulator hangs, it can
+take ten minutes or more until such a request fails.
+
 Health check:
 
 ```sh

@@ -11,6 +11,8 @@ import (
 	pb "github.com/k-kohey/axe/internal/idb/idbproto"
 )
 
+const textWithoutKeys = "あ"
+
 // fakeIDBClient is a connection to a simulator with a screen of 390 x 844 points.
 type fakeIDBClient struct {
 	companion  *fakeCompanion
@@ -76,7 +78,12 @@ func (c *fakeIDBClient) Swipe(_ context.Context, startX, startY, endX, endY, sec
 	return c.record("swipe %g,%g to %g,%g in %gs", startX, startY, endX, endY, seconds)
 }
 
-func (c *fakeIDBClient) Text(_ context.Context, text string) error { return c.record("text %s", text) }
+func (c *fakeIDBClient) Text(_ context.Context, text string) error {
+	if text == textWithoutKeys {
+		return fmt.Errorf("cannot type: %w", idb.ErrNoKey)
+	}
+	return c.record("text %s", text)
+}
 
 func (c *fakeIDBClient) Screenshot(ctx context.Context) ([]byte, error) {
 	if c.hangs {

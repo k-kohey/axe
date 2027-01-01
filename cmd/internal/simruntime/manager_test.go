@@ -121,27 +121,21 @@ func TestCreateSession_WithAnApp(t *testing.T) {
 func TestCreateSession_LeavesNothingBehindWithoutASession(t *testing.T) {
 	t.Parallel()
 	app := newApp(t, "v1")
-	empty := t.TempDir()
-	withApp := func(path string) func(*CreateSessionRequest) {
-		return func(r *CreateSessionRequest) { r.Target.AppBundle = &AppBundle{Path: path} }
-	}
 	tests := map[string]struct {
 		breaking func(*fakeMac)
 		request  func(*CreateSessionRequest)
 	}{
-		"boot fails":                {func(mac *fakeMac) { mac.failNext(boot, 4) }, nil},
-		"boot is canceled":          {func(mac *fakeMac) { mac.hangNext(boot) }, nil},
-		"idb does not start":        {func(mac *fakeMac) { mac.failNext(connect, 1) }, nil},
-		"idb is canceled":           {func(mac *fakeMac) { mac.hangNext(connect) }, nil},
-		"idb does not answer":       {func(mac *fakeMac) { mac.failNext(screenSize, 1) }, nil},
-		"idb answer is canceled":    {func(mac *fakeMac) { mac.hangNext(screenSize) }, nil},
-		"installation fails":        {func(mac *fakeMac) { mac.failNext(install, 1) }, nil},
-		"installation is canceled":  {func(mac *fakeMac) { mac.hangNext(install) }, nil},
-		"launch fails":              {func(mac *fakeMac) { mac.failNext(launch, 1) }, nil},
-		"launch is canceled":        {func(mac *fakeMac) { mac.hangNext(launch) }, nil},
-		"the app has no Info.plist": {nil, withApp(empty)},
-		"the app has no path":       {nil, withApp("")},
-		"no such simulator":         {nil, func(r *CreateSessionRequest) { r.DeviceUDID = "DEVICE-3" }},
+		"boot fails":               {func(mac *fakeMac) { mac.failNext(boot, 4) }, nil},
+		"boot is canceled":         {func(mac *fakeMac) { mac.hangNext(boot) }, nil},
+		"idb does not start":       {func(mac *fakeMac) { mac.failNext(connect, 1) }, nil},
+		"idb is canceled":          {func(mac *fakeMac) { mac.hangNext(connect) }, nil},
+		"idb does not answer":      {func(mac *fakeMac) { mac.failNext(screenSize, 1) }, nil},
+		"idb answer is canceled":   {func(mac *fakeMac) { mac.hangNext(screenSize) }, nil},
+		"installation fails":       {func(mac *fakeMac) { mac.failNext(install, 1) }, nil},
+		"installation is canceled": {func(mac *fakeMac) { mac.hangNext(install) }, nil},
+		"launch fails":             {func(mac *fakeMac) { mac.failNext(launch, 1) }, nil},
+		"launch is canceled":       {func(mac *fakeMac) { mac.hangNext(launch) }, nil},
+		"no such simulator":        {nil, func(r *CreateSessionRequest) { r.DeviceUDID = "DEVICE-3" }},
 	}
 	for name, tt := range tests {
 		for _, reuse := range []bool{false, true} {
@@ -150,8 +144,9 @@ func TestCreateSession_LeavesNothingBehindWithoutASession(t *testing.T) {
 				withFakeMac(t, func(t *testing.T, mac *fakeMac) {
 					m := mac.manager(reuse)
 					defer m.Shutdown(t.Context())
-					request := CreateSessionRequest{DeviceUDID: testUDID, NoHeadless: true}
-					withApp(app)(&request)
+					request := CreateSessionRequest{
+						DeviceUDID: testUDID, NoHeadless: true, Target: LaunchTarget{AppBundle: &AppBundle{Path: app}},
+					}
 					if tt.request != nil {
 						tt.request(&request)
 					}
@@ -256,10 +251,13 @@ func TestCreateSession_RejectsIncompleteRequests(t *testing.T) {
 	withFakeMac(t, func(t *testing.T, mac *fakeMac) {
 		m := mac.manager(false)
 		for want, request := range map[string]CreateSessionRequest{
-			"device type": {Runtime: testRuntime},
-			"runtime":     {DeviceType: testDeviceType},
+			"device type":     {Runtime: testRuntime},
+			"runtime":         {DeviceType: testDeviceType},
+			"app bundle path": {DeviceUDID: testUDID, Target: LaunchTarget{AppBundle: &AppBundle{BundleID: testBundleID}}},
+			"bundle id":       {DeviceUDID: testUDID, Target: LaunchTarget{InstalledApp: &InstalledApp{}}},
+			"Info.plist":      {DeviceUDID: testUDID, Target: LaunchTarget{AppBundle: &AppBundle{Path: t.TempDir()}}},
 		} {
-			if _, err := m.CreateSession(t.Context(), request); err == nil || !strings.Contains(err.Error(), want) {
+			if _, err := m.CreateSession(t.Context(), request); !errors.Is(err, ErrInvalidArgument) || !strings.Contains(err.Error(), want) {
 				t.Errorf("without a %s: %v", want, err)
 			}
 		}
@@ -294,8 +292,8 @@ func TestManager_RejectsUnusableCalls(t *testing.T) {
 		id := mac.start(m, mac.app("v1"))
 		mac.calls()
 		for _, name := range []string{"InstallApp", "LaunchApp", "TerminateApp"} {
-			if err := calls[name](id, ""); err == nil {
-				t.Errorf("%s works without an app", name)
+			if err := calls[name](id, ""); !errors.Is(err, ErrInvalidArgument) {
+				t.Errorf("%s without an app: %v", name, err)
 			}
 		}
 		mac.expectCalls("calls without an app")
@@ -916,12 +914,12 @@ func TestInstallApp_ReportsAppThatCannotBeInstalled(t *testing.T) {
 		id := mac.start(m, mac.app("v1"))
 		mac.calls()
 		mac.failNext(install, 1)
-		if err := m.InstallApp(t.Context(), id, mac.app("v2")); err == nil {
-			t.Error("InstallApp succeeded")
+		if err := m.InstallApp(t.Context(), id, mac.app("v2")); err == nil || errors.Is(err, ErrInvalidArgument) {
+			t.Errorf("InstallApp() = %v, want an error that does not blame the request", err)
 		}
 		mac.expectCalls("installation in a session that works", install)
-		if err := m.InstallApp(t.Context(), id, t.TempDir()); err == nil {
-			t.Error("InstallApp accepts a directory without an app")
+		if err := m.InstallApp(t.Context(), id, t.TempDir()); !errors.Is(err, ErrInvalidArgument) {
+			t.Errorf("InstallApp of a directory without an app: %v", err)
 		}
 	})
 }

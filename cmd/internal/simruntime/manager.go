@@ -127,11 +127,8 @@ func (m *RuntimeManager) ListDevices(ctx context.Context) ([]DeviceType, error) 
 }
 
 func (m *RuntimeManager) CreateSession(ctx context.Context, req CreateSessionRequest) (*SessionInfo, error) {
-	if req.DeviceUDID == "" && req.DeviceType == "" {
-		return nil, fmt.Errorf("device type is required")
-	}
-	if req.DeviceUDID == "" && req.Runtime == "" {
-		return nil, fmt.Errorf("runtime is required")
+	if err := req.validate(); err != nil {
+		return nil, err
 	}
 	id, err := newSessionID()
 	if err != nil {
@@ -294,9 +291,6 @@ func (m *RuntimeManager) connectIDB(ctx context.Context, s *Session) error {
 func (m *RuntimeManager) prepareLaunchTarget(ctx context.Context, s *Session, target LaunchTarget) (string, error) {
 	switch {
 	case target.AppBundle != nil:
-		if target.AppBundle.Path == "" {
-			return "", fmt.Errorf("app bundle path is required")
-		}
 		s.publish(Event{SessionID: s.id, Time: time.Now(), Status: &StatusEvent{Phase: "installing"}})
 		if err := m.installApp(ctx, s, target.AppBundle.Path); err != nil {
 			return "", err
@@ -344,7 +338,7 @@ func (m *RuntimeManager) InstallApp(ctx context.Context, id, appPath string) err
 		return err
 	}
 	if appPath == "" {
-		return fmt.Errorf("app path is required")
+		return missing("app path")
 	}
 	s.publish(Event{SessionID: id, Time: time.Now(), Status: &StatusEvent{Phase: "installing"}})
 	return m.installApp(ctx, s, appPath)
@@ -385,7 +379,7 @@ func (m *RuntimeManager) LaunchApp(ctx context.Context, id, bundleID string, env
 		return 0, err
 	}
 	if bundleID == "" {
-		return 0, fmt.Errorf("bundle id is required")
+		return 0, missing("bundle id")
 	}
 	s.publish(Event{SessionID: id, Time: time.Now(), Status: &StatusEvent{Phase: "launching"}})
 	pid, err := m.launchApp(ctx, s, bundleID, env, args)
@@ -402,7 +396,7 @@ func (m *RuntimeManager) TerminateApp(ctx context.Context, id, bundleID string) 
 		return err
 	}
 	if bundleID == "" {
-		return fmt.Errorf("bundle id is required")
+		return missing("bundle id")
 	}
 	return m.terminateApp(ctx, s.deviceUDID, bundleID, terminateTimeout)
 }

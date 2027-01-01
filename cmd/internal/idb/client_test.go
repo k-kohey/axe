@@ -3,6 +3,7 @@ package idb
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"slices"
@@ -276,8 +277,8 @@ func TestText_UnknownCharacter(t *testing.T) {
 	t.Parallel()
 	companion := newFakeCompanion()
 	client := companion.connect(t)
-	if err := client.Text(t.Context(), "aあ"); err == nil || !strings.Contains(err.Error(), "あ") {
-		t.Errorf("error = %v, want one that names the character", err)
+	if err := client.Text(t.Context(), "aあ"); !errors.Is(err, ErrNoKey) || !strings.Contains(err.Error(), "あ") {
+		t.Errorf("error = %v, want ErrNoKey with the character", err)
 	}
 	if err := client.Text(t.Context(), "b"); err != nil {
 		t.Fatal(err)
