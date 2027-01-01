@@ -2,6 +2,7 @@ package preview
 
 import (
 	"context"
+	"fmt"
 	"github.com/k-kohey/axe/internal/preview/build"
 	"os"
 	"path/filepath"
@@ -258,6 +259,54 @@ struct V: View {
 	// previewIndex 1 is valid for 2 previews, should not reset.
 	if ws.previewIndex != 1 {
 		t.Errorf("previewIndex = %d, want 1 (still valid)", ws.previewIndex)
+	}
+}
+
+// An edit can move the preview that is shown, and its name can look like an index.
+func TestUpdatePreviewCount_KeepsThePreview(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name, selector string
+		before, after  []string // titles
+		start          int      // index
+		want           int
+		wantSelector   string
+	}{
+		{"number as the title", "2024", []string{"A", "2024"}, []string{"A", "2024"}, 1, 1, "2024"},
+		{"preview before it removed", "C", []string{"A", "B", "C"}, []string{"B", "C"}, 2, 1, "C"},
+		{"preview before it added", "B", []string{"A", "B"}, []string{"New", "A", "B"}, 1, 2, "B"},
+		{"renamed", "B", []string{"A", "B", "C"}, []string{"A", "B2", "C"}, 1, 1, "1"},
+		{"removed", "B", []string{"A", "B"}, []string{"A"}, 1, 0, "0"},
+		{"index", "1", []string{"A", "B"}, []string{"New", "A", "B"}, 1, 1, "1"},
+		{"default", "", []string{"A", "B"}, []string{"New", "A", "B"}, 0, 0, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			path := filepath.Join(t.TempDir(), "V.swift")
+			write := func(titles []string) {
+				source := []byte("import SwiftUI\n")
+				for _, title := range titles {
+					source = fmt.Appendf(source, "#Preview(%q) { Text(\"\") }\n", title)
+				}
+				if err := os.WriteFile(path, source, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write(tt.before)
+			ws := newTestWatchState(nil)
+			ws.adopt(&previewTarget{sourceFile: path, code: readBaseline([]string{path})}, tt.selector)
+			if ws.previewIndex != tt.start {
+				t.Errorf("starts with preview %d, want %d", ws.previewIndex, tt.start)
+			}
+
+			write(tt.after)
+			ws.updatePreviewCount()
+
+			if ws.previewIndex != tt.want || ws.previewSelector != tt.wantSelector {
+				t.Errorf("preview = %d, %q, want %d, %q", ws.previewIndex, ws.previewSelector, tt.want, tt.wantSelector)
+			}
+		})
 	}
 }
 

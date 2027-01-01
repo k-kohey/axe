@@ -3,6 +3,7 @@ package analysis
 import (
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 )
 
@@ -21,8 +22,7 @@ func ExpressionPreview(expr string) PreviewBlock {
 	}
 }
 
-// SelectPreview selects a preview block by name or 0-based index string. A number that is no
-// index can be a name, as in #Preview("2024"). If selector is empty, returns the first block.
+// SelectPreview returns the preview block that PreviewIndex finds.
 func SelectPreview(blocks []PreviewBlock, selector string) (PreviewBlock, error) {
 	if len(blocks) == 0 {
 		return PreviewBlock{}, fmt.Errorf("no #Preview blocks found (PreviewProvider is not supported)")
@@ -39,22 +39,28 @@ func SelectPreview(blocks []PreviewBlock, selector string) (PreviewBlock, error)
 		}
 	}
 
-	if selector == "" {
-		return blocks[0], nil
+	i, err := PreviewIndex(blocks, selector)
+	if err != nil {
+		return PreviewBlock{}, err
 	}
+	return blocks[i], nil
+}
 
+// PreviewIndex finds a preview block by name or 0-based index string. A number that is no index can
+// be a name, as in #Preview("2024"). An empty selector stands for the first block.
+func PreviewIndex(blocks []PreviewBlock, selector string) (int, error) {
+	if selector == "" {
+		selector = "0"
+	}
 	idx, notNumber := strconv.Atoi(selector)
 	if notNumber == nil && idx >= 0 && idx < len(blocks) {
-		return blocks[idx], nil
+		return idx, nil
 	}
-
-	for _, b := range blocks {
-		if b.Title == selector {
-			return b, nil
-		}
+	if i := slices.IndexFunc(blocks, func(b PreviewBlock) bool { return b.Title == selector }); i >= 0 {
+		return i, nil
 	}
 	if notNumber == nil {
-		return PreviewBlock{}, fmt.Errorf("preview index %d out of range (0-%d)", idx, len(blocks)-1)
+		return 0, fmt.Errorf("preview index %d out of range (0-%d)", idx, len(blocks)-1)
 	}
-	return PreviewBlock{}, fmt.Errorf("no preview with title %q found", selector)
+	return 0, fmt.Errorf("no preview with title %q found", selector)
 }
