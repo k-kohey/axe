@@ -215,6 +215,13 @@ func TestSimulatorDefault(t *testing.T) {
 	if out := simulator(t, "default"); !strings.Contains(out, "(B)") {
 		t.Errorf("get after an error = %q, want B as before", out)
 	}
+	for _, args := range [][]string{{"--clear", "A"}, {"B", "--clear"}} {
+		_, err := axe(t, append([]string{"preview", "simulator", "default"}, args...)...)
+		assertError(t, err, "--clear cannot be used with a UDID")
+		if out := simulator(t, "default"); !strings.Contains(out, "(B)") {
+			t.Errorf("get after %q = %q, want B as before", args, out)
+		}
+	}
 
 	simctl.simulators = nil // deleted without axe
 	if out := simulator(t, "default"); !strings.HasPrefix(out, "B (not found") {
