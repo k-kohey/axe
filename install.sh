@@ -37,6 +37,10 @@ URL="https://github.com/${REPO}/releases/download/${VERSION}/${BINARY}"
 echo "Installing axe ${VERSION} (${OS}/${ARCH})..."
 
 mkdir -p "$INSTALL_DIR"
+if [ -d "${INSTALL_DIR}/axe" ]; then
+  echo "Error: ${INSTALL_DIR}/axe is a directory" >&2
+  exit 1
+fi
 # An axe can be running from the old file. Writing into that file could kill it, and a download that
 # is interrupted would leave a broken one. So the new file replaces it as a whole.
 DOWNLOAD="$(mktemp "${INSTALL_DIR}/.axe.XXXXXX")"
