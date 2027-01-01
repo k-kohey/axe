@@ -383,8 +383,8 @@ public struct Axe_Analysis_IndexFileData: Sendable {
   public var moduleName: String = String()
 
   /// Other files that define or extend the types which this file defines or extends, except for
-  /// types from outside of the project, and those with extensions whose members this file uses,
-  /// whatever they extend.
+  /// types from outside of the project, and those that declare what this file uses in an extension,
+  /// whatever it extends, or at the top level.
   public var relatedFiles: [String] = []
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()

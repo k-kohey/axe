@@ -60,7 +60,6 @@ private struct TypeRelations {
   var typeFiles: [String: Set<String>] = [:]  // type USR → files that define or extend it
   var definedTypes: Set<String> = []  // USRs of the types that the project defines
   var inheritedTypes: [String: Set<String>] = [:]  // USR of a type or extension → declared names
-  var extensionMembers: [String: Set<String>] = [:]  // member USR → files with it in an extension
 
   /// Returns the name of a type or of the type an extension extends, spelled like in the source
   /// ("Outer.Inner"). Types from outside of the project only have their own name.
@@ -88,16 +87,11 @@ private struct TypeRelations {
   ///
   /// Types from outside of the project are left out: nearly every file uses Color or String, so each
   /// file that extends them would become a dependency of nearly every preview. Their extensions are
-  /// found by the members that a file uses.
+  /// found by the members that a file uses, see looseDeclarations.
   func files(of typeUSRs: Set<String>) -> Set<String> {
     typeUSRs.intersection(definedTypes).reduce(into: []) {
       $0.formUnion(typeFiles[$1, default: []])
     }
-  }
-
-  /// Returns the files with an extension that defines one of the members.
-  func files(withMembers memberUSRs: Set<String>) -> Set<String> {
-    memberUSRs.reduce(into: []) { $0.formUnion(extensionMembers[$1, default: []]) }
   }
 }
 
@@ -109,8 +103,9 @@ private struct FileAccumulator {
   /// Types and protocols that the file defines or extends in moduleName. In other modules that
   /// compile it, its own types are different ones.
   var typeUSRs: Set<String> = []
-  /// Members that the file uses in moduleName, including those from outside of the project.
-  var usedMemberUSRs: Set<String> = []
+  /// Members, functions, variables and type aliases that the file uses in moduleName, including
+  /// those from outside of the project.
+  var usedUSRs: Set<String> = []
   var moduleName: String = ""
 }
 
@@ -217,11 +212,15 @@ func readIndexStore(
     .instanceMethod, .classMethod, .staticMethod,
     .constructor,
   ]
+  let looseKinds = memberKinds.union([.function, .variable, .typealias])
 
   var fileAccumulators: [String: FileAccumulator] = [:]
   var typeFileMap: [String: String] = [:]
   var getterPositions: [String: (line: Int, column: Int)] = [:]  // property USR → position
   var relations = TypeRelations()
+  // USR → files that declare it, for what no type leads to: members of extensions, and functions,
+  // variables and type aliases at the top level of a file.
+  var looseDeclarations: [String: Set<String>] = [:]
 
   let units = currentUnits(
     in: store, indexStorePath: indexStorePath, sourceRoot: sourceRoot, appModule: appModule)
@@ -324,20 +323,26 @@ func readIndexStore(
               )
             }
             fileAccumulators[mainFile]?.types[relatedSymbol.usr]?.membersByUSR[member.usr] = member
-            if relatedSymbol.kind == .extension {
-              relations.extensionMembers[member.usr, default: []].insert(mainFile)
-            }
           }
         }
       }
 
-      // --- Member uses ---
-      // Not only references count. A type that gets a default implementation from an extension of
-      // the protocol has an implicit occurrence of that member, without being a reference to it.
-      if !occurrence.roles.contains(.definition), memberKinds.contains(symbol.kind),
-        fileAccumulators[mainFile]?.moduleName == unit.moduleName
-      {
-        fileAccumulators[mainFile]?.usedMemberUSRs.insert(symbol.usr)
+      // --- Declarations that no type leads to, and their uses ---
+      if looseKinds.contains(symbol.kind) {
+        if occurrence.roles.contains(.definition) {
+          var isLoose = true
+          // swift-format-ignore: ReplaceForEachWithForLoop
+          occurrence.forEach { relatedSymbol, roles in
+            if roles.contains(.childOf), relatedSymbol.kind != .extension { isLoose = false }
+          }
+          if isLoose {
+            looseDeclarations[symbol.usr, default: []].insert(mainFile)
+          }
+        } else if fileAccumulators[mainFile]?.moduleName == unit.moduleName {
+          // Not only references count. A type that gets a default implementation from an extension
+          // of the protocol has an implicit occurrence of that member, without being a reference.
+          fileAccumulators[mainFile]?.usedUSRs.insert(symbol.usr)
+        }
       }
 
       // --- Accessor definitions ---
@@ -421,14 +426,15 @@ func readIndexStore(
         $0.referencedTypeNames = Array(acc.referencedTypeNames).sorted()
         $0.definedTypeNames = Array(acc.definedTypeNames).sorted()
         $0.moduleName = acc.moduleName
-        // A type does not tell which of its extensions exist where the file is used. A member that
-        // the file uses does.
+        // A type does not tell which of its extensions exist where the file is used. A declaration
+        // that the file uses does.
         let typeFiles = relations.files(of: acc.typeUSRs).filter {
           guard let appModules, let module = fileAccumulators[$0]?.moduleName else { return true }
           return module == acc.moduleName || appModules.contains(module)
         }
         $0.relatedFiles =
-          typeFiles.union(relations.files(withMembers: acc.usedMemberUSRs))
+          acc.usedUSRs
+          .reduce(into: typeFiles) { $0.formUnion(looseDeclarations[$1, default: []]) }
           .subtracting([filePath]).sorted()
       })
   }

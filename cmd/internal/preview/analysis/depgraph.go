@@ -87,7 +87,7 @@ func BuildTransitiveDeps(ctx context.Context, targetFile string, typeMap map[str
 }
 
 // usedFiles returns the files that the file at path depends on directly: those that define the types
-// it refers to, the other parts of its own types, and the extensions whose members it uses.
+// it refers to, the other parts of its own types, and those that declare what it uses outside of types.
 func usedFiles(path string, typeMap map[string][]string, cache *IndexStoreCache) []string {
 	if cache == nil {
 		return nil
