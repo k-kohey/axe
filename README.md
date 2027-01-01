@@ -257,10 +257,11 @@ When a flag is not specified, axe uses the value in [`.axerc`](#configuration-ax
 
 Capture `#Preview` blocks as screenshots (`png`), Markdown (`md`), HTML (`html`) or a JSON manifest with PNG assets (`json`).
 
-Use `--affected-by` instead of file arguments to follow transitive Swift type
-dependencies in the scheme's Index Store. This compares the current working
-tree against the given revision and considers tracked Swift files. It only captures
-previews in the app's own module, not those in local packages, widgets and other targets.
+Use `--affected-by` instead of file arguments to follow the types and the members of
+extensions that Swift code uses, directly or through other files, in the scheme's Index
+Store. This compares the current working tree against the given revision and considers
+tracked Swift files. It only captures previews in the app's own module, not those in local
+packages, widgets and other targets.
 If no preview is affected, it succeeds, and only `--format json` writes a report, which is empty.
 
 ```bash
@@ -652,7 +653,7 @@ Point axe at the file with `--build-info <file>` or `BUILD_INFO=<file>` in `.axe
 - **Stored properties cannot be hot-reloaded**: `let`, `@State`, `@Published` etc. change memory layout and automatically trigger a full rebuild. Computed properties and methods are hot-reloaded.
 - **Generic methods, static/class members, properties with explicit `get`/`set` and initializers are not hot-reloaded**: Editing them triggers a full rebuild. The same applies to members of local packages that contain `#if` in their body or have an `async` closure as their type, because the package can be built with other compiler flags than the app.
 - **Without the Index Store, only direct (1-level) dependencies are watched**: Transitive dependency detection relies on the Index Store that `xcodebuild` generates. If the Index Store is unavailable (e.g. before the first build or after deleting DerivedData), axe falls back to 1-level resolution — changes to indirect dependencies will not trigger hot-reload until the next build regenerates the Index Store.
-- **Extensions of protocols and of types from outside of the project are not watched**: An edit of an `extension View` or `extension Color`, for example, is only shown after the next full rebuild. Restart axe without `--reuse-build` to see it at once. Extensions of your own structs, classes and enums are watched, whichever file they are in.
+- **Some dependencies are not watched**: axe finds the files that a preview depends on by the types that the code uses and by the members of extensions, including those of `extension View` or `extension Color`. It misses functions, variables and type aliases at the top level of a file, such as `func hogeColor() -> Color`. It also misses conformances that you add to types from outside of the project: `ForEach(["a"])` needs the `id` of your `extension String: Identifiable`, but does not name it. An edit of such code is only shown after the next full rebuild. Restart axe without `--reuse-build` to see it at once.
 - **Folders that have no Swift file when axe starts are not watched**: If you add the first one to such a folder, or to a new folder in it, restart axe to have its changes shown. Other folders that you create while axe is running are watched. If such a folder has more than 1,000 files and none of them is a Swift file, only the folders that it already contains are.
 
 ### Source Parsing

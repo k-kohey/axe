@@ -83,8 +83,14 @@ func affectedFiles(ctx context.Context, rev string, pc build.ProjectConfig, dirs
 }
 
 // The reader's typeFileMap keeps only one path per name. Include every
-// indexed declaration and extension so that collisions cost extra captures
-// rather than hiding a changed dependency.
+// indexed declaration so that collisions cost extra captures rather than
+// hiding a changed dependency.
+//
+// IndexStoreCache.RelatedFiles finds extensions through the members that a file
+// uses. But code can need a conformance without naming a member of it, like
+// ForEach(["a"]) needs the id in extension String: Identifiable. So if the
+// project adds a conformance to a type, the extensions of that type count for
+// every file that refers to it.
 func reportTypes(root string, paths []string, cache *analysis.IndexStoreCache) map[string][]string {
 	types := make(map[string][]string)
 	for name, files := range cache.TypeFileMultiMap() {
@@ -102,6 +108,9 @@ func reportTypes(root string, paths []string, cache *analysis.IndexStoreCache) m
 			add(typ)
 		}
 		for _, typ := range data.GetTypes() {
+			if len(typ.GetInheritedTypes()) == 0 {
+				continue
+			}
 			name := typ.GetName()
 			add(name[strings.LastIndex(name, ".")+1:]) // references do not name enclosing types
 		}
