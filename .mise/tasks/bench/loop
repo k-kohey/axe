@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+#MISE description="Measure how long the preview loop takes on a simulator, e.g. mise run bench:loop -- --axe before=DIR --axe after=DIR"
+# The options are those of cmd/e2e/looptime/looptime.py. Without --axe it measures this checkout.
+
+set -euo pipefail
+
+OUT="$PWD/.output/looptime"
+if [[ " $* " != *" --axe"* ]]; then
+  INSTALL_DIR="$OUT/bin" mise run install-cli
+  set -- --axe "current=$OUT/bin" "$@"
+fi
+# Keeps the simulators and caches of the user out of it. Short, because of the limit for paths of sockets.
+mkdir -p "$OUT/home"
+LINK="$(mktemp -u /tmp/axe-loop.XXXX)"
+ln -s "$OUT/home" "$LINK"
+trap 'rm -f "$LINK"' EXIT
+HOME="$LINK" python3 cmd/e2e/looptime/looptime.py --out "$OUT" "$@"

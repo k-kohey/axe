@@ -2,6 +2,7 @@ package preview
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -63,6 +64,13 @@ func (s *stream) sendFailed(ctx context.Context, reason, message, diagnostic str
 	if ctx.Err() == nil {
 		s.sendStopped(reason, message, diagnostic)
 	}
+}
+
+// sendStartError is sendFailed for a *startError.
+func (s *stream) sendStartError(ctx context.Context, err error) {
+	var failed *startError
+	errors.As(err, &failed)
+	s.sendFailed(ctx, failed.reason, err.Error(), "")
 }
 
 // StreamManager manages multiple preview streams.

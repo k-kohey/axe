@@ -119,6 +119,7 @@ export interface StreamStatus {
   /**
    * "booting", "reusing_build", "building", "compiling_thunk", "installing", "running", or
    * "build_failed" when the code does not compile and the previous preview keeps running.
+   * The simulator boots during the build, so "booting" can come again after "building".
    */
   phase: string;
 }

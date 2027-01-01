@@ -3,7 +3,6 @@ package preview
 import (
 	"context"
 	"encoding/base64"
-	"errors"
 	"fmt"
 	"log/slog"
 
@@ -11,6 +10,7 @@ import (
 	"github.com/k-kohey/axe/internal/preview/build"
 	pb "github.com/k-kohey/axe/internal/preview/previewproto"
 	"github.com/k-kohey/axe/internal/simruntime"
+	"golang.org/x/sync/errgroup"
 )
 
 // simRuntimeAppRunner is the AppRunner for the simulator of a session.
@@ -82,40 +82,12 @@ func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream
 		return
 	}
 
-	s.sendStatus("booting")
-	info, err := sm.runtime.CreateSession(ctx, simruntime.CreateSessionRequest{
-		DeviceType: s.deviceType,
-		Runtime:    s.runtime,
-	})
+	info, prepared, err := sm.bootAndBuild(ctx, s)
 	if err != nil {
-		s.sendFailed(ctx, "resource_error", fmt.Sprintf("creating simruntime session: %v", err), "")
+		s.sendStartError(ctx, err)
 		return
 	}
-	s.runtimeSessionID = info.ID
-	s.appRunner = newSimRuntimeAppRunner(sm.runtime, info.ID)
-	s.hid = newSimRuntimeInputHandler(sm.runtime, info.ID)
-
-	dirs, err := newPreviewDirs(sm.opts.PC.PrimaryPath(), info.DeviceUDID)
-	if err != nil {
-		s.sendFailed(ctx, "resource_error", err.Error(), "")
-		return
-	}
-	s.dirs = dirs
-
-	sm.builds.expect(s.file)
-	prepared, err := sm.preparer.Prepare(ctx)
-	if err != nil {
-		s.sendFailed(ctx, "build_error", "Build failed", err.Error())
-		return
-	}
-	bs := prepared.Settings.Clone()
-	if prepared.Built {
-		s.sendStatus("building")
-	} else {
-		s.sendStatus("reusing_build")
-	}
-
-	cfg := sm.launchConfig(s, info.DeviceUDID, bs, prepared.Built)
+	cfg := sm.launchConfig(s, info.DeviceUDID, prepared.Settings, prepared.Built)
 	thunk, err := compileLaunchThunk(ctx, cfg)
 	if err != nil {
 		s.sendFailed(ctx, "build_error", err.Error(), "")
@@ -123,9 +95,7 @@ func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream
 	}
 	p, err := startPreview(ctx, cfg, thunk, s.appRunner)
 	if err != nil {
-		var failed *startError
-		errors.As(err, &failed) // startPreview returns no other errors
-		s.sendFailed(ctx, failed.reason, err.Error(), "")
+		s.sendStartError(ctx, err)
 		return
 	}
 
@@ -144,6 +114,75 @@ func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream
 
 	if err := runStreamLoop(ctx, s, p, runtimeErrCh); err != nil {
 		slog.Info("Stream loop exited", "streamId", s.streamID, "err", err)
+	}
+}
+
+// bootAndBuild gets a simulator for the stream and builds the app, at the same time. The first of the
+// two that fails ends the other one. Any error is a *startError.
+func (sm *StreamManager) bootAndBuild(ctx context.Context, s *stream) (info *simruntime.SessionInfo, prepared *build.Result, err error) {
+	s.sendStatus("booting")
+	sm.builds.expect(s.file)
+	g, gctx := errgroup.WithContext(ctx)
+
+	booted := make(chan struct{})
+	g.Go(func() (err error) {
+		defer catchPanic(&err)
+		info, err = sm.runtime.CreateSession(gctx, simruntime.CreateSessionRequest{
+			DeviceType: s.deviceType,
+			Runtime:    s.runtime,
+		})
+		if err != nil {
+			return &startError{"resource_error", fmt.Errorf("creating simruntime session: %w", err)}
+		}
+		s.runtimeSessionID = info.ID
+		s.appRunner = newSimRuntimeAppRunner(sm.runtime, info.ID)
+		s.hid = newSimRuntimeInputHandler(sm.runtime, info.ID)
+		if s.dirs, err = newPreviewDirs(sm.opts.PC.PrimaryPath(), info.DeviceUDID); err != nil {
+			return &startError{"resource_error", err}
+		}
+		close(booted)
+		return nil
+	})
+
+	// Until both are done, only this part reports to the client. If the other one did as well, a phase
+	// could follow the end of the stream and replace its error on the screen.
+	building := false
+	g.Go(func() (err error) {
+		defer catchPanic(&err)
+		prepared, err = sm.preparer.Prepare(gctx, func() {
+			building = true
+			s.sendStatus("building")
+		})
+		if err != nil {
+			// At once, because it takes a while to end a boot. What is reported afterwards has no effect.
+			s.sendFailed(gctx, "build_error", "Build failed", err.Error())
+			return &startError{"build_error", err}
+		}
+		select {
+		case <-booted:
+		default:
+			if building {
+				s.sendStatus("booting")
+			}
+		}
+		return nil
+	})
+
+	if err := g.Wait(); err != nil {
+		return nil, nil, err
+	}
+	if !building {
+		s.sendStatus("reusing_build")
+	}
+	return info, prepared, nil
+}
+
+// catchPanic has to be deferred. It turns a panic into an error for the goroutine of the stream. Left
+// alone, a panic in any other goroutine ends all streams.
+func catchPanic(err *error) {
+	if r := recover(); r != nil {
+		slog.Error("Start of a stream panicked", "panic", r)
+		*err = &startError{"internal_error", fmt.Errorf("%v", r)}
 	}
 }
 

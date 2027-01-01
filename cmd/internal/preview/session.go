@@ -79,7 +79,7 @@ func NewPreviewSession(ctx context.Context, cfg SessionConfig) (_ *PreviewSessio
 		var result *build.Result
 		var bErr error
 		if cfg.Preparer != nil {
-			result, bErr = cfg.Preparer.Prepare(gctx)
+			result, bErr = cfg.Preparer.Prepare(gctx, nil)
 		} else {
 			result, bErr = build.Prepare(gctx, cfg.PC, projDirs, cfg.ReuseBuild, cfg.BuildRunner)
 		}
