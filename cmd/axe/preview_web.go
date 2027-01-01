@@ -14,9 +14,9 @@ var previewWebCmd = &cobra.Command{
 	Use:   "web [source-file.swift]",
 	Short: "Show previews with hot reload in the browser",
 	Long: `Show previews on a local web page, which follows every edit and passes clicks and text on
-	to the app, as the VS Code extension does. The page also works in the browser panel of an editor
-	or an AI agent. Choose another file or device on the page; without a source file, it starts with
-	that.
+	to the app, as the VS Code extension does. The page also works in the browser panel of an AI
+	agent, but not in panels that put it into a frame, like the Simple Browser of VS Code. Choose
+	another file or device on the page; without a source file, it starts with that.
 
 	The preview runs on a simulator of the same device type and iOS version as the one that --device
 	names, or else the one of 'axe preview simulator default', or else the latest iPhone.

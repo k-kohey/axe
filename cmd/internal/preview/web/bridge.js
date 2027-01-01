@@ -11,6 +11,14 @@
 	const tellPage = (message) =>
 		window.dispatchEvent(new MessageEvent("message", { data: message }));
 
+	// What is wrong with the connection stays on the page until axe answers there again.
+	const problems = { connection: "", command: "" };
+	function showProblem(kind, text) {
+		problems[kind] = text;
+		notice.textContent = problems.connection || problems.command;
+	}
+	const noAnswer = "axe does not answer. Is axe preview web still running?";
+
 	// One request at a time keeps the order of touches. What comes in the meantime goes together.
 	const waiting = [];
 	let isSending = false;
@@ -22,19 +30,14 @@
 			while (waiting.length > 0) {
 				const body = waiting.splice(0).join("\n");
 				const response = await fetch("commands", { method: "POST", body });
-				if (response.ok) {
-					notice.textContent = "";
-					continue;
-				}
-				const reason = await response.text();
-				console.error(`axe: ${reason}`);
-				// 404 is a touch for a preview that has just been replaced.
-				if (response.status !== 404) notice.textContent = reason;
-				showInMenus();
+				const reason = response.ok ? "" : await response.text();
+				showProblem("command", reason);
+				if (reason) showInMenus();
 			}
 		} catch (err) {
-			waiting.length = 0; // axe is gone, which events.onerror shows
+			waiting.length = 0;
 			console.error(err);
+			showProblem("command", noAnswer);
 			showInMenus();
 		} finally {
 			isSending = false;
@@ -75,7 +78,8 @@
 			const type = isSame ? "setFile" : "addCard";
 			tellPage({ type, streamId, deviceName, fileName: baseName(file) });
 		}
-		notice.textContent = "";
+		showProblem("connection", "");
+		showProblem("command", "");
 		showInMenus();
 	}
 
@@ -148,10 +152,7 @@
 		events.onmessage = (e) =>
 			tellPage({ type: "event", event: JSON.parse(e.data) });
 		// The browser keeps trying to connect. After that, axe sends everything again.
-		events.onerror = () => {
-			notice.textContent =
-				"axe does not answer. Is axe preview web still running?";
-		};
+		events.onerror = () => showProblem("connection", noAnswer);
 	}
 
 	document.addEventListener("DOMContentLoaded", () => {
@@ -168,28 +169,17 @@
 		`;
 		document.head.append(style);
 
-		/** Without a choice yet, axe keeps its device. */
-		const chosenDevice = () => {
-			const [deviceType, runtime] = JSON.parse(deviceMenu.value || "[]");
-			return { deviceType, runtime };
-		};
 		const typeIntoApp = () =>
 			document.getElementById("typing").focus({ preventScroll: true });
 		fileMenu.title = "File to preview";
 		fileMenu.addEventListener("change", () => {
-			const file = fileMenu.value;
-			const { streamId } = card;
-			send(
-				streamId
-					? { streamId, switchFile: { file } }
-					: { addStream: { file, ...chosenDevice() } },
-			);
+			send({ switchFile: { file: fileMenu.value } });
 			typeIntoApp();
 		});
 		deviceMenu.title = "Device to show the preview on";
 		deviceMenu.addEventListener("change", () => {
-			const { streamId, file } = card;
-			if (streamId) send({ addStream: { file, ...chosenDevice() } });
+			const [deviceType, runtime] = JSON.parse(deviceMenu.value);
+			send({ addStream: { deviceType, runtime } });
 			typeIntoApp();
 		});
 		const menus = document.createElement("div");

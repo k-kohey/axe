@@ -253,6 +253,26 @@ suite("simulator.html", () => {
 		assert.strictEqual(changes, 2);
 	});
 
+	test("the corners of the frame do not cut off a screen with square ones", () => {
+		const { page, show } = openCard();
+		const image = page.find<HTMLImageElement>(".preview-image");
+		for (const [device, width, height, isSquare] of [
+			["iPhone SE", 375, 667, true],
+			["iPhone Air", 630, 1368, false],
+			["iPhone Air in landscape", 1368, 630, false],
+			["iPad", 820, 1180, true],
+		] as const) {
+			show(frame());
+			Object.defineProperties(image, {
+				naturalWidth: { value: width, configurable: true },
+				naturalHeight: { value: height, configurable: true },
+			});
+			image.dispatchEvent(new page.window.Event("load"));
+			const { classList } = page.find(".device-frame");
+			assert.strictEqual(classList.contains("square"), isSquare, device);
+		}
+	});
+
 	test("a card goes on to another file", () => {
 		const { page, post, show } = openCard();
 		assert.ok(!page.isVisible(".btn-next"));
@@ -291,7 +311,9 @@ suite("simulator.html", () => {
 		page.mouse("mouseup", 110, 20);
 		page.mouse("mouseleave", 500, 20); // already up
 		page.mouse("mousedown", 10, 20);
+		page.mouse("mousemove", 35, 120); // the finger is up before the page sends this
 		page.mouse("mouseleave", 500, -5);
+		await new Promise((done) => page.window.requestAnimationFrame(done));
 		page.press("a");
 
 		assert.deepStrictEqual(sent.map(parseMessage), [
@@ -374,6 +396,23 @@ suite("simulator.html", () => {
 				["a", "1"],
 				["b", "2"],
 				["a", "3"],
+			]);
+		});
+
+		test("goes to the card where the input method began", () => {
+			const { page, sent, add } = openCard();
+			add("b");
+			page.press(""); // gives the field the focus, before any click on a card
+			page.find("#typing").focus();
+			page.compose("compositionstart");
+			page.insert("漢", true);
+			const [, second] = page.document.querySelectorAll(".preview-image");
+			second.dispatchEvent(new page.window.MouseEvent("mousedown"));
+			page.compose("compositionend");
+			page.press("1");
+			assert.deepStrictEqual(typed(sent), [
+				["a", "漢"],
+				["b", "1"],
 			]);
 		});
 
@@ -511,32 +550,31 @@ suite("bridge.js", () => {
 		assert.strictEqual(chosen(/File/), "Choose a file…");
 
 		page.choose(/Device/, "iPad (iOS 26.0)"); // for the file to come
+		const iPad = { deviceType: "iPad", runtime: "iOS-26.0" };
+		showCard({ ...noCard, ...iPad, deviceName: "iPad" });
+		assert.strictEqual(page.document.querySelector(".card"), null);
+		assert.strictEqual(chosen(/Device/), "iPad (iOS 26.0)");
 		page.choose(/File/, "Piyo/PiyoView.swift");
 		await settle();
 		assert.deepStrictEqual(commands, [
-			{
-				addStream: {
-					file: files[1].path,
-					deviceType: "iPad",
-					runtime: "iOS-26.0",
-				},
-			},
+			{ addStream: iPad },
+			{ switchFile: { file: files[1].path } },
 		]);
 	});
 
-	test("another file goes on in the same stream, another device needs a new one", async () => {
+	test("a choice says only what is new, so that it fits to one just before", async () => {
 		const { page, commands, showCard, settle } = await openHoge();
 		page.choose(/File/, "Piyo/PiyoView.swift");
-		showCard({ ...hoge, file: files[1].path });
-		assert.strictEqual(page.find(".file-name").textContent, "PiyoView.swift");
 		page.choose(/Device/, "iPhone 17 (iOS 9.3)");
 		await settle();
 		const file = files[1].path;
 		assert.deepStrictEqual(commands, [
-			{ streamId: "a", switchFile: { file } },
-			{ addStream: { file, deviceType: "iPhone-17", runtime: "iOS-9.3" } },
+			{ switchFile: { file } },
+			{ addStream: { deviceType: "iPhone-17", runtime: "iOS-9.3" } },
 		]);
 
+		showCard({ ...hoge, file });
+		assert.strictEqual(page.find(".file-name").textContent, "PiyoView.swift");
 		showCard({ ...hoge, streamId: "b", file, deviceName: "iPad" });
 		const cards = [...page.document.querySelectorAll<HTMLElement>(".card")];
 		assert.deepStrictEqual(
@@ -578,22 +616,22 @@ suite("bridge.js", () => {
 		await settle();
 		assert.strictEqual(notice(), "");
 
-		answers.commands = { status: 404, body: "replaced" };
-		page.touch();
-		await settle();
-		assert.strictEqual(notice(), "", "nothing that the user can do about");
-
 		answers.commands = { status: 0, body: "" };
 		page.choose(/Device/, "iPad (iOS 26.0)");
 		await settle();
 		assert.strictEqual(chosen(/Device/), "iPhone 17 (iOS 26.0)");
+		assert.match(notice() ?? "", /does not answer/);
 	});
 
 	test("says when axe is gone, and goes on when it is back", async () => {
-		const { page, showCard, show, disconnect, notice } = await openHoge();
+		const { page, showCard, show, disconnect, notice, settle } =
+			await openHoge();
 		show({ streamId: "a", ...frame() });
 		disconnect();
 		assert.match(notice() ?? "", /does not answer/);
+		page.touch();
+		await settle();
+		assert.match(notice() ?? "", /does not answer/, "the picture is still old");
 		assert.ok(page.isVisible(".device-frame"));
 		showCard(hoge);
 		assert.strictEqual(notice(), "");

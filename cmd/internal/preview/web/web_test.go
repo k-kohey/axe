@@ -317,7 +317,14 @@ func TestCommandsThatDoNotReachServe(t *testing.T) {
 	f.post(`{"nextPreview":{}}`, http.StatusNotFound)
 	f.post(`{"streamId":"ID","removeStream":{}}`, http.StatusBadRequest) // would leave a card without a stream
 	f.post(`{"streamId":"ID","switchFile":{}}`, http.StatusBadRequest)
-	f.post(`{"addStream":{}}`, http.StatusBadRequest)
+	f.expectNoCommand()
+
+	// What comes together has nothing else in common.
+	f.post(`{"streamId":"unknown","nextPreview":{}}`+"\n"+`{"streamId":"unknown","input":{"touchUp":{}}}`+"\n"+`{"streamId":"ID","nextPreview":{}}`, http.StatusNotFound)
+	if cmd := f.command(); cmd.GetNextPreview() == nil {
+		t.Errorf("command = %v, want the one for the stream", cmd)
+	}
+	f.post(`{"streamId":"unknown","input":{"touchUp":{}}}`, http.StatusNoContent) // of a card that is gone
 	f.expectNoCommand()
 }
 
@@ -328,9 +335,55 @@ func TestStartWithoutAFile(t *testing.T) {
 	p := f.open()
 	p.expect("card", `"streamId":""`, `"file":""`, `"deviceName":"iPhone 17 Pro"`)
 	f.post(`{"nextPreview":{}}`, http.StatusNotFound)
-	f.post(`{"addStream":{"file":"/app/HogeView.swift"}}`, http.StatusNoContent)
+	f.post(`{"switchFile":{"file":"/app/HogeView.swift"}}`, http.StatusNoContent)
 	f.expectNewStream(hogeFile)
 	p.expect("card", f.id, hogeFile)
+}
+
+func TestChooseTheDeviceBeforeTheFile(t *testing.T) {
+	t.Parallel()
+	f := startEmpty(t)
+	f.post(`{"addStream":{"deviceType":"SimDeviceType.iPad-mini","runtime":"iOS-26-0"}}`, http.StatusNoContent)
+	f.expectNoCommand()
+	f.open().expect("card", `"streamId":""`, `"deviceName":"iPad mini"`)
+	f.post(`{"switchFile":{"file":"/app/HogeView.swift"}}`, http.StatusNoContent)
+	if add := f.command().GetAddStream(); add.GetFile() != hogeFile || add.GetDeviceType() != "SimDeviceType.iPad-mini" || add.GetRuntime() != "iOS-26-0" {
+		t.Errorf("stream = %v, want the file on the iPad", add)
+	}
+}
+
+// The page does not know the new ID yet when the user is quick.
+func TestChooseFileAndDeviceAtOnce(t *testing.T) {
+	t.Parallel()
+	const (
+		chooseFile   = `{"streamId":"ID","switchFile":{"file":"/app/FugaView.swift"}}`
+		chooseDevice = `{"addStream":{"deviceType":"SimDeviceType.iPad-mini","runtime":"iOS-26-0"}}`
+	)
+	for name, body := range map[string]string{
+		"file first":   chooseFile + "\n" + chooseDevice,
+		"device first": chooseDevice + "\n" + chooseFile,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := start(t)
+			f.post(body, http.StatusNoContent)
+			f.open().expect("card", fugaFile, `"deviceName":"iPad mini"`)
+			// The last stream is the one that the user sees.
+			var last, file string
+			for range 3 {
+				cmd := f.command()
+				switch {
+				case cmd.GetAddStream() != nil:
+					last, file = cmd.GetStreamId(), cmd.GetAddStream().GetFile()
+				case cmd.GetSwitchFile() != nil && cmd.GetStreamId() == last:
+					file = cmd.GetSwitchFile().GetFile()
+				}
+			}
+			if last == "" || last == f.id || file != fugaFile {
+				t.Errorf("stream %q shows %q, want another stream than %q with %s", last, file, f.id, fugaFile)
+			}
+		})
+	}
 }
 
 // Another device needs another simulator. There is only one stream, whatever ID the page gives.
@@ -398,6 +451,21 @@ func TestSwitchFile(t *testing.T) {
 	p.expect("card", f.id)
 }
 
+// The app shows the other file by now, so the end is not about the first one.
+func TestStreamEndsAfterASwitch(t *testing.T) {
+	t.Parallel()
+	f := start(t)
+	f.post(`{"streamId":"ID","switchFile":{"file":"/app/FugaView.swift"}}`, http.StatusNoContent)
+	f.command()
+	f.send(&pb.Event{StreamId: f.id, Payload: &pb.Event_StreamStarted{StreamStarted: &pb.StreamStarted{PreviewCount: 1}}})
+	f.fail()
+	f.expectNoCommand()
+	p := f.open()
+	p.expect("card", f.id, fugaFile)
+	p.expect("streamStarted")
+	p.expect("streamStopped")
+}
+
 // The user has chosen another file while the first one was built, which then failed.
 func TestSwitchFileWhileTheStreamStarts(t *testing.T) {
 	t.Parallel()
@@ -440,7 +508,7 @@ func TestBusyServe(t *testing.T) {
 	if err := s.handle(next); err != nil {
 		t.Errorf("touches take the place of other commands: %v", err)
 	}
-	for len(s.commands) < commandQueueSize-1 {
+	for len(s.commands) < userQueueSize-1 {
 		if err := s.handle(next); err != nil {
 			t.Fatal(err)
 		}
@@ -453,13 +521,15 @@ func TestBusyServe(t *testing.T) {
 		t.Errorf("card = %+v with %d new commands, want no change", s.card, len(s.commands)-before)
 	}
 
+	// The server itself can still start the stream again. Otherwise the page would show another file than
+	// the app does.
+	fill(next)
 	events := protocol.NewEventWriter(s)
 	if err := events.Send(&pb.Event{StreamId: id, Payload: &pb.Event_StreamStatus{StreamStatus: &pb.StreamStatus{Phase: "switch_failed"}}}); err != nil {
-		t.Fatal(err)
+		t.Error(err)
 	}
-	messages, _, _ := s.board.since(0)
-	if last := messages[len(messages)-1].data; !strings.Contains(last, errBusy.Error()) || strings.Contains(last, "switch_failed") {
-		t.Errorf("last message = %s, want why the file is not shown", last)
+	if s.card.StreamID == id || len(s.commands) != commandQueueSize {
+		t.Errorf("card = %+v with %d commands, want a new stream", s.card, len(s.commands))
 	}
 }
 
@@ -482,6 +552,9 @@ func TestPage(t *testing.T) {
 		}
 		if policy := resp.header.Get("Content-Security-Policy"); !strings.Contains(policy, "frame-ancestors 'none'") {
 			t.Errorf("GET %s: policy %q lets websites show the page in a frame", path, policy)
+		}
+		if policy := resp.header.Get("Cross-Origin-Opener-Policy"); policy != "same-origin" {
+			t.Errorf("GET %s: policy %q lets websites post messages to the page", path, policy)
 		}
 	}
 

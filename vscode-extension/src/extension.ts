@@ -81,12 +81,10 @@ export function activate(
 					`[axe] Protocol error: ${event.protocolError.message}`,
 				);
 			} else if (isStreamStopped(event)) {
+				// axe itself prints the details.
 				outputChannel.appendLine(
-					`[axe] Stream stopped: ${event.streamStopped.reason} - ${event.streamStopped.message}`,
+					`[axe] Stream stopped: ${event.streamStopped.reason}`,
 				);
-				if (event.streamStopped.diagnostic) {
-					outputChannel.appendLine(event.streamStopped.diagnostic);
-				}
 
 				// Without a card, the user has removed the stream.
 				const card = cards.get(event.streamId);

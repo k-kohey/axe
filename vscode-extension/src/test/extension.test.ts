@@ -488,7 +488,7 @@ suite("extension", () => {
 				JSON.stringify(card("Hoge")),
 				/Build failed.*error: no such module/,
 			);
-			assert.match(host.output, /error: no such module/);
+			assert.match(host.output, /Stream stopped: build_error/);
 		});
 
 		test("the user learns about a crash", async () => {

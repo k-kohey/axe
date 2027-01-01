@@ -87,6 +87,9 @@
       min-height: 200px;
       min-width: 120px;
     }
+    /* Rounder ones would cut off the status bar. */
+    .card .device-frame.square { border-radius: 10px; }
+    .card .device-frame.square .device-screen { border-radius: 4px; }
 
     .card img {
       display: block;
@@ -368,6 +371,11 @@
 
     function setupCardEvents(card, streamId) {
       const img = card.querySelector('.preview-image');
+      img.addEventListener('load', () => {
+        // The iPhones with a home button and the iPads, whose screens have square or nearly square corners.
+        const [short, long] = [img.naturalWidth, img.naturalHeight].sort((a, b) => a - b);
+        card.querySelector('.device-frame').classList.toggle('square', short > long / 2);
+      });
 
       // Touch events with streamId.
       img.addEventListener('mousedown', (e) => {
@@ -384,6 +392,7 @@
         state.moveScheduled = true;
         const { x, y } = normalizedCoords(e, img);
         requestAnimationFrame(() => {
+          if (dragStates[streamId] !== state) return; // the finger is up again
           vscode.postMessage({ type: 'touchMove', streamId, x, y });
           state.moveScheduled = false;
         });
@@ -418,13 +427,19 @@
 
     /** The card that the user touched last. What they type is for a text field in it. */
     let typingStreamId;
+    /** The card for what an input method composes at the moment: the one where that has begun. */
+    let composingStreamId;
+
+    function typingCard() {
+      return queryCard(composingStreamId || typingStreamId) || document.querySelector('.card');
+    }
 
     function focusTyping() {
       typing.focus({ preventScroll: true });
     }
 
     function sendText(value) {
-      const card = queryCard(typingStreamId) || document.querySelector('.card');
+      const card = typingCard();
       if (card && value) vscode.postMessage({ type: 'text', streamId: card.dataset.streamId, value });
     }
 
@@ -438,10 +453,14 @@
     typing.addEventListener('input', (e) => {
       if (!e.isComposing) sendTyped();
     });
-    typing.addEventListener('compositionstart', () => typing.classList.add('composing'));
+    typing.addEventListener('compositionstart', () => {
+      typing.classList.add('composing');
+      composingStreamId = typingCard()?.dataset.streamId;
+    });
     typing.addEventListener('compositionend', () => {
       typing.classList.remove('composing');
       sendTyped();
+      composingStreamId = undefined;
     });
 
     document.addEventListener('keydown', (e) => {

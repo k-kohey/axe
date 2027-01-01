@@ -17,21 +17,18 @@ import (
 	"time"
 )
 
-// inputSource turns yellow when the user taps its upper half, and green when they then type 日本.
+// inputSource turns yellow when a tap on its upper half has given the field the focus, and green when the
+// user then types 日本.
 const inputSource = `import SwiftUI
 
 struct HogeView: View {
-    @State private var isTapped = false
     @State private var text = ""
     @FocusState private var isFocused: Bool
 
     var body: some View {
         VStack(spacing: 0) {
-            Color(red: text == "日本" ? 0 : 1, green: isTapped ? 1 : 0, blue: 0)
-                .onTapGesture {
-                    isTapped = true
-                    isFocused = true
-                }
+            Color(red: text == "日本" ? 0 : 1, green: isFocused ? 1 : 0, blue: 0)
+                .onTapGesture { isFocused = true }
             TextField("", text: $text)
                 .focused($isFocused)
                 .frame(maxHeight: .infinity)
@@ -98,6 +95,8 @@ type webEvent struct {
 	screen *screenPixels // in Frame
 }
 
+// startWeb starts axe with the kind of env's simulator. On a Mac with simulators of axe of the same kind, it
+// can take one of those, which does no harm but may need longer.
 func startWeb(t *testing.T, env environment) *web {
 	t.Helper()
 	w := &web{logPath: filepath.Join(t.ArtifactDir(), "axe.log"), events: make(chan webEvent)}

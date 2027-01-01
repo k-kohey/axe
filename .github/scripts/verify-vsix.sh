@@ -2,13 +2,14 @@
 set -euo pipefail
 
 [[ $# == 2 ]] || { echo "Expected a version and exactly one VSIX" >&2; exit 1; }
+page="$(cd "$(dirname "$0")/../.." && pwd)/cmd/internal/preview/web/simulator.html"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 unzip -q "$2" -d "$tmp"
 cd "$tmp/extension"
 
 # In git it is a link to a file outside the extension, which would lead nowhere for users.
-[[ -s media/simulator.html && ! -L media/simulator.html ]] || { echo "The page is missing in the VSIX" >&2; exit 1; }
+[[ ! -L media/simulator.html ]] && cmp "$page" media/simulator.html || { echo "The VSIX does not contain the page" >&2; exit 1; }
 
 # The VS Code host supplies this module. Use injected callbacks for the UI.
 mkdir -p node_modules/vscode

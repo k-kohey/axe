@@ -2,6 +2,7 @@ package web
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"embed"
@@ -31,15 +32,19 @@ const (
 	maxRequestBytes = 1 << 20
 	// commandQueueSize is how many commands may wait. Serve reads none while it ends a stream.
 	commandQueueSize = 256
-	// inputQueueSize is how many of them may be there when more input comes. The rest is for what the
-	// user would miss more, such as to choose another file.
+	// userQueueSize is up to where the commands of the pages can fill the queue. The rest is for Write,
+	// which starts a stream again at most once before serve reads on: only an event of the current stream
+	// makes it do so, and by then serve has read the command that started that one.
+	userQueueSize = commandQueueSize - 2
+	// inputQueueSize is the same for input. There are things that the user would miss more, such as to
+	// choose another file.
 	inputQueueSize = commandQueueSize / 2
 )
 
 var (
 	errUnknownStream = errors.New("this preview has been replaced by another one")
 	errBusy          = errors.New("the preview is busy, try again")
-	errNoFile        = errors.New("addStream needs a file")
+	errNoFile        = errors.New("switchFile needs a file")
 	errUnsupported   = errors.New("the web server does not support this command")
 )
 
@@ -75,7 +80,7 @@ type card struct {
 	Runtime    string `json:"runtime"`
 	DeviceName string `json:"deviceName"`
 
-	startedWith string // the file of the stream before any switch
+	startedWith string // the file that the stream has shown last, or was started for
 	failed      bool   // the stream has ended with an error, which the page still shows
 }
 
@@ -186,8 +191,9 @@ func (s *server) handleEvents(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleCommands takes commands as JSON Lines, like the standard input of serve. Input events must
-// stay in order, which single requests at the same time would not guarantee. The first command that
-// fails ends the request, so the page sends the others again only if the user still wants them.
+// stay in order, which single requests at the same time would not guarantee. Otherwise the commands have
+// nothing to do with each other, so one that fails does not stop the others. The answer is about the
+// first failure.
 func (s *server) handleCommands(w http.ResponseWriter, r *http.Request) {
 	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRequestBytes))
 	if err != nil {
@@ -203,73 +209,81 @@ func (s *server) handleCommands(w http.ResponseWriter, r *http.Request) {
 		}
 		commands = append(commands, cmd)
 	}
+	var failure error
 	for _, cmd := range commands {
-		if err := s.handle(cmd); err != nil {
-			status := http.StatusBadRequest
-			switch {
-			case errors.Is(err, errUnknownStream):
-				status = http.StatusNotFound
-			case errors.Is(err, errBusy):
-				status = http.StatusServiceUnavailable
-			}
-			http.Error(w, err.Error(), status)
-			return
-		}
+		failure = cmp.Or(failure, s.handle(cmd))
 	}
-	w.WriteHeader(http.StatusNoContent)
+	switch {
+	case failure == nil:
+		w.WriteHeader(http.StatusNoContent)
+	case errors.Is(failure, errUnknownStream):
+		http.Error(w, failure.Error(), http.StatusNotFound)
+	case errors.Is(failure, errBusy):
+		http.Error(w, failure.Error(), http.StatusServiceUnavailable)
+	default:
+		http.Error(w, failure.Error(), http.StatusBadRequest)
+	}
 }
 
 // handle passes a command on to serve, unless its stream has ended. That one starts again if the
 // command needs it.
 //
-// AddStream means something else than in serve: it replaces what the page shows, whatever its stream ID
-// is, and can leave out the device to keep it. So two pages, or one that does not know the latest ID
-// yet, cannot start a second simulator that no page shows.
+// What the user chooses, a file with SwitchFile or a device with AddStream, is for the one card that
+// there is, whatever stream ID comes with it. So two pages, or one that does not know the latest ID yet,
+// cannot start a second simulator that no page shows, and no choice gets lost. AddStream can leave out
+// what stays the same.
 func (s *server) handle(cmd *pb.Command) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if add := cmd.GetAddStream(); add != nil {
-		if add.GetFile() == "" {
-			return errNoFile
-		}
-		next := s.card
-		next.File = add.GetFile()
+	next := s.card
+	switch {
+	case cmd.GetAddStream() != nil:
+		add := cmd.GetAddStream()
 		if add.GetDeviceType() != "" && add.GetRuntime() != "" {
 			next = next.on(add.GetDeviceType(), add.GetRuntime())
 		}
-		return s.start(next)
-	}
+		next.File = cmp.Or(add.GetFile(), next.File)
+		if next.File == "" { // the device is for the first file, which is yet to come
+			s.card = next
+			s.showCard()
+			return nil
+		}
+		return s.start(next, userQueueSize)
 
-	if s.card.StreamID == "" || cmd.GetStreamId() != s.card.StreamID {
-		return errUnknownStream
-	}
-	next := s.card
-	switch {
 	case cmd.GetSwitchFile() != nil:
 		if next.File = cmd.GetSwitchFile().GetFile(); next.File == "" {
 			return errNoFile
 		}
-		fallthrough
-	case cmd.GetForceRebuild() != nil:
-		if s.card.failed { // serve does not know the stream anymore
-			return s.start(next)
+		if s.card.StreamID == "" || s.card.failed { // serve does not know the stream anymore
+			return s.start(next, userQueueSize)
 		}
-	case cmd.GetNextPreview() != nil, cmd.GetInput() != nil:
-		if s.card.failed {
-			return nil
+		cmd.StreamId = s.card.StreamID
+		if err := s.send(userQueueSize, cmd); err != nil {
+			return err
 		}
-	default:
-		return errUnsupported
-	}
-	if err := s.send(cmd); err != nil {
-		return err
-	}
-	if next != s.card {
 		s.card = next
 		s.showCard()
+		return nil
+
+	case cmd.GetInput() != nil:
+		if cmd.GetStreamId() != s.card.StreamID || s.card.failed {
+			return nil // the user has touched what was on the page just before
+		}
+		return s.send(inputQueueSize, cmd)
+
+	case cmd.GetForceRebuild() != nil, cmd.GetNextPreview() != nil:
+		switch {
+		case s.card.StreamID == "" || cmd.GetStreamId() != s.card.StreamID:
+			return errUnknownStream
+		case !s.card.failed:
+			return s.send(userQueueSize, cmd)
+		case cmd.GetForceRebuild() != nil:
+			return s.start(next, userQueueSize)
+		}
+		return nil // there is no other preview to show
 	}
-	return nil
+	return errUnsupported
 }
 
 // Write takes an event of serve.
@@ -287,25 +301,20 @@ func (s *server) Write(line []byte) (int, error) {
 		slog.Debug("Event not shown on the page", "streamId", event.GetStreamId(), "protocolError", event.GetProtocolError().GetMessage())
 		return len(line), nil
 	}
-	stopped := event.GetStreamStopped() != nil
+	s.card.failed = event.GetStreamStopped() != nil
 	switch {
+	case event.GetStreamStarted() != nil:
+		// What can end the stream from now on, such as that the simulator is gone, is not about a file.
+		s.card.startedWith = s.card.File
 	// A new stream builds the app again, and reports what is wrong if that does not help.
 	case event.GetStreamStatus().GetPhase() == "switch_failed",
 		// The error is about a file that the user does not want to see anymore.
-		stopped && s.card.File != s.card.startedWith:
-		s.card.failed = stopped
-		if err = s.start(s.card); err == nil {
-			return len(line), nil
+		s.card.failed && s.card.File != s.card.startedWith:
+		if err := s.start(s.card, commandQueueSize); err != nil {
+			return 0, err
 		}
-		slog.Warn("Cannot start the stream again", "err", err)
-		if !stopped {
-			event.Payload = &pb.Event_StreamStatus{StreamStatus: &pb.StreamStatus{Phase: "running", Diagnostic: err.Error()}}
-			if line, err = protocol.MarshalEvent(event); err != nil {
-				return 0, err
-			}
-		}
+		return len(line), nil
 	}
-	s.card.failed = stopped
 	m := event.ProtoReflect()
 	if payload := m.WhichOneof(m.Descriptor().Oneofs().ByName("payload")); payload != nil {
 		s.board.post(topic{event.GetStreamId(), payload.JSONName()}, strings.TrimSpace(string(line)))
@@ -314,8 +323,8 @@ func (s *server) Write(line []byte) (int, error) {
 }
 
 // start shows next in a new stream instead of the current one. The new one has another ID, because the
-// old one may still be shutting down.
-func (s *server) start(next card) error {
+// old one may still be shutting down. limit is as for send.
+func (s *server) start(next card, limit int) error {
 	old := s.card
 	next.StreamID, next.startedWith, next.failed = rand.Text(), next.File, false
 	var commands []*pb.Command
@@ -325,7 +334,7 @@ func (s *server) start(next card) error {
 	commands = append(commands, &pb.Command{StreamId: next.StreamID, Payload: &pb.Command_AddStream{AddStream: &pb.AddStream{
 		File: next.File, DeviceType: next.DeviceType, Runtime: next.Runtime,
 	}}})
-	if err := s.send(commands...); err != nil {
+	if err := s.send(limit, commands...); err != nil {
 		return err
 	}
 	s.card = next
@@ -343,13 +352,9 @@ func (s *server) showCard() {
 	s.board.post(cardTopic, string(data))
 }
 
-// send queues all commands or none. It never blocks: Serve reads no command while it waits for the end
-// of a stream, which in turn can wait for Write.
-func (s *server) send(commands ...*pb.Command) error {
-	limit := commandQueueSize
-	if commands[0].GetInput() != nil {
-		limit = inputQueueSize
-	}
+// send queues all commands or none, and lets them fill the queue up to limit. It never blocks: Serve
+// reads no command while it waits for the end of a stream, which in turn can wait for Write.
+func (s *server) send(limit int, commands ...*pb.Command) error {
 	if len(s.commands)+len(commands) > limit {
 		return errBusy
 	}
