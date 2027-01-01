@@ -26,8 +26,8 @@ type launchThunkConfig struct {
 	// justBuilt is false when the app is from an earlier run or another stream, and may not match
 	// the source.
 	justBuilt bool
-	// onStatus reports the phase to serve clients.
-	onStatus func(phase string)
+
+	streamClient
 }
 
 // launchThunk is a compiled thunk with what is needed to keep it up to date.
@@ -55,7 +55,7 @@ func compileLaunchThunk(ctx context.Context, cfg launchThunkConfig) (*launchThun
 		}
 
 		slog.Info("Previous build does not match the source, rebuilding", "err", err)
-		cfg.onStatus("building")
+		cfg.sendStatus("building")
 		code, err = rebuildApp(ctx, cfg.opts.PC, cfg.bs, cfg.dirs, cfg.indexCache, cfg.builds, []string{cfg.sourceFile}, cfg.build)
 		// An app described by build info is not xcodebuild's to rebuild; make do with it.
 		if err != nil && !errors.Is(err, build.ErrRebuildUnsupported) {
@@ -66,7 +66,7 @@ func compileLaunchThunk(ctx context.Context, cfg launchThunkConfig) (*launchThun
 		}
 	}
 
-	cfg.onStatus("compiling_thunk")
+	cfg.sendStatus("compiling_thunk")
 	job := cfg.job()
 	target, err := job.resolveTarget(ctx, cfg.opts.PreThunkDepth)
 	if err != nil {
@@ -94,7 +94,7 @@ func (cfg launchThunkConfig) appCode(written time.Time) *baseline {
 // written, may be outdated. It compiles without excluding members, because errors most likely mean
 // the same.
 func (cfg launchThunkConfig) compileForReusedApp(ctx context.Context, code *baseline, written time.Time) (*launchThunk, error) {
-	cfg.onStatus("compiling_thunk")
+	cfg.sendStatus("compiling_thunk")
 	job := cfg.job()
 	if job.cache == nil || job.cache.FileData(cfg.sourceFile) == nil {
 		return nil, fmt.Errorf("%s is not part of the previous build", cfg.sourceFile)
@@ -127,7 +127,7 @@ func (cfg launchThunkConfig) compileForReusedApp(ctx context.Context, code *base
 // compileForStaleApp previews with the app of the last successful build, after building code failed
 // with buildErr. The next change retries the build.
 func (cfg launchThunkConfig) compileForStaleApp(ctx context.Context, code *baseline, buildErr error) (*launchThunk, error) {
-	cfg.onStatus("compiling_thunk")
+	cfg.sendStatus("compiling_thunk")
 	// Replacements would mix the broken source into the old app, so only show its #Preview.
 	preview, err := analysis.FindPreview(cfg.sourceFile, cfg.selector)
 	if err != nil {

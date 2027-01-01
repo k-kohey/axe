@@ -7,7 +7,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/k-kohey/axe/internal/nethook"
 	"github.com/k-kohey/axe/internal/preview/build"
 	pb "github.com/k-kohey/axe/internal/preview/previewproto"
 	"github.com/k-kohey/axe/internal/preview/protocol"
@@ -17,11 +16,10 @@ import (
 
 // stream represents a single preview stream's state.
 type stream struct {
-	id               string
+	streamClient
 	file             string
 	deviceType       string
 	runtime          string
-	deviceUDID       string
 	runtimeSessionID string
 	cancel           context.CancelFunc
 	done             chan struct{} // closed when stream goroutine exits
@@ -37,10 +35,6 @@ type stream struct {
 	dirs      previewDirs
 	hid       inputHandler
 	appRunner AppRunner
-	ws        *watchState
-	injection injection
-
-	networkRules *nethook.Rules // the rules at launch, whose file the stream follows
 
 	// Prevents duplicate StreamStopped events.
 	stoppedOnce sync.Once
@@ -48,26 +42,26 @@ type stream struct {
 
 // sendStopped sends a StreamStopped event exactly once per stream.
 // Safe to call multiple times (from launcher error and from RemoveStream).
-func (s *stream) sendStopped(ew *protocol.EventWriter, reason, message, diagnostic string) {
+func (s *stream) sendStopped(reason, message, diagnostic string) {
 	s.stoppedOnce.Do(func() {
-		if err := ew.Send(&pb.Event{
-			StreamId: s.id,
+		if err := s.ew.Send(&pb.Event{
+			StreamId: s.streamID,
 			Payload: &pb.Event_StreamStopped{StreamStopped: &pb.StreamStopped{
 				Reason:     reason,
 				Message:    message,
 				Diagnostic: diagnostic,
 			}},
 		}); err != nil {
-			slog.Warn("Failed to send StreamStopped", "streamId", s.id, "err", err)
+			slog.Warn("Failed to send StreamStopped", "streamId", s.streamID, "err", err)
 		}
 	})
 }
 
 // sendFailed reports why the stream ends by itself. Once ctx is canceled, whatever the stream does
 // fails as well, but that is not why it ends. Whoever canceled it reports the end, if needed.
-func (s *stream) sendFailed(ctx context.Context, ew *protocol.EventWriter, reason, message, diagnostic string) {
+func (s *stream) sendFailed(ctx context.Context, reason, message, diagnostic string) {
 	if ctx.Err() == nil {
-		s.sendStopped(ew, reason, message, diagnostic)
+		s.sendStopped(reason, message, diagnostic)
 	}
 }
 
@@ -145,7 +139,7 @@ func (sm *StreamManager) handleAddStream(ctx context.Context, streamID string, a
 
 	streamCtx, cancel := context.WithCancel(ctx)
 	s := &stream{
-		id:             streamID,
+		streamClient:   streamClient{streamID: streamID, ew: sm.ew},
 		file:           add.GetFile(),
 		deviceType:     add.GetDeviceType(),
 		runtime:        add.GetRuntime(),
@@ -185,7 +179,7 @@ func (sm *StreamManager) handleRemoveStream(streamID string) {
 		slog.Error("Stream cleanup timed out, proceeding without waiting", "streamId", streamID)
 	}
 
-	s.sendStopped(sm.ew, "removed", "", "")
+	s.sendStopped("removed", "", "")
 }
 
 func (sm *StreamManager) handleSwitchFile(streamID string, sf *pb.SwitchFile) {
@@ -255,13 +249,13 @@ func (sm *StreamManager) runStream(ctx context.Context, s *stream) {
 		// Self-remove from map. If handleRemoveStream already deleted us,
 		// this is a no-op.
 		sm.mu.Lock()
-		delete(sm.streams, s.id)
+		delete(sm.streams, s.streamID)
 		sm.mu.Unlock()
 	}()
 	defer func() {
 		if r := recover(); r != nil {
-			slog.Error("Stream panicked", "streamId", s.id, "panic", r)
-			s.sendStopped(sm.ew, "internal_error", fmt.Sprintf("%v", r), "")
+			slog.Error("Stream panicked", "streamId", s.streamID, "panic", r)
+			s.sendStopped("internal_error", fmt.Sprintf("%v", r), "")
 		}
 	}()
 
@@ -270,7 +264,7 @@ func (sm *StreamManager) runStream(ctx context.Context, s *stream) {
 
 // cleanupStreamResources releases what the stream has acquired before it ended.
 func (sm *StreamManager) cleanupStreamResources(s *stream) {
-	sm.watcher.RemoveListener(s.id)
+	sm.watcher.RemoveListener(s.streamID)
 	if s.runtimeSessionID == "" {
 		return
 	}
@@ -286,7 +280,7 @@ func (sm *StreamManager) cleanupStreamResources(s *stream) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if err := sm.runtime.StopSession(ctx, s.runtimeSessionID); err != nil {
-		slog.Warn("Failed to stop simruntime session", "streamId", s.id, "sessionId", s.runtimeSessionID, "err", err)
+		slog.Warn("Failed to stop simruntime session", "streamId", s.streamID, "sessionId", s.runtimeSessionID, "err", err)
 	}
 }
 
@@ -309,7 +303,7 @@ func (sm *StreamManager) StopAll() {
 		select {
 		case <-s.done:
 		case <-time.After(30 * time.Second):
-			slog.Error("Stream cleanup timed out during StopAll", "streamId", s.id)
+			slog.Error("Stream cleanup timed out during StopAll", "streamId", s.streamID)
 		}
 	}
 }

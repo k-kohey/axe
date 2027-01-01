@@ -16,8 +16,7 @@ import (
 	"github.com/k-kohey/axe/internal/preview/watch"
 )
 
-// watchState holds mutable state for the watch loop. Only the goroutine of the loop may use it.
-// Immutable configuration (device, injection, etc.) lives in watchContext.
+// watchState is what a livePreview knows about the code in its app and the preview to show.
 type watchState struct {
 	reloadCounter   int
 	thunkDylib      string // matches the installed app: what it runs, or has to be launched with
@@ -111,6 +110,19 @@ func (ws *watchState) choosePreview(index int) {
 	ws.previewSelector = strconv.Itoa(index)
 	ws.previewFailed = true
 	ws.previewMissing = true
+}
+
+// updatePreviewCount re-parses the #Preview blocks of the source file, because an edit can have added
+// or removed some.
+func (ws *watchState) updatePreviewCount() {
+	blocks, err := analysis.PreviewBlocks(ws.target.sourceFile)
+	if err != nil || len(blocks) == 0 {
+		return
+	}
+	ws.previewCount = len(blocks)
+	if ws.previewIndex >= len(blocks) {
+		ws.choosePreview(0)
+	}
 }
 
 // adopt records that the app now runs a thunk for target.

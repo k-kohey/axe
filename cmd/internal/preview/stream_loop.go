@@ -9,22 +9,14 @@ import (
 	"slices"
 
 	"github.com/k-kohey/axe/internal/nethook"
-	"github.com/k-kohey/axe/internal/preview/build"
 	pb "github.com/k-kohey/axe/internal/preview/previewproto"
 	"github.com/k-kohey/axe/internal/preview/watch"
 )
 
-// eventLoopConfig holds all parameters for the unified event loop.
-// Both single-stream (runWatcher) and multi-stream (runStreamLoop) paths
-// build this struct and delegate to runEventLoop.
+// eventLoopConfig says what livePreview.runEventLoop reacts to. Watch (runWatcher) and serve
+// (runStreamLoop) differ in that.
 type eventLoopConfig struct {
-	sourceFile string
-	pc         ProjectConfig
-	bs         *build.Settings
-	dirs       previewDirs
-	wctx       watchContext
-	ws         *watchState
-	hid        inputHandler
+	hid inputHandler // of inputCh
 
 	// Event sources (receive-only channels).
 	// A nil channel blocks forever in select, effectively disabling that case.
@@ -67,35 +59,33 @@ func receiveAll(first watch.Change, ch <-chan watch.Change) []watch.Change {
 
 // runEventLoop is the unified event loop shared by single-stream and multi-stream modes.
 // It blocks until the context is cancelled or the simulator is gone.
-func runEventLoop(ctx context.Context, cfg *eventLoopConfig) error {
-	sourceFile := cfg.sourceFile
-
+func (p *livePreview) runEventLoop(ctx context.Context, cfg *eventLoopConfig) error {
 	inputCtx, stopInput := context.WithCancel(ctx)
 	defer stopInput()
 	go forwardInput(inputCtx, cfg.inputCh, cfg.hid)
 
-	control := serveRemote(cfg.dirs, cfg.wctx.device, sourceFile)
-	defer closeRemote(control, cfg.dirs)
+	control := p.serveRemote()
+	defer p.closeRemote(control)
 
 	db := watch.NewDebouncer()
 	defer db.Stop()
 
 	// Undoing an edit that does not compile needs no reload, but the client has to know.
 	reportRecovery := func() {
-		if cfg.ws.reportedFailure && cfg.ws.upToDate() {
-			sendResult(cfg.wctx, cfg.ws, false)
+		if p.ws.reportedFailure && p.ws.upToDate() {
+			p.sendResult(false)
 		}
 	}
 	// Finds changes from before the watcher was started, and those of dropped events.
 	catchUp := func() {
-		for _, path := range cfg.ws.missedChanges() {
-			db.HandleFileChange(path, cfg.ws.trackedSet())
+		for _, path := range p.ws.missedChanges() {
+			db.HandleFileChange(path, p.ws.trackedSet())
 		}
 		reportRecovery()
 	}
 	update := func() {
-		if !cfg.ws.upToDate() {
-			showCurrentCode(ctx, sourceFile, cfg.pc, cfg.bs, cfg.dirs, cfg.wctx, cfg.ws)
+		if !p.ws.upToDate() {
+			p.showCurrentCode(ctx)
 		}
 		catchUp()
 	}
@@ -110,8 +100,8 @@ func runEventLoop(ctx context.Context, cfg *eventLoopConfig) error {
 			return nil
 
 		case change := <-cfg.fileChangeCh:
-			for _, path := range cfg.ws.relevantChanges(receiveAll(change, cfg.fileChangeCh)) {
-				db.HandleFileChange(path, cfg.ws.trackedSet())
+			for _, path := range p.ws.relevantChanges(receiveAll(change, cfg.fileChangeCh)) {
+				db.HandleFileChange(path, p.ws.trackedSet())
 			}
 			reportRecovery()
 
@@ -123,28 +113,28 @@ func runEventLoop(ctx context.Context, cfg *eventLoopConfig) error {
 			update()
 
 		case newFile := <-cfg.switchFileCh:
-			shown := handleSwitchFileCmd(ctx, newFile, sourceFile, cfg.pc, cfg.bs, cfg.dirs, cfg.wctx, cfg.ws)
-			if shown != sourceFile {
+			before := p.ws.target.sourceFile
+			p.handleSwitchFileCmd(ctx, newFile)
+			if p.ws.target.sourceFile != before {
 				db.Reset() // the new preview is up to date
 			}
-			sourceFile = shown
-			control.SetFile(sourceFile)
+			control.SetFile(p.ws.target.sourceFile)
 			catchUp()
 
 		case <-cfg.nextPreviewCh:
-			handleNextPreviewCmd(ctx, sourceFile, cfg.pc, cfg.bs, cfg.dirs, cfg.wctx, cfg.ws)
+			p.handleNextPreviewCmd(ctx)
 			catchUp()
 
 		case <-cfg.forceRebuildCh:
-			rebuildAndRelaunch(ctx, sourceFile, cfg.pc, cfg.bs, cfg.dirs, cfg.wctx, cfg.ws)
+			p.rebuildAndRelaunch(ctx)
 			catchUp()
 
 		case rules := <-cfg.rulesCh:
-			applyRules(ctx, rules, cfg.bs, cfg.dirs, &cfg.wctx, cfg.ws)
+			p.applyRules(ctx, rules)
 			catchUp()
 
 		case request := <-control.Relaunches():
-			request.Finish(relaunchOnRequest(ctx, cfg.bs, cfg.dirs, cfg.wctx, cfg.ws))
+			request.Finish(p.relaunchOnRequest(ctx))
 			catchUp()
 
 		case err := <-cfg.runtimeErrCh:
@@ -162,12 +152,12 @@ func runEventLoop(ctx context.Context, cfg *eventLoopConfig) error {
 // applyRules restarts the app with new network rules. The rules of a running app
 // never change, so no request can see half of an update. A restart also drops the
 // responses that the app keeps in memory.
-func applyRules(ctx context.Context, rules *nethook.Rules, bs *build.Settings, dirs previewDirs, wctx *watchContext, ws *watchState) {
+func (p *livePreview) applyRules(ctx context.Context, rules *nethook.Rules) {
 	fmt.Fprintln(os.Stderr, "\nNetwork rules changed, relaunching...")
-	inj, err := prepareInjection(ctx, dirs, bs.DeploymentTarget, hooks{rules: rules, live: true}, wctx.toolchain)
+	inj, err := prepareInjection(ctx, p.dirs, p.bs.DeploymentTarget, hooks{rules: rules, live: true}, p.toolchain)
 	if err == nil {
-		wctx.injection = inj
-		err = relaunchCurrent(ctx, bs, dirs, *wctx, ws)
+		p.injection = inj
+		err = p.relaunchCurrent(ctx)
 	}
 	if err != nil && ctx.Err() == nil {
 		slog.Warn("Failed to apply the network rules", "err", err)
@@ -177,56 +167,32 @@ func applyRules(ctx context.Context, rules *nethook.Rules, bs *build.Settings, d
 // relaunchCurrent restarts the app with the preview that it shows. A failed launch is
 // tried once more. The old app is gone by then, and asking for the same change again
 // would have no effect.
-func relaunchCurrent(ctx context.Context, bs *build.Settings, dirs previewDirs, wctx watchContext, ws *watchState) error {
-	thunk, missing := ws.thunkDylib, ws.previewMissing
-	err := relaunch(ctx, thunk, dirs, bs, wctx, ws)
+func (p *livePreview) relaunchCurrent(ctx context.Context) error {
+	thunk, missing := p.ws.thunkDylib, p.ws.previewMissing
+	err := p.relaunch(ctx, thunk)
 	if err != nil && ctx.Err() == nil {
 		slog.Warn("Relaunch failed, trying once more", "err", err)
-		err = relaunch(ctx, thunk, dirs, bs, wctx, ws)
+		err = p.relaunch(ctx, thunk)
 	}
 	if missing {
-		ws.previewFailed, ws.previewMissing = true, true // the thunk is still that of another preview
+		p.ws.previewFailed, p.ws.previewMissing = true, true // the thunk is still that of another preview
 	}
 	return err
 }
 
-// runStreamLoop is the per-stream event loop for multi-stream mode.
-// It assembles an eventLoopConfig from the stream and delegates to runEventLoop.
-func runStreamLoop(ctx context.Context, s *stream, sm *StreamManager,
-	bs *build.Settings, runtimeErrCh <-chan error) error {
-
-	cfg := &eventLoopConfig{
-		sourceFile:     s.file,
-		pc:             sm.opts.PC,
-		bs:             bs,
-		dirs:           s.dirs,
-		wctx:           newStreamWatchContext(s, sm),
-		ws:             s.ws,
+// runStreamLoop is the event loop of a stream in serve.
+func runStreamLoop(ctx context.Context, s *stream, p *livePreview, runtimeErrCh <-chan error) error {
+	return p.runEventLoop(ctx, &eventLoopConfig{
 		hid:            s.hid,
 		fileChangeCh:   s.fileChangeCh,
 		switchFileCh:   s.switchFileCh,
 		nextPreviewCh:  s.nextPreviewCh,
 		forceRebuildCh: s.forceRebuildCh,
 		inputCh:        s.inputCh,
-		rulesCh:        watchRules(ctx, s.networkRules),
+		rulesCh:        watchRules(ctx, p.networkRules),
 		runtimeErrCh:   runtimeErrCh,
 		onFatal: func(reason, message string) {
-			s.sendFailed(ctx, sm.ew, reason, message, "")
+			s.sendFailed(ctx, reason, message, "")
 		},
-	}
-
-	return runEventLoop(ctx, cfg)
-}
-
-func newStreamWatchContext(s *stream, sm *StreamManager) watchContext {
-	return watchContext{
-		device:       s.deviceUDID,
-		injection:    s.injection,
-		networkRules: s.networkRules,
-		streamID:     s.id,
-		strict:       sm.opts.Strict,
-		ew:           sm.ew,
-		runners:      sm.runners,
-		app:          s.appRunner,
-	}
+	})
 }

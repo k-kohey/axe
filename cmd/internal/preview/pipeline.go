@@ -336,11 +336,11 @@ func compileMainOnlyPipeline(
 // deploy attempts hot-reload via socket, falling back to a restart of the app. message tells the
 // user that the hot reload worked. It returns nil once the thunk is in the app, even if its preview
 // cannot be shown.
-func deploy(ctx context.Context, dylibPath, message string, dirs previewDirs, bs *build.Settings, wctx watchContext, ws *watchState) error {
-	err := codegen.SendReloadCommand(ctx, dirs.Socket, dylibPath)
+func (p *livePreview) deploy(ctx context.Context, dylibPath, message string) error {
+	err := codegen.SendReloadCommand(ctx, p.dirs.Socket, dylibPath)
 	var previewErr *codegen.PreviewError
 	if errors.As(err, &previewErr) {
-		ws.runs(dylibPath, err)
+		p.ws.runs(dylibPath, err)
 		reportPreviewFailure(ctx, err)
 		return nil
 	}
@@ -349,46 +349,32 @@ func deploy(ctx context.Context, dylibPath, message string, dirs previewDirs, bs
 	}
 	if err != nil {
 		slog.Warn("Hot-reload failed, falling back to full relaunch", "err", err)
-		return relaunch(ctx, dylibPath, dirs, bs, wctx, ws)
+		return p.relaunch(ctx, dylibPath)
 	}
-	ws.runs(dylibPath, nil)
+	p.ws.runs(dylibPath, nil)
 	fmt.Fprintln(os.Stderr, message)
 	return nil
 }
 
 // relaunch restarts the installed app with the given thunk. Like deploy, it returns
 // nil once the thunk is in the app.
-func relaunch(ctx context.Context, dylibPath string, dirs previewDirs, bs *build.Settings, wctx watchContext, ws *watchState) error {
-	terminateApp(ctx, bs, wctx.app)
-	return launchPreview(ctx, dylibPath, "Preview relaunched (full restart).", dirs, bs, wctx, ws)
+func (p *livePreview) relaunch(ctx context.Context, dylibPath string) error {
+	terminateApp(ctx, p.bs, p.app)
+	return p.launchPreview(ctx, dylibPath, "Preview relaunched (full restart).")
 }
 
 // launchPreview launches the installed app, which must not be running, with the given thunk. It
 // prints message when the preview is shown. Like deploy, it returns nil once the thunk is in the app.
-func launchPreview(ctx context.Context, dylibPath, message string, dirs previewDirs, bs *build.Settings, wctx watchContext, ws *watchState) error {
-	ws.previewFailed = true // until the app shows it
-	launched, previewErr := showPreview(ctx, bs, wctx.injection, dylibPath, dirs.Socket, wctx.app)
+func (p *livePreview) launchPreview(ctx context.Context, dylibPath, message string) error {
+	p.ws.previewFailed = true // until the app shows it
+	launched, previewErr := showPreview(ctx, p.bs, p.injection, dylibPath, p.dirs.Socket, p.app)
 	if !launched {
 		return previewErr
 	}
-	ws.runs(dylibPath, previewErr)
+	p.ws.runs(dylibPath, previewErr)
 	reportPreviewFailure(ctx, previewErr)
 	if previewErr == nil {
 		fmt.Fprintln(os.Stderr, message)
 	}
 	return nil
-}
-
-// updatePreviewCount re-parses #Preview blocks from sourceFile and updates
-// the preview count/index in ws. Called before hot-reload to detect newly
-// added or removed previews.
-func updatePreviewCount(sourceFile string, ws *watchState) {
-	blocks, err := analysis.PreviewBlocks(sourceFile)
-	if err != nil || len(blocks) == 0 {
-		return
-	}
-	ws.previewCount = len(blocks)
-	if ws.previewIndex >= len(blocks) {
-		ws.choosePreview(0)
-	}
 }

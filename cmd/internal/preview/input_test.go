@@ -6,9 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/k-kohey/axe/internal/preview/build"
 	pb "github.com/k-kohey/axe/internal/preview/previewproto"
-	"github.com/k-kohey/axe/internal/preview/protocol"
 )
 
 func moveInput(x float64) *pb.Input {
@@ -96,17 +94,17 @@ func TestStreamLoop_ForwardsInputDuringRebuild(t *testing.T) {
 	s := newTestStream("a")
 	s.forceRebuildCh = make(chan struct{}, 1)
 	s.hid = hid
-	s.dirs = dirs
 	rebuild := &blockingBuild{started: make(chan struct{})}
-	sm := newTestStreamManagerWithRunners(protocol.NewEventWriter(&syncBuffer{}))
-	sm.opts.PC = pc
-	sm.build = rebuild
+	p := newTestPreview(s)
+	p.dirs = dirs
+	p.pc = pc
+	p.build = rebuild
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_ = runStreamLoop(ctx, s, sm, &build.Settings{}, nil)
+		_ = runStreamLoop(ctx, s, p, nil)
 	}()
 	defer func() { cancel(); <-done }()
 

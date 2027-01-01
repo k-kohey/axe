@@ -15,7 +15,6 @@ import (
 	"github.com/k-kohey/axe/internal/preview/build"
 	"github.com/k-kohey/axe/internal/preview/codegen"
 	pb "github.com/k-kohey/axe/internal/preview/previewproto"
-	"github.com/k-kohey/axe/internal/preview/protocol"
 	"github.com/k-kohey/axe/internal/preview/remote"
 	"github.com/k-kohey/axe/internal/storehook"
 )
@@ -111,21 +110,6 @@ func (s *sharedIndexCache) Set(c *analysis.IndexStoreCache) {
 // before forcing a full rebuild. This prevents the depGraph from becoming too stale:
 // body-only changes can introduce new type references that the stale graph misses.
 const defaultStaleThreshold = 5
-
-// watchContext holds the configuration for the watch loop. It is set once during
-// initialization, except for injection, which the event loop replaces when the
-// network rules change.
-type watchContext struct {
-	device       string // UDID of the simulator, for other axe commands
-	injection    injection
-	networkRules *nethook.Rules        // the rules at launch, whose file the loop follows
-	streamID     string                // protocol stream id in serve mode
-	strict       bool                  // true when members that fail in the thunk are an error
-	ew           *protocol.EventWriter // nil outside of serve mode
-
-	runners
-	app AppRunner
-}
 
 // previewDirs manages temp directories scoped per project path.
 // Build artifacts (via embedded ProjectDirs) are shared across sessions,

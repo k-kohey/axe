@@ -1556,7 +1556,7 @@ func TestWatch_RelaunchWithoutTheChosenPreview(t *testing.T) {
 	t.Run("built but not launched", func(t *testing.T) {
 		t.Parallel()
 		f := newWatchFixture(t)
-		edit, ws := f.watch(true)
+		edit, p := f.watch(true)
 		edit(f.hogePath, hogeSource+second, "build", "launch")
 		f.expect(func() { f.nexts <- struct{}{} }, "reload")
 		f.app.launchErr = errors.New("the simulator is busy")
@@ -1564,7 +1564,7 @@ func TestWatch_RelaunchWithoutTheChosenPreview(t *testing.T) {
 		f.stop()
 
 		f.app.launchErr = nil
-		if err := relaunchOnRequest(t.Context(), f.bs, f.dirs, watchContext{app: f.app}, ws); err != nil {
+		if err := p.relaunchOnRequest(t.Context()); err != nil {
 			t.Errorf("relaunch = %v, although the app has the chosen preview now", err)
 		}
 	})

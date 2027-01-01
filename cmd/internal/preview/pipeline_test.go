@@ -199,12 +199,13 @@ struct V: View {
 	}
 
 	ws := &watchState{
+		target:          &previewTarget{sourceFile: sourcePath},
 		previewIndex:    5, // out of range for 2 previews
 		previewSelector: "5",
 		previewCount:    0,
 	}
 
-	updatePreviewCount(sourcePath, ws)
+	ws.updatePreviewCount()
 
 	if ws.previewCount != 2 {
 		t.Errorf("previewCount = %d, want 2", ws.previewCount)
@@ -243,12 +244,13 @@ struct V: View {
 	}
 
 	ws := &watchState{
+		target:          &previewTarget{sourceFile: sourcePath},
 		previewIndex:    1,
 		previewSelector: "1",
 		previewCount:    1,
 	}
 
-	updatePreviewCount(sourcePath, ws)
+	ws.updatePreviewCount()
 
 	if ws.previewCount != 2 {
 		t.Errorf("previewCount = %d, want 2", ws.previewCount)
@@ -262,13 +264,14 @@ struct V: View {
 func TestUpdatePreviewCount_UnparseableFile(t *testing.T) {
 	t.Parallel()
 	ws := &watchState{
+		target:          &previewTarget{sourceFile: "/nonexistent/file.swift"},
 		previewIndex:    1,
 		previewSelector: "1",
 		previewCount:    3,
 	}
 
 	// Non-existent file → parsePreviewBlocks returns error → state unchanged.
-	updatePreviewCount("/nonexistent/file.swift", ws)
+	ws.updatePreviewCount()
 
 	if ws.previewCount != 3 {
 		t.Errorf("previewCount = %d, want 3 (unchanged)", ws.previewCount)
@@ -299,12 +302,13 @@ struct V: View {
 	}
 
 	ws := &watchState{
+		target:          &previewTarget{sourceFile: sourcePath},
 		previewIndex:    1,
 		previewSelector: "1",
 		previewCount:    3,
 	}
 
-	updatePreviewCount(sourcePath, ws)
+	ws.updatePreviewCount()
 
 	if ws.previewCount != 3 {
 		t.Errorf("previewCount = %d, want 3 (unchanged)", ws.previewCount)

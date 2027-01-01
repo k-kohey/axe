@@ -100,7 +100,7 @@ func TestStreamManager_StreamsShareTheirBuilds(t *testing.T) {
 	t.Parallel()
 	sm := newTestStreamManagerWithRunners(protocol.NewEventWriter(&syncBuffer{}))
 	config := func() launchThunkConfig {
-		return sm.launchThunkConfig(&stream{}, &build.Settings{}, true, func(string) {})
+		return sm.launchThunkConfig(&stream{}, &build.Settings{}, true)
 	}
 	first, second := config(), config()
 	if first.builds == nil || first.builds != second.builds {

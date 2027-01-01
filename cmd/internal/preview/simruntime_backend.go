@@ -75,35 +75,28 @@ func inputToRuntimeEvent(input *pb.Input) simruntime.InputEvent {
 }
 
 func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream) {
-	sendStatus := func(phase string) {
-		if err := sm.ew.Send(&pb.Event{StreamId: s.id, Payload: &pb.Event_StreamStatus{StreamStatus: &pb.StreamStatus{Phase: phase}}}); err != nil {
-			slog.Warn("Failed to send StreamStatus", "streamId", s.id, "phase", phase, "err", err)
-		}
-	}
-
 	// Fail before the slow boot and build if there is nothing to preview.
 	if _, err := analysis.FindPreview(s.file, initialSelector); err != nil {
-		s.sendFailed(ctx, sm.ew, "build_error", err.Error(), "")
+		s.sendFailed(ctx, "build_error", err.Error(), "")
 		return
 	}
 
-	sendStatus("booting")
+	s.sendStatus("booting")
 	info, err := sm.runtime.CreateSession(ctx, simruntime.CreateSessionRequest{
 		DeviceType: s.deviceType,
 		Runtime:    s.runtime,
 	})
 	if err != nil {
-		s.sendFailed(ctx, sm.ew, "resource_error", fmt.Sprintf("creating simruntime session: %v", err), "")
+		s.sendFailed(ctx, "resource_error", fmt.Sprintf("creating simruntime session: %v", err), "")
 		return
 	}
 	s.runtimeSessionID = info.ID
-	s.deviceUDID = info.DeviceUDID
 	s.appRunner = newSimRuntimeAppRunner(sm.runtime, info.ID)
 	s.hid = newSimRuntimeInputHandler(sm.runtime, info.ID)
 
 	dirs, err := newPreviewDirs(sm.opts.PC.PrimaryPath(), info.DeviceUDID)
 	if err != nil {
-		s.sendFailed(ctx, sm.ew, "resource_error", err.Error(), "")
+		s.sendFailed(ctx, "resource_error", err.Error(), "")
 		return
 	}
 	s.dirs = dirs
@@ -111,34 +104,35 @@ func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream
 	sm.builds.expect(s.file)
 	prepared, err := sm.preparer.Prepare(ctx)
 	if err != nil {
-		s.sendFailed(ctx, sm.ew, "build_error", "Build failed", err.Error())
+		s.sendFailed(ctx, "build_error", "Build failed", err.Error())
 		return
 	}
 	bs := prepared.Settings.Clone()
 	if prepared.Built {
-		sendStatus("building")
+		s.sendStatus("building")
 	} else {
-		sendStatus("reusing_build")
+		s.sendStatus("reusing_build")
 	}
 
-	thunk, err := compileLaunchThunk(ctx, sm.launchThunkConfig(s, bs, prepared.Built, sendStatus))
+	thunk, err := compileLaunchThunk(ctx, sm.launchThunkConfig(s, bs, prepared.Built))
 	if err != nil {
-		s.sendFailed(ctx, sm.ew, "build_error", err.Error(), "")
+		s.sendFailed(ctx, "build_error", err.Error(), "")
 		return
 	}
 
-	sendStatus("installing")
+	s.sendStatus("installing")
 	terminateApp(ctx, bs, s.appRunner)
 	if _, err := installApp(ctx, bs, s.dirs, s.appRunner, sm.copier); err != nil {
-		s.sendFailed(ctx, sm.ew, "install_error", err.Error(), "")
+		s.sendFailed(ctx, "install_error", err.Error(), "")
 		return
 	}
 
-	if sm.opts.NetworkRules != nil {
+	rules := sm.opts.NetworkRules
+	if rules != nil {
 		// The file may have changed since serve started. If it has a mistake at this moment,
 		// the stream starts with the rules from the start of serve, which can be older than
 		// the ones that other streams kept. Fixing the mistake updates all streams.
-		s.networkRules = sm.opts.NetworkRules.Latest()
+		rules = rules.Latest()
 	}
 	values := sm.opts.StoredValues
 	if values != nil {
@@ -147,55 +141,67 @@ func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream
 			slog.Warn("Using the stored values from the start of serve", "err", err)
 		}
 	}
-	s.injection, err = prepareInjection(ctx, s.dirs, bs.DeploymentTarget, hooks{rules: s.networkRules, values: values, live: true}, sm.toolchain)
+	inj, err := prepareInjection(ctx, s.dirs, bs.DeploymentTarget, hooks{rules: rules, values: values, live: true}, sm.toolchain)
 	if err != nil {
-		s.sendFailed(ctx, sm.ew, "build_error", err.Error(), "")
+		s.sendFailed(ctx, "build_error", err.Error(), "")
 		return
 	}
 
-	sendStatus(resultPhase(thunk.appStale))
-	launched, previewErr := showPreview(ctx, bs, s.injection, thunk.dylibPath, s.dirs.Socket, s.appRunner)
-	s.injection = s.injection.withoutValues() // a relaunch keeps what the user or the app has stored since
+	s.sendStatus(resultPhase(thunk.appStale))
+	launched, previewErr := showPreview(ctx, bs, inj, thunk.dylibPath, s.dirs.Socket, s.appRunner)
+	inj = inj.withoutValues() // a relaunch keeps what the user or the app has stored since
 	if !launched {
-		s.sendFailed(ctx, sm.ew, "runtime_error", previewErr.Error(), "")
+		s.sendFailed(ctx, "runtime_error", previewErr.Error(), "")
 		return
 	}
 	reportPreviewFailure(ctx, previewErr)
 
-	s.ws = newWatchState(thunk, previewErr, initialSelector, sm.indexCache, sm.builds, sm.opts.MaxThunkFiles, sm.opts.PreThunkDepth)
-	if err := sm.ew.Send(&pb.Event{
-		StreamId: s.id,
-		Payload:  &pb.Event_StreamStarted{StreamStarted: &pb.StreamStarted{PreviewCount: int32(s.ws.previewCount)}},
+	p := &livePreview{
+		pc:           sm.opts.PC,
+		strict:       sm.opts.Strict,
+		bs:           bs,
+		dirs:         s.dirs,
+		runners:      sm.runners,
+		app:          s.appRunner,
+		injection:    inj,
+		networkRules: rules,
+		ws:           newWatchState(thunk, previewErr, initialSelector, sm.indexCache, sm.builds, sm.opts.MaxThunkFiles, sm.opts.PreThunkDepth),
+		device:       info.DeviceUDID,
+		streamClient: s.streamClient,
+	}
+	if err := s.ew.Send(&pb.Event{
+		StreamId: s.streamID,
+		Payload:  &pb.Event_StreamStarted{StreamStarted: &pb.StreamStarted{PreviewCount: int32(p.ws.previewCount)}},
 	}); err != nil {
-		slog.Warn("Failed to send StreamStarted", "streamId", s.id, "err", err)
+		slog.Warn("Failed to send StreamStarted", "streamId", s.streamID, "err", err)
 	}
 
 	runtimeErrCh := make(chan error, 1)
-	go relaySimRuntimeVideo(ctx, sm.runtime, info.ID, sm.ew, s.id, info.DeviceUDID, s.file, runtimeErrCh)
+	go relaySimRuntimeVideo(ctx, sm.runtime, info.ID, s.ew, s.streamID, info.DeviceUDID, s.file, runtimeErrCh)
 	go relaySimRuntimeEvents(ctx, sm.runtime, info.ID, runtimeErrCh)
 
-	sm.watcher.AddListener(s.id, s.fileChangeCh)
+	sm.watcher.AddListener(s.streamID, s.fileChangeCh)
 
-	if err := runStreamLoop(ctx, s, sm, bs, runtimeErrCh); err != nil {
-		slog.Info("Stream loop exited", "streamId", s.id, "err", err)
+	if err := runStreamLoop(ctx, s, p, runtimeErrCh); err != nil {
+		slog.Info("Stream loop exited", "streamId", s.streamID, "err", err)
 	}
 }
 
 // initialSelector is the preview a stream starts with.
 const initialSelector = "0"
 
-func (sm *StreamManager) launchThunkConfig(s *stream, bs *build.Settings, justBuilt bool, onStatus func(string)) launchThunkConfig {
+func (sm *StreamManager) launchThunkConfig(s *stream, bs *build.Settings, justBuilt bool) launchThunkConfig {
 	return launchThunkConfig{
-		opts:       sm.opts,
-		runners:    sm.runners,
-		sourceFile: s.file,
-		selector:   initialSelector,
-		bs:         bs,
-		dirs:       s.dirs,
-		indexCache: sm.indexCache,
-		builds:     sm.builds,
-		justBuilt:  justBuilt,
-		onStatus:   onStatus,
+		opts:         sm.opts,
+		runners:      sm.runners,
+		sourceFile:   s.file,
+		selector:     initialSelector,
+		bs:           bs,
+		dirs:         s.dirs,
+		indexCache:   sm.indexCache,
+		builds:       sm.builds,
+		justBuilt:    justBuilt,
+		streamClient: s.streamClient,
 	}
 }
 

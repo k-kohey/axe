@@ -272,7 +272,7 @@ func (f *watchFixture) launchConfig(justBuilt bool) launchThunkConfig {
 	return launchThunkConfig{
 		opts: Options{PC: f.pc}, runners: runners{build: f, toolchain: f},
 		sourceFile: f.source, selector: "0", bs: f.bs, dirs: f.dirs, indexCache: f.cache,
-		builds: f.log, justBuilt: justBuilt, onStatus: func(string) {},
+		builds: f.log, justBuilt: justBuilt,
 	}
 }
 
@@ -297,7 +297,7 @@ func (f *watchFixture) buildApp(duringBuild func()) {
 
 // watch launches the preview and runs the event loop for it. It returns a function that edits
 // a file and waits until the loop has reacted with exactly the wanted actions.
-func (f *watchFixture) watch(justBuilt bool) (edit func(path, source string, want ...string), ws *watchState) {
+func (f *watchFixture) watch(justBuilt bool) (edit func(path, source string, want ...string), p *livePreview) {
 	f.t.Helper()
 	thunk, err := compileLaunchThunk(f.t.Context(), f.launchConfig(justBuilt))
 	if err != nil {
@@ -308,25 +308,24 @@ func (f *watchFixture) watch(justBuilt bool) (edit func(path, source string, wan
 	f.launchBuilds, f.builds = f.builds, 0
 	f.mu.Unlock()
 
-	ws = newWatchState(thunk, nil, "0", f.cache, f.log, f.maxThunkFiles, 0)
+	p = &livePreview{
+		pc: f.pc, bs: f.bs.Clone(), dirs: f.dirs, app: f.app,
+		runners:      runners{build: f, toolchain: f, copier: f.copier, sources: &errSourceLister{err: errors.New("not a git repository")}},
+		ws:           newWatchState(thunk, nil, "0", f.cache, f.log, f.maxThunkFiles, 0),
+		streamClient: streamClient{streamID: "s", ew: protocol.NewEventWriter(&f.events)},
+	}
 	changes := make(chan watch.Change, fileChangeBuffer)
 	f.changes = append(f.changes, changes)
 	idle := make(chan error)
 	f.idle = append(f.idle, idle)
 	cfg := &eventLoopConfig{
-		sourceFile: f.source, pc: f.pc, bs: f.bs.Clone(), dirs: f.dirs, ws: ws,
 		fileChangeCh: changes, switchFileCh: f.switches, nextPreviewCh: f.nexts, forceRebuildCh: f.rebuilds, rulesCh: f.rules, runtimeErrCh: idle,
-		wctx: watchContext{
-			streamID: "s", ew: protocol.NewEventWriter(&f.events),
-			runners: runners{build: f, toolchain: f, copier: f.copier, sources: &errSourceLister{err: errors.New("not a git repository")}},
-			app:     f.app,
-		},
 	}
 	done := make(chan struct{})
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
 		defer close(done)
-		_ = runEventLoop(ctx, cfg)
+		_ = p.runEventLoop(ctx, cfg)
 	}()
 	f.stop = func() { cancel(); <-done }
 	f.t.Cleanup(f.stop)
@@ -334,7 +333,7 @@ func (f *watchFixture) watch(justBuilt bool) (edit func(path, source string, wan
 	return func(path, source string, want ...string) {
 		f.t.Helper()
 		f.expect(func() { f.save(path, source) }, want...)
-	}, ws
+	}, p
 }
 
 // save writes a file and reports it to the loops like the watcher does, which drops events that a
@@ -732,7 +731,7 @@ func TestWatch_FailedHotReload(t *testing.T) {
 func TestSwitchFile_RebuildsForNewFile(t *testing.T) {
 	t.Parallel()
 	f := newWatchFixture(t)
-	_, ws := f.watch(true)
+	_, p := f.watch(true)
 	f.set(nil, func(string) string {
 		if f.taken("build") {
 			return ""
@@ -743,11 +742,11 @@ func TestSwitchFile_RebuildsForNewFile(t *testing.T) {
 	f.switchTo(f.fugaPath, "build", "launch")
 	f.stop()
 
-	if got, want := ws.target.paths(), []string{f.fugaPath}; !slices.Equal(got, want) {
+	if got, want := p.ws.target.paths(), []string{f.fugaPath}; !slices.Equal(got, want) {
 		t.Errorf("replaced files = %v, want %v", got, want)
 	}
-	if ws.previewCount != 2 {
-		t.Errorf("previewCount = %d, want 2", ws.previewCount)
+	if p.ws.previewCount != 2 {
+		t.Errorf("previewCount = %d, want 2", p.ws.previewCount)
 	}
 }
 
@@ -762,10 +761,13 @@ func TestReload_FailureEndsCompilingPhase(t *testing.T) {
 	}
 	ws := newWatchState(thunk, nil, "0", f.cache, f.log, 32, 0)
 	f.set(nil, func(string) string { return errorAt(f.hogePath, 5) })
-	wctx := watchContext{runners: runners{toolchain: f}, streamID: "s", ew: protocol.NewEventWriter(&f.events)}
-	job := newWatchJob(f.hogePath, f.bs, f.dirs, wctx, ws)
+	p := &livePreview{
+		bs: f.bs, dirs: f.dirs, runners: runners{toolchain: f}, ws: ws,
+		streamClient: streamClient{streamID: "s", ew: protocol.NewEventWriter(&f.events)},
+	}
+	job := p.newJob(f.hogePath, "0")
 
-	if err := reload(t.Context(), job, ws.plan(job, ws.target, ws.seen, false), wctx, ws); err == nil {
+	if err := p.reload(t.Context(), job, ws.plan(job, ws.target, ws.seen, false)); err == nil {
 		t.Fatal("expected the reload to fail")
 	}
 	if phases, want := f.phases(), []any{"compiling_thunk", "build_failed"}; !slices.Equal(phases, want) {
