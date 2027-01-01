@@ -1,6 +1,7 @@
 package simruntime
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -19,6 +20,7 @@ type fakeIDBClient struct {
 	closed  bool
 	inputs  []string
 	downErr error // of the next TouchDown
+	hangs   bool  // takes touches, but never ends a stream
 	streams []*fakeHIDStream
 
 	fps    int
@@ -81,7 +83,7 @@ func (c *fakeIDBClient) Screenshot(context.Context) ([]byte, error) { return []b
 func (c *fakeIDBClient) OpenHIDStream(ctx context.Context) (idb.HIDStream, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	stream := &fakeHIDStream{ctx: ctx}
+	stream := &fakeHIDStream{ctx: ctx, hangs: c.hangs}
 	c.streams = append(c.streams, stream)
 	return stream, nil
 }
@@ -103,8 +105,8 @@ func (c *fakeIDBClient) TouchMove(stream idb.HIDStream, x, y float64) error {
 
 func (c *fakeIDBClient) TouchUp(stream idb.HIDStream, x, y float64) error {
 	err := c.touch(stream, "up", x, y)
-	_, _ = stream.CloseAndRecv()
-	return err
+	_, closeErr := stream.CloseAndRecv()
+	return cmp.Or(err, closeErr)
 }
 
 func (c *fakeIDBClient) touch(stream idb.HIDStream, kind string, x, y float64) error {
@@ -134,10 +136,15 @@ func (c *fakeIDBClient) isClosed() bool {
 type fakeHIDStream struct {
 	idb.HIDStream
 	ctx    context.Context
+	hangs  bool
 	closed bool
 }
 
 func (s *fakeHIDStream) CloseAndRecv() (*pb.HIDResponse, error) {
 	s.closed = true
+	if s.hangs {
+		<-s.ctx.Done()
+		return nil, s.ctx.Err()
+	}
 	return nil, nil
 }

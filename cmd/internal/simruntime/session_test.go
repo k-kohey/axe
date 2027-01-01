@@ -38,6 +38,39 @@ func TestSendInput(t *testing.T) {
 	}
 }
 
+// A simulator that hangs does not confirm the end of a touch. A server that waits for its requests
+// could then never end.
+func TestSendInput_TouchWithoutAnswer(t *testing.T) {
+	t.Parallel()
+	for name, last := range map[string]InputEvent{"up": {TouchUp: &Point{}}, "down again": {TouchDown: &Point{}}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			withFakeMac(t, func(t *testing.T, mac *fakeMac) {
+				m := mac.manager(false)
+				defer m.Shutdown(t.Context())
+				id := mac.create(m)
+				mac.client().hangs = true
+				if err := m.SendInput(t.Context(), id, InputEvent{TouchDown: &Point{}}); err != nil {
+					t.Fatal(err)
+				}
+
+				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+				defer cancel()
+				returned := make(chan struct{})
+				go func() {
+					defer close(returned)
+					_ = m.SendInput(ctx, id, last)
+				}()
+				select {
+				case <-returned:
+				case <-time.After(time.Minute):
+					t.Error("SendInput still waits although the request has ended")
+				}
+			})
+		})
+	}
+}
+
 func TestSendInput_Touch(t *testing.T) {
 	t.Parallel()
 	down := InputEvent{TouchDown: &Point{X: 0.5, Y: 0.5}}
@@ -58,8 +91,8 @@ func TestSendInput_Touch(t *testing.T) {
 			})
 			arrived = mac.client().inputs
 			for _, stream := range mac.client().streams {
-				if !stream.closed {
-					t.Error("a stream was not closed")
+				if !stream.closed && stream.ctx.Err() == nil {
+					t.Error("a stream stays open")
 				}
 			}
 		})

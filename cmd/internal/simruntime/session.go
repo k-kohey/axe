@@ -32,8 +32,8 @@ type Session struct {
 	subscribers  map[chan Event]struct{}
 	eventsClosed bool
 
-	activeHIDStream idb.HIDStream
-	lastMoveTime    time.Time
+	touch        *touch // the finger on the screen, or nil
+	lastMoveTime time.Time
 }
 
 func newSession(ctx context.Context, id, deviceType, runtime string, cancel context.CancelFunc) *Session {
@@ -225,62 +225,82 @@ func (s *Session) sendInput(ctx context.Context, input InputEvent) error {
 			input.Swipe.DurationSeconds,
 		)
 	case input.TouchDown != nil:
-		return s.touchDown(client, input.TouchDown)
+		return s.touchDown(ctx, client, input.TouchDown)
 	case input.TouchMove != nil:
-		return s.touchMove(client, input.TouchMove)
+		return s.touchMove(ctx, client, input.TouchMove)
 	case input.TouchUp != nil:
-		return s.touchUp(client, input.TouchUp)
+		return s.touchUp(ctx, client, input.TouchUp)
 	default:
 		return nil
 	}
 }
 
-func (s *Session) touchDown(client idb.IDBClient, p *Point) error {
+// touch is a finger on the screen. All its events use one stream, which outlives the requests that
+// they come with.
+type touch struct {
+	stream idb.HIDStream
+	end    context.CancelFunc
+}
+
+// endWith ends the touch if ctx ends before the returned function is called. A simulator that hangs
+// does not answer, so that an event would otherwise wait until the end of the session.
+func (t *touch) endWith(ctx context.Context) (release func() bool) {
+	return context.AfterFunc(ctx, t.end)
+}
+
+// setTouch replaces the finger on the screen and returns the one before, or nil.
+func (s *Session) setTouch(t *touch) (old *touch) {
 	s.mu.Lock()
-	old := s.activeHIDStream
-	s.activeHIDStream = nil
-	s.mu.Unlock()
-	if old != nil {
-		_, _ = old.CloseAndRecv()
+	defer s.mu.Unlock()
+	old, s.touch = s.touch, t
+	return old
+}
+
+func (s *Session) touchDown(ctx context.Context, client idb.IDBClient, p *Point) error {
+	if old := s.setTouch(nil); old != nil {
+		defer old.end()
+		defer old.endWith(ctx)()
+		_, _ = old.stream.CloseAndRecv()
 	}
-	// The next events of the touch use the stream too. In a server, each comes with a context of its
-	// own, which ends with the request.
-	stream, err := client.OpenHIDStream(s.ctx)
+	streamCtx, end := context.WithCancel(s.ctx)
+	t := &touch{end: end}
+	defer t.endWith(ctx)()
+	stream, err := client.OpenHIDStream(streamCtx)
 	if err != nil {
+		end()
 		return err
 	}
+	t.stream = stream
 	if err := client.TouchDown(stream, p.X*float64(s.screenWidth), p.Y*float64(s.screenHeight)); err != nil {
-		_, _ = stream.CloseAndRecv()
+		end()
 		return err
 	}
-	s.mu.Lock()
-	s.activeHIDStream = stream
-	s.mu.Unlock()
+	s.setTouch(t)
 	return nil
 }
 
-func (s *Session) touchMove(client idb.IDBClient, p *Point) error {
+func (s *Session) touchMove(ctx context.Context, client idb.IDBClient, p *Point) error {
 	s.mu.Lock()
-	stream := s.activeHIDStream
+	t := s.touch
 	now := time.Now()
 	throttled := now.Sub(s.lastMoveTime) < 16*time.Millisecond
 	if !throttled {
 		s.lastMoveTime = now
 	}
 	s.mu.Unlock()
-	if stream == nil || throttled {
+	if t == nil || throttled {
 		return nil
 	}
-	return client.TouchMove(stream, p.X*float64(s.screenWidth), p.Y*float64(s.screenHeight))
+	defer t.endWith(ctx)()
+	return client.TouchMove(t.stream, p.X*float64(s.screenWidth), p.Y*float64(s.screenHeight))
 }
 
-func (s *Session) touchUp(client idb.IDBClient, p *Point) error {
-	s.mu.Lock()
-	stream := s.activeHIDStream
-	s.activeHIDStream = nil
-	s.mu.Unlock()
-	if stream == nil {
+func (s *Session) touchUp(ctx context.Context, client idb.IDBClient, p *Point) error {
+	t := s.setTouch(nil)
+	if t == nil {
 		return nil
 	}
-	return client.TouchUp(stream, p.X*float64(s.screenWidth), p.Y*float64(s.screenHeight))
+	defer t.end()
+	defer t.endWith(ctx)()
+	return client.TouchUp(t.stream, p.X*float64(s.screenWidth), p.Y*float64(s.screenHeight))
 }
