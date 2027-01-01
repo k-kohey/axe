@@ -85,7 +85,7 @@ func (p *livePreview) runEventLoop(ctx context.Context, cfg *eventLoopConfig) er
 	}
 	update := func() {
 		if !p.ws.upToDate() {
-			p.showCurrentCode(ctx)
+			p.showCurrentCode(ctx, db.PostponeRebuild)
 		}
 		catchUp()
 	}
