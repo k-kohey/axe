@@ -345,7 +345,7 @@ func TestShowPreview_StartsOver(t *testing.T) {
 		wantStartOvers int
 		wantLaunched   bool
 		wantErr        string
-		wantHangs      bool // the error says that the simulator does not answer now
+		wantHangs      bool // the error says that the simulator does not answer
 	}{
 		{
 			name:         "shown at once",
@@ -391,11 +391,11 @@ func TestShowPreview_StartsOver(t *testing.T) {
 			wantLaunches: 1, wantStartOvers: 1, wantErr: "boot failed",
 		},
 		{
-			name:         "simulator that hung comes back, but the installation fails",
+			name:         "simulator that hangs does not come back",
 			launchErrs:   []error{simruntime.ErrNoAnswer},
 			reused:       true,
-			startOverErr: errors.New("install failed"),
-			wantLaunches: 1, wantStartOvers: 1, wantErr: "install failed",
+			startOverErr: errors.New("boot failed"),
+			wantLaunches: 1, wantStartOvers: 1, wantErr: "boot failed", wantHangs: true,
 		},
 		{
 			name:         "simulator hangs again",

@@ -201,8 +201,8 @@ func showPreview(ctx context.Context, bs *build.Settings, inj injection, thunkPa
 	}
 	reused, startOverErr := ar.StartOver(ctx)
 	if startOverErr != nil {
-		// Only the later error tells what the simulator is like now, such as that it hangs.
-		return false, fmt.Errorf("%s\nstarting over: %w", err.Error(), startOverErr)
+		// Both kinds of error count: a simulator that hung and did not start over is not usable.
+		return false, errors.Join(err, fmt.Errorf("starting over: %w", startOverErr))
 	}
 	if !reused {
 		return launched, err

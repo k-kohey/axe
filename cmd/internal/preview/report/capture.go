@@ -59,8 +59,8 @@ const (
 	captureMaxAttempts    = 3
 )
 
-// freezeClockTimeout limits how long the report waits for a fixed time in the status bar, which it
-// can do without. The screenshot that follows notices a simulator that hangs. Tests shorten it.
+// freezeClockTimeout limits how long the report waits for a fixed time in the status bar. It goes on
+// without it, because only the next step decides whether the simulator hangs. Tests shorten it.
 var freezeClockTimeout = time.Minute
 
 // effectiveConcurrency returns the number of simulators for a report.
@@ -221,7 +221,10 @@ func captureWithSession(ctx context.Context, sess session,
 			if opts.Format == reportFormatJSON && setPath != "" {
 				status := func(ctx context.Context, action ...string) error {
 					args := append([]string{"simctl", "--set", setPath, "status_bar", device}, action...)
-					return exec.CommandContext(ctx, "xcrun", args...).Run()
+					if err := exec.CommandContext(ctx, "xcrun", args...).Run(); err != nil {
+						return errors.Join(err, ctx.Err()) // the first only says that the process was killed
+					}
+					return nil
 				}
 				freeze, cancel := context.WithTimeout(ctx, freezeClockTimeout)
 				err := status(freeze, "override", "--time", "9:41")
