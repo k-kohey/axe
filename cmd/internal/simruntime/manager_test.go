@@ -2,553 +2,833 @@ package simruntime
 
 import (
 	"context"
-	"fmt"
-	"net"
+	"errors"
+	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
-
-	pb "github.com/k-kohey/axe/internal/idb/idbproto"
-	"github.com/k-kohey/axe/internal/platform"
-	"google.golang.org/grpc"
 )
 
-const (
-	testUDID       = "DEVICE-1"
-	testDeviceType = "com.apple.CoreSimulator.SimDeviceType.iPhone-16-Pro"
-	testRuntime    = "com.apple.CoreSimulator.SimRuntime.iOS-18-0"
-	testBundleID   = "axe.com.example.Hoge"
-)
-
-// fakeMac replaces xcrun and idb_companion by scripts that act on one simulator, whose
-// state they keep in files. Managers that share a fakeMac stand for different axe processes.
-type fakeMac struct {
-	t       *testing.T
-	dir     string
-	setPath string
-}
-
-type fakeCompanionServer struct {
-	pb.UnimplementedCompanionServiceServer
-}
-
-func (fakeCompanionServer) Describe(context.Context, *pb.TargetDescriptionRequest) (*pb.TargetDescriptionResponse, error) {
-	return &pb.TargetDescriptionResponse{TargetDescription: &pb.TargetDescription{
-		ScreenDimensions: &pb.ScreenDimensions{WidthPoints: 390, HeightPoints: 844},
-	}}, nil
-}
-
-func newFakeMac(t *testing.T) *fakeMac {
-	t.Helper()
-	listener, err := net.Listen("tcp", "localhost:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	server := grpc.NewServer()
-	pb.RegisterCompanionServiceServer(server, fakeCompanionServer{})
-	go func() { _ = server.Serve(listener) }()
-	t.Cleanup(server.Stop)
-
-	mac := &fakeMac{t: t, dir: t.TempDir(), setPath: t.TempDir()}
-	mac.write("state", "Shutdown")
-	mac.write(defaultsOnDisk+testBundleID+".plist", defaultsFile("old"))
-	mac.write(defaultsInMemory+testBundleID, defaultsFile("old"))
-	mac.script("xcrun", fmt.Sprintf(`
-shift
-[ "$1" = --set ] && shift 2
-[ "$1" = spawn ] && set -- "$3-$4" "$5" "$6"
-echo "$1" >> calls
-if [ -f "fail-$1" ]; then rm "fail-$1"; echo "$1 failed" >&2; exit 1; fi
-if [ -f "hang-$1" ]; then rm "hang-$1"; sleep 60; fi
-case "$1" in
-list) printf '{"devices":{"%s":[{"udid":"%s","name":"axe iPhone 16 Pro (1)","state":"%%s","deviceTypeIdentifier":"%s"}]}}' "$(cat state)" ;;
-shutdown) printf Shutdown > state ;;
-defaults-export) if [ -f "memory/$2" ] && [ "$SIMCTL_CHILD_CFFIXED_USER_HOME" = "$PWD/data" ]; then cp "memory/$2" "$3"; fi ;;
-install) rm -rf installed; cp -R "$3" installed ;;
-get_app_container) [ -d installed ] && if [ "$4" = data ]; then echo "$PWD/data"; else echo "$PWD/installed"; fi ;;
-esac`, testRuntime, testUDID, testDeviceType))
-	mac.script("idb_companion", fmt.Sprintf(`
-echo "idb$1" >> calls
-if [ -f "fail-idb$1" ]; then rm "fail-idb$1"; exit 1; fi
-if [ -f "hang-idb$1" ]; then rm "hang-idb$1"; sleep 60; fi
-case "$1" in
---boot) printf Booted > state; echo '{"state":"Booted"}' ;;
---udid) echo '{"grpc_port":%d}'; exec sleep 60 ;;
-esac`, listener.Addr().(*net.TCPAddr).Port))
-	t.Setenv("PATH", mac.dir+":"+os.Getenv("PATH"))
-	return mac
-}
-
-func (f *fakeMac) script(name, body string) {
-	f.t.Helper()
-	script := "#!/bin/sh\ncd '" + f.dir + "' || exit 1\n" + body + "\n"
-	if err := os.WriteFile(filepath.Join(f.dir, name), []byte(script), 0o755); err != nil {
-		f.t.Fatal(err)
-	}
-}
-
-func (f *fakeMac) write(name, content string) {
-	f.t.Helper()
-	path := filepath.Join(f.dir, name)
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		f.t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		f.t.Fatal(err)
-	}
-}
-
-func (f *fakeMac) read(name string) string {
-	f.t.Helper()
-	data, err := os.ReadFile(filepath.Join(f.dir, name))
-	if err != nil {
-		f.t.Fatal(err)
-	}
-	return string(data)
-}
-
-// The UserDefaults of the app, one file per domain. iOS writes what it has in memory later.
-const (
-	defaultsOnDisk   = "data/Library/Preferences/"
-	defaultsInMemory = "memory/"
-)
-
-func defaultsFile(value string) string {
-	return `<plist version="1.0"><dict><key>hoge</key><string>` + value + `</string></dict></plist>`
-}
-
-// failNext makes the next call of a simctl or idb command fail.
-func (f *fakeMac) failNext(command string) { f.write("fail-"+command, "") }
-
-// hangNext makes the next call of a simctl or idb command hang, as if the simulator does.
-func (f *fakeMac) hangNext(command string) {
-	f.write("hang-"+command, "")
-	reused, terminate := reusedTimeout, terminateTimeout
-	reusedTimeout, terminateTimeout = 5*time.Second, 2*time.Second
-	f.t.Cleanup(func() { reusedTimeout, terminateTimeout = reused, terminate })
-}
-
-// calls returns the commands since the last time that change something.
-func (f *fakeMac) calls() []string {
-	f.t.Helper()
-	data, err := os.ReadFile(filepath.Join(f.dir, "calls"))
-	if err != nil && !os.IsNotExist(err) {
-		f.t.Fatal(err)
-	}
-	f.write("calls", "")
-	return slices.DeleteFunc(strings.Fields(string(data)), func(call string) bool {
-		return call == "list" || call == "get_app_container"
+func TestSession_WithoutReuse(t *testing.T) {
+	t.Parallel()
+	withFakeMac(t, func(t *testing.T, mac *fakeMac) {
+		app := mac.app("v1")
+		for range 2 {
+			m := mac.manager(false)
+			id := mac.start(m, app)
+			mac.expectCalls("start", boot, connect, install, launch)
+			if !mac.isLocked(testUDID) {
+				t.Error("the simulator is not locked during the session")
+			}
+			if err := m.StopSession(t.Context(), id); err != nil {
+				t.Fatal(err)
+			}
+			mac.expectCalls("stop", terminate, shutdown)
+			mac.expectReleased("stop", false)
+		}
 	})
 }
 
-func (f *fakeMac) expectCalls(when string, want ...string) {
-	f.t.Helper()
-	if got := f.calls(); !slices.Equal(got, want) {
-		f.t.Errorf("%s: calls = %v, want %v", when, got, want)
+func TestSession_WithReuse(t *testing.T) {
+	t.Parallel()
+	withFakeMac(t, func(t *testing.T, mac *fakeMac) {
+		app := mac.app("v1")
+		writeFile(t, mac.defaultsFile(testBundleID), defaultsFile("old"))
+		run := func(name string, reuse bool, app string, wantStart, wantStop []string) {
+			t.Helper()
+			mac.simulators[testUDID].defaults[testBundleID] = defaultsFile("new")
+			m := mac.manager(reuse)
+			id := mac.start(m, app)
+			mac.expectCalls(name+" start", wantStart...)
+			m.Shutdown(t.Context())
+			mac.expectCalls(name+" stop", wantStop...)
+			mac.expectReleased(name, reuse)
+			if _, err := m.GetSession(id); err == nil {
+				t.Errorf("%s: the session still exists", name)
+			}
+		}
+
+		run("first", true, app, []string{boot, connect, install, launch}, []string{terminate})
+		run("same app", true, app, []string{connect, terminate, launch}, []string{terminate})
+		run("app of the same size from another checkout", true, mac.app("v2"),
+			[]string{connect, terminate, export, install, launch}, []string{terminate})
+		run("fresh", false, mac.app("v2"),
+			[]string{shutdown, boot, connect, install, launch}, []string{terminate, shutdown})
+		run("simulator is off, app is the same", true, mac.app("v2"),
+			[]string{boot, connect, launch}, []string{terminate})
+	})
+}
+
+func TestCreateSession_WithAnApp(t *testing.T) {
+	t.Parallel()
+	app := newApp(t, "v1")
+	tests := map[string]struct {
+		target LaunchTarget
+		want   []string
+	}{
+		"bundle":                     {LaunchTarget{AppBundle: &AppBundle{Path: app}}, []string{boot, connect, install, launch}},
+		"bundle with its identifier": {LaunchTarget{AppBundle: &AppBundle{Path: app, BundleID: testBundleID}}, []string{boot, connect, install, launch}},
+		"installed app":              {LaunchTarget{InstalledApp: &InstalledApp{BundleID: testBundleID}}, []string{boot, connect, launch}},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			withFakeMac(t, func(t *testing.T, mac *fakeMac) {
+				if tt.target.InstalledApp != nil {
+					mac.simulators[testUDID].app = app
+				}
+				m := mac.manager(false)
+				defer m.Shutdown(t.Context())
+				info, err := m.CreateSession(t.Context(), CreateSessionRequest{
+					DeviceType: testDeviceType, Runtime: testRuntime, Target: tt.target,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				mac.expectCalls("start", tt.want...)
+				want := SessionInfo{
+					ID: info.ID, DeviceUDID: testUDID, DeviceType: testDeviceType, Runtime: testRuntime,
+					State: SessionRunning, BundleID: testBundleID, ScreenWidth: 390, ScreenHeight: 844,
+				}
+				if *info != want {
+					t.Errorf("session = %+v, want %+v", *info, want)
+				}
+				if again, err := m.GetSession(info.ID); err != nil || *again != want {
+					t.Errorf("GetSession() = %+v, %v, want %+v", again, err, want)
+				}
+			})
+		})
 	}
 }
 
-func (f *fakeMac) manager(reuse bool) *RuntimeManager {
-	f.t.Helper()
-	opts := []Option{WithDeviceSetPath(f.setPath)}
-	if reuse {
-		opts = append(opts, WithReuse(&platform.Reuse{StartExpirer: func(string) error { return nil }}))
+// Whatever goes wrong, and whenever the user gives up: no process and no simulator stays behind.
+func TestCreateSession_LeavesNothingBehindWithoutASession(t *testing.T) {
+	t.Parallel()
+	app := newApp(t, "v1")
+	empty := t.TempDir()
+	withApp := func(path string) func(*CreateSessionRequest) {
+		return func(r *CreateSessionRequest) { r.Target.AppBundle = &AppBundle{Path: path} }
 	}
-	m, err := New(f.t.Context(), opts...)
-	if err != nil {
-		f.t.Fatal(err)
+	tests := map[string]struct {
+		breaking func(*fakeMac)
+		request  func(*CreateSessionRequest)
+	}{
+		"boot fails":                {func(mac *fakeMac) { mac.failNext(boot, 4) }, nil},
+		"boot is canceled":          {func(mac *fakeMac) { mac.hangNext(boot) }, nil},
+		"idb does not start":        {func(mac *fakeMac) { mac.failNext(connect, 1) }, nil},
+		"idb is canceled":           {func(mac *fakeMac) { mac.hangNext(connect) }, nil},
+		"idb does not answer":       {func(mac *fakeMac) { mac.failNext(screenSize, 1) }, nil},
+		"idb answer is canceled":    {func(mac *fakeMac) { mac.hangNext(screenSize) }, nil},
+		"installation fails":        {func(mac *fakeMac) { mac.failNext(install, 1) }, nil},
+		"installation is canceled":  {func(mac *fakeMac) { mac.hangNext(install) }, nil},
+		"launch fails":              {func(mac *fakeMac) { mac.failNext(launch, 1) }, nil},
+		"launch is canceled":        {func(mac *fakeMac) { mac.hangNext(launch) }, nil},
+		"the app has no Info.plist": {nil, withApp(empty)},
+		"the app has no path":       {nil, withApp("")},
+		"no such simulator":         {nil, func(r *CreateSessionRequest) { r.DeviceUDID = "DEVICE-3" }},
 	}
-	return m
-}
-
-// app returns the path of an app bundle.
-func (f *fakeMac) app(content string) string {
-	f.t.Helper()
-	app := filepath.Join(f.t.TempDir(), "Hoge.app")
-	if err := os.Mkdir(app, 0o755); err != nil {
-		f.t.Fatal(err)
-	}
-	for name, data := range map[string]string{
-		"Info.plist": `<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>` + testBundleID + `</string></dict></plist>`,
-		"Hoge":       content,
-	} {
-		if err := os.WriteFile(filepath.Join(app, name), []byte(data), 0o644); err != nil {
-			f.t.Fatal(err)
+	for name, tt := range tests {
+		for _, reuse := range []bool{false, true} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				withFakeMac(t, func(t *testing.T, mac *fakeMac) {
+					m := mac.manager(reuse)
+					defer m.Shutdown(t.Context())
+					request := CreateSessionRequest{DeviceUDID: testUDID, NoHeadless: true}
+					withApp(app)(&request)
+					if tt.request != nil {
+						tt.request(&request)
+					}
+					if tt.breaking != nil {
+						tt.breaking(mac)
+					}
+					ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+					defer cancel()
+					if info, err := m.CreateSession(ctx, request); err == nil {
+						t.Errorf("session = %+v, want an error", info)
+					}
+					mac.expectReleased("after the error", false)
+					if len(m.sessions) > 0 {
+						t.Error("the manager still has the session")
+					}
+				})
+			})
 		}
 	}
-	return app
 }
 
-// start creates a session that shows the app.
-func (f *fakeMac) start(m *RuntimeManager, app string) string {
-	f.t.Helper()
-	info, err := m.CreateSession(f.t.Context(), CreateSessionRequest{DeviceUDID: testUDID})
-	if err != nil {
-		f.t.Fatal(err)
+func TestCreateSession_CanceledBetweenTwoSteps(t *testing.T) {
+	t.Parallel()
+	for name, breaking := range map[string]func(mac *fakeMac, cancel func()){
+		"before another attempt to boot": func(mac *fakeMac, cancel func()) {
+			mac.failNext(boot, 1)
+			mac.onNext(shutdown, func(context.Context) error { cancel(); return nil })
+		},
+		"when the session is ready": func(mac *fakeMac, cancel func()) {
+			mac.onNext(screenSize, func(context.Context) error { cancel(); return nil })
+		},
+	} {
+		withFakeMac(t, func(t *testing.T, mac *fakeMac) {
+			m := mac.manager(false)
+			ctx, cancel := context.WithCancel(t.Context())
+			breaking(mac, cancel)
+			if info, err := m.CreateSession(ctx, CreateSessionRequest{DeviceUDID: testUDID}); !errors.Is(err, context.Canceled) {
+				t.Errorf("%s: CreateSession() = %+v, %v, want that it is canceled", name, info, err)
+			}
+			mac.expectReleased(name, false)
+		})
 	}
-	if err := m.InstallApp(f.t.Context(), info.ID, app); err != nil {
-		f.t.Fatal(err)
-	}
-	if _, err := m.LaunchApp(f.t.Context(), info.ID, testBundleID, nil, nil); err != nil {
-		f.t.Fatal(err)
-	}
-	return info.ID
 }
 
-func (f *fakeMac) isLocked() bool {
-	return platform.NewDeviceLocks(f.setPath).IsHeld(testUDID)
-}
-
-func TestSession_WithoutReuse(t *testing.T) {
-	mac := newFakeMac(t)
-	app := mac.app("v1")
-	for range 2 {
+// The start of a session is over with its context. The session is not.
+func TestSession_OutlivesTheContextOfItsCreation(t *testing.T) {
+	t.Parallel()
+	withFakeMac(t, func(t *testing.T, mac *fakeMac) {
 		m := mac.manager(false)
-		id := mac.start(m, app)
-		mac.expectCalls("start", "idb--boot", "idb--udid", "install", "launch")
-		if !mac.isLocked() {
-			t.Error("the simulator is not locked during the session")
+		ctx, cancel := context.WithCancel(t.Context())
+		info, err := m.CreateSession(ctx, CreateSessionRequest{DeviceUDID: testUDID, NoHeadless: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cancel()
+		synctest.Wait()
+		if len(mac.windows) != 1 || mac.windows[0].Err() != nil {
+			t.Error("the session has no window")
+		}
+		if data, err := m.Screenshot(t.Context(), info.ID); err != nil || string(data) != "png" {
+			t.Errorf("Screenshot() = %q, %v", data, err)
+		}
+
+		// The caller of StopSession may be gone as well, as when a program ends.
+		if err := m.StopSession(ctx, info.ID); err != nil {
+			t.Fatal(err)
+		}
+		mac.expectReleased("stop", false)
+	})
+}
+
+func TestCreateSession_RejectsIncompleteRequests(t *testing.T) {
+	t.Parallel()
+	withFakeMac(t, func(t *testing.T, mac *fakeMac) {
+		m := mac.manager(false)
+		for want, request := range map[string]CreateSessionRequest{
+			"device type": {Runtime: testRuntime},
+			"runtime":     {DeviceType: testDeviceType},
+		} {
+			if _, err := m.CreateSession(t.Context(), request); err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("without a %s: %v", want, err)
+			}
+		}
+		mac.expectCalls("incomplete requests")
+	})
+}
+
+// Methods for a session fail if there is none, or an argument is missing.
+func TestManager_RejectsUnusableCalls(t *testing.T) {
+	t.Parallel()
+	withFakeMac(t, func(t *testing.T, mac *fakeMac) {
+		m := mac.manager(false)
+		ctx := t.Context()
+		calls := map[string]func(id, argument string) error{
+			"InstallApp":      func(id, path string) error { return m.InstallApp(ctx, id, path) },
+			"LaunchApp":       func(id, app string) error { _, err := m.LaunchApp(ctx, id, app, nil, nil); return err },
+			"TerminateApp":    func(id, app string) error { return m.TerminateApp(ctx, id, app) },
+			"GetSession":      func(id, _ string) error { _, err := m.GetSession(id); return err },
+			"StartOver":       func(id, _ string) error { _, err := m.StartOver(ctx, id); return err },
+			"SendInput":       func(id, _ string) error { return m.SendInput(ctx, id, InputEvent{Text: "a"}) },
+			"Screenshot":      func(id, _ string) error { _, err := m.Screenshot(ctx, id); return err },
+			"SubscribeEvents": func(id, _ string) error { _, err := m.SubscribeEvents(ctx, id); return err },
+			"WatchVideo":      func(id, _ string) error { _, err := m.WatchVideo(ctx, id, 30); return err },
+			"StopSession":     func(id, _ string) error { return m.StopSession(ctx, id) },
+		}
+		for name, call := range calls {
+			if err := call("unknown", testBundleID); err == nil || !strings.Contains(err.Error(), "unknown") {
+				t.Errorf("%s of an unknown session: %v", name, err)
+			}
+		}
+
+		id := mac.start(m, mac.app("v1"))
+		mac.calls()
+		for _, name := range []string{"InstallApp", "LaunchApp", "TerminateApp"} {
+			if err := calls[name](id, ""); err == nil {
+				t.Errorf("%s works without an app", name)
+			}
+		}
+		mac.expectCalls("calls without an app")
+
+		// The restart failed, so that the session has lost its connection.
+		s, err := m.lookup(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.disconnectIDB()
+		for _, name := range []string{"SendInput", "Screenshot", "WatchVideo"} {
+			if err := calls[name](id, ""); err == nil {
+				t.Errorf("%s works without idb", name)
+			}
+		}
+		m.Shutdown(ctx)
+	})
+}
+
+func TestLaunchApp(t *testing.T) {
+	t.Parallel()
+	withFakeMac(t, func(t *testing.T, mac *fakeMac) {
+		m := mac.manager(false)
+		defer m.Shutdown(t.Context())
+		id := mac.start(m, mac.app("v1"))
+		env := map[string]string{"SIMCTL_CHILD_HOGE": "1"}
+		pid, err := m.LaunchApp(t.Context(), id, testBundleID, env, []string{"-a", "b"})
+		if err != nil || pid != testPID {
+			t.Errorf("LaunchApp() = %d, %v, want %d", pid, err, testPID)
+		}
+		got := mac.launches[len(mac.launches)-1]
+		if !maps.Equal(got.env, env) || !slices.Equal(got.args, []string{"-a", "b"}) {
+			t.Errorf("launched with %v", got)
+		}
+
+		mac.failNext(launch, 1)
+		if _, err := m.LaunchApp(t.Context(), id, testBundleID, nil, nil); err == nil {
+			t.Error("a launch that failed is not reported")
+		}
+		if err := m.TerminateApp(t.Context(), id, testBundleID); err != nil {
+			t.Error(err)
+		}
+		if mac.simulators[testUDID].running != "" {
+			t.Error("the app still runs")
+		}
+		if err := m.TerminateApp(t.Context(), id, testBundleID); err == nil {
+			t.Error("the app did not run, but this is not reported")
+		}
+	})
+}
+
+// A hanging simulator must not block the caller, who mostly does not know whether the app runs.
+func TestTerminateApp_GivesUp(t *testing.T) {
+	t.Parallel()
+	withFakeMac(t, func(t *testing.T, mac *fakeMac) {
+		m := mac.manager(false)
+		defer m.Shutdown(t.Context())
+		id := mac.start(m, mac.app("v1"))
+		mac.hangNext(terminate)
+		start := time.Now()
+		if err := m.TerminateApp(t.Context(), id, testBundleID); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("TerminateApp() = %v, want a timeout", err)
+		}
+		if waited := time.Since(start); waited > time.Minute {
+			t.Errorf("waited for %v", waited)
+		}
+	})
+}
+
+func TestManager_LeavesOtherSimulatorsAlone(t *testing.T) {
+	t.Parallel()
+	withFakeMac(t, func(t *testing.T, mac *fakeMac) {
+		first := mac.manager(false)
+		id := mac.start(first, mac.app("v1"))
+
+		second := mac.manager(false)
+		if _, err := second.CreateSession(t.Context(), CreateSessionRequest{DeviceUDID: testUDID}); err == nil {
+			t.Error("two sessions share a simulator")
+		}
+		info, err := second.CreateSession(t.Context(), CreateSessionRequest{DeviceType: testDeviceType, Runtime: testRuntime})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.DeviceUDID != otherUDID {
+			t.Errorf("the second session uses %s, want the unused %s", info.DeviceUDID, otherUDID)
+		}
+		second.Shutdown(t.Context())
+		if mac.simulators[otherUDID].booted {
+			t.Error("the simulator of the second session still runs")
+		}
+		if s := mac.simulators[testUDID]; !s.booted || s.running == "" {
+			t.Error("the first session has lost its simulator or its app")
+		}
+		if info, err := first.GetSession(id); err != nil || info.State != SessionRunning {
+			t.Errorf("first session = %+v, %v", info, err)
+		}
+		first.Shutdown(t.Context())
+		mac.expectReleased("stop", false)
+	})
+}
+
+func TestListDevices(t *testing.T) {
+	t.Parallel()
+	withFakeMac(t, func(t *testing.T, mac *fakeMac) {
+		got, err := mac.manager(false).ListDevices(t.Context())
+		want := []DeviceType{{
+			Identifier: testDeviceType, Name: "iPhone 16 Pro",
+			Runtimes: []Runtime{{Identifier: testRuntime, Name: "iOS 18.0"}},
+		}}
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("ListDevices() = %+v, %v, want %+v", got, err, want)
+		}
+	})
+}
+
+func TestStopSession_StopsOnlyOne(t *testing.T) {
+	t.Parallel()
+	withFakeMac(t, func(t *testing.T, mac *fakeMac) {
+		m := mac.manager(false)
+		id := mac.create(m)
+		other, err := m.CreateSession(t.Context(), CreateSessionRequest{DeviceUDID: otherUDID})
+		if err != nil {
+			t.Fatal(err)
 		}
 		if err := m.StopSession(t.Context(), id); err != nil {
 			t.Fatal(err)
 		}
-		mac.expectCalls("stop", "terminate", "shutdown")
-		if mac.isLocked() {
-			t.Error("the simulator is still locked after the session")
+		if _, err := m.Screenshot(t.Context(), other.ID); err != nil || !mac.simulators[otherUDID].booted {
+			t.Errorf("the other session has ended too: %v", err)
 		}
+		m.Shutdown(t.Context())
+		if mac.simulators[otherUDID].booted {
+			t.Error("Shutdown has not ended the other session")
+		}
+	})
+}
+
+// A process that was killed leaves its simulator booted. The next manager cleans up, unless it is
+// told not to.
+func TestNew_StopsOrphans(t *testing.T) {
+	t.Parallel()
+	for _, skip := range []bool{false, true} {
+		withFakeMac(t, func(t *testing.T, mac *fakeMac) {
+			mac.simulators[testUDID].booted = true
+			_, err := New(t.Context(), WithDeviceSetPath(mac.setPath), WithSkipOrphanCleanup(skip),
+				func(m *RuntimeManager) { m.simctl, m.tools = mac, mac.tools() })
+			if err != nil {
+				t.Fatal(err)
+			}
+			if booted := mac.simulators[testUDID].booted; booted != skip {
+				t.Errorf("skip %v: the orphan is booted: %v", skip, booted)
+			}
+		})
 	}
 }
 
-func TestSession_WithReuse(t *testing.T) {
-	mac := newFakeMac(t)
-	app := mac.app("v1")
-	run := func(name string, reuse bool, app string, wantStart, wantStop []string) {
-		t.Helper()
-		m := mac.manager(reuse)
-		id := mac.start(m, app)
-		mac.expectCalls(name+" start", wantStart...)
-		m.Shutdown(t.Context())
-		mac.expectCalls(name+" stop", wantStop...)
-		if _, err := m.GetSession(id); err == nil {
-			t.Errorf("%s: the session still exists", name)
+// Shutdown also deletes simulators that were not used for weeks, as they take a lot of space.
+func TestShutdown_DeletesSimulatorsThatNobodyUses(t *testing.T) {
+	t.Parallel()
+	withFakeMac(t, func(t *testing.T, mac *fakeMac) {
+		use := func() {
+			m := mac.manager(false)
+			if _, err := m.CreateSession(t.Context(), CreateSessionRequest{DeviceType: testDeviceType, Runtime: testRuntime}); err != nil {
+				t.Fatal(err)
+			}
+			m.Shutdown(t.Context())
 		}
+		use()
+		if len(mac.deleted) > 0 {
+			t.Errorf("deleted %v right after the use", mac.deleted)
+		}
+		time.Sleep(60 * 24 * time.Hour)
+		mac.manager(false).Shutdown(t.Context())
+		if !slices.Equal(mac.deleted, []string{testUDID}) {
+			t.Errorf("deleted %v, want the one that was not used for 60 days", mac.deleted)
+		}
+	})
+}
+
+// A simulator that another session left running may be broken. One restart has to help.
+func TestReusedSimulator_IsRestartedOnceIfBroken(t *testing.T) {
+	t.Parallel()
+	restart := []string{shutdown, boot, connect}
+	tests := map[string]struct {
+		breaking func(*fakeMac)
+		app      string // v1 is installed
+		want     []string
+	}{
+		"works":               {func(*fakeMac) {}, "v1", []string{connect, terminate, launch}},
+		"idb cannot connect":  {func(mac *fakeMac) { mac.failNext(connect, 1) }, "v1", slices.Concat([]string{connect}, restart, []string{launch})},
+		"idb hangs":           {func(mac *fakeMac) { mac.hangNext(connect) }, "v1", slices.Concat([]string{connect}, restart, []string{launch})},
+		"idb does not answer": {func(mac *fakeMac) { mac.hangNext(screenSize) }, "v1", slices.Concat([]string{connect}, restart, []string{launch})},
+		"processes in the simulator hang": {func(mac *fakeMac) { mac.hangNext(terminate) }, "v1",
+			slices.Concat([]string{connect, terminate}, restart, []string{launch})},
+		"installation fails": {func(mac *fakeMac) { mac.failNext(install, 1) }, "v2",
+			slices.Concat([]string{connect, terminate, install}, restart, []string{install, launch})},
+		"installation hangs": {func(mac *fakeMac) { mac.hangNext(install) }, "v2",
+			slices.Concat([]string{connect, terminate, install}, restart, []string{install, launch})},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			withFakeMac(t, func(t *testing.T, mac *fakeMac) {
+				mac.leaveRunning(mac.app("v1"))
+				tt.breaking(mac)
+				m := mac.manager(true)
+				id := mac.start(m, mac.app(tt.app))
+				mac.expectCalls("start", tt.want...)
+				running := 0
+				for _, c := range mac.companions {
+					if c.isRunning() {
+						running++
+					}
+				}
+				if running != 1 {
+					t.Errorf("%d idb_companion run, want only the one of the session", running)
+				}
+				if err := m.StopSession(t.Context(), id); err != nil {
+					t.Fatal(err)
+				}
+				mac.expectReleased("stop", true)
+			})
+		})
+	}
+}
+
+func TestReusedSimulator_IsNotRestartedForever(t *testing.T) {
+	t.Parallel()
+	t.Run("idb", func(t *testing.T) {
+		t.Parallel()
+		withFakeMac(t, func(t *testing.T, mac *fakeMac) {
+			mac.leaveRunning(mac.app("v1"))
+			mac.failNext(connect, 9)
+			if _, err := mac.manager(true).CreateSession(t.Context(), CreateSessionRequest{DeviceUDID: testUDID}); err == nil {
+				t.Error("CreateSession() succeeded without idb")
+			}
+			mac.expectCalls("start", connect, shutdown, boot, connect, shutdown)
+			mac.expectReleased("after the error", false)
+		})
+	})
+	t.Run("installation", func(t *testing.T) {
+		t.Parallel()
+		withFakeMac(t, func(t *testing.T, mac *fakeMac) {
+			mac.leaveRunning(mac.app("v1"))
+			mac.failNext(install, 9)
+			m := mac.manager(true)
+			defer m.Shutdown(t.Context())
+			id := mac.create(m)
+			mac.calls()
+			if err := m.InstallApp(t.Context(), id, mac.app("v2")); err == nil {
+				t.Error("InstallApp() succeeded although simctl failed")
+			}
+			mac.expectCalls("installation", install, shutdown, boot, connect, install)
+		})
+	})
+	t.Run("the restart fails", func(t *testing.T) {
+		t.Parallel()
+		withFakeMac(t, func(t *testing.T, mac *fakeMac) {
+			mac.leaveRunning(mac.app("v1"))
+			mac.failNext(connect, 1)
+			mac.failNext(shutdown, 1)
+			if _, err := mac.manager(true).CreateSession(t.Context(), CreateSessionRequest{DeviceUDID: testUDID}); err == nil {
+				t.Error("CreateSession() uses a simulator that could not be restarted")
+			}
+			mac.expectReleased("after the error", false)
+		})
+	})
+}
+
+// The user does not want to wait for a restart after giving up.
+func TestReusedSimulator_IsNotRestartedAfterACancellation(t *testing.T) {
+	t.Parallel()
+	for _, step := range []string{connect, terminate, install} {
+		withFakeMac(t, func(t *testing.T, mac *fakeMac) {
+			mac.leaveRunning(mac.app("v1"))
+			mac.hangNext(step)
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			m := mac.manager(true)
+			if _, err := m.CreateSession(ctx, CreateSessionRequest{
+				DeviceUDID: testUDID, Target: LaunchTarget{AppBundle: &AppBundle{Path: mac.app("v2")}},
+			}); err == nil {
+				t.Errorf("%s: CreateSession() succeeded although it was canceled", step)
+			}
+			if slices.Contains(mac.calls(), boot) {
+				t.Errorf("%s: the simulator was restarted", step)
+			}
+		})
+	}
+}
+
+func TestBoot(t *testing.T) {
+	t.Parallel()
+	// A boot that failed may go on in the background, which must not pass for a success.
+	t.Run("shuts down before it tries again", func(t *testing.T) {
+		t.Parallel()
+		withFakeMac(t, func(t *testing.T, mac *fakeMac) {
+			mac.failNext(boot, 3)
+			mac.failNext(shutdown, 1) // mostly because nothing was booted
+			m := mac.manager(true)
+			defer m.Shutdown(t.Context())
+			mac.create(m)
+			mac.expectCalls("start", boot, shutdown, boot, shutdown, boot, shutdown, boot, connect)
+		})
+	})
+	t.Run("gives up", func(t *testing.T) {
+		t.Parallel()
+		withFakeMac(t, func(t *testing.T, mac *fakeMac) {
+			mac.failNext(boot, 99)
+			_, err := mac.manager(true).CreateSession(t.Context(), CreateSessionRequest{DeviceUDID: testUDID})
+			if err == nil || !strings.Contains(err.Error(), "it failed") {
+				t.Errorf("err = %v, want the reason", err)
+			}
+			mac.expectCalls("start", boot, shutdown, boot, shutdown, boot, shutdown, boot, shutdown)
+		})
+	})
+}
+
+func TestStopSession_KeepsOnlySimulatorsThatWork(t *testing.T) {
+	t.Parallel()
+	tests := map[string]struct {
+		use        func(mac *fakeMac, m *RuntimeManager)
+		want       []string
+		wantBooted bool
+	}{
+		"launched an app": {func(mac *fakeMac, m *RuntimeManager) { mac.start(m, mac.app("v1")) },
+			[]string{terminate}, true},
+		"the app has ended": {func(mac *fakeMac, m *RuntimeManager) {
+			mac.start(m, mac.app("v1"))
+			mac.simulators[testUDID].running = ""
+		}, []string{terminate}, true},
+		"hangs": {func(mac *fakeMac, m *RuntimeManager) {
+			mac.start(m, mac.app("v1"))
+			mac.hangNext(terminate)
+		}, []string{terminate, shutdown}, false},
+		"never launched an app": {func(mac *fakeMac, m *RuntimeManager) { mac.create(m) },
+			[]string{shutdown}, false},
+		"reused, but the app does not build": {func(mac *fakeMac, m *RuntimeManager) {
+			mac.leaveRunning(mac.app("v1"))
+			mac.create(m)
+		}, nil, true},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			withFakeMac(t, func(t *testing.T, mac *fakeMac) {
+				m := mac.manager(true)
+				tt.use(mac, m)
+				mac.calls()
+				m.Shutdown(t.Context())
+				mac.expectCalls("stop", tt.want...)
+				mac.expectReleased("stop", tt.wantBooted)
+			})
+		})
+	}
+}
+
+func TestStartOver(t *testing.T) {
+	t.Parallel()
+	expect := func(t *testing.T, mac *fakeMac, m *RuntimeManager, id string, want bool, wantCalls ...string) {
+		t.Helper()
+		mac.calls()
+		if again, err := m.StartOver(t.Context(), id); err != nil || again != want {
+			t.Errorf("StartOver() = %v, %v; want %v", again, err, want)
+		}
+		mac.expectCalls("start over", wantCalls...)
 	}
 
-	run("first", true, app,
-		[]string{"idb--boot", "idb--udid", "install", "launch"}, []string{"terminate"})
-	run("same app", true, app,
-		[]string{"idb--udid", "terminate", "launch"}, []string{"terminate"})
-	run("app of the same size from another checkout", true, mac.app("v2"),
-		[]string{"idb--udid", "terminate", "defaults-export", "install", "launch"}, []string{"terminate"})
-	run("fresh", false, mac.app("v2"),
-		[]string{"shutdown", "idb--boot", "idb--udid", "install", "launch"}, []string{"terminate", "shutdown"})
-	run("simulator is off, app is the same", true, mac.app("v2"),
-		[]string{"idb--boot", "idb--udid", "launch"}, []string{"terminate"})
+	t.Run("nothing was reused", func(t *testing.T) {
+		t.Parallel()
+		withFakeMac(t, func(t *testing.T, mac *fakeMac) {
+			m := mac.manager(true)
+			defer m.Shutdown(t.Context())
+			expect(t, mac, m, mac.start(m, mac.app("v1")), false)
+		})
+	})
+	t.Run("the simulator cannot launch the app", func(t *testing.T) {
+		t.Parallel()
+		withFakeMac(t, func(t *testing.T, mac *fakeMac) {
+			app := mac.app("v1")
+			mac.leaveRunning(app)
+			m := mac.manager(true)
+			defer m.Shutdown(t.Context())
+			id := mac.create(m)
+			if err := m.InstallApp(t.Context(), id, app); err != nil {
+				t.Fatal(err)
+			}
+			mac.hangNext(launch)
+			if _, err := m.LaunchApp(t.Context(), id, testBundleID, nil, nil); !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("LaunchApp() = %v, want a timeout", err)
+			}
+			expect(t, mac, m, id, true, shutdown, boot, connect, install)
+			expect(t, mac, m, id, false)
+		})
+	})
+	t.Run("another app was installed", func(t *testing.T) {
+		t.Parallel()
+		withFakeMac(t, func(t *testing.T, mac *fakeMac) {
+			app := mac.app("v1")
+			mac.leaveRunning(app)
+			m := mac.manager(true)
+			defer m.Shutdown(t.Context())
+			id := mac.create(m)
+			for _, app := range []string{app, mac.app("v2")} { // the first one is reused, but outdated
+				if err := m.InstallApp(t.Context(), id, app); err != nil {
+					t.Fatal(err)
+				}
+			}
+			expect(t, mac, m, id, true, shutdown, boot, connect)
+		})
+	})
+	t.Run("the preview does not come up", func(t *testing.T) {
+		t.Parallel()
+		withFakeMac(t, func(t *testing.T, mac *fakeMac) {
+			app := mac.app("v1")
+			mac.leaveRunning(app)
+			writeFile(t, mac.defaultsFile(testBundleID), defaultsFile("old"))
+			mac.simulators[testUDID].defaults[testBundleID] = defaultsFile("new")
+			m := mac.manager(true)
+			defer m.Shutdown(t.Context())
+			id := mac.start(m, app)
+			// The launch has shown that the simulator works.
+			expect(t, mac, m, id, true, export, install)
+			expect(t, mac, m, id, false)
+		})
+	})
+	t.Run("fails", func(t *testing.T) {
+		t.Parallel()
+		for _, command := range []string{shutdown, boot, connect, install} {
+			withFakeMac(t, func(t *testing.T, mac *fakeMac) {
+				app := mac.app("v1")
+				mac.leaveRunning(app)
+				m := mac.manager(true)
+				id := mac.create(m)
+				if err := m.InstallApp(t.Context(), id, app); err != nil {
+					t.Fatal(err)
+				}
+				mac.failNext(command, 4)
+				if _, err := m.StartOver(t.Context(), id); err == nil {
+					t.Errorf("%s failed, but StartOver() did not", command)
+				}
+				clear(mac.next)
+				m.Shutdown(t.Context())
+				mac.expectReleased("stop after a failed "+command, false)
+			})
+		}
+	})
+}
+
+// Simulators of Xcode's own set belong to the user, who may use them at the same time.
+func TestSession_XcodeDeviceSet(t *testing.T) {
+	t.Parallel()
+	withFakeMac(t, func(t *testing.T, mac *fakeMac) {
+		mac.setPath = ""
+		mac.simulators[testUDID].booted = true
+		m := mac.manager(true)
+		id := mac.start(m, mac.app("v1"))
+		mac.expectCalls("start", simctlBoot, connect, install, launch)
+		if err := m.StopSession(t.Context(), id); err != nil {
+			t.Fatal(err)
+		}
+		mac.expectCalls("stop", terminate) // the app belongs to the session
+
+		// The simulator has kept running, so the app of the last session may have stored something.
+		writeFile(t, mac.defaultsFile(testBundleID), defaultsFile("old"))
+		mac.simulators[testUDID].defaults[testBundleID] = defaultsFile("new")
+		mac.start(m, mac.app("v2"))
+		mac.expectCalls("next session", simctlBoot, connect, export, install, launch)
+		m.Shutdown(t.Context())
+
+		mac.calls()
+		mac.failNext(connect, 1)
+		if _, err := m.CreateSession(t.Context(), CreateSessionRequest{DeviceUDID: testUDID, NoHeadless: true}); err == nil {
+			t.Error("CreateSession() succeeded without idb")
+		}
+		mac.expectCalls("failed start", simctlBoot, connect)
+		if !mac.simulators[testUDID].booted {
+			t.Error("the simulator was shut down")
+		}
+	})
+}
+
+// The UserDefaults of the app, one file per domain.
+func defaultsFile(value string) string {
+	return `<plist version="1.0"><dict><key>hoge</key><string>` + value + `</string></dict></plist>`
+}
+
+func (f *fakeMac) defaultsFile(domain string) string {
+	return filepath.Join(f.simulators[testUDID].data, "Library", "Preferences", domain+".plist")
 }
 
 // Installing an app again only keeps the UserDefaults that are on disk.
 func TestInstallApp_WritesDefaultsBeforeItReplacesAnApp(t *testing.T) {
-	const suite, other = "hoge.suite", "other"
-	for _, reuse := range []bool{true, false} {
-		mac := newFakeMac(t)
-		m := mac.manager(reuse)
-		defer m.Shutdown(t.Context())
-		id := mac.start(m, mac.app("v1"))
-		mac.expectCalls("first installation", "idb--boot", "idb--udid", "install", "launch")
-
-		install := func(when, app string, want ...string) {
-			t.Helper()
-			if err := m.InstallApp(t.Context(), id, app); err != nil {
-				t.Fatal(err)
-			}
-			mac.expectCalls(when, want...)
-		}
-		expectOnDisk := func(when, domain, want string) {
-			t.Helper()
-			if got := mac.read(defaultsOnDisk + domain + ".plist"); got != want {
-				t.Errorf("%s: %s has %s, want %s", when, domain, got, want)
-			}
-		}
-
-		mac.write(defaultsInMemory+testBundleID, defaultsFile("new"))
-		mac.write(defaultsOnDisk+suite+".plist", defaultsFile("old"))
-		mac.write(defaultsInMemory+suite, defaultsFile("new"))
-		const array = `<plist version="1.0"><array/></plist>`
-		mac.write(defaultsOnDisk+other+".plist", array)
-		mac.write(defaultsOnDisk+".GlobalPreferences.plist", defaultsFile("old"))
-		install("rebuild", mac.app("v2"), "defaults-export", "defaults-export", "install")
-		expectOnDisk("rebuild", testBundleID, defaultsFile("new"))
-		expectOnDisk("rebuild", suite, defaultsFile("new"))
-		expectOnDisk("rebuild", other, array) // not UserDefaults
-		if left, _ := filepath.Glob(filepath.Join(mac.dir, defaultsOnDisk, "*.axe")); len(left) > 0 {
-			t.Errorf("left behind: %v", left)
-		}
-
-		for _, name := range []string{suite, other} {
-			if err := os.Remove(filepath.Join(mac.dir, defaultsOnDisk, name+".plist")); err != nil {
-				t.Fatal(err)
-			}
-		}
-		mac.failNext("defaults-export")
-		install("rebuild after an error", mac.app("v3"), "defaults-export", "install")
-		expectOnDisk("rebuild after an error", testBundleID, defaultsFile("new"))
-
-		const empty = `<plist version="1.0"><dict/></plist>`
-		mac.write(defaultsInMemory+testBundleID, empty)
-		install("rebuild when the domain is not found", mac.app("v4"), "defaults-export", "install")
-		expectOnDisk("rebuild when the domain is not found", testBundleID, defaultsFile("new"))
-		mac.write(defaultsOnDisk+testBundleID+".plist", empty) // the command makes iOS do this
-		install("rebuild after the last value was deleted", mac.app("v5"), "defaults-export", "install")
-		expectOnDisk("rebuild after the last value was deleted", testBundleID, empty)
-		mac.write(defaultsOnDisk+testBundleID+".plist", defaultsFile("new"))
-
-		// `defaults export` succeeds even if it cannot write the file.
-		if err := os.Remove(filepath.Join(mac.dir, defaultsInMemory, testBundleID)); err != nil {
-			t.Fatal(err)
-		}
-		install("rebuild without an exported file", mac.app("v6"), "defaults-export", "install")
-		expectOnDisk("rebuild without an exported file", testBundleID, defaultsFile("new"))
+	t.Parallel()
+	const (
+		suite = "hoge.suite"
+		empty = `<plist version="1.0"><dict/></plist>`
+		array = `<plist version="1.0"><array/></plist>`
+		none  = "" // no file, or nothing in memory
+	)
+	type files map[string]string // by domain
+	tests := map[string]struct {
+		onDisk, inMemory, want files
+		fails                  bool
+		wantExports            int
+	}{
+		"new values": {onDisk: files{testBundleID: defaultsFile("old"), suite: defaultsFile("old")},
+			inMemory: files{testBundleID: defaultsFile("new"), suite: defaultsFile("new")},
+			want:     files{testBundleID: defaultsFile("new"), suite: defaultsFile("new")}, wantExports: 2},
+		"first value, which iOS has not written yet": {want: files{testBundleID: none}},
+		"files without UserDefaults of the app": {onDisk: files{"other": array, ".GlobalPreferences": defaultsFile("old")},
+			inMemory: files{"other": defaultsFile("new"), ".GlobalPreferences": defaultsFile("new")},
+			want:     files{"other": array, ".GlobalPreferences": defaultsFile("old")}},
+		"the export fails": {onDisk: files{testBundleID: defaultsFile("old")}, fails: true,
+			want: files{testBundleID: defaultsFile("old")}, wantExports: 1},
+		"the export writes nothing": {onDisk: files{testBundleID: defaultsFile("old")},
+			want: files{testBundleID: defaultsFile("old")}, wantExports: 1},
+		"the domain is not found": {onDisk: files{testBundleID: defaultsFile("old")}, inMemory: files{testBundleID: empty},
+			want: files{testBundleID: defaultsFile("old")}, wantExports: 1},
+		// The command makes iOS write the values too, so that the file is empty then.
+		"the last value was deleted": {onDisk: files{testBundleID: empty}, inMemory: files{testBundleID: empty},
+			want: files{testBundleID: empty}, wantExports: 1},
 	}
-}
+	for name, tt := range tests {
+		for _, reuse := range []bool{true, false} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				withFakeMac(t, func(t *testing.T, mac *fakeMac) {
+					m := mac.manager(reuse)
+					defer m.Shutdown(t.Context())
+					id := mac.start(m, mac.app("v1"))
+					mac.calls()
+					for domain, content := range tt.onDisk {
+						writeFile(t, mac.defaultsFile(domain), content)
+					}
+					mac.simulators[testUDID].defaults = tt.inMemory
+					if tt.fails {
+						mac.failNext(export, 1)
+					}
 
-func TestInstallApp_RestartsBrokenSimulator(t *testing.T) {
-	for name, breakNext := range map[string]func(*fakeMac, string){
-		"fails": (*fakeMac).failNext,
-		"hangs": (*fakeMac).hangNext,
-	} {
-		t.Run(name, func(t *testing.T) {
-			mac := newFakeMac(t)
-			first := mac.manager(true)
-			mac.start(first, mac.app("v1"))
-			first.Shutdown(t.Context())
-			mac.calls()
-
-			breakNext(mac, "install")
-			second := mac.manager(true)
-			defer second.Shutdown(t.Context())
-			mac.start(second, mac.app("v2"))
-			mac.expectCalls("start", "idb--udid", "terminate", "defaults-export", "install",
-				"shutdown", "idb--boot", "idb--udid", "install", "launch")
-		})
+					if err := m.InstallApp(t.Context(), id, mac.app("v2")); err != nil {
+						t.Fatal(err)
+					}
+					mac.expectCalls("rebuild", append(slices.Repeat([]string{export}, tt.wantExports), install)...)
+					for domain, want := range tt.want {
+						if got, _ := os.ReadFile(mac.defaultsFile(domain)); string(got) != want {
+							t.Errorf("%s has %s, want %s", domain, got, want)
+						}
+					}
+					if left, _ := filepath.Glob(mac.defaultsFile("*") + "?*"); len(left) > 0 {
+						t.Errorf("left behind: %v", left)
+					}
+				})
+			})
+		}
 	}
 }
 
 func TestInstallApp_ReportsAppThatCannotBeInstalled(t *testing.T) {
-	mac := newFakeMac(t)
-	m := mac.manager(true)
-	defer m.Shutdown(t.Context())
-	id := mac.start(m, mac.app("v1"))
-	mac.calls()
-	mac.failNext("install")
-	if err := m.InstallApp(t.Context(), id, mac.app("v2")); err == nil {
-		t.Error("InstallApp succeeded")
-	}
-	mac.expectCalls("installation in a session that works", "defaults-export", "install")
-}
-
-func TestCreateSession_RestartsBrokenSimulator(t *testing.T) {
-	tests := []struct {
-		name     string
-		breaking func(*fakeMac)
-		want     []string
-	}{
-		{"idb cannot connect", func(mac *fakeMac) { mac.failNext("idb--udid") },
-			[]string{"idb--udid", "shutdown", "idb--boot", "idb--udid", "launch"}},
-		{"idb hangs", func(mac *fakeMac) { mac.hangNext("idb--udid") },
-			[]string{"idb--udid", "shutdown", "idb--boot", "idb--udid", "launch"}},
-		{"processes in the simulator hang", func(mac *fakeMac) { mac.hangNext("terminate") },
-			[]string{"idb--udid", "terminate", "shutdown", "idb--boot", "idb--udid", "launch"}},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			mac := newFakeMac(t)
-			first := mac.manager(true)
-			mac.start(first, mac.app("v1"))
-			first.Shutdown(t.Context())
-			mac.calls()
-
-			tt.breaking(mac)
-			second := mac.manager(true)
-			defer second.Shutdown(t.Context())
-			mac.start(second, mac.app("v1"))
-			mac.expectCalls("start", tt.want...)
-		})
-	}
-}
-
-// A boot that timed out may go on in the background, which must not pass for a success.
-func TestCreateSession_ShutsDownBetweenBootAttempts(t *testing.T) {
-	mac := newFakeMac(t)
-	mac.failNext("idb--boot")
-	m := mac.manager(true)
-	defer m.Shutdown(t.Context())
-	mac.start(m, mac.app("v1"))
-	mac.expectCalls("start", "idb--boot", "shutdown", "idb--boot", "idb--udid", "install", "launch")
-}
-
-func TestCreateSession_Canceled(t *testing.T) {
-	mac := newFakeMac(t)
-	m := mac.manager(true)
-	defer m.Shutdown(t.Context())
-	mac.hangNext("idb--boot")
-
-	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-	defer cancel()
-	start := time.Now()
-	if _, err := m.CreateSession(ctx, CreateSessionRequest{DeviceUDID: testUDID}); err == nil {
-		t.Error("CreateSession succeeded although it was canceled")
-	}
-	if elapsed := time.Since(start); elapsed > 20*time.Second {
-		t.Errorf("CreateSession returned after %v", elapsed)
-	}
-	mac.expectCalls("canceled start", "idb--boot", "shutdown")
-	if mac.isLocked() {
-		t.Error("the simulator is still locked")
-	}
-}
-
-func TestStopSession_KeepsOnlySimulatorsThatWork(t *testing.T) {
-	t.Run("hangs", func(t *testing.T) {
-		mac := newFakeMac(t)
+	t.Parallel()
+	withFakeMac(t, func(t *testing.T, mac *fakeMac) {
 		m := mac.manager(true)
-		mac.start(m, mac.app("v1"))
+		defer m.Shutdown(t.Context())
+		id := mac.start(m, mac.app("v1"))
 		mac.calls()
-		mac.hangNext("terminate")
-		m.Shutdown(t.Context())
-		mac.expectCalls("stop", "terminate", "shutdown")
-	})
-	t.Run("never launched an app", func(t *testing.T) {
-		mac := newFakeMac(t)
-		m := mac.manager(true)
-		if _, err := m.CreateSession(t.Context(), CreateSessionRequest{DeviceUDID: testUDID}); err != nil {
-			t.Fatal(err)
+		mac.failNext(install, 1)
+		if err := m.InstallApp(t.Context(), id, mac.app("v2")); err == nil {
+			t.Error("InstallApp succeeded")
 		}
-		mac.calls()
-		m.Shutdown(t.Context())
-		mac.expectCalls("stop", "shutdown")
-	})
-	t.Run("reused, but the app does not build", func(t *testing.T) {
-		mac := newFakeMac(t)
-		first := mac.manager(true)
-		mac.start(first, mac.app("v1"))
-		first.Shutdown(t.Context())
-		m := mac.manager(true)
-		if _, err := m.CreateSession(t.Context(), CreateSessionRequest{DeviceUDID: testUDID}); err != nil {
-			t.Fatal(err)
+		mac.expectCalls("installation in a session that works", install)
+		if err := m.InstallApp(t.Context(), id, t.TempDir()); err == nil {
+			t.Error("InstallApp accepts a directory without an app")
 		}
-		mac.calls()
-		m.Shutdown(t.Context())
-		mac.expectCalls("stop")
 	})
-}
-
-func TestStartOver(t *testing.T) {
-	mac := newFakeMac(t)
-	first := mac.manager(true)
-	id := mac.start(first, mac.app("v1"))
-	mac.calls()
-	if again, err := first.StartOver(t.Context(), id); err != nil || again {
-		t.Errorf("StartOver() of a fresh session = %v, %v; want false", again, err)
-	}
-	mac.expectCalls("fresh session")
-	first.Shutdown(t.Context())
-	mac.calls()
-
-	// The simulator accepts idb, but cannot launch the app.
-	second := mac.manager(true)
-	info, err := second.CreateSession(t.Context(), CreateSessionRequest{DeviceUDID: testUDID})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := second.InstallApp(t.Context(), info.ID, mac.app("v1")); err != nil {
-		t.Fatal(err)
-	}
-	mac.failNext("launch")
-	if _, err := second.LaunchApp(t.Context(), info.ID, testBundleID, nil, nil); err == nil {
-		t.Fatal("LaunchApp() succeeded, want an error")
-	}
-	mac.calls()
-	if again, err := second.StartOver(t.Context(), info.ID); err != nil || !again {
-		t.Errorf("StartOver() = %v, %v; want true", again, err)
-	}
-	mac.expectCalls("first try", "shutdown", "idb--boot", "idb--udid", "install")
-	if again, err := second.StartOver(t.Context(), info.ID); err != nil || again {
-		t.Errorf("second StartOver() = %v, %v; want false", again, err)
-	}
-	second.Shutdown(t.Context())
-	mac.calls()
-
-	// The app starts, but its preview does not come up. The simulator is fine then.
-	third := mac.manager(true)
-	id = mac.start(third, mac.app("v1"))
-	mac.calls()
-	if again, err := third.StartOver(t.Context(), id); err != nil || !again {
-		t.Errorf("StartOver() after a launch = %v, %v; want true", again, err)
-	}
-	mac.expectCalls("after a launch", "defaults-export", "install")
-}
-
-func TestStopSession_ShutsDownSimulatorThatDoesNotRespond(t *testing.T) {
-	mac := newFakeMac(t)
-	m := mac.manager(true)
-	id := mac.start(m, mac.app("v1"))
-	mac.calls()
-
-	s, err := m.lookup(id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	events := s.subscribe(t.Context())
-	companion := s.idbCompanion
-	if err := companion.Stop(); err != nil { // as if it crashed
-		t.Fatal(err)
-	}
-	if event := <-events; event.Error == nil {
-		t.Errorf("event = %+v, want an error", event)
-	}
-
-	if err := m.StopSession(t.Context(), id); err != nil {
-		t.Fatal(err)
-	}
-	mac.expectCalls("stop", "shutdown")
-}
-
-func TestCreateSession_StartFailure_ReleasesDevice(t *testing.T) {
-	mac := newFakeMac(t)
-	mac.failNext("idb--udid")
-
-	if _, err := mac.manager(true).CreateSession(t.Context(), CreateSessionRequest{
-		DeviceUDID: testUDID,
-		DeviceType: testDeviceType, // DeviceUDID wins
-		Runtime:    testRuntime,
-	}); err == nil {
-		t.Fatal("CreateSession() succeeded, want an error")
-	}
-	mac.expectCalls("start", "idb--boot", "idb--udid", "shutdown")
-	if mac.isLocked() {
-		t.Error("the simulator is still locked after a failed start")
-	}
-}
-
-func TestSession_XcodeDeviceSet(t *testing.T) {
-	mac := newFakeMac(t)
-	mac.setPath = ""
-	m, err := New(t.Context(), WithDeviceSetPath(""), WithSkipOrphanCleanup(true))
-	if err != nil {
-		t.Fatal(err)
-	}
-	id := mac.start(m, mac.app("v1"))
-	mac.expectCalls("start", "boot", "idb--udid", "install", "launch")
-	if err := m.StopSession(t.Context(), id); err != nil {
-		t.Fatal(err)
-	}
-	// The simulator may be in use elsewhere, but the app belongs to the session.
-	mac.expectCalls("stop", "terminate")
-
-	// It has kept running, so the app of the last session may have stored something.
-	mac.start(m, mac.app("v2"))
-	mac.expectCalls("next session", "boot", "idb--udid", "defaults-export", "install", "launch")
 }

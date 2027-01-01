@@ -24,14 +24,6 @@ const (
 	// bootRetryDelay gives CoreSimulator time to settle after a boot that failed.
 	bootRetryDelay = 2 * time.Second
 
-	shutdownTimeout = 30 * time.Second
-
-	// cleanupTimeout limits the end of a session, whose caller may not wait anymore.
-	cleanupTimeout = 30 * time.Second
-)
-
-// These are shorter in tests.
-var (
 	// reusedTimeout limits each step on a simulator that another session left running,
 	// after which it counts as hanging and is restarted. On a busy Mac simulators are slow
 	// more often than broken, and a restart takes longer than a slow answer. So this waits
@@ -43,6 +35,11 @@ var (
 
 	// writeDefaultsTimeout limits the wait for the UserDefaults to be on disk.
 	writeDefaultsTimeout = 30 * time.Second
+
+	shutdownTimeout = 30 * time.Second
+
+	// cleanupTimeout limits the end of a session, whose caller may not wait anymore.
+	cleanupTimeout = 30 * time.Second
 )
 
 type Option func(*RuntimeManager)
@@ -144,9 +141,6 @@ func (m *RuntimeManager) CreateSession(ctx context.Context, req CreateSessionReq
 		err = ctx.Err()
 	}
 	if err != nil {
-		s.setState(SessionFailed)
-		s.publish(Event{SessionID: id, Time: time.Now(), Error: &ErrorEvent{Message: err.Error()}})
-		s.publish(Event{SessionID: id, Time: time.Now(), Stopped: &StoppedEvent{Reason: "start_failed", Message: err.Error()}})
 		cancel()
 		m.cleanupSession(context.Background(), s)
 		m.mu.Lock()
@@ -577,7 +571,7 @@ func (m *RuntimeManager) installApp(ctx context.Context, s *Session, path string
 	if installed != "" {
 		m.writeDefaults(ctx, s, bundleID)
 	}
-	if !s.reusesDevice() || s.info().BundleID != "" {
+	if !s.reusesDevice() {
 		return m.simctlInstall(ctx, s.deviceUDID, path)
 	}
 

@@ -1,131 +1,118 @@
 package simruntime
 
 import (
-	"context"
+	"errors"
+	"slices"
 	"testing"
-
-	"github.com/k-kohey/axe/internal/idb"
+	"time"
 )
 
-type fakeIDBClient struct {
-	tapX, tapY       float64
-	swipe            Swipe
-	text             string
-	openedHIDStreams int
-	touchDownX       float64
-	touchDownY       float64
-	touchMoveX       float64
-	touchMoveY       float64
-	touchUpX         float64
-	touchUpY         float64
-}
-
-func (c *fakeIDBClient) ScreenSize(context.Context) (int, int, error) { return 390, 844, nil }
-func (c *fakeIDBClient) VideoStream(context.Context, int) (<-chan []byte, error) {
-	return nil, nil
-}
-func (c *fakeIDBClient) Tap(_ context.Context, x, y float64) error {
-	c.tapX, c.tapY = x, y
-	return nil
-}
-func (c *fakeIDBClient) Swipe(_ context.Context, startX, startY, endX, endY, durationSec float64) error {
-	c.swipe = Swipe{StartX: startX, StartY: startY, EndX: endX, EndY: endY, DurationSeconds: durationSec}
-	return nil
-}
-func (c *fakeIDBClient) Text(_ context.Context, text string) error {
-	c.text = text
-	return nil
-}
-func (c *fakeIDBClient) Screenshot(context.Context) ([]byte, error) { return nil, nil }
-func (c *fakeIDBClient) OpenHIDStream(context.Context) (idb.HIDStream, error) {
-	c.openedHIDStreams++
-	return &fakeHIDStream{}, nil
-}
-func (c *fakeIDBClient) TouchDown(_ idb.HIDStream, x, y float64) error {
-	c.touchDownX, c.touchDownY = x, y
-	return nil
-}
-func (c *fakeIDBClient) TouchMove(_ idb.HIDStream, x, y float64) error {
-	c.touchMoveX, c.touchMoveY = x, y
-	return nil
-}
-func (c *fakeIDBClient) TouchUp(_ idb.HIDStream, x, y float64) error {
-	c.touchUpX, c.touchUpY = x, y
-	return nil
-}
-func (c *fakeIDBClient) Close() error { return nil }
-
-type fakeHIDStream struct {
-	idb.HIDStream
-}
-
-func TestSessionSendInputScalesTap(t *testing.T) {
-	client := &fakeIDBClient{}
-	session := &Session{client: client, screenWidth: 390, screenHeight: 844}
-
-	if err := session.sendInput(context.Background(), InputEvent{Tap: &Point{X: 0.5, Y: 0.25}}); err != nil {
-		t.Fatal(err)
+// Positions are fractions of the screen, and idb wants points.
+func TestSendInput(t *testing.T) {
+	t.Parallel()
+	tests := map[string]struct {
+		input InputEvent
+		want  []string
+	}{
+		"tap":     {InputEvent{Tap: &Point{X: 0.5, Y: 0.25}}, []string{"tap 195,211"}},
+		"text":    {InputEvent{Text: "hello"}, []string{"text hello"}},
+		"nothing": {InputEvent{}, nil},
+		"swipe": {InputEvent{Swipe: &Swipe{StartX: 0.1, StartY: 0.25, EndX: 0.3, EndY: 0.5, DurationSeconds: 0.5}},
+			[]string{"swipe 39,211 to 117,422 in 0.5s"}},
 	}
-	if client.tapX != 195 || client.tapY != 211 {
-		t.Fatalf("tap = %f,%f", client.tapX, client.tapY)
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			withFakeMac(t, func(t *testing.T, mac *fakeMac) {
+				m := mac.manager(false)
+				defer m.Shutdown(t.Context())
+				if err := m.SendInput(t.Context(), mac.create(m), tt.input); err != nil {
+					t.Fatal(err)
+				}
+				if got := mac.client().inputs; !slices.Equal(got, tt.want) {
+					t.Errorf("inputs = %q, want %q", got, tt.want)
+				}
+			})
+		})
 	}
 }
 
-func TestSessionSendInputText(t *testing.T) {
-	client := &fakeIDBClient{}
-	session := &Session{client: client, screenWidth: 390, screenHeight: 844}
+func TestSendInput_Touch(t *testing.T) {
+	t.Parallel()
+	down := InputEvent{TouchDown: &Point{X: 0.5, Y: 0.5}}
+	move := InputEvent{TouchMove: &Point{X: 0.25, Y: 0.25}}
+	up := InputEvent{TouchUp: &Point{X: 0.1, Y: 0.75}}
 
-	if err := session.sendInput(context.Background(), InputEvent{Text: "hello"}); err != nil {
-		t.Fatal(err)
+	// run sends the events of one session and returns what arrives at the simulator.
+	run := func(t *testing.T, test func(mac *fakeMac, send func(InputEvent) error)) (arrived []string) {
+		withFakeMac(t, func(t *testing.T, mac *fakeMac) {
+			m := mac.manager(false)
+			defer m.Shutdown(t.Context())
+			id := mac.create(m)
+			test(mac, func(input InputEvent) error {
+				return m.SendInput(t.Context(), id, input)
+			})
+			arrived = mac.client().inputs
+			for _, stream := range mac.client().streams {
+				if !stream.closed {
+					t.Error("a stream was not closed")
+				}
+			}
+		})
+		return arrived
 	}
-	if client.text != "hello" {
-		t.Fatalf("text = %q", client.text)
+	expect := func(t *testing.T, got []string, want ...string) {
+		t.Helper()
+		if !slices.Equal(got, want) {
+			t.Errorf("inputs = %q, want %q", got, want)
+		}
 	}
-}
-
-func TestSessionSendInputScalesSwipe(t *testing.T) {
-	client := &fakeIDBClient{}
-	session := &Session{client: client, screenWidth: 390, screenHeight: 844}
-
-	err := session.sendInput(context.Background(), InputEvent{Swipe: &Swipe{
-		StartX: 0.1, StartY: 0.2, EndX: 0.3, EndY: 0.4, DurationSeconds: 0.5,
-	}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if client.swipe.StartX != 39 || client.swipe.StartY != 168.8 || client.swipe.EndX != 117 || client.swipe.EndY != 337.6 {
-		t.Fatalf("swipe = %+v", client.swipe)
-	}
-	if client.swipe.DurationSeconds != 0.5 {
-		t.Fatalf("duration = %f", client.swipe.DurationSeconds)
-	}
-}
-
-func TestSessionTouchSequence(t *testing.T) {
-	client := &fakeIDBClient{}
-	session := &Session{client: client, screenWidth: 390, screenHeight: 844}
-
-	if err := session.sendInput(context.Background(), InputEvent{TouchDown: &Point{X: 0.5, Y: 0.5}}); err != nil {
-		t.Fatal(err)
-	}
-	session.lastMoveTime = session.lastMoveTime.Add(-1000000000)
-	if err := session.sendInput(context.Background(), InputEvent{TouchMove: &Point{X: 0.6, Y: 0.6}}); err != nil {
-		t.Fatal(err)
-	}
-	if err := session.sendInput(context.Background(), InputEvent{TouchUp: &Point{X: 0.7, Y: 0.7}}); err != nil {
-		t.Fatal(err)
+	must := func(t *testing.T, err error) {
+		t.Helper()
+		if err != nil {
+			t.Error(err)
+		}
 	}
 
-	if client.openedHIDStreams != 1 {
-		t.Fatalf("opened streams = %d", client.openedHIDStreams)
-	}
-	if client.touchDownX != 195 || client.touchDownY != 422 {
-		t.Fatalf("touch down = %f,%f", client.touchDownX, client.touchDownY)
-	}
-	if client.touchMoveX != 234 || client.touchMoveY != 506.4 {
-		t.Fatalf("touch move = %f,%f", client.touchMoveX, client.touchMoveY)
-	}
-	if client.touchUpX != 273 || client.touchUpY != 590.8 {
-		t.Fatalf("touch up = %f,%f", client.touchUpX, client.touchUpY)
-	}
+	t.Run("drag", func(t *testing.T) {
+		t.Parallel()
+		expect(t, run(t, func(_ *fakeMac, send func(InputEvent) error) {
+			must(t, send(down))
+			must(t, send(move))
+			must(t, send(move)) // too soon for a screen with 60 frames per second
+			time.Sleep(time.Second / 60)
+			must(t, send(move))
+			must(t, send(up))
+		}), "down 195,422", "move 97.5,211", "move 97.5,211", "up 39,633")
+	})
+	t.Run("without a finger on the screen", func(t *testing.T) {
+		t.Parallel()
+		expect(t, run(t, func(_ *fakeMac, send func(InputEvent) error) {
+			must(t, send(move))
+			must(t, send(up))
+			must(t, send(down))
+			must(t, send(up))
+			time.Sleep(time.Second)
+			must(t, send(move))
+			must(t, send(up))
+		}), "down 195,422", "up 39,633")
+	})
+	t.Run("down again because an up got lost", func(t *testing.T) {
+		t.Parallel()
+		expect(t, run(t, func(_ *fakeMac, send func(InputEvent) error) {
+			must(t, send(down))
+			must(t, send(down))
+			must(t, send(up))
+		}), "down 195,422", "down 195,422", "up 39,633")
+	})
+	t.Run("down fails", func(t *testing.T) {
+		t.Parallel()
+		expect(t, run(t, func(mac *fakeMac, send func(InputEvent) error) {
+			mac.client().downErr = errors.New("no HID")
+			if err := send(down); err == nil {
+				t.Error("the error is lost")
+			}
+			must(t, send(up))
+		}))
+	})
 }
