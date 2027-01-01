@@ -292,6 +292,9 @@ For `--format md` or `--format html`, `--output` must be a directory, and axe wr
 - `axe_swiftui_preview_report_assets/*.png`
 The project build is reused automatically after the first capture.
 
+If a preview cannot be captured, the command fails. `png` stops there. The other formats go on with the remaining previews, and `md` and `html` list the reason for each one that is missing.
+A simulator that does not answer for 10 minutes is not used again. If the report goes on, the other simulators capture the remaining files, but not the rest of the file it was busy with.
+
 | Flag | Description |
 |---|---|
 | `-o`, `--output` | Output path. Required. For `--format png`: directory or file. For the other formats: directory only |

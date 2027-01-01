@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/k-kohey/axe/internal/preview/build"
+	"github.com/k-kohey/axe/internal/simruntime"
 )
 
 // --- Fake AppRunner ---
@@ -344,6 +345,7 @@ func TestShowPreview_StartsOver(t *testing.T) {
 		wantStartOvers int
 		wantLaunched   bool
 		wantErr        string
+		wantHangs      bool // the error says that the simulator does not answer
 	}{
 		{
 			name:         "shown at once",
@@ -388,6 +390,20 @@ func TestShowPreview_StartsOver(t *testing.T) {
 			startOverErr: errors.New("boot failed"),
 			wantLaunches: 1, wantStartOvers: 1, wantErr: "boot failed",
 		},
+		{
+			name:         "simulator that hangs does not come back",
+			launchErrs:   []error{simruntime.ErrNoAnswer},
+			reused:       true,
+			startOverErr: errors.New("boot failed"),
+			wantLaunches: 1, wantStartOvers: 1, wantErr: "boot failed", wantHangs: true,
+		},
+		{
+			name:         "simulator hangs again",
+			launchErrs:   []error{launchErr},
+			reused:       true,
+			startOverErr: simruntime.ErrNoAnswer,
+			wantLaunches: 1, wantStartOvers: 1, wantErr: "no answer", wantHangs: true,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -431,6 +447,9 @@ func TestShowPreview_StartsOver(t *testing.T) {
 			}
 			if tt.wantErr == "" && err != nil || tt.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErr)) {
 				t.Errorf("error = %v, want %q", err, tt.wantErr)
+			}
+			if hangs := errors.Is(err, simruntime.ErrNoAnswer); hangs != tt.wantHangs {
+				t.Errorf("error = %v: blames the simulator = %v, want %v", err, hangs, tt.wantHangs)
 			}
 		})
 	}
