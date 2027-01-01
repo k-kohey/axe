@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -36,6 +37,8 @@ type fakeScreen struct {
 	opening []image.Rectangle
 	// lingering is how many screenshots still show the frame after it was removed.
 	lingering int
+	// onScreenshot, if set, is called for every screenshot.
+	onScreenshot func()
 
 	framed bool
 }
@@ -59,6 +62,9 @@ func (s *fakeScreen) handle(conn net.Conn, command string) bool {
 func (s *fakeScreen) png() []byte {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.onScreenshot != nil {
+		s.onScreenshot()
+	}
 	app := image.Rect(0, 0, fakeScreenWidth, fakeScreenHeight)
 	if len(s.opening) > 0 {
 		app, s.opening = s.opening[0], s.opening[1:]
@@ -158,13 +164,18 @@ func TestCapturePreview_AppInWindow(t *testing.T) {
 func TestCapturePreview_AppNeverAppears(t *testing.T) {
 	t.Parallel()
 
-	sess, source := startSessionWithScreen(t, func(s *fakeScreen) {
-		s.opening = make([]image.Rectangle, 10_000)
-	})
-	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
+	sess, source := startSessionWithScreen(t, func(s *fakeScreen) {
+		s.opening = make([]image.Rectangle, 10)
+		s.onScreenshot = func() {
+			if len(s.opening) <= 5 {
+				cancel()
+			}
+		}
+	})
 	err := sess.CapturePreview(ctx, CaptureRequest{SourceFile: source, PreviewSelector: "0"})
-	if err == nil || !strings.Contains(err.Error(), "waiting for the app to appear on the screen") {
+	if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "the app is not visible") {
 		t.Fatalf("error = %v, want one about the app not appearing", err)
 	}
 }
