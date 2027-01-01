@@ -3,7 +3,9 @@ package preview
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	pb "github.com/k-kohey/axe/internal/preview/previewproto"
@@ -36,7 +38,10 @@ type recordingInputHandler struct {
 	inputs chan *pb.Input
 }
 
-func (h *recordingInputHandler) HandleInput(_ context.Context, input *pb.Input) { h.inputs <- input }
+func (h *recordingInputHandler) HandleInput(_ context.Context, input *pb.Input) error {
+	h.inputs <- input
+	return nil
+}
 
 func TestForwardInput_KeepsOrderAndStops(t *testing.T) {
 	t.Parallel()
@@ -46,7 +51,7 @@ func TestForwardInput_KeepsOrderAndStops(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		forwardInput(ctx, queue, hid)
+		forwardInput(ctx, queue, hid, func(err error) { t.Errorf("reported %v", err) })
 	}()
 
 	for _, x := range []float64{1, 2, 3} {
@@ -115,5 +120,51 @@ func TestStreamLoop_ForwardsInputDuringRebuild(t *testing.T) {
 	case <-hid.inputs:
 	case <-time.After(time.Minute):
 		t.Error("input waits for the rebuild")
+	}
+}
+
+// scriptedInputHandler fails for the events that the test names.
+type scriptedInputHandler struct{ errs []error }
+
+func (h *scriptedInputHandler) HandleInput(context.Context, *pb.Input) error {
+	err := h.errs[0]
+	h.errs = h.errs[1:]
+	return err
+}
+
+// The client shows an error until input works again.
+func TestForwardInput_ReportsWhetherInputArrives(t *testing.T) {
+	t.Parallel()
+	down := &pb.Input{Event: &pb.Input_TouchDown{TouchDown: &pb.TouchEvent{}}}
+	move := moveInput(0.5)
+	up := &pb.Input{Event: &pb.Input_TouchUp{TouchUp: &pb.TouchEvent{}}}
+	text := &pb.Input{Event: &pb.Input_Text{Text: &pb.TextEvent{Value: "a"}}}
+	refused, other := errors.New("refused"), errors.New("refused as well")
+	for name, tt := range map[string]struct {
+		inputs []*pb.Input
+		errs   []error
+		want   []error
+	}{
+		"all arrives":                    {[]*pb.Input{down, up, text}, []error{nil, nil, nil}, nil},
+		"once per failure":               {[]*pb.Input{down, move, up, down, up}, []error{nil, refused, other, nil, refused}, []error{refused}},
+		"a touch arrives again":          {[]*pb.Input{down, up, down, up, down, up}, []error{nil, refused, nil, nil, nil, nil}, []error{refused, nil}},
+		"text arrives":                   {[]*pb.Input{down, up, text}, []error{nil, refused, nil}, []error{refused, nil}},
+		"without a finger on the screen": {[]*pb.Input{down, move, up}, []error{refused, nil, nil}, []error{refused}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				queue := make(chan *pb.Input, len(tt.inputs))
+				for _, input := range tt.inputs {
+					queue <- input
+				}
+				var reported []error
+				go forwardInput(t.Context(), queue, &scriptedInputHandler{tt.errs}, func(err error) { reported = append(reported, err) })
+				synctest.Wait()
+				if !slices.Equal(reported, tt.want) {
+					t.Errorf("reported %v, want %v", reported, tt.want)
+				}
+			})
+		})
 	}
 }

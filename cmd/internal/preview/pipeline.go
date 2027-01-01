@@ -365,6 +365,7 @@ func (p *livePreview) launchPreview(ctx context.Context, dylibPath, message stri
 	p.ws.previewFailed = true // until the app shows it
 	launched, previewErr := showPreview(ctx, p.bs, p.injection, dylibPath, p.dirs.Socket, p.app)
 	if !launched {
+		p.ws.previewErr = previewErr
 		return previewErr
 	}
 	p.ws.runs(dylibPath, previewErr)

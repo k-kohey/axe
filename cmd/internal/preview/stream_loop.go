@@ -62,7 +62,7 @@ func receiveAll(first watch.Change, ch <-chan watch.Change) []watch.Change {
 func (p *livePreview) runEventLoop(ctx context.Context, cfg *eventLoopConfig) error {
 	inputCtx, stopInput := context.WithCancel(ctx)
 	defer stopInput()
-	go forwardInput(inputCtx, cfg.inputCh, cfg.hid)
+	go forwardInput(inputCtx, cfg.inputCh, cfg.hid, p.sendInputStatus)
 
 	control := p.serveRemote()
 	defer p.closeRemote(control)
@@ -73,7 +73,7 @@ func (p *livePreview) runEventLoop(ctx context.Context, cfg *eventLoopConfig) er
 	// Undoing an edit that does not compile needs no reload, but the client has to know.
 	reportRecovery := func() {
 		if p.ws.reportedFailure && p.ws.upToDate() {
-			p.sendResult(false)
+			p.sendResult(nil)
 		}
 	}
 	// Finds changes from before the watcher was started, and those of dropped events.
@@ -176,6 +176,9 @@ func (p *livePreview) relaunchCurrent(ctx context.Context) error {
 	}
 	if missing {
 		p.ws.previewFailed, p.ws.previewMissing = true, true // the thunk is still that of another preview
+	}
+	if ctx.Err() == nil && !p.ws.reportedFailure {
+		p.sendResult(nil) // the restart can have solved a problem of the preview, or caused one
 	}
 	return err
 }

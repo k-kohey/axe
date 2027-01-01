@@ -225,7 +225,7 @@ func runWatch(ctx context.Context, opts RunOptions, deps serviceDeps) error {
 	runtimeErrCh := make(chan error, 1)
 	go relaySimRuntimeEvents(watchCtx, runtime, session.ID, runtimeErrCh)
 
-	if !thunk.appStale && !p.ws.previewFailed {
+	if thunk.buildErr == nil && !p.ws.previewFailed {
 		fmt.Fprintln(os.Stderr, "Preview launched with hot-reload support.")
 	}
 	return runWatcher(ctx, p, deps.in, deps.newWatcher, runtimeErrCh)

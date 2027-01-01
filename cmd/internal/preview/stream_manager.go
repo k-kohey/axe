@@ -49,8 +49,8 @@ func (s *stream) sendStopped(reason, message, diagnostic string) {
 			StreamId: s.streamID,
 			Payload: &pb.Event_StreamStopped{StreamStopped: &pb.StreamStopped{
 				Reason:     reason,
-				Message:    message,
-				Diagnostic: diagnostic,
+				Message:    limitDiagnostic(message), // some contain the output of the compiler
+				Diagnostic: limitDiagnostic(diagnostic),
 			}},
 		}); err != nil {
 			slog.Warn("Failed to send StreamStopped", "streamId", s.streamID, "err", err)

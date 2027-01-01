@@ -3,6 +3,7 @@ package codegen
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"errors"
 	"io"
 	"net"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+	"unicode/utf8"
 )
 
 // shortTempDir is for sockets: the path of one must be short, so t.TempDir() is not usable.
@@ -254,5 +256,62 @@ func TestCompileLoader(t *testing.T) {
 	}
 	if want := filepath.Join(dir, "axe-preview-loader.dylib"); got != want {
 		t.Errorf("dylib path = %q, want %q", got, want)
+	}
+}
+
+func TestInsertText(t *testing.T) {
+	t.Parallel()
+	const text = "Café\n日本😀"
+	line := "TYPE " + base64.StdEncoding.EncodeToString([]byte(text))
+	if err := InsertText(t.Context(), startLoader(t, map[string]string{line: "OK"}), text); err != nil {
+		t.Error(err)
+	}
+	if err := InsertText(t.Context(), startLoader(t, map[string]string{line: "NO_FOCUS"}), text); !errors.Is(err, ErrNoFocus) {
+		t.Errorf("error = %v, want ErrNoFocus", err)
+	}
+	if err := InsertText(t.Context(), startLoader(t, map[string]string{line: "ERR:hoge"}), text); err == nil || !strings.Contains(err.Error(), "hoge") {
+		t.Errorf("error = %v, want the answer of the loader", err)
+	}
+	if err := InsertText(t.Context(), filepath.Join(shortTempDir(t), "s.sock"), text); err == nil || errors.Is(err, ErrNoFocus) {
+		t.Errorf("error = %v, want that the app is gone", err)
+	}
+}
+
+// The loader reads a command into a buffer of a fixed size.
+func TestInsertText_Long(t *testing.T) {
+	t.Parallel()
+	text := "a" + strings.Repeat("語", 2500)
+	var got strings.Builder
+	socketPath := filepath.Join(shortTempDir(t), "s.sock")
+	ln, err := net.Listen("unix", socketPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			line, _ := bufio.NewReader(conn).ReadString('\n')
+			if len(line) >= 4096 {
+				t.Errorf("a command has %d bytes", len(line))
+			}
+			part, err := base64.StdEncoding.DecodeString(strings.TrimSuffix(strings.TrimPrefix(line, "TYPE "), "\n"))
+			if err != nil || !utf8.Valid(part) {
+				t.Errorf("part is not valid: %v", err)
+			}
+			got.Write(part)
+			_, _ = io.WriteString(conn, "OK\n")
+			_ = conn.Close()
+		}
+	}()
+	err = InsertText(t.Context(), socketPath, text)
+	_ = ln.Close()
+	<-done
+	if err != nil || got.String() != text {
+		t.Errorf("%d of %d bytes arrived: %v", got.Len(), len(text), err)
 	}
 }

@@ -37,7 +37,7 @@ func TestMarshalEvent(t *testing.T) {
 		{
 			"status",
 			&pb.Event{StreamId: "a", Payload: &pb.Event_StreamStatus{StreamStatus: &pb.StreamStatus{Phase: "building"}}},
-			`{"streamId":"a","streamStatus":{"phase":"building"}}`,
+			`{"streamId":"a","streamStatus":{"phase":"building","diagnostic":""}}`,
 		},
 		{
 			"protocol error, which belongs to no stream",

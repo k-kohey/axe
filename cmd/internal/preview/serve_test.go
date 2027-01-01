@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -16,10 +17,13 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/k-kohey/axe/internal/idb"
 	"github.com/k-kohey/axe/internal/platform"
+	"github.com/k-kohey/axe/internal/preview/codegen"
 	"github.com/k-kohey/axe/internal/preview/watch"
 	"github.com/k-kohey/axe/internal/simruntime"
 )
@@ -50,6 +54,8 @@ type serveFixture struct {
 	app       string // in the build directory
 	sockets   []string
 	onRequest func() // called before the app answers axe
+	onLoad    string // what the app answers to a thunk, if not OK
+	onText    func(text string) (answer string)
 }
 
 // stepBuildRunner calls a step before it answers.
@@ -107,6 +113,7 @@ func newServeFixture(t *testing.T, configure func(*serveFixture)) *serveFixture 
 		},
 		swift:  &codeKeepingToolchain{sessionToolchainRunner: sessionToolchainRunner{sdkPathResult: "/fake/sdk"}},
 		loaded: make(chan string, 64), onRequest: func() {},
+		onText: func(string) string { return "NO_FOCUS" },
 	}
 	load := func(dylib string) {
 		code, err := os.ReadFile(dylib)
@@ -129,7 +136,17 @@ func newServeFixture(t *testing.T, configure func(*serveFixture)) *serveFixture 
 		startFakeSocketCustom(t, dirs.Socket, func(conn net.Conn) {
 			if scanner := bufio.NewScanner(conn); scanner.Scan() {
 				f.onRequest()
-				acceptReload(conn, scanner.Text(), []func(string){load})
+				if encoded, ok := strings.CutPrefix(scanner.Text(), "TYPE "); ok {
+					text, err := base64.StdEncoding.DecodeString(encoded)
+					if err != nil {
+						t.Error(err)
+					}
+					_, _ = fmt.Fprintln(conn, f.onText(string(text)))
+				} else if f.onLoad != "" {
+					_, _ = fmt.Fprintln(conn, f.onLoad)
+				} else {
+					acceptReload(conn, scanner.Text(), []func(string){load})
+				}
 			}
 		})
 	}
@@ -802,5 +819,67 @@ func TestServe_UnusableCommands(t *testing.T) {
 	f.start("a") // serve goes on
 	if got := bytes.Count(f.events.Bytes(), []byte("protocolError")); got != 1 {
 		t.Errorf("%d protocol errors, want one for the line that is no JSON: %s", got, f.events.Bytes())
+	}
+}
+
+func TestServe_TellsWhyThePreviewIsNotShown(t *testing.T) {
+	t.Parallel()
+	f := newServeFixture(t, func(f *serveFixture) { f.onLoad = "PREVIEW_ERR:HogeModel is missing" })
+	f.start("a")
+	last := f.wait("the problem", func(e parsedEvent) bool {
+		return e.StreamStatus["diagnostic"] != nil && e.StreamStatus["diagnostic"] != ""
+	})
+	if last.StreamStatus["phase"] != "running" || !strings.Contains(fmt.Sprint(last.StreamStatus["diagnostic"]), "HogeModel is missing") {
+		t.Errorf("status = %v, want running with the reason", last.StreamStatus)
+	}
+}
+
+func TestServe_Text(t *testing.T) {
+	t.Parallel()
+	typed := make(chan string, 9)
+	hasFocus := atomic.Bool{}
+	hasFocus.Store(true)
+	f := newServeFixture(t, func(f *serveFixture) {
+		f.onText = func(text string) string {
+			if !hasFocus.Load() {
+				return "NO_FOCUS"
+			}
+			typed <- text
+			return "OK"
+		}
+	})
+	f.start("a")
+	keys := func() []simruntime.InputEvent {
+		f.runtime.mu.Lock()
+		defer f.runtime.mu.Unlock()
+		return slices.Clone(f.runtime.inputs)
+	}
+
+	for _, text := range []string{"a", "日本", "\n", "\b"} {
+		value, err := json.Marshal(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.send("a", `"input":{"text":{"value":`+string(value)+`}}`)
+	}
+	waitForCondition(t, time.Minute, func() bool { return len(keys()) == 2 })
+	if got, want := keys(), []simruntime.InputEvent{{Text: "\n"}, {Text: "\b"}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("keys = %v, want %v", got, want)
+	}
+	if got := []string{<-typed, <-typed}; !slices.Equal(got, []string{"a", "日本"}) || len(typed) > 0 {
+		t.Errorf("inserted %q and %d more", got, len(typed))
+	}
+
+	hasFocus.Store(false)
+	f.send("a", `"input":{"text":{"value":"b"}}`)
+	waitForCondition(t, time.Minute, func() bool { return slices.Contains(keys(), simruntime.InputEvent{Text: "b"}) })
+
+	f.runtime.mu.Lock()
+	f.runtime.inputErr = fmt.Errorf("%w: cannot type", idb.ErrNoKey)
+	f.runtime.mu.Unlock()
+	f.send("a", `"input":{"text":{"value":"語"}}`)
+	status := f.wait("the error", func(e parsedEvent) bool { return e.InputStatus != nil })
+	if got := status.InputStatus["error"]; got != codegen.ErrNoFocus.Error() {
+		t.Errorf("error = %v, want that no text field has the focus", got)
 	}
 }

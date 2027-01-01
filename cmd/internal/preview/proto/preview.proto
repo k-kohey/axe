@@ -61,7 +61,10 @@ message TouchEvent {
 }
 
 message TextEvent {
-  string value = 1;  // single character
+  // Any text, which goes into the text field that has the focus. Without one, the app gets it as keys,
+  // for which only the characters of a US keyboard work. "\n" and "\b" are always the keys Return and
+  // Delete.
+  string value = 1;
 }
 
 // Event is sent from the CLI to the extension via stdout.
@@ -75,6 +78,7 @@ message Event {
     StreamStatus stream_status = 5;
     ProtocolError protocol_error = 6;
     Hello hello = 7;
+    InputStatus input_status = 8;
   }
 }
 
@@ -104,6 +108,14 @@ message StreamStatus {
   // "switch_failed" when the file of a SwitchFile cannot be shown: the stream keeps the previous one.
   // The simulator boots during the build, so "booting" can come again after "building".
   string phase = 1;
+  // What is wrong, for the user to read: with "build_failed" why the code does not compile, with
+  // "running" why the app cannot show the preview. Empty if nothing is, or with other phases.
+  string diagnostic = 2;
+}
+
+// InputStatus is sent when input stops to reach the app, and when it does again.
+message InputStatus {
+  string error = 1;  // why it does not, or empty
 }
 
 // ProtocolError reports a protocol-level error (e.g. invalid command JSON).

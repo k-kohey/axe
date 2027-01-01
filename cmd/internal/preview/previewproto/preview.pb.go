@@ -568,8 +568,11 @@ func (x *TouchEvent) GetY() float64 {
 }
 
 type TextEvent struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Value         string                 `protobuf:"bytes,1,opt,name=value,proto3" json:"value,omitempty"` // single character
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Any text, which goes into the text field that has the focus. Without one, the app gets it as keys,
+	// for which only the characters of a US keyboard work. "\n" and "\b" are always the keys Return and
+	// Delete.
+	Value         string `protobuf:"bytes,1,opt,name=value,proto3" json:"value,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -624,6 +627,7 @@ type Event struct {
 	//	*Event_StreamStatus
 	//	*Event_ProtocolError
 	//	*Event_Hello
+	//	*Event_InputStatus
 	Payload       isEvent_Payload `protobuf_oneof:"payload"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -727,6 +731,15 @@ func (x *Event) GetHello() *Hello {
 	return nil
 }
 
+func (x *Event) GetInputStatus() *InputStatus {
+	if x != nil {
+		if x, ok := x.Payload.(*Event_InputStatus); ok {
+			return x.InputStatus
+		}
+	}
+	return nil
+}
+
 type isEvent_Payload interface {
 	isEvent_Payload()
 }
@@ -755,6 +768,10 @@ type Event_Hello struct {
 	Hello *Hello `protobuf:"bytes,7,opt,name=hello,proto3,oneof"`
 }
 
+type Event_InputStatus struct {
+	InputStatus *InputStatus `protobuf:"bytes,8,opt,name=input_status,json=inputStatus,proto3,oneof"`
+}
+
 func (*Event_Frame) isEvent_Payload() {}
 
 func (*Event_StreamStarted) isEvent_Payload() {}
@@ -766,6 +783,8 @@ func (*Event_StreamStatus) isEvent_Payload() {}
 func (*Event_ProtocolError) isEvent_Payload() {}
 
 func (*Event_Hello) isEvent_Payload() {}
+
+func (*Event_InputStatus) isEvent_Payload() {}
 
 // Frame contains a base64-encoded JPEG preview image.
 type Frame struct {
@@ -941,7 +960,10 @@ type StreamStatus struct {
 	// "build_failed" when the code does not compile and the previous preview keeps running.
 	// "switch_failed" when the file of a SwitchFile cannot be shown: the stream keeps the previous one.
 	// The simulator boots during the build, so "booting" can come again after "building".
-	Phase         string `protobuf:"bytes,1,opt,name=phase,proto3" json:"phase,omitempty"`
+	Phase string `protobuf:"bytes,1,opt,name=phase,proto3" json:"phase,omitempty"`
+	// What is wrong, for the user to read: with "build_failed" why the code does not compile, with
+	// "running" why the app cannot show the preview. Empty if nothing is, or with other phases.
+	Diagnostic    string `protobuf:"bytes,2,opt,name=diagnostic,proto3" json:"diagnostic,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -983,6 +1005,58 @@ func (x *StreamStatus) GetPhase() string {
 	return ""
 }
 
+func (x *StreamStatus) GetDiagnostic() string {
+	if x != nil {
+		return x.Diagnostic
+	}
+	return ""
+}
+
+// InputStatus is sent when input stops to reach the app, and when it does again.
+type InputStatus struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Error         string                 `protobuf:"bytes,1,opt,name=error,proto3" json:"error,omitempty"` // why it does not, or empty
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *InputStatus) Reset() {
+	*x = InputStatus{}
+	mi := &file_preview_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *InputStatus) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*InputStatus) ProtoMessage() {}
+
+func (x *InputStatus) ProtoReflect() protoreflect.Message {
+	mi := &file_preview_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use InputStatus.ProtoReflect.Descriptor instead.
+func (*InputStatus) Descriptor() ([]byte, []int) {
+	return file_preview_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *InputStatus) GetError() string {
+	if x != nil {
+		return x.Error
+	}
+	return ""
+}
+
 // ProtocolError reports a protocol-level error (e.g. invalid command JSON).
 // stream_id on the parent Event may be empty since these errors are not stream-specific.
 type ProtocolError struct {
@@ -994,7 +1068,7 @@ type ProtocolError struct {
 
 func (x *ProtocolError) Reset() {
 	*x = ProtocolError{}
-	mi := &file_preview_proto_msgTypes[14]
+	mi := &file_preview_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1006,7 +1080,7 @@ func (x *ProtocolError) String() string {
 func (*ProtocolError) ProtoMessage() {}
 
 func (x *ProtocolError) ProtoReflect() protoreflect.Message {
-	mi := &file_preview_proto_msgTypes[14]
+	mi := &file_preview_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1019,7 +1093,7 @@ func (x *ProtocolError) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProtocolError.ProtoReflect.Descriptor instead.
 func (*ProtocolError) Descriptor() ([]byte, []int) {
-	return file_preview_proto_rawDescGZIP(), []int{14}
+	return file_preview_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *ProtocolError) GetMessage() string {
@@ -1040,7 +1114,7 @@ type Hello struct {
 
 func (x *Hello) Reset() {
 	*x = Hello{}
-	mi := &file_preview_proto_msgTypes[15]
+	mi := &file_preview_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1052,7 +1126,7 @@ func (x *Hello) String() string {
 func (*Hello) ProtoMessage() {}
 
 func (x *Hello) ProtoReflect() protoreflect.Message {
-	mi := &file_preview_proto_msgTypes[15]
+	mi := &file_preview_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1065,7 +1139,7 @@ func (x *Hello) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Hello.ProtoReflect.Descriptor instead.
 func (*Hello) Descriptor() ([]byte, []int) {
-	return file_preview_proto_rawDescGZIP(), []int{15}
+	return file_preview_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *Hello) GetProtocolVersion() int32 {
@@ -1115,7 +1189,7 @@ const file_preview_proto_rawDesc = "" +
 	"\x01x\x18\x01 \x01(\x01R\x01x\x12\f\n" +
 	"\x01y\x18\x02 \x01(\x01R\x01y\"!\n" +
 	"\tTextEvent\x12\x14\n" +
-	"\x05value\x18\x01 \x01(\tR\x05value\"\x98\x03\n" +
+	"\x05value\x18\x01 \x01(\tR\x05value\"\xd7\x03\n" +
 	"\x05Event\x12\x1b\n" +
 	"\tstream_id\x18\x01 \x01(\tR\bstreamId\x12*\n" +
 	"\x05frame\x18\x02 \x01(\v2\x12.axe.preview.FrameH\x00R\x05frame\x12C\n" +
@@ -1123,7 +1197,8 @@ const file_preview_proto_rawDesc = "" +
 	"\x0estream_stopped\x18\x04 \x01(\v2\x1a.axe.preview.StreamStoppedH\x00R\rstreamStopped\x12@\n" +
 	"\rstream_status\x18\x05 \x01(\v2\x19.axe.preview.StreamStatusH\x00R\fstreamStatus\x12C\n" +
 	"\x0eprotocol_error\x18\x06 \x01(\v2\x1a.axe.preview.ProtocolErrorH\x00R\rprotocolError\x12*\n" +
-	"\x05hello\x18\a \x01(\v2\x12.axe.preview.HelloH\x00R\x05helloB\t\n" +
+	"\x05hello\x18\a \x01(\v2\x12.axe.preview.HelloH\x00R\x05hello\x12=\n" +
+	"\finput_status\x18\b \x01(\v2\x18.axe.preview.InputStatusH\x00R\vinputStatusB\t\n" +
 	"\apayload\"G\n" +
 	"\x05Frame\x12\x16\n" +
 	"\x06device\x18\x01 \x01(\tR\x06device\x12\x12\n" +
@@ -1136,9 +1211,14 @@ const file_preview_proto_rawDesc = "" +
 	"\amessage\x18\x02 \x01(\tR\amessage\x12\x1e\n" +
 	"\n" +
 	"diagnostic\x18\x03 \x01(\tR\n" +
-	"diagnostic\"$\n" +
+	"diagnostic\"D\n" +
 	"\fStreamStatus\x12\x14\n" +
-	"\x05phase\x18\x01 \x01(\tR\x05phase\")\n" +
+	"\x05phase\x18\x01 \x01(\tR\x05phase\x12\x1e\n" +
+	"\n" +
+	"diagnostic\x18\x02 \x01(\tR\n" +
+	"diagnostic\"#\n" +
+	"\vInputStatus\x12\x14\n" +
+	"\x05error\x18\x01 \x01(\tR\x05error\")\n" +
 	"\rProtocolError\x12\x18\n" +
 	"\amessage\x18\x01 \x01(\tR\amessage\"2\n" +
 	"\x05Hello\x12)\n" +
@@ -1156,7 +1236,7 @@ func file_preview_proto_rawDescGZIP() []byte {
 	return file_preview_proto_rawDescData
 }
 
-var file_preview_proto_msgTypes = make([]protoimpl.MessageInfo, 16)
+var file_preview_proto_msgTypes = make([]protoimpl.MessageInfo, 17)
 var file_preview_proto_goTypes = []any{
 	(*Command)(nil),       // 0: axe.preview.Command
 	(*AddStream)(nil),     // 1: axe.preview.AddStream
@@ -1172,8 +1252,9 @@ var file_preview_proto_goTypes = []any{
 	(*StreamStarted)(nil), // 11: axe.preview.StreamStarted
 	(*StreamStopped)(nil), // 12: axe.preview.StreamStopped
 	(*StreamStatus)(nil),  // 13: axe.preview.StreamStatus
-	(*ProtocolError)(nil), // 14: axe.preview.ProtocolError
-	(*Hello)(nil),         // 15: axe.preview.Hello
+	(*InputStatus)(nil),   // 14: axe.preview.InputStatus
+	(*ProtocolError)(nil), // 15: axe.preview.ProtocolError
+	(*Hello)(nil),         // 16: axe.preview.Hello
 }
 var file_preview_proto_depIdxs = []int32{
 	1,  // 0: axe.preview.Command.add_stream:type_name -> axe.preview.AddStream
@@ -1190,13 +1271,14 @@ var file_preview_proto_depIdxs = []int32{
 	11, // 11: axe.preview.Event.stream_started:type_name -> axe.preview.StreamStarted
 	12, // 12: axe.preview.Event.stream_stopped:type_name -> axe.preview.StreamStopped
 	13, // 13: axe.preview.Event.stream_status:type_name -> axe.preview.StreamStatus
-	14, // 14: axe.preview.Event.protocol_error:type_name -> axe.preview.ProtocolError
-	15, // 15: axe.preview.Event.hello:type_name -> axe.preview.Hello
-	16, // [16:16] is the sub-list for method output_type
-	16, // [16:16] is the sub-list for method input_type
-	16, // [16:16] is the sub-list for extension type_name
-	16, // [16:16] is the sub-list for extension extendee
-	0,  // [0:16] is the sub-list for field type_name
+	15, // 14: axe.preview.Event.protocol_error:type_name -> axe.preview.ProtocolError
+	16, // 15: axe.preview.Event.hello:type_name -> axe.preview.Hello
+	14, // 16: axe.preview.Event.input_status:type_name -> axe.preview.InputStatus
+	17, // [17:17] is the sub-list for method output_type
+	17, // [17:17] is the sub-list for method input_type
+	17, // [17:17] is the sub-list for extension type_name
+	17, // [17:17] is the sub-list for extension extendee
+	0,  // [0:17] is the sub-list for field type_name
 }
 
 func init() { file_preview_proto_init() }
@@ -1225,6 +1307,7 @@ func file_preview_proto_init() {
 		(*Event_StreamStatus)(nil),
 		(*Event_ProtocolError)(nil),
 		(*Event_Hello)(nil),
+		(*Event_InputStatus)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
@@ -1232,7 +1315,7 @@ func file_preview_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_preview_proto_rawDesc), len(file_preview_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   16,
+			NumMessages:   17,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

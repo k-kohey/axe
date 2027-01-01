@@ -25,16 +25,40 @@ func queueInput(queue chan<- *pb.Input, input *pb.Input) {
 }
 
 // forwardInput sends queued events to the simulator in order, until ctx is done. It runs
-// beside the event loop, which is busy for many seconds during a rebuild.
-func forwardInput(ctx context.Context, queue <-chan *pb.Input, hid inputHandler) {
+// beside the event loop, which is busy for many seconds during a rebuild. It calls report with the
+// first error, and with nil once input works again.
+func forwardInput(ctx context.Context, queue <-chan *pb.Input, hid inputHandler, report func(error)) {
+	var failing, touching bool
 	for {
+		var input *pb.Input
 		select {
 		case <-ctx.Done():
 			return
-		case input := <-queue:
-			if hid != nil {
-				hid.HandleInput(ctx, input)
+		case input = <-queue:
+		}
+		if hid == nil {
+			continue
+		}
+		err := hid.HandleInput(ctx, input)
+		if ctx.Err() != nil {
+			return
+		}
+		// Only the end of a touch tells that it has arrived. Without a finger on the screen, because
+		// touching it has failed, there is nothing to end, and no error either.
+		arrived := err == nil && (input.GetText() != nil || input.GetTouchUp() != nil && touching)
+		if input.GetTouchDown() != nil {
+			touching = err == nil
+		}
+		switch {
+		case err != nil:
+			slog.Warn("Input failed", "err", err)
+			if !failing {
+				report(err)
 			}
+			failing = true
+		case arrived && failing:
+			report(nil)
+			failing = false
 		}
 	}
 }

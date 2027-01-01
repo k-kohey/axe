@@ -134,6 +134,49 @@ static const char *setLaunchFrame(BOOL visible) {
     return "OK";
 }
 
+// Main thread only. The view that has the keyboard focus.
+static __weak UIResponder *focused = nil;
+
+@implementation UIResponder (AxeLoader)
+- (void)axe_noteFocus:(id)sender { focused = self; }
+@end
+
+// Main thread only. Whether the delegate of a UIKit text view accepts the text. UIKit asks it only
+// about the text that the user types, which insertText: does not count as.
+static BOOL isAccepted(UIResponder *view, NSString *text) {
+    if (![view conformsToProtocol:@protocol(UITextInput)]) return YES;
+    id<UITextInput> input = (id<UITextInput>)view;
+    UITextRange *selection = input.selectedTextRange;
+    if (!selection) return YES;
+    NSRange range = NSMakeRange([input offsetFromPosition:input.beginningOfDocument toPosition:selection.start],
+                                [input offsetFromPosition:selection.start toPosition:selection.end]);
+    if ([view isKindOfClass:[UITextField class]]) {
+        UITextField *field = (UITextField *)view;
+        if ([field.delegate respondsToSelector:@selector(textField:shouldChangeCharactersInRange:replacementString:)]) {
+            return [field.delegate textField:field shouldChangeCharactersInRange:range replacementString:text];
+        }
+    } else if ([view isKindOfClass:[UITextView class]]) {
+        UITextView *textView = (UITextView *)view;
+        if ([textView.delegate respondsToSelector:@selector(textView:shouldChangeTextInRange:replacementText:)]) {
+            return [textView.delegate textView:textView shouldChangeTextInRange:range replacementText:text];
+        }
+    }
+    return YES;
+}
+
+// Main thread only. Types text into the focused view. Key events are no alternative: they only have
+// the keys of a US keyboard, and with a Japanese input mode these start a conversion.
+static const char *insertText(NSString *text) {
+    if (!text) return "ERR:the text is not valid";
+    focused = nil;
+    // Without a target, UIKit sends an action to the first responder.
+    [UIApplication.sharedApplication sendAction:@selector(axe_noteFocus:) to:nil from:nil forEvent:nil];
+    UIResponder *view = focused;
+    if (![view conformsToProtocol:@protocol(UIKeyInput)]) return "NO_FOCUS";
+    if (isAccepted(view, text)) [(id<UIKeyInput>)view insertText:text];
+    return "OK";
+}
+
 static void *listener_thread(void *arg) {
     const char *sock_path = (const char *)arg;
 
@@ -180,6 +223,14 @@ static void *listener_thread(void *arg) {
             __block const char *result = NULL;
             dispatch_sync(dispatch_get_main_queue(), ^{ result = setLaunchFrame(visible); });
             reply(client, "", result);
+        } else if (strncmp(buf, "TYPE ", 5) == 0) {
+            @autoreleasepool {
+                NSData *data = [[NSData alloc] initWithBase64EncodedString:@(buf + 5) options:0];
+                NSString *text = data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
+                __block const char *result = NULL;
+                dispatch_sync(dispatch_get_main_queue(), ^{ result = insertText(text); });
+                reply(client, "", result);
+            }
         } else {
             @autoreleasepool { load(client, buf); }
         }

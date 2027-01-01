@@ -33,6 +33,7 @@ type fakeSimRuntimeManager struct {
 	watchVideoErr error
 	createErr     error
 	installErr    error
+	inputErr      error
 	failLaunches  int // number of launches that fail before one succeeds
 	launchErr     error
 	onCreate      func(context.Context) error
@@ -151,7 +152,7 @@ func (m *fakeSimRuntimeManager) SendInput(_ context.Context, _ string, input sim
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.inputs = append(m.inputs, input)
-	return nil
+	return m.inputErr
 }
 
 func (m *fakeSimRuntimeManager) Screenshot(context.Context, string) ([]byte, error) {
