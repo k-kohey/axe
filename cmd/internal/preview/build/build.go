@@ -346,6 +346,17 @@ func (c *pathCollector) logCounts(source string) {
 	)
 }
 
+// unquoteArgument undoes how swift-driver writes an argument into a response file: one with
+// characters that are special in a shell, such as spaces, is in single quotes.
+func unquoteArgument(arg string) string {
+	if quoted, ok := strings.CutPrefix(arg, "'"); ok {
+		if quoted, ok = strings.CutSuffix(quoted, "'"); ok {
+			return strings.ReplaceAll(quoted, `'\''`, "'")
+		}
+	}
+	return arg
+}
+
 func collectFromResp(c *pathCollector, respPath string) error {
 	data, err := os.ReadFile(respPath)
 	if err != nil {
@@ -353,6 +364,9 @@ func collectFromResp(c *pathCollector, respPath string) error {
 	}
 
 	lines := strings.Split(string(data), "\n")
+	for i, line := range lines {
+		lines[i] = unquoteArgument(line)
+	}
 	for i := 0; i < len(lines); i++ {
 		line := lines[i]
 
