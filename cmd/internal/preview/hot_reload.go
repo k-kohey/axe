@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strconv"
 
 	"github.com/k-kohey/axe/internal/preview/analysis"
 	"github.com/k-kohey/axe/internal/preview/build"
@@ -416,9 +415,7 @@ func handleNextPreviewCmd(
 	if count <= 1 {
 		return
 	}
-	ws.previewIndex = (ws.previewIndex + 1) % count
-	ws.previewSelector = strconv.Itoa(ws.previewIndex)
-	ws.previewFailed = true // until the app shows it
+	ws.choosePreview((ws.previewIndex + 1) % count)
 	fmt.Fprintf(os.Stderr, "\nSwitching to preview %d/%d...\n", ws.previewIndex+1, count)
 	job := newWatchJob(sourceFile, bs, dirs, wctx, ws)
 	ws.seen = ws.readCode(ws.target)

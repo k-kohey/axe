@@ -176,11 +176,14 @@ func applyRules(ctx context.Context, rules *nethook.Rules, bs *build.Settings, d
 // tried once more. The old app is gone by then, and asking for the same change again
 // would have no effect.
 func relaunchCurrent(ctx context.Context, bs *build.Settings, dirs previewDirs, wctx watchContext, ws *watchState) error {
-	thunk := ws.thunkDylib
+	thunk, missing := ws.thunkDylib, ws.previewMissing
 	err := relaunch(ctx, thunk, dirs, bs, wctx, ws)
 	if err != nil && ctx.Err() == nil {
 		slog.Warn("Relaunch failed, trying once more", "err", err)
 		err = relaunch(ctx, thunk, dirs, bs, wctx, ws)
+	}
+	if missing {
+		ws.previewFailed, ws.previewMissing = true, true // the thunk is still that of another preview
 	}
 	return err
 }

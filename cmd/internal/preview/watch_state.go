@@ -40,6 +40,8 @@ type watchState struct {
 	// previewFailed is true when the app does not show the current preview, for example because it
 	// crashed. The cause may be outside of the source, so saving any file tries again.
 	previewFailed bool
+	// previewMissing is true when the thunk of the app was compiled for another preview.
+	previewMissing bool
 	// shown holds the code of the files that hot reload has changed in the app, by clean path. It
 	// is nil when that is not known, for example because the app has only some of the current code.
 	shown map[string][]byte
@@ -94,10 +96,21 @@ func (ws *watchState) replaceApp(code *baseline) {
 	}
 }
 
-// runs records that the app runs a thunk. previewErr tells why it does not show its preview.
+// runs records that the app runs a thunk for the current preview. previewErr tells why it does not
+// show it.
 func (ws *watchState) runs(dylibPath string, previewErr error) {
 	ws.thunkDylib = dylibPath
 	ws.previewFailed = previewErr != nil
+	ws.previewMissing = false
+}
+
+// choosePreview changes the preview to show. The app shows the one before until a thunk for the new
+// one has been compiled, also after a relaunch.
+func (ws *watchState) choosePreview(index int) {
+	ws.previewIndex = index
+	ws.previewSelector = strconv.Itoa(index)
+	ws.previewFailed = true
+	ws.previewMissing = true
 }
 
 // adopt records that the app now runs a thunk for target.

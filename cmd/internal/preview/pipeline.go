@@ -389,8 +389,6 @@ func updatePreviewCount(sourceFile string, ws *watchState) {
 	}
 	ws.previewCount = len(blocks)
 	if ws.previewIndex >= len(blocks) {
-		ws.previewIndex = 0
-		ws.previewSelector = "0"
-		ws.previewFailed = true // until the app shows it
+		ws.choosePreview(0)
 	}
 }
