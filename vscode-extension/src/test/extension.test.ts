@@ -192,6 +192,16 @@ suite("extension", () => {
 			await waitFor("the card", () => card("Fuga"));
 			assert.deepStrictEqual(fileNames(), ["Fuga.swift"]);
 		});
+
+		test("takes the answer when the user comes back to the file", async () => {
+			open("Hoge");
+			const asked = await question(/Hoge\.swift/);
+			open("Fuga");
+			open("Hoge");
+			asked.answer("Select Simulator");
+			await pickSimulator();
+			await waitFor("the card", () => card("Hoge"));
+		});
 	});
 
 	suite("the panel", () => {

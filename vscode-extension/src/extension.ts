@@ -27,7 +27,8 @@ let resolver: BinaryResolver;
 // Track active streams: file → streamId.
 const activeStreams = new Map<string, string>();
 let lastDevice: DeviceSelection | null = null;
-let dialogShowing = false;
+/** The file that the user is being asked about. */
+let askedFile: string | null = null;
 let pendingFile: string | null = null;
 
 function generateStreamId(): string {
@@ -278,30 +279,21 @@ async function handleEditor(editor: vscode.TextEditor): Promise<void> {
 		return;
 	}
 
-	// If a dialog is already showing, queue this file so the loop picks it up.
-	if (dialogShowing) {
-		pendingFile = file;
+	// Only one dialog at a time: the file that the user opened last is next.
+	if (askedFile) {
+		pendingFile = file === askedFile ? null : file;
 		return;
 	}
 
-	dialogShowing = true;
 	try {
-		let currentFile = file;
-		while (true) {
+		askedFile = file;
+		while (askedFile && !activeStreams.has(askedFile)) {
 			pendingFile = null;
-			await processFile(currentFile);
-
-			if (pendingFile === null) {
-				break;
-			}
-			// A newer file arrived while the dialog was showing — process it instead.
-			currentFile = pendingFile;
-			if (activeStreams.has(currentFile)) {
-				break;
-			}
+			await processFile(askedFile);
+			askedFile = pendingFile;
 		}
 	} finally {
-		dialogShowing = false;
+		askedFile = null;
 	}
 }
 
@@ -465,6 +457,6 @@ export function deactivate(): void {
 	// is handled by context.subscriptions. Only reset module-level state here.
 	activeStreams.clear();
 	lastDevice = null;
-	dialogShowing = false;
+	askedFile = null;
 	pendingFile = null;
 }
