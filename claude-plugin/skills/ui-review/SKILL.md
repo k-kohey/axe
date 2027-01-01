@@ -16,16 +16,14 @@ Capture a preview screenshot and perform a comprehensive UI/UX review.
 Resolve `$ARGUMENTS` to a `.swift` file path. `$ARGUMENTS` may contain only a View name (e.g. `ContentView`), so use Glob to find the actual path (e.g. `TodoApp/ContentView.swift`).
 
 ```bash
-axe preview report <path/to/File.swift> --output <output.png>
+axe preview <path/to/File.swift> > <output.png>
 ```
 
-`axe preview report` is preferred over oneshot `axe preview` because it waits for rendering to complete (`--wait`, default 10s) and retries on failure.
+It captures as soon as the screen stops changing, after 3 seconds at the latest. If the View needs longer, for example because it loads data, use `axe preview report <path/to/File.swift> --fresh=false --output <output.png>`, which waits 10 seconds (`--wait`).
 
-If the file has multiple `#Preview` blocks, `--output file.png` will fail (it requires exactly one preview). In that case:
-- Use a directory as `--output` to capture all, then review each
-- Or fall back to `axe preview --preview <title|index>` (oneshot, waits at most 3 seconds for the view to settle)
+If the file has multiple `#Preview` blocks, select one with `--preview <title|index>`. To review all of them, use `axe preview report` with a directory as `--output`.
 
-If the file has no `#Preview`, `axe preview report` fails. Do not add one just for the review. Pass a Swift expression that creates the View to oneshot `axe preview` instead:
+If the file has no `#Preview`, do not add one just for the review. Pass a Swift expression that creates the View instead:
 
 ```bash
 axe preview <path/to/File.swift> --expr 'HogeView(title: "a", isOn: .constant(true))' > <output.png>
