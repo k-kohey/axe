@@ -24,3 +24,4 @@ jobs:
         with:
           project: cmd/e2e/testdata/HogeApp/HogeApp.xcodeproj
           scheme: HogeApp
+          compare-with-base: true
