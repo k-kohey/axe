@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/gdamore/tcell/v2"
+	"github.com/rivo/tview"
 )
 
 // tui drives a browser like a user: with keys, and by reading the screen.
@@ -33,7 +34,7 @@ func startTUI(t *testing.T, lldb *fakeLLDB, setUp ...func(*browser)) *tui {
 	return ui
 }
 
-// press sends keys and waits until they are handled. "<name>" stands for a special key.
+// press sends keys. They are handled when it returns. "<name>" stands for a special key.
 func (ui *tui) press(keys ...string) {
 	ui.t.Helper()
 	for _, key := range keys {
@@ -50,7 +51,10 @@ func (ui *tui) press(keys ...string) {
 		case "<right>":
 			event = tcell.NewEventKey(tcell.KeyRight, 0, tcell.ModNone)
 		}
-		ui.browser.app.QueueEvent(event)
+		app := ui.browser.app
+		app.QueueUpdateDraw(func() {
+			ui.browser.pages.InputHandler()(event, func(p tview.Primitive) { app.SetFocus(p) })
+		})
 	}
 }
 
@@ -71,10 +75,15 @@ func (ui *tui) text() string {
 
 func (ui *tui) waitFor(want string) {
 	ui.t.Helper()
+	ui.waitUntil(want, func() bool { return strings.Contains(ui.text(), want) })
+}
+
+func (ui *tui) waitUntil(what string, done func() bool) {
+	ui.t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
-	for !strings.Contains(ui.text(), want) {
+	for !done() {
 		if time.Now().After(deadline) {
-			ui.t.Fatalf("%q is not on the screen:\n%s", want, ui.text())
+			ui.t.Fatalf("timeout: %s. The screen shows:\n%s", what, ui.text())
 		}
 		time.Sleep(time.Millisecond)
 	}
@@ -128,6 +137,17 @@ func TestInteractiveEndsFromTheTree(t *testing.T) {
 func TestInteractiveShowsWhyLoadingFails(t *testing.T) {
 	ui := startTUI(t, &fakeLLDB{err: errors.New("no such process")})
 	ui.waitFor("no such process")
+	ui.press("q")
+	ui.waitForEnd()
+}
+
+func TestInteractiveEndsWhileLoading(t *testing.T) {
+	loaded := make(chan struct{})
+	defer close(loaded)
+	ui := startTUI(t, &fakeLLDB{onRun: func() { <-loaded }})
+	ui.waitFor("Fetching view hierarchy")
+	ui.press("q")
+	ui.waitForEnd()
 }
 
 func TestInteractiveShowsThatThereAreNoViews(t *testing.T) {

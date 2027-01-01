@@ -75,6 +75,7 @@ func newBrowser(i *inspector, showImages bool) *browser {
 		detailView:   tview.NewTextView().SetDynamicColors(true).SetScrollable(true),
 		detailFooter: tview.NewTextView(),
 	}
+	b.loadingView.SetInputCapture(b.handleLoadingKey)
 	b.treeView.SetBorder(true).SetTitle(" View Hierarchy ")
 	b.treeView.SetInputCapture(b.handleTreeKey)
 	b.detailView.SetBorder(true)
@@ -145,6 +146,14 @@ func (b *browser) load() {
 	demangled := b.inspector.demangle(collectClassNames(data))
 	stop()
 	b.app.QueueUpdateDraw(func() { b.showTree(data, demangled) })
+}
+
+func (b *browser) handleLoadingKey(event *tcell.EventKey) *tcell.EventKey {
+	if event.Rune() == 'q' {
+		b.app.Stop()
+		return nil
+	}
+	return event
 }
 
 func (b *browser) showTree(data *rawBplistData, demangled map[string]string) {
