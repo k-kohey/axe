@@ -148,11 +148,11 @@ func (r report) write(ctx context.Context) error {
 			}
 			return os.WriteFile(path, []byte("[]\n"), 0o644)
 		}
+		base, err := readBaseline(r.opts.Baseline)
+		if err != nil {
+			return err
+		}
 		return r.writeDocument(ctx, manifestFile, func(captures []reportCapture, _ []captureFailure, cwd, _ string) (string, error) {
-			base, err := readBaseline(r.opts.Baseline)
-			if err != nil {
-				return "", err
-			}
 			return r.manifest(base, captures, cwd)
 		})
 	case reportFormatMD:

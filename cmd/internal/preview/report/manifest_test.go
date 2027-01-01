@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/k-kohey/axe/internal/preview/codegen"
@@ -142,8 +143,12 @@ func TestBaseline_Invalid(t *testing.T) {
 			if err := breakIt(before, readManifest(t, before)[0].Image); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := writeManifest(t, t.TempDir(), before, blocks, pictures); err == nil {
+			sims, err := writeManifest(t, t.TempDir(), before, blocks, pictures)
+			if err == nil {
 				t.Error("the report accepts the baseline")
+			}
+			if strings.Contains(name, "manifest") && sims.started > 0 {
+				t.Error("the report captures everything before it reads the manifest")
 			}
 		})
 	}
