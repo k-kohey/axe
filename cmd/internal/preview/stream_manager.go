@@ -236,11 +236,12 @@ func (sm *StreamManager) handleSwitchFile(streamID string, sf *pb.SwitchFile) {
 		slog.Warn("SwitchFile for unknown streamId", "streamId", streamID)
 		return
 	}
+	// Only the last file counts. Nothing else sends to the channel, so there is room afterwards.
 	select {
-	case s.switchFileCh <- sf.GetFile():
+	case <-s.switchFileCh:
 	default:
-		slog.Warn("SwitchFile command dropped (stream busy)", "streamId", streamID)
 	}
+	s.switchFileCh <- sf.GetFile()
 }
 
 func (sm *StreamManager) handleNextPreview(streamID string) {

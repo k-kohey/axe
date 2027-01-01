@@ -601,6 +601,26 @@ func TestStreamManager_SwitchFileRouting(t *testing.T) {
 	sm.StopAll()
 }
 
+// A user who moves on to a third file while the second one is being built wants to see the third.
+func TestStreamManager_LastSwitchWinsWhileBusy(t *testing.T) {
+	t.Parallel()
+	sm := newTestStreamManagerWithRunners(protocol.NewEventWriter(&syncBuffer{}))
+	ready, shown := make(chan struct{}), make(chan string)
+	sm.StreamLauncher = func(_ context.Context, _ *StreamManager, s *stream) {
+		<-ready
+		shown <- <-s.switchFileCh
+	}
+	sm.HandleCommand(t.Context(), &pb.Command{StreamId: "a", Payload: &pb.Command_AddStream{AddStream: &pb.AddStream{File: "/HogeView.swift"}}})
+	for _, file := range []string{"/FugaView.swift", "/PiyoView.swift"} {
+		sm.HandleCommand(t.Context(), &pb.Command{StreamId: "a", Payload: &pb.Command_SwitchFile{SwitchFile: &pb.SwitchFile{File: file}}})
+	}
+	close(ready)
+	if got := <-shown; got != "/PiyoView.swift" {
+		t.Errorf("switched to %s, want the last file", got)
+	}
+	sm.StopAll()
+}
+
 // TestStreamManager_InputRouting verifies that Input commands are delivered
 // to the stream's inputCh.
 func TestStreamManager_InputRouting(t *testing.T) {
