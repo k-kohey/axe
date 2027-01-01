@@ -72,6 +72,7 @@ func TestReport_NothingAffected(t *testing.T) {
 
 func TestReport_CannotCompareWithRevision(t *testing.T) {
 	repo := newRepo(t, map[string]string{"A.swift": ""})
+	t.Setenv("LC_ALL", "C")
 	for name, dir := range map[string]string{"no such revision": repo, "no repository": t.TempDir()} {
 		t.Run(name, func(t *testing.T) {
 			t.Chdir(dir)
@@ -79,6 +80,9 @@ func TestReport_CannotCompareWithRevision(t *testing.T) {
 			err := run(ReportOptions{Format: "json", Output: t.TempDir(), AffectedBy: "nowhere"}, sims.outside())
 			if err == nil {
 				t.Fatal("the report passes for one without affected previews")
+			}
+			if name == "no repository" && !strings.Contains(err.Error(), "not a git repository") {
+				t.Errorf("error = %v, which does not say what Git says", err)
 			}
 		})
 	}
