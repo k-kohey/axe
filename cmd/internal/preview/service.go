@@ -50,7 +50,7 @@ func defaultServiceDeps(reuse *platform.Reuse) serviceDeps {
 	}
 }
 
-// stepper tracks the current step number and total for progress output.
+// stepper tracks the current step number and total for progress output. A nil one prints nothing.
 type stepper struct {
 	n     int
 	total int
@@ -58,6 +58,9 @@ type stepper struct {
 
 // begin prints "[n/total] label" and returns a function that prints the elapsed time.
 func (s *stepper) begin(label string) func() {
+	if s == nil {
+		return func() {}
+	}
 	s.n++
 	fmt.Fprintf(os.Stderr, "[%d/%d] %s", s.n, s.total, label)
 	start := time.Now()
@@ -119,21 +122,22 @@ func runWatch(ctx context.Context, opts RunOptions, deps serviceDeps) error {
 	if err != nil {
 		return err
 	}
-	bs := result.Settings
-
-	indexCache := newSharedIndexCache(nil)
-	done = step.begin("Compiling thunk...")
-	thunk, err := compileLaunchThunk(ctx, launchThunkConfig{
+	cfg := launchConfig{
 		opts:       opts.Options,
 		runners:    deps.runners,
 		sourceFile: opts.SourceFile,
 		selector:   opts.PreviewSelector,
-		bs:         bs,
+		bs:         result.Settings,
 		dirs:       dirs,
-		indexCache: indexCache,
+		indexCache: newSharedIndexCache(nil),
 		builds:     builds,
 		justBuilt:  result.Built,
-	})
+		device:     device,
+		hooks:      func() hooks { return hooks{rules: opts.NetworkRules, values: opts.StoredValues, live: true} },
+		progress:   step,
+	}
+	done = step.begin("Compiling thunk...")
+	thunk, err := compileLaunchThunk(ctx, cfg)
 	done()
 	if err != nil {
 		return err
@@ -158,42 +162,10 @@ func runWatch(ctx context.Context, opts RunOptions, deps serviceDeps) error {
 	if err != nil {
 		return fmt.Errorf("creating simulator session: %w", err)
 	}
-	app := newSimRuntimeAppRunner(runtime, session.ID)
 
-	terminateApp(ctx, bs, app)
-
-	done = step.begin("Installing app on simulator...")
-	_, err = installApp(ctx, bs, dirs, app, deps.runners.copier)
-	done()
+	p, err := startPreview(ctx, cfg, thunk, newSimRuntimeAppRunner(runtime, session.ID))
 	if err != nil {
 		return err
-	}
-
-	inj, err := prepareInjection(ctx, dirs, bs.DeploymentTarget, hooks{rules: opts.NetworkRules, values: opts.StoredValues, live: true}, deps.runners.toolchain)
-	if err != nil {
-		return err
-	}
-
-	done = step.begin("Launching app...")
-	launched, previewErr := showPreview(ctx, bs, inj, thunk.dylibPath, dirs.Socket, app)
-	done()
-	inj = inj.withoutValues() // a relaunch keeps what the user or the app has stored since
-	if !launched {
-		return previewErr
-	}
-	reportPreviewFailure(ctx, previewErr)
-
-	p := &livePreview{
-		pc:           opts.PC,
-		strict:       opts.Strict,
-		bs:           bs,
-		dirs:         dirs,
-		runners:      deps.runners,
-		app:          app,
-		injection:    inj,
-		networkRules: opts.NetworkRules,
-		ws:           newWatchState(thunk, previewErr, opts.PreviewSelector, indexCache, builds, opts.MaxThunkFiles, opts.PreThunkDepth),
-		device:       device,
 	}
 
 	watchCtx, stopWatching := context.WithCancel(ctx)
@@ -201,7 +173,7 @@ func runWatch(ctx context.Context, opts RunOptions, deps serviceDeps) error {
 	runtimeErrCh := make(chan error, 1)
 	go relaySimRuntimeEvents(watchCtx, runtime, session.ID, runtimeErrCh)
 
-	if !thunk.appStale && previewErr == nil {
+	if !thunk.appStale && !p.ws.previewFailed {
 		fmt.Fprintln(os.Stderr, "Preview launched with hot-reload support.")
 	}
 	return runWatcher(ctx, p, deps.in, deps.newWatcher, runtimeErrCh)

@@ -3,6 +3,7 @@ package preview
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"log/slog"
 
@@ -114,61 +115,20 @@ func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream
 		s.sendStatus("reusing_build")
 	}
 
-	thunk, err := compileLaunchThunk(ctx, sm.launchThunkConfig(s, bs, prepared.Built))
+	cfg := sm.launchConfig(s, info.DeviceUDID, bs, prepared.Built)
+	thunk, err := compileLaunchThunk(ctx, cfg)
 	if err != nil {
 		s.sendFailed(ctx, "build_error", err.Error(), "")
 		return
 	}
-
-	s.sendStatus("installing")
-	terminateApp(ctx, bs, s.appRunner)
-	if _, err := installApp(ctx, bs, s.dirs, s.appRunner, sm.copier); err != nil {
-		s.sendFailed(ctx, "install_error", err.Error(), "")
-		return
-	}
-
-	rules := sm.opts.NetworkRules
-	if rules != nil {
-		// The file may have changed since serve started. If it has a mistake at this moment,
-		// the stream starts with the rules from the start of serve, which can be older than
-		// the ones that other streams kept. Fixing the mistake updates all streams.
-		rules = rules.Latest()
-	}
-	values := sm.opts.StoredValues
-	if values != nil {
-		// As for the rules, a mistake must not keep the preview from being shown.
-		if values, err = values.Latest(); err != nil {
-			slog.Warn("Using the stored values from the start of serve", "err", err)
-		}
-	}
-	inj, err := prepareInjection(ctx, s.dirs, bs.DeploymentTarget, hooks{rules: rules, values: values, live: true}, sm.toolchain)
+	p, err := startPreview(ctx, cfg, thunk, s.appRunner)
 	if err != nil {
-		s.sendFailed(ctx, "build_error", err.Error(), "")
+		var failed *startError
+		errors.As(err, &failed) // startPreview returns no other errors
+		s.sendFailed(ctx, failed.reason, err.Error(), "")
 		return
 	}
 
-	s.sendStatus(resultPhase(thunk.appStale))
-	launched, previewErr := showPreview(ctx, bs, inj, thunk.dylibPath, s.dirs.Socket, s.appRunner)
-	inj = inj.withoutValues() // a relaunch keeps what the user or the app has stored since
-	if !launched {
-		s.sendFailed(ctx, "runtime_error", previewErr.Error(), "")
-		return
-	}
-	reportPreviewFailure(ctx, previewErr)
-
-	p := &livePreview{
-		pc:           sm.opts.PC,
-		strict:       sm.opts.Strict,
-		bs:           bs,
-		dirs:         s.dirs,
-		runners:      sm.runners,
-		app:          s.appRunner,
-		injection:    inj,
-		networkRules: rules,
-		ws:           newWatchState(thunk, previewErr, initialSelector, sm.indexCache, sm.builds, sm.opts.MaxThunkFiles, sm.opts.PreThunkDepth),
-		device:       info.DeviceUDID,
-		streamClient: s.streamClient,
-	}
 	if err := s.ew.Send(&pb.Event{
 		StreamId: s.streamID,
 		Payload:  &pb.Event_StreamStarted{StreamStarted: &pb.StreamStarted{PreviewCount: int32(p.ws.previewCount)}},
@@ -190,8 +150,8 @@ func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream
 // initialSelector is the preview a stream starts with.
 const initialSelector = "0"
 
-func (sm *StreamManager) launchThunkConfig(s *stream, bs *build.Settings, justBuilt bool) launchThunkConfig {
-	return launchThunkConfig{
+func (sm *StreamManager) launchConfig(s *stream, device string, bs *build.Settings, justBuilt bool) launchConfig {
+	return launchConfig{
 		opts:         sm.opts,
 		runners:      sm.runners,
 		sourceFile:   s.file,
@@ -201,8 +161,31 @@ func (sm *StreamManager) launchThunkConfig(s *stream, bs *build.Settings, justBu
 		indexCache:   sm.indexCache,
 		builds:       sm.builds,
 		justBuilt:    justBuilt,
+		device:       device,
+		hooks:        sm.latestHooks,
 		streamClient: s.streamClient,
 	}
+}
+
+// latestHooks reads the files of the rules and values again, which may have changed since serve
+// started.
+func (sm *StreamManager) latestHooks() hooks {
+	rules := sm.opts.NetworkRules
+	if rules != nil {
+		// If the file has a mistake at this moment, the stream starts with the rules from the
+		// start of serve, which can be older than the ones that other streams kept. Fixing the
+		// mistake updates all streams.
+		rules = rules.Latest()
+	}
+	values := sm.opts.StoredValues
+	if values != nil {
+		// As for the rules, a mistake must not keep the preview from being shown.
+		var err error
+		if values, err = values.Latest(); err != nil {
+			slog.Warn("Using the stored values from the start of serve", "err", err)
+		}
+	}
+	return hooks{rules: rules, values: values, live: true}
 }
 
 func relaySimRuntimeVideo(ctx context.Context, manager simruntime.Manager, sessionID string, ew eventSender, streamID, device, file string, errCh chan<- error) {

@@ -11,9 +11,9 @@ import (
 	"github.com/k-kohey/axe/internal/preview/build"
 )
 
-// launchThunkConfig holds what compileLaunchThunk needs to compile the thunk an app is
-// launched with in watch and serve mode.
-type launchThunkConfig struct {
+// launchConfig holds what is known about a preview in watch or serve before its thunk is compiled
+// and its app runs. compileLaunchThunk and startPreview share it.
+type launchConfig struct {
 	opts Options
 	runners
 	sourceFile string
@@ -27,6 +27,10 @@ type launchThunkConfig struct {
 	// the source.
 	justBuilt bool
 
+	device string // UDID of the simulator
+	// hooks is called right before the launch.
+	hooks    func() hooks
+	progress *stepper // may be nil
 	streamClient
 }
 
@@ -40,7 +44,7 @@ type launchThunk struct {
 
 // compileLaunchThunk compiles the thunk to launch the app with. When an app from an earlier
 // run does not match the source anymore, it is rebuilt first.
-func compileLaunchThunk(ctx context.Context, cfg launchThunkConfig) (*launchThunk, error) {
+func compileLaunchThunk(ctx context.Context, cfg launchConfig) (*launchThunk, error) {
 	written := appBuildTime(cfg.bs, cfg.dirs)
 	code := cfg.appCode(written)
 	loadIndexCache(ctx, cfg.opts.PC, cfg.bs, cfg.dirs, cfg.indexCache)
@@ -81,7 +85,7 @@ func compileLaunchThunk(ctx context.Context, cfg launchThunkConfig) (*launchThun
 
 // appCode returns the code that the app in the build directory was built from, which was last
 // changed at written.
-func (cfg launchThunkConfig) appCode(written time.Time) *baseline {
+func (cfg launchConfig) appCode(written time.Time) *baseline {
 	if !cfg.opts.PC.UsesBuildInfo() {
 		return cfg.builds.appCode(written)
 	}
@@ -93,7 +97,7 @@ func (cfg launchThunkConfig) appCode(written time.Time) *baseline {
 // compileForReusedApp returns an error if the app, which was built from code and last changed at
 // written, may be outdated. It compiles without excluding members, because errors most likely mean
 // the same.
-func (cfg launchThunkConfig) compileForReusedApp(ctx context.Context, code *baseline, written time.Time) (*launchThunk, error) {
+func (cfg launchConfig) compileForReusedApp(ctx context.Context, code *baseline, written time.Time) (*launchThunk, error) {
 	cfg.sendStatus("compiling_thunk")
 	job := cfg.job()
 	if job.cache == nil || job.cache.FileData(cfg.sourceFile) == nil {
@@ -126,7 +130,7 @@ func (cfg launchThunkConfig) compileForReusedApp(ctx context.Context, code *base
 
 // compileForStaleApp previews with the app of the last successful build, after building code failed
 // with buildErr. The next change retries the build.
-func (cfg launchThunkConfig) compileForStaleApp(ctx context.Context, code *baseline, buildErr error) (*launchThunk, error) {
+func (cfg launchConfig) compileForStaleApp(ctx context.Context, code *baseline, buildErr error) (*launchThunk, error) {
 	cfg.sendStatus("compiling_thunk")
 	// Replacements would mix the broken source into the old app, so only show its #Preview.
 	preview, err := analysis.FindPreview(cfg.sourceFile, cfg.selector)
@@ -151,7 +155,7 @@ func (cfg launchThunkConfig) compileForStaleApp(ctx context.Context, code *basel
 	}, nil
 }
 
-func (cfg launchThunkConfig) job() thunkJob {
+func (cfg launchConfig) job() thunkJob {
 	return thunkJob{
 		sourceFile: cfg.sourceFile,
 		selector:   cfg.selector,

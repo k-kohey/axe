@@ -264,12 +264,12 @@ func (f *watchFixture) CompileSwift(_ context.Context, args []string) ([]byte, e
 	return nil, touchOutputFile(args)
 }
 
-func (f *watchFixture) launchConfig(justBuilt bool) launchThunkConfig {
+func (f *watchFixture) launchConfig(justBuilt bool) launchConfig {
 	if justBuilt && f.log.succeeded == nil {
 		f.log.expect(f.source)
 		f.log.finish(f.log.begin(&baseline{}), nil)
 	}
-	return launchThunkConfig{
+	return launchConfig{
 		opts: Options{PC: f.pc}, runners: runners{build: f, toolchain: f},
 		sourceFile: f.source, selector: "0", bs: f.bs, dirs: f.dirs, indexCache: f.cache,
 		builds: f.log, justBuilt: justBuilt,
