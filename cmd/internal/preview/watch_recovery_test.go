@@ -401,7 +401,9 @@ func (f *watchFixture) phases() []any {
 	f.t.Helper()
 	var phases []any
 	for _, e := range filterEvents(collectEvents(f.t, &f.events), "s") {
-		phases = append(phases, e.StreamStatus["phase"])
+		if e.StreamStatus != nil {
+			phases = append(phases, e.StreamStatus["phase"])
+		}
 	}
 	return phases
 }

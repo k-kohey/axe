@@ -87,7 +87,7 @@ message Frame {
 
 // StreamStarted is sent when an AddStream completes successfully.
 message StreamStarted {
-  int32 preview_count = 1;  // number of #Preview blocks in the file
+  int32 preview_count = 1;  // number of #Preview blocks in the file; comes again after a SwitchFile
 }
 
 // StreamStopped is sent when a stream ends (error or user action).
@@ -101,6 +101,7 @@ message StreamStopped {
 message StreamStatus {
   // "booting", "reusing_build", "building", "compiling_thunk", "installing", "running", or
   // "build_failed" when the code does not compile and the previous preview keeps running.
+  // "switch_failed" when the file of a SwitchFile cannot be shown: the stream keeps the previous one.
   // The simulator boots during the build, so "booting" can come again after "building".
   string phase = 1;
 }

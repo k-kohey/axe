@@ -104,6 +104,8 @@ suite("extension", () => {
 				shown.set(streamId, { streamId, ...rest } as Card);
 			} else if (type === "removeCard") {
 				shown.delete(streamId);
+			} else if (type === "setFile") {
+				Object.assign(shown.get(streamId) ?? {}, rest);
 			} else {
 				const known = shown.get(streamId);
 				if (known) known[type as string] = rest;
@@ -186,6 +188,73 @@ suite("extension", () => {
 			const [removed, added] = current().commands();
 			assert.deepStrictEqual(removed, { streamId: old, removeStream: {} });
 			assert.strictEqual(added.streamId, card("Fuga")?.streamId);
+		});
+
+		const started = (streamId: string, previewCount = 1) =>
+			emit({ streamId, streamStarted: { previewCount } });
+		const fuga = { switchFile: { file: fileOf("Fuga") } };
+
+		test("goes on to the file in a preview that runs", async () => {
+			const other = await preview("Piyo", "iPad");
+			const running = await preview("Hoge", "iPhone");
+			await started(other);
+			await started(running, 2);
+			assert.deepStrictEqual(card("Hoge")?.showNextButton, { visible: true });
+			current().commands();
+
+			open("Fuga");
+			(await question(/Fuga\.swift/)).answer("Clear & Add");
+			await settle();
+			assert.deepStrictEqual(current().commands(), [
+				{ streamId: other, removeStream: {} },
+				{ streamId: running, ...fuga },
+			]);
+			assert.deepStrictEqual(fileNames(), ["Fuga.swift"]);
+			assert.strictEqual(card("Fuga")?.streamId, running);
+			await started(running);
+			assert.deepStrictEqual(card("Fuga")?.showNextButton, { visible: false });
+
+			open("Fuga");
+			await settle();
+			assert.deepStrictEqual(host.questions, [], "the file is previewed now");
+		});
+
+		test("starts again if the running preview cannot show the file", async () => {
+			const old = await preview("Hoge");
+			await started(old);
+			open("Fuga");
+			(await question(/Fuga\.swift/)).answer("Clear & Add");
+			await settle();
+			current().commands();
+
+			await emit({ streamId: old, streamStatus: { phase: "switch_failed" } });
+			const [removed, added, ...others] = current().commands();
+			assert.deepStrictEqual(removed, { streamId: old, removeStream: {} });
+			assert.strictEqual(
+				(added.addStream as { file: string }).file,
+				fileOf("Fuga"),
+			);
+			assert.deepStrictEqual(others, []);
+			assert.strictEqual(card("Fuga")?.streamId, added.streamId);
+			assert.deepStrictEqual(fileNames(), ["Fuga.swift"]);
+		});
+
+		test("starts again on another simulator", async () => {
+			const old = await preview("Hoge", "iPad");
+			await started(old);
+			const failed = await preview("Piyo", "iPhone");
+			await fail(failed);
+			current().commands();
+			open("Fuga");
+			(await question(/Fuga\.swift/)).answer("Clear & Add");
+			await settle();
+			assert.ok(
+				current()
+					.commands()
+					.every((c) => !("switchFile" in c)),
+			);
+			assert.strictEqual(card("Fuga")?.deviceName, "iPhone");
+			assert.deepStrictEqual(fileNames(), ["Fuga.swift"]);
 		});
 
 		test("starts nothing when the user dismisses the question", async () => {
@@ -409,9 +478,9 @@ suite("extension", () => {
 		test("the Next button needs more than one preview", async () => {
 			const streamId = await preview("Hoge");
 			await emit({ streamId, streamStarted: { previewCount: 1 } });
-			assert.strictEqual(card("Hoge")?.showNextButton, undefined);
+			assert.deepStrictEqual(card("Hoge")?.showNextButton, { visible: false });
 			await emit({ streamId, streamStarted: { previewCount: 2 } });
-			assert.ok(card("Hoge")?.showNextButton);
+			assert.deepStrictEqual(card("Hoge")?.showNextButton, { visible: true });
 		});
 
 		test("a failed stream says why", async () => {

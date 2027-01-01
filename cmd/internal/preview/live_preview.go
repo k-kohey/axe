@@ -99,6 +99,19 @@ func (c streamClient) sendStatus(phase string) {
 	}
 }
 
+// sendStarted tells how many #Preview blocks the file of the stream has.
+func (c streamClient) sendStarted(previewCount int) {
+	if c.ew == nil {
+		return
+	}
+	if err := c.ew.Send(&pb.Event{
+		StreamId: c.streamID,
+		Payload:  &pb.Event_StreamStarted{StreamStarted: &pb.StreamStarted{PreviewCount: int32(previewCount)}},
+	}); err != nil {
+		slog.Warn("Failed to send StreamStarted", "streamId", c.streamID, "err", err)
+	}
+}
+
 // resultPhase returns the phase after a launch, reload or rebuild. buildFailed means that the
 // current code does not compile, so that the preview shows an older version.
 func resultPhase(buildFailed bool) string {
