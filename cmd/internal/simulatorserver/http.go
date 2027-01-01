@@ -2,6 +2,7 @@ package simulatorserver
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -12,6 +13,8 @@ import (
 
 	"github.com/k-kohey/axe/internal/simruntime"
 	simulatorv1 "github.com/k-kohey/axe/pkg/simulatorapi/v1"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 )
@@ -108,18 +111,10 @@ func (s *HTTPServer) handleSession(w http.ResponseWriter, r *http.Request, sessi
 	switch r.Method {
 	case http.MethodGet:
 		session, err := s.service.GetSession(r.Context(), &simulatorv1.GetSessionRequest{SessionId: sessionID})
-		if err != nil {
-			writeError(w, http.StatusNotFound, err)
-			return
-		}
-		respond(w, session, nil)
+		respond(w, session, err)
 	case http.MethodDelete:
 		resp, err := s.service.StopSession(r.Context(), &simulatorv1.StopSessionRequest{SessionId: sessionID})
-		if err != nil {
-			writeError(w, http.StatusNotFound, err)
-			return
-		}
-		respond(w, resp, nil)
+		respond(w, resp, err)
 	default:
 		methodNotAllowed(w)
 	}
@@ -179,7 +174,7 @@ func (s *HTTPServer) handleEvents(w http.ResponseWriter, r *http.Request, sessio
 	}
 	events, err := s.runtime.SubscribeEvents(r.Context(), sessionID)
 	if err != nil {
-		writeError(w, http.StatusNotFound, err)
+		writeAPIError(w, apiError(err))
 		return
 	}
 	stream := http.NewResponseController(w)
@@ -214,7 +209,7 @@ func (s *HTTPServer) handleVideo(w http.ResponseWriter, r *http.Request, session
 	}
 	frames, err := s.runtime.WatchVideo(r.Context(), sessionID, 30)
 	if err != nil {
-		writeError(w, http.StatusNotFound, err)
+		writeAPIError(w, apiError(err))
 		return
 	}
 	stream := http.NewResponseController(w)
@@ -276,7 +271,7 @@ func readPost(w http.ResponseWriter, r *http.Request, msg proto.Message) bool {
 
 func respond(w http.ResponseWriter, msg proto.Message, err error) {
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
+		writeAPIError(w, err)
 		return
 	}
 	data, err := protojson.MarshalOptions{EmitDefaultValues: true}.Marshal(msg)
@@ -289,6 +284,16 @@ func respond(w http.ResponseWriter, msg proto.Message, err error) {
 	if _, err := w.Write(data); err != nil {
 		slog.Debug("failed to write response", "err", err)
 	}
+}
+
+// writeAPIError answers with an error of GRPCServer.
+func writeAPIError(w http.ResponseWriter, err error) {
+	s := status.Convert(err)
+	code := http.StatusInternalServerError
+	if s.Code() == codes.NotFound {
+		code = http.StatusNotFound
+	}
+	writeError(w, code, errors.New(s.Message()))
 }
 
 func writeError(w http.ResponseWriter, code int, err error) {

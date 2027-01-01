@@ -314,7 +314,7 @@ func (m *RuntimeManager) StopSession(ctx context.Context, id string) error {
 	}
 	m.mu.Unlock()
 	if !ok {
-		return fmt.Errorf("session %s not found", id)
+		return fmt.Errorf("%w: %s", ErrSessionNotFound, id)
 	}
 	s.cancel()
 	m.cleanupSessionWithTimeout(ctx, s)
@@ -509,7 +509,7 @@ func (m *RuntimeManager) lookup(id string) (*Session, error) {
 	defer m.mu.Unlock()
 	s, ok := m.sessions[id]
 	if !ok {
-		return nil, fmt.Errorf("session %s not found", id)
+		return nil, fmt.Errorf("%w: %s", ErrSessionNotFound, id)
 	}
 	return s, nil
 }

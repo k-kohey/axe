@@ -2,7 +2,9 @@ package simulatorserver
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -14,6 +16,7 @@ import (
 	"github.com/k-kohey/axe/internal/simruntime"
 	simulatorv1 "github.com/k-kohey/axe/pkg/simulatorapi/v1"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
@@ -239,20 +242,35 @@ func TestOperations(t *testing.T) {
 
 func TestErrorsOfTheManagerReachTheClient(t *testing.T) {
 	t.Parallel()
-	for _, op := range operations() {
-		t.Run(op.name, func(t *testing.T) {
-			t.Parallel()
-			manager := newFakeManager()
-			manager.err = errors.New("simctl exploded")
+	for _, tt := range []struct {
+		name     string
+		err      error
+		wantHTTP int
+		wantGRPC codes.Code
+	}{
+		{"failure", errors.New("simctl exploded"), http.StatusInternalServerError, codes.Unknown},
+		{"missing session", fmt.Errorf("%w: session-1", simruntime.ErrSessionNotFound), http.StatusNotFound, codes.NotFound},
+	} {
+		for _, op := range operations() {
+			t.Run(tt.name+"/"+op.name, func(t *testing.T) {
+				t.Parallel()
+				manager := newFakeManager()
+				manager.err = tt.err
 
-			resp := send(t, serveHTTP(t, manager), op.method, op.path, op.body)
-			if body := string(readBody(t, resp)); resp.StatusCode < 400 || !strings.Contains(body, "simctl exploded") {
-				t.Errorf("HTTP status = %d, body = %s", resp.StatusCode, body)
-			}
-			if _, err := op.call(t.Context(), dialGRPC(t, manager)); status.Convert(err).Message() != "simctl exploded" {
-				t.Errorf("gRPC error = %v", err)
-			}
-		})
+				resp := send(t, serveHTTP(t, manager), op.method, op.path, op.body)
+				body := struct{ Error string }{}
+				if err := json.Unmarshal(readBody(t, resp), &body); err != nil {
+					t.Error(err)
+				}
+				if resp.StatusCode != tt.wantHTTP || body.Error != tt.err.Error() {
+					t.Errorf("HTTP status = %d, error = %q", resp.StatusCode, body.Error)
+				}
+				_, err := op.call(t.Context(), dialGRPC(t, manager))
+				if got := status.Convert(err); got.Code() != tt.wantGRPC || got.Message() != tt.err.Error() {
+					t.Errorf("gRPC error = %v", err)
+				}
+			})
+		}
 	}
 }
 

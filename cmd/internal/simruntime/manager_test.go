@@ -275,7 +275,7 @@ func TestManager_RejectsUnusableCalls(t *testing.T) {
 			"StopSession":     func(id, _ string) error { return m.StopSession(ctx, id) },
 		}
 		for name, call := range calls {
-			if err := call("unknown", testBundleID); err == nil || !strings.Contains(err.Error(), "unknown") {
+			if err := call("unknown", testBundleID); !errors.Is(err, ErrSessionNotFound) || !strings.Contains(err.Error(), "unknown") {
 				t.Errorf("%s of an unknown session: %v", name, err)
 			}
 		}

@@ -14,6 +14,8 @@ import (
 
 	"github.com/k-kohey/axe/internal/simruntime"
 	simulatorv1 "github.com/k-kohey/axe/pkg/simulatorapi/v1"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 )
@@ -217,30 +219,43 @@ func request(ctx context.Context, t *testing.T, method, url, body string) {
 	}()
 }
 
-func TestStreamOfAMissingSessionFails(t *testing.T) {
+func TestErrorsOfStreams(t *testing.T) {
 	t.Parallel()
-	manager := newFakeManager()
-	manager.err = errors.New("session session-1 not found")
-	url, client := serveHTTP(t, manager), dialGRPC(t, manager)
+	for _, tt := range []struct {
+		name     string
+		err      error
+		wantHTTP int
+		wantGRPC codes.Code
+	}{
+		{"failure", errors.New("session is not ready for video"), http.StatusInternalServerError, codes.Unknown},
+		{"missing session", simruntime.ErrSessionNotFound, http.StatusNotFound, codes.NotFound},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			manager := newFakeManager()
+			manager.err = tt.err
+			url, client := serveHTTP(t, manager), dialGRPC(t, manager)
 
-	for _, resource := range []string{"events", "video"} {
-		if got := send(t, url, "GET", "/v1/sessions/session-1/"+resource, "").StatusCode; got != http.StatusNotFound {
-			t.Errorf("HTTP %s: status = %d", resource, got)
-		}
-	}
-	events, err := client.WatchEvents(t.Context(), &simulatorv1.WatchEventsRequest{SessionId: "session-1"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := events.Recv(); err == nil || errors.Is(err, io.EOF) {
-		t.Errorf("gRPC events: %v", err)
-	}
-	video, err := client.WatchVideo(t.Context(), &simulatorv1.WatchVideoRequest{SessionId: "session-1"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := video.Recv(); err == nil || errors.Is(err, io.EOF) {
-		t.Errorf("gRPC video: %v", err)
+			for _, resource := range []string{"events", "video"} {
+				if got := send(t, url, "GET", "/v1/sessions/session-1/"+resource, "").StatusCode; got != tt.wantHTTP {
+					t.Errorf("HTTP %s: status = %d, want %d", resource, got, tt.wantHTTP)
+				}
+			}
+			events, err := client.WatchEvents(t.Context(), &simulatorv1.WatchEventsRequest{SessionId: "session-1"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := events.Recv(); status.Code(err) != tt.wantGRPC {
+				t.Errorf("gRPC events: %v, want code %v", err, tt.wantGRPC)
+			}
+			video, err := client.WatchVideo(t.Context(), &simulatorv1.WatchVideoRequest{SessionId: "session-1"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := video.Recv(); status.Code(err) != tt.wantGRPC {
+				t.Errorf("gRPC video: %v, want code %v", err, tt.wantGRPC)
+			}
+		})
 	}
 }
 
