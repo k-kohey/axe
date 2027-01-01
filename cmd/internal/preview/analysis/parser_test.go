@@ -57,9 +57,9 @@ extension HogeView where Self: Sendable {
 		indexedMember{"HogeView", "title =", 6}, indexedMember{"HogeView", "body", 10},
 		indexedMember{"HogeView", "rename(_:to:)", 15}, indexedMember{"HogeView", "old()", 24})
 	data := index.FileData(path)
-	data.Types[0].InheritedTypes = []string{"View"}
+	data.Types[0].InheritedTypes = []string{"Sendable", "View"}
 	data.Types = append(data.Types, // how the index describes extensions
-		&pb.IndexTypeInfo{Name: "HogeView", InheritedTypes: []string{"Sendable"}},
+		&pb.IndexTypeInfo{Name: "HogeView", InheritedTypes: []string{"Sendable", "View"}},
 		&pb.IndexTypeInfo{Name: "FugaView", Kind: pb.TypeKind_TYPE_KIND_CLASS, InheritedTypes: []string{"Other"}})
 
 	got, err := DependencyFile(path, index, "")
@@ -71,7 +71,7 @@ extension HogeView where Self: Sendable {
 	want := FileThunkData{
 		FileName: "HogeView.swift", AbsPath: path, Imports: []string{"import HogeKit"}, ModuleName: "Hoge",
 		Types: []TypeInfo{{
-			Name: "HogeView", Kind: "struct", AccessLevel: "internal", InheritedTypes: []string{"View", "Sendable"},
+			Name: "HogeView", Kind: "struct", AccessLevel: "internal", InheritedTypes: []string{"Sendable", "View"},
 			Properties: []PropertyInfo{{
 				Name: "body", TypeExpr: "some View", BodyLine: 11, Source: "        Text(title)\n            .bold()",
 				Replacement: Replacement{Member: 0, Line: 10, Modifiers: "@available(iOS 19, *)", Context: ExtensionContext{Attributes: available}},

@@ -35,7 +35,6 @@ private struct TypeBuilder {
   let name: String
   let kind: Int
   let accessLevel: String
-  var inheritedTypes: Set<String> = []
   /// Members keyed by USR to deduplicate across multiple Index Store records.
   var membersByUSR: [String: MemberBuilder] = [:]
   let line: Int32
@@ -51,12 +50,14 @@ private struct MemberBuilder {
   let usr: String
 }
 
-/// How the types of the project are nested. Extensions are symbols of their own in the Index
-/// Store, so the way from a nested type to the outermost one can lead through several files.
-private struct TypeNesting {
+/// What belongs to a type but can be spread over the project. Extensions are symbols of their own
+/// in the Index Store, so the way from a nested type to the outermost one can lead through several
+/// files, and so can that from a type to what it conforms to.
+private struct TypeRelations {
   var names: [String: String] = [:]  // type USR → name
   var parents: [String: String] = [:]  // type USR → USR of the enclosing type or extension
   var extendedTypes: [String: String] = [:]  // extension USR → type USR
+  var inheritedTypes: [String: Set<String>] = [:]  // USR of a type or extension → declared names
 
   /// Returns the name of a type or of the type an extension extends, spelled like in the source
   /// ("Outer.Inner"). Types from outside of the project only have their own name.
@@ -65,6 +66,18 @@ private struct TypeNesting {
     guard let name = names[usr] else { return nil }
     guard let parent = parents[usr], let prefix = qualifiedName(of: parent) else { return name }
     return prefix + "." + name
+  }
+
+  /// Returns the USR of the type that an extension extends. That of a type stays the same.
+  func typeUSR(of usr: String) -> String { extendedTypes[usr] ?? usr }
+
+  /// Returns the superclass and the protocols of each type by its USR, wherever they are declared.
+  func inheritedTypesByType() -> [String: Set<String>] {
+    var result: [String: Set<String>] = [:]
+    for (usr, names) in inheritedTypes {
+      result[typeUSR(of: usr), default: []].formUnion(names)
+    }
+    return result
   }
 }
 
@@ -160,7 +173,7 @@ func readIndexStore(
   var fileAccumulators: [String: FileAccumulator] = [:]
   var typeFileMap: [String: String] = [:]
   var getterPositions: [String: (line: Int, column: Int)] = [:]  // property USR → position
-  var nesting = TypeNesting()
+  var relations = TypeRelations()
 
   for (unit, recordName) in currentUnits(
     in: store, indexStorePath: indexStorePath, sourceRoot: sourceRoot, appModule: appModule)
@@ -185,18 +198,18 @@ func readIndexStore(
       let name = symbol.name
       guard !name.isEmpty, !name.hasPrefix("$") else { return }
 
-      // --- Nesting of types ---
+      // --- Nesting of types, and their extensions ---
       if enclosingKinds.contains(symbol.kind) {
         // swift-format-ignore: ReplaceForEachWithForLoop
         occurrence.forEach { relatedSymbol, roles in
           if roles.contains(.childOf), occurrence.roles.contains(.definition) {
-            nesting.parents[symbol.usr] = relatedSymbol.usr
+            relations.parents[symbol.usr] = relatedSymbol.usr
           }
           if roles.contains(.extendedBy) {
-            nesting.extendedTypes[relatedSymbol.usr] = symbol.usr
+            relations.extendedTypes[relatedSymbol.usr] = symbol.usr
           }
         }
-        nesting.names[symbol.usr] = name
+        relations.names[symbol.usr] = name
       }
 
       // --- Type definitions ---
@@ -212,14 +225,6 @@ func readIndexStore(
             line: Int32(occurrence.location.line),
             column: Int32(occurrence.location.column)
           )
-        }
-
-        // Collect inherited types from baseOf relations.
-        // swift-format-ignore: ReplaceForEachWithForLoop
-        occurrence.forEach { relatedSymbol, roles in
-          if roles.contains(.baseOf) {
-            fileAccumulators[mainFile]?.types[usr]?.inheritedTypes.insert(relatedSymbol.name)
-          }
         }
 
         // Track defined type names per file.
@@ -278,14 +283,13 @@ func readIndexStore(
       }
 
       // --- Inheritance / conformance references ---
-      // Protocol conformances (e.g. `: View`) appear as reference occurrences
-      // with a baseOf relation to the conforming type. We collect these here
-      // because the type definition occurrence does not always carry them.
+      // `: View` appears as a reference to View with a baseOf relation to the symbol that declares
+      // it, which is either the type or an extension.
       if occurrence.roles.contains(.reference) {
         // swift-format-ignore: ReplaceForEachWithForLoop
         occurrence.forEach { relatedSymbol, roles in
           if roles.contains(.baseOf) {
-            fileAccumulators[mainFile]?.types[relatedSymbol.usr]?.inheritedTypes.insert(name)
+            relations.inheritedTypes[relatedSymbol.usr, default: []].insert(name)
           }
         }
       }
@@ -293,6 +297,7 @@ func readIndexStore(
   }
 
   // Build output.
+  let inheritedTypes = relations.inheritedTypesByType()
   var files: [IndexFileData] = []
 
   for (filePath, acc) in fileAccumulators {
@@ -321,10 +326,11 @@ func readIndexStore(
 
       types.append(
         IndexTypeInfo.with {
-          $0.name = nesting.qualifiedName(of: builder.usr) ?? builder.name
+          $0.name = relations.qualifiedName(of: builder.usr) ?? builder.name
           $0.kind = TypeKind(rawValue: builder.kind) ?? .unknown
           $0.accessLevel = builder.accessLevel
-          $0.inheritedTypes = Array(builder.inheritedTypes).sorted()
+          $0.inheritedTypes =
+            inheritedTypes[relations.typeUSR(of: builder.usr), default: []].sorted()
           $0.members = members
           $0.line = builder.line
           $0.column = builder.column

@@ -646,7 +646,7 @@ Point axe at the file with `--build-info <file>` or `BUILD_INFO=<file>` in `.axe
 
 ### Source Parsing
 
-- **Indirect protocol conformance is not detected**: `struct Foo: MyProtocol` where `MyProtocol: View` is not recognized. Direct `: View` and `extension`-based conformance are supported.
+- **Indirect conformance to `View` is not detected**: axe recognizes `struct Foo: View` and `extension Foo: View`, in any file of the project, but not `struct Foo: MyProtocol` where `MyProtocol: View`. Previews work anyway. Only the error for a file that has lost its last `#Preview` can then wrongly say that the file has no `View`.
 
 ### Preview Macro
 
