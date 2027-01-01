@@ -41,6 +41,14 @@ If the file has multiple `#Preview` blocks, `--output file.png` will fail (it re
 - Use a directory as `--output` to capture all, then pick the relevant one
 - Or fall back to `axe preview "$0" --preview <title|index>` (oneshot, waits at most 3 seconds for the view to settle)
 
+If the file has no `#Preview`, `axe preview report` fails. Pass a Swift expression that creates the View to oneshot `axe preview` instead of adding a `#Preview`:
+
+```bash
+axe preview "$0" --expr 'HogeView(title: "a", isOn: .constant(true))' > <output.png>
+```
+
+Use the texts and values of the design image as arguments, so that only real differences remain. Provide every environment object that the View reads, for example with `.environmentObject(...)`, or the preview crashes.
+
 Read the captured image to see the current appearance.
 
 ### 5. Compare and identify differences
@@ -66,6 +74,8 @@ Capture a new preview after the edits:
 axe preview report "$0" --output <output.png>
 ```
 
+If step 4 needed `--preview` or `--expr`, use the same command again. Change the expression only if the edits changed the View's initializer.
+
 Do not use `--reuse-build` here. It shows the app as it was last built, without the edits.
 
 Read the new image and compare against the design.
@@ -83,6 +93,7 @@ Show the final preview image and summarize all changes made to the source file.
 - Make minimal, focused changes per iteration
 - Prefer SwiftUI modifiers over restructuring the view hierarchy
 - If the file has multiple `#Preview` blocks, use `--preview <title|index>` to target the correct one
+- If the file has no `#Preview`, use `--expr <swift expression>` for every capture
 - If the design requires assets (images, custom fonts) not present in the project, note this to the user
 - If the design cannot be perfectly replicated due to platform constraints, explain the limitations
 
