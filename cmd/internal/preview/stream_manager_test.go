@@ -74,7 +74,7 @@ func newTestStreamManagerWithRunners(ew *protocol.EventWriter) *StreamManager {
 	br, tc, fc, sl := nopRunners()
 	pc := ProjectConfig{}
 	preparer := build.NewPreparer(pc, build.ProjectDirs{}, false, br)
-	return newStreamManager(newFakeSimRuntimeManager(), ew, pc, "", preparer, &buildLog{}, br, tc, fc, sl, false, 32, 0)
+	return newStreamManager(newFakeSimRuntimeManager(), ew, pc, preparer, &buildLog{}, br, tc, fc, sl, false, 32, 0)
 }
 
 // syncBuffer is a thread-safe bytes.Buffer wrapper for use as an io.Writer

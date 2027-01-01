@@ -167,10 +167,10 @@ func runWatch(ctx context.Context, opts RunOptions, deps serviceDeps) error {
 	}
 	app := newSimRuntimeAppRunner(runtime, session.ID)
 
-	terminateApp(ctx, bs, device, deviceSetPath, app)
+	terminateApp(ctx, bs, app)
 
 	done = step.begin("Installing app on simulator...")
-	_, err = installApp(ctx, bs, dirs, device, deviceSetPath, app, fc)
+	_, err = installApp(ctx, bs, dirs, app, fc)
 	done()
 	if err != nil {
 		return err
@@ -182,7 +182,7 @@ func runWatch(ctx context.Context, opts RunOptions, deps serviceDeps) error {
 	}
 
 	done = step.begin("Launching app...")
-	launched, previewErr := showPreview(ctx, bs, inj, thunk.dylibPath, dirs.Socket, device, deviceSetPath, app)
+	launched, previewErr := showPreview(ctx, bs, inj, thunk.dylibPath, dirs.Socket, app)
 	done()
 	inj = inj.withoutValues() // a relaunch keeps what the user or the app has stored since
 	if !launched {
@@ -198,16 +198,15 @@ func runWatch(ctx context.Context, opts RunOptions, deps serviceDeps) error {
 	go relaySimRuntimeEvents(watchCtx, runtime, session.ID, runtimeErrCh)
 
 	wctx := watchContext{
-		device:        device,
-		deviceSetPath: deviceSetPath,
-		injection:     inj,
-		networkRules:  opts.NetworkRules,
-		strict:        opts.Strict,
-		build:         br,
-		toolchain:     tc,
-		app:           app,
-		copier:        fc,
-		sources:       sl,
+		device:       device,
+		injection:    inj,
+		networkRules: opts.NetworkRules,
+		strict:       opts.Strict,
+		build:        br,
+		toolchain:    tc,
+		app:          app,
+		copier:       fc,
+		sources:      sl,
 	}
 
 	if !thunk.appStale && previewErr == nil {
@@ -320,7 +319,7 @@ func runServeWithDeps(ctx context.Context, pc ProjectConfig, rules *nethook.Rule
 	builds := &buildLog{}
 	preparer := build.NewPreparer(pc, projDirs, true, builds.runner(br))
 
-	sm := newStreamManager(runtime, ew, pc, deviceSetPath, preparer, builds, br, tc, fc, sl, strict, maxThunkFiles, preThunkDepth)
+	sm := newStreamManager(runtime, ew, pc, preparer, builds, br, tc, fc, sl, strict, maxThunkFiles, preThunkDepth)
 	sm.networkRules = rules
 	sm.storedValues = values
 

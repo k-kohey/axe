@@ -83,9 +83,7 @@ type StreamManager struct {
 	// strict makes members that fail in the thunk an error instead of excluding them.
 	strict bool
 
-	// Shared project configuration.
-	pc            ProjectConfig
-	deviceSetPath string
+	pc ProjectConfig
 
 	// Preparer caches the build pipeline result (FetchSettings + Build +
 	// ExtractCompilerPaths) so only the first stream pays the cost.
@@ -122,7 +120,7 @@ type StreamManager struct {
 }
 
 // newStreamManager creates a StreamManager backed by simruntime.Manager.
-func newStreamManager(runtime simruntime.Manager, ew *protocol.EventWriter, pc ProjectConfig, deviceSetPath string,
+func newStreamManager(runtime simruntime.Manager, ew *protocol.EventWriter, pc ProjectConfig,
 	preparer *build.Preparer, builds *buildLog, br BuildRunner, tc ToolchainRunner, fc FileCopier, sl SourceLister,
 	strict bool, maxThunkFiles, preThunkDepth int) *StreamManager {
 	return &StreamManager{
@@ -131,7 +129,6 @@ func newStreamManager(runtime simruntime.Manager, ew *protocol.EventWriter, pc P
 		ew:            ew,
 		strict:        strict,
 		pc:            pc,
-		deviceSetPath: deviceSetPath,
 		preparer:      preparer,
 		indexCache:    newSharedIndexCache(nil),
 		builds:        builds,
@@ -305,7 +302,7 @@ func (sm *StreamManager) cleanupStreamResources(s *stream) {
 	}
 	if p := sm.preparer.Cached(); p != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		terminateApp(ctx, p.Settings, s.deviceUDID, sm.deviceSetPath, s.appRunner)
+		terminateApp(ctx, p.Settings, s.appRunner)
 		cancel()
 	}
 	if s.dirs.Socket != "" {

@@ -124,9 +124,9 @@ func NewPreviewSession(ctx context.Context, cfg SessionConfig) (_ *PreviewSessio
 
 	// Sequential: Install + injected libraries (requires both Build result and Boot completion)
 	appRunner := newSimRuntimeAppRunner(cfg.RuntimeManager, info.ID)
-	terminateApp(ctx, bs, info.DeviceUDID, cfg.DeviceSetPath, appRunner)
+	terminateApp(ctx, bs, appRunner)
 
-	if _, err := installApp(ctx, bs, dirs, info.DeviceUDID, cfg.DeviceSetPath, appRunner, cfg.Copier); err != nil {
+	if _, err := installApp(ctx, bs, dirs, appRunner, cfg.Copier); err != nil {
 		return nil, fmt.Errorf("install: %w", err)
 	}
 
@@ -206,9 +206,9 @@ func (s *PreviewSession) mount(ctx context.Context, dylibPath string) error {
 // the screen.
 func (s *PreviewSession) coldStart(ctx context.Context, dylibPath string) error {
 	appRunner := newSimRuntimeAppRunner(s.runtime, s.sessionID)
-	terminateApp(ctx, s.bs, s.cfg.DeviceUDID, s.cfg.DeviceSetPath, appRunner)
+	terminateApp(ctx, s.bs, appRunner)
 
-	_, err := showPreview(ctx, s.bs, s.injection, dylibPath, s.dirs.Socket, s.cfg.DeviceUDID, s.cfg.DeviceSetPath, appRunner)
+	_, err := showPreview(ctx, s.bs, s.injection, dylibPath, s.dirs.Socket, appRunner)
 	if err == nil {
 		err = s.waitForLaunchAnimation(ctx)
 	}

@@ -324,11 +324,11 @@ func launchRebuilt(ctx context.Context, rebuilt *rebuiltPreview, code *baseline,
 	// Until the new app runs there is none, so if this fails, the next change has to try again.
 	ws.replaceApp(&baseline{})
 	ws.seen = code
-	terminateApp(ctx, bs, wctx.device, wctx.deviceSetPath, wctx.app)
+	terminateApp(ctx, bs, wctx.app)
 
 	sendWatchStatus(wctx, "installing")
 	defer sendResult(wctx, ws, false)
-	if _, err := installApp(ctx, bs, dirs, wctx.device, wctx.deviceSetPath, wctx.app, wctx.copier); err != nil {
+	if _, err := installApp(ctx, bs, dirs, wctx.app, wctx.copier); err != nil {
 		return fmt.Errorf("install: %w", err)
 	}
 	// The only thunk that matches the installed app, even if the launch fails.

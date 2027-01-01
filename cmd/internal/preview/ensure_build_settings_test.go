@@ -23,7 +23,7 @@ func TestStreamManager_UsesSharedPreparer(t *testing.T) {
 	preparer := build.NewPreparer(pc, build.ProjectDirs{Build: t.TempDir()}, false, br)
 
 	sm := newStreamManager(newFakeSimRuntimeManager(), protocol.NewEventWriter(&syncBuffer{}),
-		pc, "", preparer, &buildLog{},
+		pc, preparer, &buildLog{},
 		br, &fakeToolchainRunner{sdkPathResult: "/fake/sdk"}, &fakeFileCopier{}, &errSourceLister{}, false, 32, 0)
 
 	if sm.preparer != preparer {

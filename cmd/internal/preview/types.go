@@ -111,13 +111,12 @@ const defaultStaleThreshold = 5
 // initialization, except for injection, which the event loop replaces when the
 // network rules change.
 type watchContext struct {
-	device        string // simulator device identifier for simctl
-	deviceSetPath string // custom device set path for simctl --set
-	injection     injection
-	networkRules  *nethook.Rules        // the rules at launch, whose file the loop follows
-	streamID      string                // protocol stream id in serve mode
-	strict        bool                  // true when members that fail in the thunk are an error
-	ew            *protocol.EventWriter // nil outside of serve mode
+	device       string // UDID of the simulator, for other axe commands
+	injection    injection
+	networkRules *nethook.Rules        // the rules at launch, whose file the loop follows
+	streamID     string                // protocol stream id in serve mode
+	strict       bool                  // true when members that fail in the thunk are an error
+	ew           *protocol.EventWriter // nil outside of serve mode
 
 	// Injected runners for testability.
 	build     build.Runner

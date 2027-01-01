@@ -220,17 +220,16 @@ func runStreamLoop(ctx context.Context, s *stream, sm *StreamManager,
 
 func newStreamWatchContext(s *stream, sm *StreamManager) watchContext {
 	return watchContext{
-		device:        s.deviceUDID,
-		deviceSetPath: sm.deviceSetPath,
-		injection:     s.injection,
-		networkRules:  s.networkRules,
-		streamID:      s.id,
-		strict:        sm.strict,
-		ew:            sm.ew,
-		build:         sm.build,
-		toolchain:     sm.toolchain,
-		app:           s.appRunner,
-		copier:        sm.copier,
-		sources:       sm.sources,
+		device:       s.deviceUDID,
+		injection:    s.injection,
+		networkRules: s.networkRules,
+		streamID:     s.id,
+		strict:       sm.strict,
+		ew:           sm.ew,
+		build:        sm.build,
+		toolchain:    sm.toolchain,
+		app:          s.appRunner,
+		copier:       sm.copier,
+		sources:      sm.sources,
 	}
 }

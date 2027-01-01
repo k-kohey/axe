@@ -12,6 +12,7 @@ import (
 	"github.com/k-kohey/axe/internal/simruntime"
 )
 
+// simRuntimeAppRunner is the AppRunner for the simulator of a session.
 type simRuntimeAppRunner struct {
 	manager   simruntime.Manager
 	sessionID string
@@ -21,16 +22,16 @@ func newSimRuntimeAppRunner(manager simruntime.Manager, sessionID string) *simRu
 	return &simRuntimeAppRunner{manager: manager, sessionID: sessionID}
 }
 
-func (r *simRuntimeAppRunner) Terminate(ctx context.Context, _ string, bundleID, _ string) error {
+func (r *simRuntimeAppRunner) Terminate(ctx context.Context, bundleID string) error {
 	return r.manager.TerminateApp(ctx, r.sessionID, bundleID)
 }
 
-func (r *simRuntimeAppRunner) Install(ctx context.Context, _ string, appPath, _ string) error {
+func (r *simRuntimeAppRunner) Install(ctx context.Context, appPath string) error {
 	return r.manager.InstallApp(ctx, r.sessionID, appPath)
 }
 
-func (r *simRuntimeAppRunner) Launch(ctx context.Context, _ string, bundleID, _ string, env map[string]string, args []string) (int, error) {
-	return r.manager.LaunchApp(ctx, r.sessionID, bundleID, env, args)
+func (r *simRuntimeAppRunner) Launch(ctx context.Context, bundleID string, env map[string]string) (int, error) {
+	return r.manager.LaunchApp(ctx, r.sessionID, bundleID, env, nil)
 }
 
 func (r *simRuntimeAppRunner) StartOver(ctx context.Context) (bool, error) {
@@ -127,8 +128,8 @@ func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream
 	}
 
 	sendStatus("installing")
-	terminateApp(ctx, bs, info.DeviceUDID, sm.deviceSetPath, s.appRunner)
-	if _, err := installApp(ctx, bs, s.dirs, info.DeviceUDID, sm.deviceSetPath, s.appRunner, sm.copier); err != nil {
+	terminateApp(ctx, bs, s.appRunner)
+	if _, err := installApp(ctx, bs, s.dirs, s.appRunner, sm.copier); err != nil {
 		s.sendFailed(ctx, sm.ew, "install_error", err.Error(), "")
 		return
 	}
@@ -153,7 +154,7 @@ func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream
 	}
 
 	sendStatus(resultPhase(thunk.appStale))
-	launched, previewErr := showPreview(ctx, bs, s.injection, thunk.dylibPath, s.dirs.Socket, info.DeviceUDID, sm.deviceSetPath, s.appRunner)
+	launched, previewErr := showPreview(ctx, bs, s.injection, thunk.dylibPath, s.dirs.Socket, s.appRunner)
 	s.injection = s.injection.withoutValues() // a relaunch keeps what the user or the app has stored since
 	if !launched {
 		s.sendFailed(ctx, sm.ew, "runtime_error", previewErr.Error(), "")

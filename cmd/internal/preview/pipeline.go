@@ -359,7 +359,7 @@ func deploy(ctx context.Context, dylibPath, message string, dirs previewDirs, bs
 // relaunch restarts the installed app with the given thunk. Like deploy, it returns
 // nil once the thunk is in the app.
 func relaunch(ctx context.Context, dylibPath string, dirs previewDirs, bs *build.Settings, wctx watchContext, ws *watchState) error {
-	terminateApp(ctx, bs, wctx.device, wctx.deviceSetPath, wctx.app)
+	terminateApp(ctx, bs, wctx.app)
 	return launchPreview(ctx, dylibPath, "Preview relaunched (full restart).", dirs, bs, wctx, ws)
 }
 
@@ -367,7 +367,7 @@ func relaunch(ctx context.Context, dylibPath string, dirs previewDirs, bs *build
 // prints message when the preview is shown. Like deploy, it returns nil once the thunk is in the app.
 func launchPreview(ctx context.Context, dylibPath, message string, dirs previewDirs, bs *build.Settings, wctx watchContext, ws *watchState) error {
 	ws.previewFailed = true // until the app shows it
-	launched, previewErr := showPreview(ctx, bs, wctx.injection, dylibPath, dirs.Socket, wctx.device, wctx.deviceSetPath, wctx.app)
+	launched, previewErr := showPreview(ctx, bs, wctx.injection, dylibPath, dirs.Socket, wctx.app)
 	if !launched {
 		return previewErr
 	}

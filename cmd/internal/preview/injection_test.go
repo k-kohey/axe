@@ -588,7 +588,7 @@ func launchedStream(t *testing.T, rules *nethook.Rules) (*stream, *StreamManager
 		t.Fatal(err)
 	}
 	toolchain := &sessionToolchainRunner{sdkPathResult: "/fake/sdk"}
-	sm := newStreamManager(runtime, protocol.NewEventWriter(&syncBuffer{}), pc, "", nil,
+	sm := newStreamManager(runtime, protocol.NewEventWriter(&syncBuffer{}), pc, nil,
 		&buildLog{}, &fakeBuildRunner{}, toolchain, copier, &errSourceLister{}, false, 32, 0)
 
 	s := newTestStream("a")
