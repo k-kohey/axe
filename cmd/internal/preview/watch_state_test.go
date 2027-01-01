@@ -531,6 +531,35 @@ func TestWatch_FirstEditOfDependencyWithTheSameFileName(t *testing.T) {
 	}
 }
 
+// The code of a view can be spread over several files.
+func TestWatch_ExtensionInAnotherFile(t *testing.T) {
+	t.Parallel()
+	f := newWatchFixture(t)
+	const source = `import SwiftUI
+
+extension HogeView {
+    var header: some View {
+        Text("header")
+    }
+}
+`
+	path := writeFixtureFile(t, f.dirs.Root, "HogeView+Header.swift", source)
+	f.index[path] = &pb.IndexFileData{FilePath: path, Types: []*pb.IndexTypeInfo{{
+		Name: "HogeView", Members: []*pb.IndexMemberInfo{property("header", 4)},
+	}}}
+	f.index[f.hogePath].RelatedFiles = []string{path}
+	edit, _ := f.watch(true)
+
+	edit(path, change(t, source, `"header"`, `"b"`), "reload")
+	edit(f.hogePath, change(t, hogeSource, `"a"`, `"c"`), "reload")
+	for _, code := range []string{`"b"`, `"c"`} {
+		if !f.shows(code) {
+			t.Errorf("the thunk lacks %s", code)
+		}
+	}
+	edit(path, change(t, source, "    var header", "    var footer: Int { 1 }\n    var header"), "build", "launch")
+}
+
 // Files that every build writes must not keep triggering rebuilds, but an edit during a build must
 // not get lost.
 func TestBuildLog(t *testing.T) {

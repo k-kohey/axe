@@ -160,6 +160,9 @@ func LoadIndexStore(ctx context.Context, indexStorePath string, scope IndexStore
 
 	for _, fd := range result.GetFiles() {
 		fd.FilePath = localPath(fd.GetFilePath())
+		for i, path := range fd.GetRelatedFiles() {
+			fd.RelatedFiles[i] = localPath(path)
+		}
 		cache.files[fd.GetFilePath()] = fd
 	}
 
@@ -201,6 +204,13 @@ func (c *IndexStoreCache) DefinedTypes(path string) []string {
 		return nil
 	}
 	return fd.GetDefinedTypeNames()
+}
+
+// RelatedFiles returns the other files with parts of the types that a file defines or extends.
+func (c *IndexStoreCache) RelatedFiles(path string) []string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.fileDataLocked(path).GetRelatedFiles()
 }
 
 // FileData returns the per-file Index Store data for the given path.

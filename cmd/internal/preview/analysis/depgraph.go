@@ -40,7 +40,8 @@ type bfsEntry struct {
 // targetFile, collecting all transitively referenced files.
 // The returned graph includes targetFile itself.
 //
-// Referenced types are looked up from the in-memory Index Store cache.
+// The type→file map names the files that define a type. Those that extend it are one step further,
+// see IndexStoreCache.RelatedFiles.
 func BuildTransitiveDeps(ctx context.Context, targetFile string, typeMap map[string][]string, cache *IndexStoreCache) (*DependencyGraph, error) {
 	graph := &DependencyGraph{
 		all:   make(map[string]bool),
@@ -66,23 +67,15 @@ func BuildTransitiveDeps(ctx context.Context, targetFile string, typeMap map[str
 		entry := queue[0]
 		queue = queue[1:]
 
-		referencedTypes := refsFromCache(entry.path, cache)
-
 		nextDepth := entry.depth + 1
-		for _, typeName := range referencedTypes {
-			filePaths, ok := typeMap[typeName]
-			if !ok {
+		for _, filePath := range usedFiles(entry.path, typeMap, cache) {
+			cleanPath := filepath.Clean(filePath)
+			if graph.all[cleanPath] || cleanPath == indexedTarget {
 				continue
 			}
-			for _, filePath := range filePaths {
-				cleanPath := filepath.Clean(filePath)
-				if graph.all[cleanPath] || cleanPath == indexedTarget {
-					continue
-				}
-				graph.all[cleanPath] = true
-				graph.depth[cleanPath] = nextDepth
-				queue = append(queue, bfsEntry{path: cleanPath, depth: nextDepth})
-			}
+			graph.all[cleanPath] = true
+			graph.depth[cleanPath] = nextDepth
+			queue = append(queue, bfsEntry{path: cleanPath, depth: nextDepth})
 		}
 	}
 
@@ -93,12 +86,17 @@ func BuildTransitiveDeps(ctx context.Context, targetFile string, typeMap map[str
 	return graph, nil
 }
 
-// refsFromCache returns referenced type names for a file from the Index Store cache.
-func refsFromCache(path string, cache *IndexStoreCache) []string {
-	if cache != nil {
-		return cache.ReferencedTypes(path)
+// usedFiles returns the files that the file at path depends on directly: those that define the types
+// it refers to, and the other parts of its own types.
+func usedFiles(path string, typeMap map[string][]string, cache *IndexStoreCache) []string {
+	if cache == nil {
+		return nil
 	}
-	return nil
+	var files []string
+	for _, typeName := range cache.ReferencedTypes(path) {
+		files = append(files, typeMap[typeName]...)
+	}
+	return append(files, cache.RelatedFiles(path)...)
 }
 
 // DirectDeps returns the file paths at depth 1 (direct dependencies of the target).
