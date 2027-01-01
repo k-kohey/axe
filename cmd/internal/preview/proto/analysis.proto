@@ -127,8 +127,9 @@ message IndexFileData {
   repeated string referenced_type_names = 3;
   repeated string defined_type_names = 4;
   string module_name = 5;  // Swift module this file belongs to (e.g. "TodoApp", "DSComponents")
-  // Other files that define or extend the types which this file defines or extends. Types from
-  // outside of the project do not count.
+  // Other files that define or extend the types which this file defines or extends, except for
+  // types from outside of the project, and those with extensions whose members this file uses,
+  // whatever they extend.
   repeated string related_files = 6;
 }
 

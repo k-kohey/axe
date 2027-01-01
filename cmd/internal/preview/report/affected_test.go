@@ -111,23 +111,29 @@ func TestAffectedFiles_BuildFails(t *testing.T) {
 type source struct {
 	module  string // App if empty
 	types   []string
-	uses    []string
-	content string // a preview if empty
+	extends map[string][]string // types that it extends, with all that they conform to
+	uses    []string            // types
+	related []string            // files with other parts of its types or with members that it uses
+	content string              // a preview if empty
 }
 
 func TestSelectAffected(t *testing.T) {
 	t.Parallel()
 	app := map[string]source{
 		"Parent.swift":  {types: []string{"Parent"}, uses: []string{"Card"}},
-		"Card.swift":    {types: []string{"Card"}, uses: []string{"Child"}},
+		"Card.swift":    {types: []string{"Card"}, uses: []string{"Child"}, related: []string{"Style.swift"}},
 		"Child.swift":   {types: []string{"Parent.Child"}, module: "Library"}, // nested in an extension of Parent
-		"Style.swift":   {types: []string{"Card"}, content: "extension Card {}"},
+		"Style.swift":   {extends: map[string][]string{"Card": nil}, content: "extension Card {}"},
 		"Comment.swift": {uses: []string{"Card"}, content: "// like #Preview { Card() }"},
 		"Other.swift":   {types: []string{"Other", "Child"}},
 		"Screen.swift":  {types: []string{"Screen"}, uses: []string{"New"}},
 		"New.swift":     {types: []string{"New"}, uses: []string{"Label"}},
 		"Label.swift":   {types: []string{"Label"}, content: "struct Label {}"},
 		"Deleted.swift": {types: []string{"Deleted"}},
+		"List.swift":    {uses: []string{"String", "Color"}},
+		"Brand.swift":   {uses: []string{"Color"}, related: []string{"Colors.swift"}},
+		"Colors.swift":  {extends: map[string][]string{"Color": nil}, content: "extension Color {}"},
+		"ID.swift":      {extends: map[string][]string{"String": {"Identifiable"}}, content: "extension String: Identifiable {}"},
 	}
 	for name, tt := range map[string]struct {
 		changed  []string
@@ -144,7 +150,15 @@ func TestSelectAffected(t *testing.T) {
 		},
 		"an extension": {
 			changed: []string{"Style.swift", "Unknown.swift"},
-			want:    map[string][]string{"Parent.swift": {"Style.swift"}},
+			want:    map[string][]string{"Parent.swift": {"Style.swift"}, "Card.swift": {"Style.swift"}},
+		},
+		"an extension of a type that many files use": {
+			changed: []string{"Colors.swift"},
+			want:    map[string][]string{"Brand.swift": {"Colors.swift"}},
+		},
+		"a conformance, whose use has no name": {
+			changed: []string{"ID.swift"},
+			want:    map[string][]string{"List.swift": {"ID.swift"}},
 		},
 		"a type of the same name": {
 			changed: []string{"Other.swift"},
@@ -239,7 +253,15 @@ func writeSources(t *testing.T, sources map[string]source) (string, []string, *a
 		files[path] = &pb.IndexFileData{FilePath: path, ModuleName: src.module, ReferencedTypeNames: src.uses}
 		for _, typ := range src.types {
 			files[path].Types = append(files[path].Types, &pb.IndexTypeInfo{Name: typ})
-			types[typ[strings.LastIndex(typ, ".")+1:]] = []string{path} // one file of a name wins
+			name := typ[strings.LastIndex(typ, ".")+1:]
+			files[path].DefinedTypeNames = append(files[path].DefinedTypeNames, name)
+			types[name] = []string{path} // one file of a name wins
+		}
+		for typ, inherited := range src.extends {
+			files[path].Types = append(files[path].Types, &pb.IndexTypeInfo{Name: typ, InheritedTypes: inherited})
+		}
+		for _, related := range src.related {
+			files[path].RelatedFiles = append(files[path].RelatedFiles, filepath.Join(root, related))
 		}
 	}
 	return root, names, analysis.NewIndexStoreCache(files, types)

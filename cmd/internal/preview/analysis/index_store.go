@@ -206,7 +206,8 @@ func (c *IndexStoreCache) DefinedTypes(path string) []string {
 	return fd.GetDefinedTypeNames()
 }
 
-// RelatedFiles returns the other files with parts of the types that a file defines or extends.
+// RelatedFiles returns the other files with parts of the types that a file defines or extends, and
+// those with extensions whose members it uses.
 func (c *IndexStoreCache) RelatedFiles(path string) []string {
 	c.mu.RLock()
 	defer c.mu.RUnlock()

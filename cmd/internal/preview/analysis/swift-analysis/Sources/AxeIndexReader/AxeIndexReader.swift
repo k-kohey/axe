@@ -60,6 +60,7 @@ private struct TypeRelations {
   var typeFiles: [String: Set<String>] = [:]  // type USR → files that define or extend it
   var definedTypes: Set<String> = []  // USRs of the types that the project defines
   var inheritedTypes: [String: Set<String>] = [:]  // USR of a type or extension → declared names
+  var extensionMembers: [String: Set<String>] = [:]  // member USR → files with it in an extension
 
   /// Returns the name of a type or of the type an extension extends, spelled like in the source
   /// ("Outer.Inner"). Types from outside of the project only have their own name.
@@ -82,14 +83,16 @@ private struct TypeRelations {
     return result
   }
 
-  /// Returns the files that define or extend one of the types. They are found by USR, because many
-  /// types can share a name, such as the nested State of every feature.
+  /// Returns the files that define or extend one of the types, and those with an extension that
+  /// defines one of the members. They are found by USR, because many types can share a name, such as
+  /// the nested State of every feature.
   ///
-  /// Types from outside of the project are left out: nearly every file uses Color or String, so each
-  /// file that extends them would become a dependency of nearly every preview.
-  func files(of typeUSRs: Set<String>) -> Set<String> {
-    typeUSRs.intersection(definedTypes).reduce(into: []) {
-      $0.formUnion(typeFiles[$1, default: []])
+  /// Types from outside of the project only count through the members: nearly every file uses Color
+  /// or String, so each file that extends them would become a dependency of nearly every preview.
+  func files(ofTypes typeUSRs: Set<String>, members memberUSRs: Set<String>) -> Set<String> {
+    let files = typeUSRs.intersection(definedTypes).map { typeFiles[$0, default: []] }
+    return (files + memberUSRs.compactMap { extensionMembers[$0] }).reduce(into: []) {
+      $0.formUnion($1)
     }
   }
 }
@@ -102,6 +105,8 @@ private struct FileAccumulator {
   /// Types and protocols that the file defines or extends in moduleName. Other modules that compile
   /// it have types of their own, whose extensions do not matter for the app.
   var typeUSRs: Set<String> = []
+  /// Members that the file uses in moduleName, including those from outside of the project.
+  var usedMemberUSRs: Set<String> = []
   var moduleName: String = ""
 }
 
@@ -292,8 +297,20 @@ func readIndexStore(
               )
             }
             fileAccumulators[mainFile]?.types[relatedSymbol.usr]?.membersByUSR[member.usr] = member
+            if relatedSymbol.kind == .extension {
+              relations.extensionMembers[member.usr, default: []].insert(mainFile)
+            }
           }
         }
+      }
+
+      // --- Member uses ---
+      // Not only references count. A type that gets a default implementation from an extension of
+      // the protocol has an implicit occurrence of that member, without being a reference to it.
+      if !occurrence.roles.contains(.definition), memberKinds.contains(symbol.kind),
+        fileAccumulators[mainFile]?.moduleName == unit.moduleName
+      {
+        fileAccumulators[mainFile]?.usedMemberUSRs.insert(symbol.usr)
       }
 
       // --- Accessor definitions ---
@@ -376,7 +393,9 @@ func readIndexStore(
         $0.referencedTypeNames = Array(acc.referencedTypeNames).sorted()
         $0.definedTypeNames = Array(acc.definedTypeNames).sorted()
         $0.moduleName = acc.moduleName
-        $0.relatedFiles = relations.files(of: acc.typeUSRs).subtracting([filePath]).sorted()
+        $0.relatedFiles =
+          relations.files(ofTypes: acc.typeUSRs, members: acc.usedMemberUSRs)
+          .subtracting([filePath]).sorted()
       })
   }
 

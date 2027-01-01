@@ -93,10 +93,10 @@ var hogeSource string
 var fugaSource string
 
 // piyoSource becomes a file in a folder that does not exist at the start. Its name is that of a
-// file in the app, and the view that it extends is in another file.
+// file in the app. Only the use of its member shows that the preview depends on it.
 const piyoSource = `import SwiftUI
 
-extension FugaView {
+extension View {
     var piyo: some View {
         Color(red: 0, green: 0, blue: 1)
     }

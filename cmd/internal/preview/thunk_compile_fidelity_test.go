@@ -115,6 +115,13 @@ extension Card where Content == Image {
 extension Array where Element == Int {
     var total: Int { reduce(0, +) }
 }
+extension Color {
+    var faded: Color { opacity(0.5) }
+}
+extension View {
+    var framed: some View { padding() }
+    func card(_ title: String) -> some View { overlay { Text(title) } }
+}
 
 struct Box<T> {
     let t: T
@@ -151,7 +158,7 @@ func TestThunkRepeatsDeclarations(t *testing.T) {
 	t.Parallel()
 	want := []string{
 		"row", "region", "zoom", "load", "`default`", "`repeat`", "zoomInExtension", "newTitle",
-		"increment", "boldContent", "plainContent", "total", "same", "title", "deviceName",
+		"increment", "boldContent", "plainContent", "total", "faded", "framed", "card", "same", "title", "deviceName",
 		"modelName", "storeName", "describe", "isolated", "nameInExtension", "plainName",
 	}
 	for _, version := range []string{"5", "6"} {
