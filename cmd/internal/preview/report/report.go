@@ -363,12 +363,29 @@ func captureLoop(ctx context.Context, opts ReportOptions, blocks []fileBlocks, p
 	return nil
 }
 
-const captureMaxRetries = 3
+const captureMaxAttempts = 3
 
 // isPermanent reports whether capturing the preview again cannot help.
 func isPermanent(err error) bool {
 	var previewErr *codegen.PreviewError
 	return errors.As(err, &previewErr)
+}
+
+// captureWithRetries captures a preview, and tries again if that can help. Its output starts with prefix.
+func captureWithRetries(ctx context.Context, sess session, prefix, file string, index int, opts ReportOptions) ([]byte, error) {
+	name := fmt.Sprintf("%s (preview %d)", filepath.Base(file), index)
+	for attempt := 1; ; attempt++ {
+		fmt.Fprintf(os.Stderr, "%sCapturing %s\n", prefix, name)
+		png, err := captureWithSession(ctx, sess, file, index, opts)
+		if err == nil {
+			return png, nil
+		}
+		slog.Warn("preview capture failed", "preview", name, "attempt", attempt, "maxAttempts", captureMaxAttempts, "err", err)
+		if attempt == captureMaxAttempts || isPermanent(err) || sleepWithContext(ctx, time.Duration(attempt)*500*time.Millisecond) != nil {
+			fmt.Fprintf(os.Stderr, "%s  Failed after %d attempt(s): %s: %v\n", prefix, attempt, name, err)
+			return nil, err
+		}
+	}
 }
 
 // captureLoopPartial creates a single session and iterates all preview blocks,
@@ -399,39 +416,14 @@ func captureLoopPartial(ctx context.Context, opts ReportOptions, blocks []fileBl
 				})
 				continue
 			}
-			var png []byte
-			var lastErr error
-			attempts := 0
-			for attempt := range captureMaxRetries {
-				attempts++
-				fmt.Fprintf(os.Stderr, "Capturing %s (preview %d)\n", filepath.Base(fb.file), i)
-				slog.Info("preview report capture", "file", fb.file, "previewIndex", i, "attempt", attempt+1)
-				png, lastErr = captureWithSession(ctx, sess, fb.file, i, opts)
-				if lastErr == nil {
-					break
-				}
-				slog.Warn("preview capture failed",
-					"file", filepath.Base(fb.file), "previewIndex", i,
-					"attempt", attempt+1, "maxRetries", captureMaxRetries, "err", lastErr)
-				if isPermanent(lastErr) {
-					break
-				}
-				if attempt < captureMaxRetries-1 {
-					if sleepErr := sleepWithContext(ctx, time.Duration(attempt+1)*500*time.Millisecond); sleepErr != nil {
-						break
-					}
-				}
-			}
-
-			if lastErr != nil {
-				fmt.Fprintf(os.Stderr, "  Failed after %d attempt(s): %s preview %d: %v\n",
-					attempts, filepath.Base(fb.file), i, lastErr)
+			png, err := captureWithRetries(ctx, sess, "", fb.file, i, opts)
+			if err != nil {
 				result.failures = append(result.failures, captureFailure{
 					file:      fb.file,
 					index:     i,
 					title:     pb.Title,
 					startLine: pb.StartLine,
-					err:       lastErr,
+					err:       err,
 				})
 			} else {
 				result.captures = append(result.captures, reportCapture{
@@ -439,7 +431,7 @@ func captureLoopPartial(ctx context.Context, opts ReportOptions, blocks []fileBl
 					index:     i,
 					title:     pb.Title,
 					startLine: pb.StartLine,
-					png:       append([]byte(nil), png...),
+					png:       png,
 				})
 			}
 		}

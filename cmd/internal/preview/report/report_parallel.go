@@ -74,17 +74,13 @@ func runParallelCapture(ctx context.Context, opts ReportOptions, blocks []fileBl
 	}
 	defer done()
 
-	// 3. Queue creation + job submission
-	queue := newCaptureQueue()
-	for fileIdx, fb := range blocks {
-		queue.Enqueue(&captureJob{
-			fileIdx: fileIdx,
-			fb:      fb,
-		})
+	files := make(chan int, len(blocks))
+	for i := range blocks {
+		files <- i
 	}
-	queue.Seal()
+	close(files)
 
-	// 4. Result storage (preserves file x preview ordering)
+	// Each worker writes the results of its own files only.
 	type outcome struct {
 		capture *reportCapture
 		failure *captureFailure
@@ -93,9 +89,7 @@ func runParallelCapture(ctx context.Context, opts ReportOptions, blocks []fileBl
 	for i, fb := range blocks {
 		results[i] = make([]outcome, len(fb.previews))
 	}
-	var resultMu sync.Mutex
 
-	// 5. Worker goroutines
 	var wg sync.WaitGroup
 	var firstErr atomic.Pointer[errBox] // for failFast
 	var startErr atomic.Pointer[errBox]
@@ -110,93 +104,39 @@ func runParallelCapture(ctx context.Context, opts ReportOptions, blocks []fileBl
 			}
 			defer sess.Close()
 
-			for {
-				if ctx.Err() != nil {
-					return
-				}
-				if failFast && firstErr.Load() != nil {
-					return
-				}
-
-				job := queue.Dequeue()
-				if job == nil {
-					return // all work done
-				}
-
-				// Capture all previews in this file sequentially.
-				var fileErr error
-				var failed int
-				for i, pb := range job.fb.previews {
-					fmt.Fprintf(os.Stderr, "[worker %d] Capturing %s (preview %d)\n",
-						workerIdx, filepath.Base(job.fb.file), i)
-					png, err := captureWithSession(ctx, sess, job.fb.file, i, opts)
-					if err != nil {
-						fileErr, failed = err, i
-						break // retry the whole file
+			prefix := fmt.Sprintf("[worker %d] ", workerIdx)
+			for fileIdx := range files {
+				fb := blocks[fileIdx]
+				for i, pb := range fb.previews {
+					if ctx.Err() != nil || (failFast && firstErr.Load() != nil) {
+						return
 					}
-					resultMu.Lock()
-					results[job.fileIdx][i] = outcome{
-						capture: &reportCapture{
-							file:      job.fb.file,
+					png, err := captureWithRetries(ctx, sess, prefix, fb.file, i, opts)
+					if err != nil {
+						results[fileIdx][i].failure = &captureFailure{
+							file:      fb.file,
 							index:     i,
 							title:     pb.Title,
 							startLine: pb.StartLine,
-							png:       append([]byte(nil), png...),
-						},
-					}
-					resultMu.Unlock()
-				}
-
-				if fileErr != nil {
-					if job.retryCount < captureMaxRetries-1 && !isPermanent(fileErr) {
-						job.retryCount++
-						slog.Warn("file capture failed, retrying",
-							"file", filepath.Base(job.fb.file),
-							"attempt", job.retryCount, "err", fileErr)
-						// Clear partial results before retry.
-						resultMu.Lock()
-						for i := range results[job.fileIdx] {
-							results[job.fileIdx][i] = outcome{}
+							err:       err,
 						}
-						resultMu.Unlock()
-						if err := sleepWithContext(ctx, time.Duration(job.retryCount)*500*time.Millisecond); err != nil {
-							queue.Finish() // or the other workers wait for this job
-							return
-						}
-						queue.Retry(job)
+						firstErr.CompareAndSwap(nil, &errBox{err: fmt.Errorf("capturing %s preview %d: %w", filepath.Base(fb.file), i, err)})
 						continue
 					}
-
-					// Final failure: record all previews in this file as failed.
-					resultMu.Lock()
-					for i, pb := range job.fb.previews {
-						results[job.fileIdx][i] = outcome{
-							failure: &captureFailure{
-								file:      job.fb.file,
-								index:     i,
-								title:     pb.Title,
-								startLine: pb.StartLine,
-								err:       fileErr,
-							},
-						}
+					results[fileIdx][i].capture = &reportCapture{
+						file:      fb.file,
+						index:     i,
+						title:     pb.Title,
+						startLine: pb.StartLine,
+						png:       png,
 					}
-					resultMu.Unlock()
-					queue.Finish()
-
-					if failFast {
-						firstErr.CompareAndSwap(nil, &errBox{err: fmt.Errorf("capturing %s preview %d: %w", filepath.Base(job.fb.file), failed, fileErr)})
-					}
-					continue
 				}
-
-				// File succeeded.
-				queue.Finish()
 			}
 		})
 	}
 	wg.Wait()
 
-	// 6. Flatten results in file-order, preview-order.
+	// Flatten results in file-order, preview-order.
 	//    Workers leave jobs unprocessed after Ctrl-C and, in failFast mode, after a failure.
 	//    Fill any zero-value outcomes as failures so callers see complete results.
 	//    If no simulator starts, they leave all of them.

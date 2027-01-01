@@ -362,19 +362,19 @@ func TestReport_GoesOnAfterFailure(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			eachVariant(t, func(t *testing.T, concurrency int) {
 				dir := t.TempDir()
-				sims := &fakeSimulators{t: t, show: failing("B.swift#0", 99, tt.err)}
-				blocks := []fileBlocks{swiftFile("A.swift", ""), swiftFile("B.swift", ""), swiftFile("C.swift", "")}
+				sims := &fakeSimulators{t: t, show: failing("A.swift#1", 99, tt.err)}
+				blocks := []fileBlocks{swiftFile("A.swift", "", "", ""), swiftFile("B.swift", "")}
 				opts := ReportOptions{Format: "md", Output: dir, Concurrency: concurrency}
 				if err := writeReport(t.Context(), opts, blocks, nil, nil, sims.outside()); err == nil {
 					t.Error("the report hides the failure from its caller")
 				}
 				doc := readDocument(t, dir)
-				checkList(t, "captured", doc.captured, []string{"A.swift#0", "C.swift#0"})
-				checkList(t, "failed", doc.failedPreviews(), []string{"B.swift#0"})
-				if !strings.Contains(doc.failed["B.swift#0"], tt.err.Error()) {
-					t.Errorf("the report explains the failure with %q", doc.failed["B.swift#0"])
+				checkList(t, "captured", doc.captured, []string{"A.swift#0", "A.swift#2", "B.swift#0"})
+				checkList(t, "failed", doc.failedPreviews(), []string{"A.swift#1"})
+				if !strings.Contains(doc.failed["A.swift#1"], tt.err.Error()) {
+					t.Errorf("the report explains the failure with %q", doc.failed["A.swift#1"])
 				}
-				if n := count(sims.shown, "B.swift#0"); n != tt.attempts {
+				if n := count(sims.shown, "A.swift#1"); n != tt.attempts {
 					t.Errorf("tried %d times, want %d", n, tt.attempts)
 				}
 				sims.checkStopped()
