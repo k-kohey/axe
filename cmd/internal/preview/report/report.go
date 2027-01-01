@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	_ "embed"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	htmlpkg "html"
@@ -385,15 +384,6 @@ func resolveSourceDisplay(file, cwd string) string {
 	return filepath.Base(file)
 }
 
-// resolveImageSrc returns the image src string for a capture.
-// Prefers imageRef (file path) over inline base64 data URI.
-func resolveImageSrc(c reportCapture) string {
-	if c.imageRef != "" {
-		return c.imageRef
-	}
-	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(c.png)
-}
-
 func prepareReportOutputPaths(output, reportFileName string) (string, string, error) {
 	if strings.TrimSpace(output) == "" {
 		return "", "", fmt.Errorf("--output is required for document report formats")
@@ -495,11 +485,10 @@ func renderMarkdownReport(captures []reportCapture, failures []captureFailure, c
 
 			title := displayTitle(c.title)
 			alt := htmlpkg.EscapeString(fmt.Sprintf("%s preview %d", base, c.index))
-			imgSrc := resolveImageSrc(c)
 			source := resolveSourceDisplay(c.file, cwd)
 
 			fmt.Fprintf(&b, "<td valign=\"top\" width=\"50%%\" align=\"center\">\n")
-			fmt.Fprintf(&b, "<img src=\"%s\" alt=\"%s\" width=\"100%%\" />\n", htmlpkg.EscapeString(imgSrc), alt)
+			fmt.Fprintf(&b, "<img src=\"%s\" alt=\"%s\" width=\"100%%\" />\n", htmlpkg.EscapeString(c.imageRef), alt)
 			fmt.Fprintf(&b, "<br/><strong>Preview %d</strong><br/>\n", c.index)
 			fmt.Fprintf(&b, "<sub>Title: <code>%s</code></sub><br/>\n", htmlpkg.EscapeString(title))
 			fmt.Fprintf(&b, "<sub>Source: <code>%s:%d</code></sub>\n", htmlpkg.EscapeString(source), c.startLine)
@@ -549,7 +538,7 @@ type htmlGroupData struct {
 type htmlCardData struct {
 	Index     int
 	Title     string
-	ImageSrc  template.URL // data: URIs and relative paths are both safe here
+	ImageSrc  string
 	Alt       string
 	Source    string
 	StartLine int
@@ -584,7 +573,7 @@ func renderHTMLReport(captures []reportCapture, failures []captureFailure, cwd, 
 			gd.Cards = append(gd.Cards, htmlCardData{
 				Index:     c.index,
 				Title:     displayTitle(c.title),
-				ImageSrc:  template.URL(resolveImageSrc(c)), //nolint:gosec // resolveImageSrc returns only our generated data URIs or asset paths
+				ImageSrc:  c.imageRef,
 				Alt:       fmt.Sprintf("%s preview %d", base, c.index),
 				Source:    resolveSourceDisplay(c.file, cwd),
 				StartLine: c.startLine,
