@@ -44,7 +44,8 @@ func swiftChanges(ctx context.Context, rev string) (root string, tracked, change
 		return "", nil, nil, err
 	}
 	paths := func(out string) []string {
-		return strings.FieldsFunc(out, func(r rune) bool { return r == 0 })
+		// Git lists a file once per side of an unresolved conflict.
+		return slices.Compact(strings.FieldsFunc(out, func(r rune) bool { return r == 0 }))
 	}
 	return root, paths(files), paths(diff), nil
 }

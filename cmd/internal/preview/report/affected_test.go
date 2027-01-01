@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -75,8 +76,9 @@ func TestReport_CannotCompareWithRevision(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Chdir(dir)
 			sims := &fakeSimulators{t: t}
-			if err := run(ReportOptions{Format: "json", Output: t.TempDir(), AffectedBy: "nowhere"}, sims.outside()); err == nil {
-				t.Error("the report passes for one without affected previews")
+			err := run(ReportOptions{Format: "json", Output: t.TempDir(), AffectedBy: "nowhere"}, sims.outside())
+			if err == nil {
+				t.Fatal("the report passes for one without affected previews")
 			}
 		})
 	}
@@ -237,4 +239,26 @@ func writeSources(t *testing.T, sources map[string]source) (string, []string, *a
 		}
 	}
 	return root, names, analysis.NewIndexStoreCache(files, types)
+}
+
+func TestSwiftChanges_UnfinishedMerge(t *testing.T) {
+	root := newRepo(t, map[string]string{"A.swift": "a", "B.swift": "b"})
+	git(t, root, "checkout", "-qb", "theirs")
+	writeFile(t, filepath.Join(root, "A.swift"), "theirs")
+	git(t, root, "commit", "-qam", "theirs")
+	git(t, root, "checkout", "-q", "-")
+	writeFile(t, filepath.Join(root, "A.swift"), "ours")
+	git(t, root, "commit", "-qam", "ours")
+	if err := exec.Command("git", "-C", root, "merge", "-q", "theirs").Run(); err == nil {
+		t.Fatal("the merge has no conflict")
+	}
+	writeFile(t, filepath.Join(root, "A.swift"), "resolved, but not added")
+
+	t.Chdir(root)
+	_, tracked, changed, err := swiftChanges(t.Context(), "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkList(t, "tracked", tracked, []string{"A.swift", "B.swift"})
+	checkList(t, "changed", changed, []string{"A.swift"})
 }
