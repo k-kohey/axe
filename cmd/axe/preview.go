@@ -160,15 +160,17 @@ func runOneshotLogic(sourceArg string, out io.Writer) error {
 	}
 
 	opts := preview.RunOptions{
+		Options: preview.Options{
+			PC:           pc,
+			NetworkRules: data.networkRules,
+			StoredValues: data.storedValues,
+			Reuse:        simulatorReuse(previewFresh),
+		},
 		SourceFile:      sourceFile,
-		PC:              pc,
 		PreviewSelector: previewSelector,
 		Expr:            previewExpr,
 		PreferredDevice: device,
 		ReuseBuild:      previewReuseBuild,
-		NetworkRules:    data.networkRules,
-		StoredValues:    data.storedValues,
-		Reuse:           simulatorReuse(previewFresh),
 	}
 	opts.OnScreenshot = func(_ context.Context, data []byte) error {
 		_, err := out.Write(data)
@@ -209,19 +211,21 @@ func runWatchLogic(sourceArg, selector string, reuseBuild, strict, noHeadless, f
 	}
 
 	return backend.run(preview.RunOptions{
+		Options: preview.Options{
+			PC:            pc,
+			Strict:        strict,
+			MaxThunkFiles: maxThunkFiles,
+			PreThunkDepth: preThunkDepth,
+			NetworkRules:  data.networkRules,
+			StoredValues:  data.storedValues,
+			Reuse:         simulatorReuse(fresh),
+		},
 		SourceFile:      sourceFile,
-		PC:              pc,
 		Watch:           true,
 		PreviewSelector: selector,
 		PreferredDevice: device,
 		ReuseBuild:      reuseBuild,
-		Strict:          strict,
 		NoHeadless:      noHeadless,
-		MaxThunkFiles:   maxThunkFiles,
-		PreThunkDepth:   preThunkDepth,
-		NetworkRules:    data.networkRules,
-		StoredValues:    data.storedValues,
-		Reuse:           simulatorReuse(fresh),
 	})
 }
 
@@ -238,7 +242,15 @@ func runServeLogic(strict, fresh bool, maxThunkFiles, preThunkDepth int) error {
 	if err != nil {
 		return err
 	}
-	return backend.serve(pc, data.networkRules, data.storedValues, simulatorReuse(fresh), strict, maxThunkFiles, preThunkDepth)
+	return backend.serve(preview.Options{
+		PC:            pc,
+		Strict:        strict,
+		MaxThunkFiles: maxThunkFiles,
+		PreThunkDepth: preThunkDepth,
+		NetworkRules:  data.networkRules,
+		StoredValues:  data.storedValues,
+		Reuse:         simulatorReuse(fresh),
+	})
 }
 
 // projectSettings say what to build and where to show it. An empty one is not set.

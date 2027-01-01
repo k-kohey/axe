@@ -163,10 +163,10 @@ struct V: View {
 	bs := &build.Settings{ModuleName: "TestModule"}
 	dirs := previewDirs{Thunk: dir}
 	errFake := errors.New("cancelled")
-	wctx := watchContext{
+	wctx := watchContext{runners: runners{
 		sources:   &errSourceLister{err: errFake},
 		toolchain: &errToolchainRunner{err: errFake},
-	}
+	}}
 
 	// Cancel the context before calling switchFile.
 	ctx, cancel := context.WithCancel(context.Background())
@@ -232,11 +232,11 @@ func TestSwitchFile_BuildInfoCompileFailureKeepsOriginalError(t *testing.T) {
 	errCompile := errors.New("swiftc exploded")
 	br := &fakeBuildRunner{}
 	pc := ProjectConfig{BuildInfoPath: filepath.Join(dir, "build-info.json")}
-	wctx := watchContext{
+	wctx := watchContext{runners: runners{
 		sources:   &errSourceLister{err: errCompile},
 		toolchain: &errToolchainRunner{err: errCompile},
 		build:     br,
-	}
+	}}
 
 	cache := buildTestCache(map[string]*pb.IndexFileData{
 		sourcePath: {
@@ -266,7 +266,7 @@ func TestRebuildPreview_BuildInfoFailsBeforeBuildingStatus(t *testing.T) {
 	t.Parallel()
 	var buf syncBuffer
 	br := &fakeBuildRunner{}
-	wctx := watchContext{streamID: "s", ew: protocol.NewEventWriter(&buf), build: br}
+	wctx := watchContext{streamID: "s", ew: protocol.NewEventWriter(&buf), runners: runners{build: br}}
 	pc := ProjectConfig{BuildInfoPath: "/tmp/build-info.json"}
 	ws := newTestWatchState(nil)
 

@@ -99,7 +99,7 @@ func TestStreamLoop_ForwardsInputDuringRebuild(t *testing.T) {
 	s.dirs = dirs
 	rebuild := &blockingBuild{started: make(chan struct{})}
 	sm := newTestStreamManagerWithRunners(protocol.NewEventWriter(&syncBuffer{}))
-	sm.pc = pc
+	sm.opts.PC = pc
 	sm.build = rebuild
 
 	ctx, cancel := context.WithCancel(context.Background())

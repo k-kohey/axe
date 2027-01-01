@@ -101,7 +101,7 @@ func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream
 	s.appRunner = newSimRuntimeAppRunner(sm.runtime, info.ID)
 	s.hid = newSimRuntimeInputHandler(sm.runtime, info.ID)
 
-	dirs, err := newPreviewDirs(sm.pc.PrimaryPath(), info.DeviceUDID)
+	dirs, err := newPreviewDirs(sm.opts.PC.PrimaryPath(), info.DeviceUDID)
 	if err != nil {
 		s.sendFailed(ctx, sm.ew, "resource_error", err.Error(), "")
 		return
@@ -134,13 +134,13 @@ func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream
 		return
 	}
 
-	if sm.networkRules != nil {
+	if sm.opts.NetworkRules != nil {
 		// The file may have changed since serve started. If it has a mistake at this moment,
 		// the stream starts with the rules from the start of serve, which can be older than
 		// the ones that other streams kept. Fixing the mistake updates all streams.
-		s.networkRules = sm.networkRules.Latest()
+		s.networkRules = sm.opts.NetworkRules.Latest()
 	}
-	values := sm.storedValues
+	values := sm.opts.StoredValues
 	if values != nil {
 		// As for the rules, a mistake must not keep the preview from being shown.
 		if values, err = values.Latest(); err != nil {
@@ -162,7 +162,7 @@ func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream
 	}
 	reportPreviewFailure(ctx, previewErr)
 
-	s.ws = newWatchState(thunk, previewErr, initialSelector, sm.indexCache, sm.builds, sm.maxThunkFiles, sm.preThunkDepth)
+	s.ws = newWatchState(thunk, previewErr, initialSelector, sm.indexCache, sm.builds, sm.opts.MaxThunkFiles, sm.opts.PreThunkDepth)
 	if err := sm.ew.Send(&pb.Event{
 		StreamId: s.id,
 		Payload:  &pb.Event_StreamStarted{StreamStarted: &pb.StreamStarted{PreviewCount: int32(s.ws.previewCount)}},
@@ -186,19 +186,16 @@ const initialSelector = "0"
 
 func (sm *StreamManager) launchThunkConfig(s *stream, bs *build.Settings, justBuilt bool, onStatus func(string)) launchThunkConfig {
 	return launchThunkConfig{
-		sourceFile:    s.file,
-		selector:      initialSelector,
-		pc:            sm.pc,
-		bs:            bs,
-		dirs:          s.dirs,
-		indexCache:    sm.indexCache,
-		builds:        sm.builds,
-		preThunkDepth: sm.preThunkDepth,
-		strict:        sm.strict,
-		build:         sm.build,
-		toolchain:     sm.toolchain,
-		justBuilt:     justBuilt,
-		onStatus:      onStatus,
+		opts:       sm.opts,
+		runners:    sm.runners,
+		sourceFile: s.file,
+		selector:   initialSelector,
+		bs:         bs,
+		dirs:       s.dirs,
+		indexCache: sm.indexCache,
+		builds:     sm.builds,
+		justBuilt:  justBuilt,
+		onStatus:   onStatus,
 	}
 }
 

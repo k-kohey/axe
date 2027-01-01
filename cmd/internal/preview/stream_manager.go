@@ -13,7 +13,6 @@ import (
 	"github.com/k-kohey/axe/internal/preview/protocol"
 	"github.com/k-kohey/axe/internal/preview/watch"
 	"github.com/k-kohey/axe/internal/simruntime"
-	"github.com/k-kohey/axe/internal/storehook"
 )
 
 // stream represents a single preview stream's state.
@@ -79,11 +78,10 @@ type StreamManager struct {
 	streams map[string]*stream
 	runtime simruntime.Manager
 	ew      *protocol.EventWriter
-
-	// strict makes members that fail in the thunk an error instead of excluding them.
-	strict bool
-
-	pc ProjectConfig
+	// opts are for every stream. Each one follows changes of the network rules by itself, so streams
+	// share nothing that changes.
+	opts Options
+	runners
 
 	// Preparer caches the build pipeline result (FetchSettings + Build +
 	// ExtractCompilerPaths) so only the first stream pays the cost.
@@ -98,46 +96,22 @@ type StreamManager struct {
 	// records the builds of preparer.
 	builds *buildLog
 
-	// Shared file watcher (set by RunServe before starting command loop).
-	watcher *watch.SharedWatcher
-
-	// Network rules for every stream (set by RunServe before starting command loop, nil = none).
-	// Each stream follows changes of the file by itself, so streams share nothing that changes.
-	networkRules *nethook.Rules
-
-	// Values that the app of every stream starts with (set like networkRules, nil = none).
-	storedValues *storehook.Values
-
-	// Incremental thunk configuration.
-	maxThunkFiles int // max tracked files for incremental thunk
-	preThunkDepth int // initial thunk generation depth
-
-	// Injected runners for testability.
-	build     BuildRunner
-	toolchain ToolchainRunner
-	copier    FileCopier
-	sources   SourceLister
+	watcher *watch.SharedWatcher // of the files of all streams
 }
 
 // newStreamManager creates a StreamManager backed by simruntime.Manager.
-func newStreamManager(runtime simruntime.Manager, ew *protocol.EventWriter, pc ProjectConfig,
-	preparer *build.Preparer, builds *buildLog, br BuildRunner, tc ToolchainRunner, fc FileCopier, sl SourceLister,
-	strict bool, maxThunkFiles, preThunkDepth int) *StreamManager {
+func newStreamManager(runtime simruntime.Manager, ew *protocol.EventWriter, opts Options, tools runners,
+	preparer *build.Preparer, builds *buildLog, watcher *watch.SharedWatcher) *StreamManager {
 	return &StreamManager{
-		streams:       make(map[string]*stream),
-		runtime:       runtime,
-		ew:            ew,
-		strict:        strict,
-		pc:            pc,
-		preparer:      preparer,
-		indexCache:    newSharedIndexCache(nil),
-		builds:        builds,
-		maxThunkFiles: maxThunkFiles,
-		preThunkDepth: preThunkDepth,
-		build:         br,
-		toolchain:     tc,
-		copier:        fc,
-		sources:       sl,
+		streams:    make(map[string]*stream),
+		runtime:    runtime,
+		ew:         ew,
+		opts:       opts,
+		runners:    tools,
+		preparer:   preparer,
+		indexCache: newSharedIndexCache(nil),
+		builds:     builds,
+		watcher:    watcher,
 	}
 }
 
@@ -316,7 +290,7 @@ func (sm *StreamManager) cleanupStreamResources(s *stream) {
 	}
 }
 
-// StopAll stops all active streams and shuts down the runtime manager.
+// StopAll stops all active streams.
 func (sm *StreamManager) StopAll() {
 	sm.mu.Lock()
 	streams := make([]*stream, 0, len(sm.streams))
@@ -338,8 +312,4 @@ func (sm *StreamManager) StopAll() {
 			slog.Error("Stream cleanup timed out during StopAll", "streamId", s.id)
 		}
 	}
-
-	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 30*time.Second)
-	sm.runtime.Shutdown(shutdownCtx)
-	shutdownCancel()
 }

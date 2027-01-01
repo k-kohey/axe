@@ -270,8 +270,9 @@ func (f *watchFixture) launchConfig(justBuilt bool) launchThunkConfig {
 		f.log.finish(f.log.begin(&baseline{}), nil)
 	}
 	return launchThunkConfig{
-		sourceFile: f.source, selector: "0", pc: f.pc, bs: f.bs, dirs: f.dirs, indexCache: f.cache,
-		builds: f.log, build: f, toolchain: f, justBuilt: justBuilt, onStatus: func(string) {},
+		opts: Options{PC: f.pc}, runners: runners{build: f, toolchain: f},
+		sourceFile: f.source, selector: "0", bs: f.bs, dirs: f.dirs, indexCache: f.cache,
+		builds: f.log, justBuilt: justBuilt, onStatus: func(string) {},
 	}
 }
 
@@ -317,8 +318,8 @@ func (f *watchFixture) watch(justBuilt bool) (edit func(path, source string, wan
 		fileChangeCh: changes, switchFileCh: f.switches, nextPreviewCh: f.nexts, forceRebuildCh: f.rebuilds, rulesCh: f.rules, runtimeErrCh: idle,
 		wctx: watchContext{
 			streamID: "s", ew: protocol.NewEventWriter(&f.events),
-			build: f, toolchain: f, copier: f.copier,
-			app: f.app, sources: &errSourceLister{err: errors.New("not a git repository")},
+			runners: runners{build: f, toolchain: f, copier: f.copier, sources: &errSourceLister{err: errors.New("not a git repository")}},
+			app:     f.app,
 		},
 	}
 	done := make(chan struct{})
@@ -565,7 +566,7 @@ func TestCompileLaunchThunk(t *testing.T) {
 			}
 			f.set(tt.buildErr, reject)
 			cfg := f.launchConfig(tt.justBuilt)
-			cfg.strict = tt.strict
+			cfg.opts.Strict = tt.strict
 
 			thunk, err := compileLaunchThunk(t.Context(), cfg)
 
@@ -761,7 +762,7 @@ func TestReload_FailureEndsCompilingPhase(t *testing.T) {
 	}
 	ws := newWatchState(thunk, nil, "0", f.cache, f.log, 32, 0)
 	f.set(nil, func(string) string { return errorAt(f.hogePath, 5) })
-	wctx := watchContext{toolchain: f, streamID: "s", ew: protocol.NewEventWriter(&f.events)}
+	wctx := watchContext{runners: runners{toolchain: f}, streamID: "s", ew: protocol.NewEventWriter(&f.events)}
 	job := newWatchJob(f.hogePath, f.bs, f.dirs, wctx, ws)
 
 	if err := reload(t.Context(), job, ws.plan(job, ws.target, ws.seen, false), wctx, ws); err == nil {

@@ -197,7 +197,7 @@ func runStreamLoop(ctx context.Context, s *stream, sm *StreamManager,
 
 	cfg := &eventLoopConfig{
 		sourceFile:     s.file,
-		pc:             sm.pc,
+		pc:             sm.opts.PC,
 		bs:             bs,
 		dirs:           s.dirs,
 		wctx:           newStreamWatchContext(s, sm),
@@ -224,12 +224,9 @@ func newStreamWatchContext(s *stream, sm *StreamManager) watchContext {
 		injection:    s.injection,
 		networkRules: s.networkRules,
 		streamID:     s.id,
-		strict:       sm.strict,
+		strict:       sm.opts.Strict,
 		ew:           sm.ew,
-		build:        sm.build,
-		toolchain:    sm.toolchain,
+		runners:      sm.runners,
 		app:          s.appRunner,
-		copier:       sm.copier,
-		sources:      sm.sources,
 	}
 }

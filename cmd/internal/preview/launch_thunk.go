@@ -14,17 +14,14 @@ import (
 // launchThunkConfig holds what compileLaunchThunk needs to compile the thunk an app is
 // launched with in watch and serve mode.
 type launchThunkConfig struct {
-	sourceFile    string
-	selector      string
-	pc            ProjectConfig
-	bs            *build.Settings
-	dirs          previewDirs
-	indexCache    *sharedIndexCache
-	builds        *buildLog
-	preThunkDepth int
-	strict        bool
-	build         BuildRunner
-	toolchain     ToolchainRunner
+	opts Options
+	runners
+	sourceFile string
+	selector   string
+	bs         *build.Settings
+	dirs       previewDirs
+	indexCache *sharedIndexCache
+	builds     *buildLog
 
 	// justBuilt is false when the app is from an earlier run or another stream, and may not match
 	// the source.
@@ -46,7 +43,7 @@ type launchThunk struct {
 func compileLaunchThunk(ctx context.Context, cfg launchThunkConfig) (*launchThunk, error) {
 	written := appBuildTime(cfg.bs, cfg.dirs)
 	code := cfg.appCode(written)
-	loadIndexCache(ctx, cfg.pc, cfg.bs, cfg.dirs, cfg.indexCache)
+	loadIndexCache(ctx, cfg.opts.PC, cfg.bs, cfg.dirs, cfg.indexCache)
 
 	if !cfg.justBuilt {
 		thunk, err := cfg.compileForReusedApp(ctx, code, written)
@@ -59,10 +56,10 @@ func compileLaunchThunk(ctx context.Context, cfg launchThunkConfig) (*launchThun
 
 		slog.Info("Previous build does not match the source, rebuilding", "err", err)
 		cfg.onStatus("building")
-		code, err = rebuildApp(ctx, cfg.pc, cfg.bs, cfg.dirs, cfg.indexCache, cfg.builds, []string{cfg.sourceFile}, cfg.build)
+		code, err = rebuildApp(ctx, cfg.opts.PC, cfg.bs, cfg.dirs, cfg.indexCache, cfg.builds, []string{cfg.sourceFile}, cfg.build)
 		// An app described by build info is not xcodebuild's to rebuild; make do with it.
 		if err != nil && !errors.Is(err, build.ErrRebuildUnsupported) {
-			if cfg.strict || ctx.Err() != nil {
+			if cfg.opts.Strict || ctx.Err() != nil {
 				return nil, err
 			}
 			return cfg.compileForStaleApp(ctx, code, err)
@@ -71,7 +68,7 @@ func compileLaunchThunk(ctx context.Context, cfg launchThunkConfig) (*launchThun
 
 	cfg.onStatus("compiling_thunk")
 	job := cfg.job()
-	target, err := job.resolveTarget(ctx, cfg.preThunkDepth)
+	target, err := job.resolveTarget(ctx, cfg.opts.PreThunkDepth)
 	if err != nil {
 		return nil, err
 	}
@@ -85,7 +82,7 @@ func compileLaunchThunk(ctx context.Context, cfg launchThunkConfig) (*launchThun
 // appCode returns the code that the app in the build directory was built from, which was last
 // changed at written.
 func (cfg launchThunkConfig) appCode(written time.Time) *baseline {
-	if !cfg.pc.UsesBuildInfo() {
+	if !cfg.opts.PC.UsesBuildInfo() {
 		return cfg.builds.appCode(written)
 	}
 	code := readBaseline([]string{cfg.sourceFile})
@@ -102,13 +99,13 @@ func (cfg launchThunkConfig) compileForReusedApp(ctx context.Context, code *base
 	if job.cache == nil || job.cache.FileData(cfg.sourceFile) == nil {
 		return nil, fmt.Errorf("%s is not part of the previous build", cfg.sourceFile)
 	}
-	target, err := job.resolveTarget(ctx, cfg.preThunkDepth)
+	target, err := job.resolveTarget(ctx, cfg.opts.PreThunkDepth)
 	if err != nil {
 		return nil, err
 	}
 	// A thunk only contains bodies, so it also compiles when the app lacks other changes. An app
 	// described by build info cannot be rebuilt.
-	if !cfg.pc.UsesBuildInfo() {
+	if !cfg.opts.PC.UsesBuildInfo() {
 		cfg.builds.preview(cfg.sourceFile, target.sources()) // so that a rebuild reads them when it starts
 		for _, path := range target.sources() {
 			saved := modTime(path)
@@ -163,7 +160,7 @@ func (cfg launchThunkConfig) job() thunkJob {
 		bs:         cfg.bs,
 		dirs:       cfg.dirs,
 		toolchain:  cfg.toolchain,
-		strict:     cfg.strict,
+		strict:     cfg.opts.Strict,
 	}
 }
 

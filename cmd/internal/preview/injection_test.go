@@ -222,12 +222,10 @@ func serveFile(t *testing.T, pc ProjectConfig, source string, h hooks, br BuildR
 	in, commands := io.Pipe()
 	served := make(chan error, 1)
 	go func() {
-		served <- runServeWithDeps(t.Context(), pc, h.rules, h.values, false, 32, 0, serviceDeps{
-			in:  in,
-			out: &syncBuffer{},
-			runners: func() (BuildRunner, ToolchainRunner, FileCopier, SourceLister) {
-				return br, &sessionToolchainRunner{sdkPathResult: "/fake/sdk"}, copier, &errSourceLister{}
-			},
+		served <- runServeWithDeps(t.Context(), Options{PC: pc, MaxThunkFiles: 32, NetworkRules: h.rules, StoredValues: h.values}, serviceDeps{
+			in:         in,
+			out:        &syncBuffer{},
+			runners:    runners{build: br, toolchain: &sessionToolchainRunner{sdkPathResult: "/fake/sdk"}, copier: copier, sources: &errSourceLister{}},
 			newRuntime: func(context.Context, string) (simruntime.Manager, error) { return runtime, nil },
 			newWatcher: defaultServiceDeps(nil).newWatcher,
 		})
@@ -431,9 +429,8 @@ func TestChangedRulesRelaunchThePreview(t *testing.T) {
 			return runStreamLoop(ctx, s, sm, bs, nil)
 		},
 		"watch": func(ctx context.Context, s *stream, sm *StreamManager, bs *build.Settings) error {
-			wctx := watchContext{device: s.deviceUDID, injection: s.injection, networkRules: s.networkRules,
-				toolchain: sm.toolchain, app: s.appRunner, copier: sm.copier, sources: sm.sources}
-			return runWatcher(ctx, s.file, sm.pc, bs, s.dirs, wctx, s.ws, strings.NewReader(""), defaultServiceDeps(nil).newWatcher, nil)
+			wctx := watchContext{device: s.deviceUDID, injection: s.injection, networkRules: s.networkRules, runners: sm.runners, app: s.appRunner}
+			return runWatcher(ctx, s.file, sm.opts.PC, bs, s.dirs, wctx, s.ws, strings.NewReader(""), defaultServiceDeps(nil).newWatcher, nil)
 		},
 	}
 	for name, loop := range loops {
@@ -588,8 +585,8 @@ func launchedStream(t *testing.T, rules *nethook.Rules) (*stream, *StreamManager
 		t.Fatal(err)
 	}
 	toolchain := &sessionToolchainRunner{sdkPathResult: "/fake/sdk"}
-	sm := newStreamManager(runtime, protocol.NewEventWriter(&syncBuffer{}), pc, nil,
-		&buildLog{}, &fakeBuildRunner{}, toolchain, copier, &errSourceLister{}, false, 32, 0)
+	sm := newStreamManager(runtime, protocol.NewEventWriter(&syncBuffer{}), Options{PC: pc, MaxThunkFiles: 32},
+		runners{build: &fakeBuildRunner{}, toolchain: toolchain, copier: copier, sources: &errSourceLister{}}, nil, &buildLog{}, nil)
 
 	s := newTestStream("a")
 	s.file = writeFixtureFile(t, dir, "HogeView.swift", injectionTestSource)

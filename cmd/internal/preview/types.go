@@ -29,22 +29,27 @@ func NewProjectConfig(project, workspace, scheme, configuration string) (Project
 	return build.NewProjectConfig(project, workspace, scheme, configuration)
 }
 
-// RunOptions holds all parameters for a single-stream preview Run invocation.
+// Options are the parameters that Run and RunServe have in common.
+type Options struct {
+	PC            ProjectConfig
+	Strict        bool              // members that fail in the thunk are an error instead of being excluded
+	MaxThunkFiles int               // max tracked files for incremental thunk (0 = unlimited)
+	PreThunkDepth int               // initial thunk generation depth (0 = target only, 1 = direct deps)
+	NetworkRules  *nethook.Rules    // nil leaves the app's network traffic alone
+	StoredValues  *storehook.Values // the app starts with them; nil leaves alone what is stored
+	Reuse         *platform.Reuse   // nil starts with a fresh simulator and shuts it down
+}
+
+// RunOptions are the parameters of Run.
 type RunOptions struct {
+	Options
 	SourceFile      string
-	PC              ProjectConfig
 	Watch           bool
 	PreviewSelector string
 	Expr            string // Swift expression to show instead of a #Preview (oneshot only)
 	PreferredDevice string
 	ReuseBuild      bool
-	Strict          bool
 	NoHeadless      bool
-	MaxThunkFiles   int               // max tracked files for incremental thunk (0 = unlimited)
-	PreThunkDepth   int               // initial thunk generation depth (0 = target only, 1 = direct deps)
-	NetworkRules    *nethook.Rules    // nil leaves the app's network traffic alone
-	StoredValues    *storehook.Values // the app starts with them; nil leaves alone what is stored
-	Reuse           *platform.Reuse   // nil starts with a fresh simulator and shuts it down
 
 	// OnScreenshot is called with a runtime-captured screenshot after the
 	// preview is ready. Used by the CLI oneshot path to write PNG bytes.
@@ -118,12 +123,8 @@ type watchContext struct {
 	strict       bool                  // true when members that fail in the thunk are an error
 	ew           *protocol.EventWriter // nil outside of serve mode
 
-	// Injected runners for testability.
-	build     build.Runner
-	toolchain ToolchainRunner
-	app       AppRunner
-	copier    FileCopier
-	sources   SourceLister
+	runners
+	app AppRunner
 }
 
 // previewDirs manages temp directories scoped per project path.

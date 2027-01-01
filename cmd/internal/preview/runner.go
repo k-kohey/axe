@@ -42,6 +42,18 @@ type SourceLister interface {
 	watch.DirLister
 }
 
+// runners are the external tools behind previews. Tests replace them.
+type runners struct {
+	build     BuildRunner
+	toolchain ToolchainRunner
+	copier    FileCopier
+	sources   SourceLister
+}
+
+func defaultRunners() runners {
+	return runners{build: build.NewRunner(), toolchain: &runner.Toolchain{}, copier: &runner.FileCopy{}, sources: &runner.SourceList{}}
+}
+
 // Compile-time interface compliance checks.
 var (
 	_ ToolchainRunner = (*runner.Toolchain)(nil)
