@@ -134,12 +134,12 @@ func (i *inspector) fetchFrontmost() (*rawBplistData, error) {
 			return err
 		}
 		address, err := os.ReadFile(frontmost)
-		if err != nil {
+		node := findNodeByAddress(data.Views, strings.TrimSpace(string(address)))
+		if err != nil || node == nil {
+			slog.Warn("Cannot tell which views are frontmost, showing all", "address", string(address), "err", err)
 			return nil
 		}
-		if node := findNodeByAddress(data.Views, strings.TrimSpace(string(address))); node != nil {
-			data.Views = []rawViewNode{*node}
-		}
+		data.Views = []rawViewNode{*node}
 		return nil
 	})
 	return data, err
