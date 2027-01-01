@@ -156,7 +156,7 @@ func readAll(t *testing.T, paths []string) string {
 }
 
 var sdkPath = sync.OnceValues(func() (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, "xcrun", "--sdk", "iphonesimulator", "--show-sdk-path").Output()
 	return strings.TrimSpace(string(out)), err

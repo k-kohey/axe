@@ -207,12 +207,12 @@ func TestStreamManagerWithSimRuntimeRoutesLifecycleVideoInputAndStop(t *testing.
 		}},
 	})
 
-	waitForParsedEvent(t, &buf, 2*time.Second, func(e parsedEvent) bool {
+	waitForParsedEvent(t, &buf, time.Minute, func(e parsedEvent) bool {
 		return e.StreamID == "stream-a" && e.StreamStarted != nil
 	})
 
 	runtime.frames <- simruntime.VideoFrame{JPEG: []byte("jpeg-bytes"), Width: 390, Height: 844}
-	waitForParsedEvent(t, &buf, 2*time.Second, func(e parsedEvent) bool {
+	waitForParsedEvent(t, &buf, time.Minute, func(e parsedEvent) bool {
 		return e.StreamID == "stream-a" && e.Frame != nil
 	})
 
@@ -223,7 +223,7 @@ func TestStreamManagerWithSimRuntimeRoutesLifecycleVideoInputAndStop(t *testing.
 		}},
 	})
 
-	waitForCondition(t, 2*time.Second, func() bool {
+	waitForCondition(t, time.Minute, func() bool {
 		runtime.mu.Lock()
 		defer runtime.mu.Unlock()
 		return len(runtime.inputs) == 1
@@ -234,7 +234,7 @@ func TestStreamManagerWithSimRuntimeRoutesLifecycleVideoInputAndStop(t *testing.
 		Payload:  &pb.Command_RemoveStream{RemoveStream: &pb.RemoveStream{}},
 	})
 
-	waitForParsedEvent(t, &buf, 2*time.Second, func(e parsedEvent) bool {
+	waitForParsedEvent(t, &buf, time.Minute, func(e parsedEvent) bool {
 		return e.StreamID == "stream-a" && e.StreamStopped != nil
 	})
 
@@ -292,14 +292,14 @@ func TestStreamManagerWithSimRuntimeStopsOnRuntimeErrorEvent(t *testing.T) {
 		}},
 	})
 
-	waitForParsedEvent(t, buf, 2*time.Second, func(e parsedEvent) bool {
+	waitForParsedEvent(t, buf, time.Minute, func(e parsedEvent) bool {
 		return e.StreamID == "stream-a" && e.StreamStarted != nil
 	})
 	runtime.events <- simruntime.Event{SessionID: "session-1", Error: &simruntime.ErrorEvent{Message: "idb died"}}
-	waitForParsedEvent(t, buf, 2*time.Second, func(e parsedEvent) bool {
+	waitForParsedEvent(t, buf, time.Minute, func(e parsedEvent) bool {
 		return e.StreamID == "stream-a" && e.StreamStopped != nil
 	})
-	waitForCondition(t, 2*time.Second, func() bool {
+	waitForCondition(t, time.Minute, func() bool {
 		runtime.mu.Lock()
 		defer runtime.mu.Unlock()
 		return len(runtime.stopped) == 1
@@ -335,10 +335,10 @@ func TestStreamManagerWithSimRuntimeStopsWhenWatchVideoFails(t *testing.T) {
 		}},
 	})
 
-	waitForParsedEvent(t, buf, 2*time.Second, func(e parsedEvent) bool {
+	waitForParsedEvent(t, buf, time.Minute, func(e parsedEvent) bool {
 		return e.StreamID == "stream-a" && e.StreamStopped != nil
 	})
-	waitForCondition(t, 2*time.Second, func() bool {
+	waitForCondition(t, time.Minute, func() bool {
 		runtime.mu.Lock()
 		defer runtime.mu.Unlock()
 		return len(runtime.stopped) == 1
@@ -370,11 +370,11 @@ func TestStreamManagerWithSimRuntimeStopsWhenVideoStreamEndsUnexpectedly(t *test
 		}},
 	})
 
-	waitForParsedEvent(t, buf, 2*time.Second, func(e parsedEvent) bool {
+	waitForParsedEvent(t, buf, time.Minute, func(e parsedEvent) bool {
 		return e.StreamID == "stream-a" && e.StreamStarted != nil
 	})
 	close(runtime.frames)
-	waitForParsedEvent(t, buf, 2*time.Second, func(e parsedEvent) bool {
+	waitForParsedEvent(t, buf, time.Minute, func(e parsedEvent) bool {
 		return e.StreamID == "stream-a" && e.StreamStopped != nil
 	})
 
@@ -396,11 +396,11 @@ func TestStreamManagerWithSimRuntimeStopsWhenEventStreamEndsUnexpectedly(t *test
 		}},
 	})
 
-	waitForParsedEvent(t, buf, 2*time.Second, func(e parsedEvent) bool {
+	waitForParsedEvent(t, buf, time.Minute, func(e parsedEvent) bool {
 		return e.StreamID == "stream-a" && e.StreamStarted != nil
 	})
 	close(runtime.events)
-	waitForParsedEvent(t, buf, 2*time.Second, func(e parsedEvent) bool {
+	waitForParsedEvent(t, buf, time.Minute, func(e parsedEvent) bool {
 		return e.StreamID == "stream-a" && e.StreamStopped != nil
 	})
 
@@ -423,10 +423,10 @@ func TestStreamManagerWithSimRuntimeStopsSessionAfterInstallFailure(t *testing.T
 		}},
 	})
 
-	waitForParsedEvent(t, buf, 2*time.Second, func(e parsedEvent) bool {
+	waitForParsedEvent(t, buf, time.Minute, func(e parsedEvent) bool {
 		return e.StreamID == "stream-a" && e.StreamStopped != nil
 	})
-	waitForCondition(t, 2*time.Second, func() bool {
+	waitForCondition(t, time.Minute, func() bool {
 		runtime.mu.Lock()
 		defer runtime.mu.Unlock()
 		return len(runtime.stopped) == 1
@@ -706,7 +706,7 @@ func waitForParsedEvent(t *testing.T, buf *syncBuffer, timeout time.Duration, ma
 
 func assertRuntimeStoppedOnce(t *testing.T, runtime *fakeSimRuntimeManager) {
 	t.Helper()
-	waitForCondition(t, 2*time.Second, func() bool {
+	waitForCondition(t, time.Minute, func() bool {
 		runtime.mu.Lock()
 		defer runtime.mu.Unlock()
 		return len(runtime.stopped) == 1

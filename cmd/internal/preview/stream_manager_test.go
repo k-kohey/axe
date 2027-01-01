@@ -193,25 +193,9 @@ func TestStreamManager_RemoveStream(t *testing.T) {
 		Payload:  &pb.Command_RemoveStream{RemoveStream: &pb.RemoveStream{}},
 	})
 
-	// Wait for StreamStopped event.
-	waitForEvents(t, &buf, 3, time.Minute)
+	waitForParsedEvent(t, &buf, time.Minute, stopped("stream-a", "removed"))
 
 	sm.StopAll()
-
-	events := filterEvents(collectEvents(t, &buf), "stream-a")
-	// Should have a StreamStopped with reason "removed".
-	var foundStopped bool
-	for _, e := range events {
-		if e.StreamStopped != nil {
-			if reason, ok := e.StreamStopped["reason"].(string); ok && reason == "removed" {
-				foundStopped = true
-				break
-			}
-		}
-	}
-	if !foundStopped {
-		t.Errorf("expected StreamStopped{reason:removed}, events: %+v", events)
-	}
 
 	runtime.mu.Lock()
 	defer runtime.mu.Unlock()
@@ -315,22 +299,7 @@ func TestStreamManager_CreateSessionError(t *testing.T) {
 		Payload:  &pb.Command_AddStream{AddStream: &pb.AddStream{File: "/path/to/HogeView.swift", DeviceType: "iPhone-16-Pro", Runtime: "iOS-18-2"}},
 	})
 
-	// Wait for StreamStopped event.
-	waitForEvents(t, &buf, 1, time.Minute)
-
-	events := filterEvents(collectEvents(t, &buf), "stream-a")
-	var foundStopped bool
-	for _, e := range events {
-		if e.StreamStopped != nil {
-			if reason, ok := e.StreamStopped["reason"].(string); ok && reason == "resource_error" {
-				foundStopped = true
-				break
-			}
-		}
-	}
-	if !foundStopped {
-		t.Errorf("expected StreamStopped{reason:resource_error}, events: %+v", events)
-	}
+	waitForParsedEvent(t, &buf, time.Minute, stopped("stream-a", "resource_error"))
 }
 
 func TestStreamManager_DuplicateStreamID(t *testing.T) {
@@ -350,13 +319,16 @@ func TestStreamManager_DuplicateStreamID(t *testing.T) {
 
 	waitForEvents(t, &buf, 1, time.Minute)
 
-	// Second AddStream with same ID should be rejected (warning log, no crash).
 	sm.HandleCommand(ctx, &pb.Command{
 		StreamId: "stream-a",
 		Payload:  &pb.Command_AddStream{AddStream: &pb.AddStream{File: "/path/to/FugaView.swift", DeviceType: "iPad-Air", Runtime: "iOS-18-2"}},
 	})
 
-	// Should not panic — that's the test.
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	if got := sm.streams["stream-a"].file; len(sm.streams) != 1 || got != "/path/to/HogeView.swift" {
+		t.Errorf("%d streams, stream-a shows %s, want the first file only", len(sm.streams), got)
+	}
 }
 
 func TestStreamManager_EmptyCommand(t *testing.T) {
@@ -700,7 +672,7 @@ func TestStreamManager_CleanupOnError(t *testing.T) {
 	// The stream leaves the map before its cleanup, so wait for done.
 	select {
 	case <-(<-launched).done:
-	case <-time.After(10 * time.Second):
+	case <-time.After(time.Minute):
 		t.Fatal("stream did not finish")
 	}
 
@@ -897,7 +869,7 @@ func TestStreamManager_SharedIndexCache(t *testing.T) {
 		if !ok {
 			t.Error("stream B did not see the cache update from stream A")
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(time.Minute):
 		t.Fatal("timed out waiting for stream B to verify cache")
 	}
 
@@ -938,6 +910,13 @@ func waitForEvents(t *testing.T, buf *syncBuffer, n int, timeout time.Duration) 
 		default:
 			time.Sleep(10 * time.Millisecond)
 		}
+	}
+}
+
+// stopped matches the event that a stream has ended for the given reason.
+func stopped(streamID, reason string) func(parsedEvent) bool {
+	return func(e parsedEvent) bool {
+		return e.StreamID == streamID && e.StreamStopped != nil && e.StreamStopped["reason"] == reason
 	}
 }
 

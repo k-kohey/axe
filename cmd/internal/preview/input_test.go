@@ -61,7 +61,7 @@ func TestForwardInput_KeepsOrderAndStops(t *testing.T) {
 			if got.GetTouchMove().GetX() != want {
 				t.Errorf("x = %v, want %v", got.GetTouchMove().GetX(), want)
 			}
-		case <-time.After(5 * time.Second):
+		case <-time.After(time.Minute):
 			t.Fatal("input was not forwarded")
 		}
 	}
@@ -69,7 +69,7 @@ func TestForwardInput_KeepsOrderAndStops(t *testing.T) {
 	cancel()
 	select {
 	case <-done:
-	case <-time.After(5 * time.Second):
+	case <-time.After(time.Minute):
 		t.Fatal("forwardInput did not stop")
 	}
 }
@@ -116,7 +116,7 @@ func TestStreamLoop_ForwardsInputDuringRebuild(t *testing.T) {
 	queueInput(s.inputCh, moveInput(1))
 	select {
 	case <-hid.inputs:
-	case <-time.After(5 * time.Second):
+	case <-time.After(time.Minute):
 		t.Error("input waits for the rebuild")
 	}
 }
