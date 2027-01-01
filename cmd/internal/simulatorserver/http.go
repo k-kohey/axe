@@ -125,9 +125,7 @@ func (s *HTTPServer) handleInput(w http.ResponseWriter, r *http.Request, session
 	if !readPost(w, r, req) {
 		return
 	}
-	if req.SessionId == "" {
-		req.SessionId = sessionID
-	}
+	req.SessionId = sessionID
 	resp, err := s.service.SendInput(r.Context(), req)
 	respond(w, resp, err)
 }
@@ -137,9 +135,7 @@ func (s *HTTPServer) handleInstall(w http.ResponseWriter, r *http.Request, sessi
 	if !readPost(w, r, req) {
 		return
 	}
-	if req.SessionId == "" {
-		req.SessionId = sessionID
-	}
+	req.SessionId = sessionID
 	resp, err := s.service.InstallApp(r.Context(), req)
 	respond(w, resp, err)
 }
@@ -149,9 +145,7 @@ func (s *HTTPServer) handleLaunch(w http.ResponseWriter, r *http.Request, sessio
 	if !readPost(w, r, req) {
 		return
 	}
-	if req.SessionId == "" {
-		req.SessionId = sessionID
-	}
+	req.SessionId = sessionID
 	resp, err := s.service.LaunchApp(r.Context(), req)
 	respond(w, resp, err)
 }
@@ -161,9 +155,7 @@ func (s *HTTPServer) handleTerminate(w http.ResponseWriter, r *http.Request, ses
 	if !readPost(w, r, req) {
 		return
 	}
-	if req.SessionId == "" {
-		req.SessionId = sessionID
-	}
+	req.SessionId = sessionID
 	resp, err := s.service.TerminateApp(r.Context(), req)
 	respond(w, resp, err)
 }

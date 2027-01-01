@@ -2,7 +2,10 @@ package simulatorserver
 
 import (
 	"net/http"
+	"reflect"
 	"testing"
+
+	"github.com/k-kohey/axe/internal/simruntime"
 )
 
 func TestHTTPRejectsWrongRequests(t *testing.T) {
@@ -45,6 +48,26 @@ func TestHTTPRejectsWrongRequests(t *testing.T) {
 			}
 			if calls := manager.recorded(); len(calls) > 0 {
 				t.Errorf("the manager was asked for %+v", calls)
+			}
+		})
+	}
+}
+
+func TestHTTPActsOnTheSessionInThePath(t *testing.T) {
+	t.Parallel()
+	for resource, want := range map[string]any{
+		"input":     inputCall{"session-1", simruntime.InputEvent{Text: "a"}},
+		"install":   installCall{"session-1", "/tmp/App.app"},
+		"launch":    launchCall{"session-1", "com.example.App", nil, nil},
+		"terminate": terminateCall{"session-1", "com.example.App"},
+	} {
+		t.Run(resource, func(t *testing.T) {
+			t.Parallel()
+			manager := newFakeManager()
+			body := `{"sessionId":"session-2","bundleId":"com.example.App","appPath":"/tmp/App.app","input":{"text":{"value":"a"}}}`
+			resp := send(t, serveHTTP(t, manager), "POST", "/v1/sessions/session-1/"+resource, body)
+			if got := manager.recorded(); resp.StatusCode != http.StatusOK || !reflect.DeepEqual(got, []any{want}) {
+				t.Errorf("status = %d, manager calls = %+v, want %+v", resp.StatusCode, got, want)
 			}
 		})
 	}
