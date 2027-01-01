@@ -5,16 +5,11 @@ import (
 	"flag"
 	"log/slog"
 	"net"
-	"net/http"
 	"os"
-	"sync"
-	"time"
 
 	"github.com/k-kohey/axe/internal/procgroup"
 	"github.com/k-kohey/axe/internal/simruntime"
 	"github.com/k-kohey/axe/internal/simulatorserver"
-	simulatorv1 "github.com/k-kohey/axe/pkg/simulatorapi/v1"
-	"google.golang.org/grpc"
 )
 
 var version = "dev"
@@ -47,44 +42,20 @@ func main() {
 		os.Exit(1)
 	}
 
-	grpcListener, err := net.Listen("tcp", *grpcAddr)
-	if err != nil {
-		slog.Error("failed to listen for gRPC", "addr", *grpcAddr, "err", err)
+	httpListener := listen("HTTP", *httpAddr)
+	grpcListener := listen("gRPC", *grpcAddr)
+	if err := simulatorserver.Serve(ctx, httpListener, grpcListener, runtime, version); err != nil {
+		slog.Error("simulator-server failed", "err", err)
 		os.Exit(1)
 	}
-	grpcServer := grpc.NewServer()
-	simulatorv1.RegisterSimulatorServiceServer(grpcServer, simulatorserver.NewGRPCServer(runtime, version))
+}
 
-	httpServer := &http.Server{
-		Addr:              *httpAddr,
-		Handler:           simulatorserver.NewHTTPServer(runtime, version).Handler(),
-		ReadHeaderTimeout: 5 * time.Second,
+func listen(protocol, addr string) net.Listener {
+	listener, err := net.Listen("tcp", addr)
+	if err != nil {
+		slog.Error("failed to listen", "protocol", protocol, "addr", addr, "err", err)
+		os.Exit(1)
 	}
-
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		slog.Info("simulator-server gRPC listening", "addr", *grpcAddr)
-		if err := grpcServer.Serve(grpcListener); err != nil {
-			slog.Error("gRPC server stopped", "err", err)
-			stop()
-		}
-	}()
-	go func() {
-		defer wg.Done()
-		slog.Info("simulator-server HTTP listening", "addr", *httpAddr)
-		if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			slog.Error("HTTP server stopped", "err", err)
-			stop()
-		}
-	}()
-
-	<-ctx.Done()
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	_ = httpServer.Shutdown(shutdownCtx)
-	grpcServer.GracefulStop()
-	runtime.Shutdown(shutdownCtx)
-	wg.Wait()
+	slog.Info("simulator-server listening", "protocol", protocol, "addr", listener.Addr())
+	return listener
 }
