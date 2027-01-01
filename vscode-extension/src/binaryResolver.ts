@@ -163,10 +163,14 @@ export class BinaryResolver {
 			// INSTALL_RETRY_INTERVAL_MS between each attempt. If the terminal
 			// closes early the interval resolves immediately on subsequent iterations.
 			for (let i = 0; i < MAX_INSTALL_RETRIES; i++) {
+				let timer: NodeJS.Timeout | undefined;
 				await Promise.race([
 					terminalClosed,
-					new Promise<void>((r) => setTimeout(r, INSTALL_RETRY_INTERVAL_MS)),
+					new Promise<void>((r) => {
+						timer = setTimeout(r, INSTALL_RETRY_INTERVAL_MS);
+					}),
 				]);
+				clearTimeout(timer);
 
 				const retryPath = await this.deps.which("axe");
 				if (retryPath) {

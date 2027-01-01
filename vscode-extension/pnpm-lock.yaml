@@ -31,9 +31,6 @@ importers:
       '@vscode/vsce':
         specifier: 4.1.1
         version: 4.1.1
-      glob:
-        specifier: 15.0.17
-        version: 15.0.17
       mocha:
         specifier: 12.0.3
         version: 12.0.3
