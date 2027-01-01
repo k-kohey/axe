@@ -154,26 +154,35 @@ func TestBaseline_Invalid(t *testing.T) {
 	}
 }
 
-// The GitHub Action looks the sources up in the list of files of the pull request.
-func TestManifest_SourcesOfAffectedPreviews(t *testing.T) {
+func TestManifest_Sources(t *testing.T) {
 	root := newRepo(t, map[string]string{"App/A.swift": ""})
 	t.Chdir(filepath.Join(root, "App"))
 	source := filepath.Join(root, "App", "A.swift")
-	sims := &fakeSimulators{t: t}
-	r := report{
-		opts:   ReportOptions{Format: "json", Output: t.TempDir()},
-		blocks: []fileBlocks{{file: source, previews: swiftFile("", "").previews}},
-		causes: map[string][]string{source: {"App/Card.swift", "Kit/Button.swift"}},
-		out:    sims.outside(),
+	causes := []string{"App/Card.swift", "Kit/Button.swift"}
+	for name, tt := range map[string]struct {
+		causes map[string][]string
+		want   string
+	}{
+		"files of the user": {want: "A.swift"},
+		// The GitHub Action looks the sources up in the list of files of the pull request.
+		"affected files": {causes: map[string][]string{source: causes}, want: "App/A.swift"},
+	} {
+		sims := &fakeSimulators{t: t}
+		r := report{
+			opts:   ReportOptions{Format: "json", Output: t.TempDir()},
+			blocks: []fileBlocks{{file: source, previews: swiftFile("", "").previews}},
+			causes: tt.causes,
+			out:    sims.outside(),
+		}
+		if err := r.write(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		entries := readManifest(t, r.opts.Output)
+		if len(entries) != 1 || entries[0].Source != tt.want {
+			t.Fatalf("%s: manifest = %+v, want %s", name, entries, tt.want)
+		}
+		checkList(t, name+": causes", entries[0].Causes, tt.causes[source])
 	}
-	if err := r.write(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	entries := readManifest(t, r.opts.Output)
-	if len(entries) != 1 || entries[0].Source != "App/A.swift" {
-		t.Fatalf("manifest = %+v, want App/A.swift", entries)
-	}
-	checkList(t, "causes", entries[0].Causes, []string{"App/Card.swift", "Kit/Button.swift"})
 }
 
 // newRepo returns the path of a Git repository with the files in one commit.
