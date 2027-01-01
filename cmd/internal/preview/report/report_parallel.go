@@ -46,7 +46,7 @@ func effectiveConcurrency(totalFiles, requested int) int {
 
 // allFailures builds a captureResult where every preview in every file is failed.
 func allFailures(blocks []fileBlocks, err error) captureResult {
-	var result captureResult
+	result := captureResult{stopped: err}
 	for _, fb := range blocks {
 		for i, pb := range fb.previews {
 			result.failures = append(result.failures, captureFailure{
@@ -125,12 +125,13 @@ func runParallelCapture(ctx context.Context, opts ReportOptions, blocks []fileBl
 
 				// Capture all previews in this file sequentially.
 				var fileErr error
+				var failed int
 				for i, pb := range job.fb.previews {
 					fmt.Fprintf(os.Stderr, "[worker %d] Capturing %s (preview %d)\n",
 						workerIdx, filepath.Base(job.fb.file), i)
 					png, err := captureWithSession(ctx, sess, job.fb.file, i, opts)
 					if err != nil {
-						fileErr = err
+						fileErr, failed = err, i
 						break // retry the whole file
 					}
 					resultMu.Lock()
@@ -183,7 +184,7 @@ func runParallelCapture(ctx context.Context, opts ReportOptions, blocks []fileBl
 					queue.Finish()
 
 					if failFast {
-						firstErr.CompareAndSwap(nil, &errBox{err: fileErr})
+						firstErr.CompareAndSwap(nil, &errBox{err: fmt.Errorf("capturing %s preview %d: %w", filepath.Base(job.fb.file), failed, fileErr)})
 					}
 					continue
 				}
@@ -209,7 +210,7 @@ func runParallelCapture(ctx context.Context, opts ReportOptions, blocks []fileBl
 		}
 	}
 
-	var merged captureResult
+	merged := captureResult{stopped: stopErr}
 	for fileIdx, fileResults := range results {
 		for prevIdx, o := range fileResults {
 			switch {
@@ -254,8 +255,7 @@ func runReportPNGParallel(ctx context.Context, opts ReportOptions, blocks []file
 
 	result := runParallelCapture(ctx, opts, blocks, preparer, out, true)
 	if len(result.failures) > 0 {
-		f := result.failures[0]
-		return fmt.Errorf("capturing %s preview %d: %w", filepath.Base(f.file), f.index, f.err)
+		return result.stopped
 	}
 
 	for _, c := range result.captures {

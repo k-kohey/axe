@@ -84,6 +84,7 @@ type captureFailure struct {
 type captureResult struct {
 	captures []reportCapture
 	failures []captureFailure
+	stopped  error // why the report did not go on
 }
 
 // escapeMDTableCell escapes characters that would break a Markdown table cell.

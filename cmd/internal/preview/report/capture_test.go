@@ -411,6 +411,25 @@ func TestReport_PNGStopsAtFirstFailure(t *testing.T) {
 	})
 }
 
+func TestReport_PNGNamesThePreviewThatFailed(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		sims := &fakeSimulators{t: t}
+		sims.show = func(_ context.Context, _ int, preview string) error {
+			if preview == "A.swift#0" {
+				return errCrash // and the report tries it again, or would do so
+			}
+			time.Sleep(100 * time.Millisecond)
+			return &codegen.PreviewError{Message: "not available"}
+		}
+		opts := ReportOptions{Format: "png", Output: t.TempDir()}
+		err := writeReport(t.Context(), opts, []fileBlocks{swiftFile("A.swift", ""), swiftFile("B.swift", "")}, nil, nil, sims.outside())
+		if err == nil || !strings.Contains(err.Error(), "B.swift") || strings.Contains(err.Error(), "A.swift") {
+			t.Errorf("error = %v, want that of B.swift", err)
+		}
+	})
+}
+
 func TestReport_WithoutSimulator(t *testing.T) {
 	broken := errors.New("cannot boot")
 	for name, breakThem := range map[string]func(*fakeSimulators){
