@@ -941,8 +941,8 @@ type IndexFileData struct {
 	DefinedTypeNames    []string               `protobuf:"bytes,4,rep,name=defined_type_names,json=definedTypeNames,proto3" json:"defined_type_names,omitempty"`
 	ModuleName          string                 `protobuf:"bytes,5,opt,name=module_name,json=moduleName,proto3" json:"module_name,omitempty"` // Swift module this file belongs to (e.g. "TodoApp", "DSComponents")
 	// Other files that define or extend the types which this file defines or extends, except for
-	// types from outside of the project, and those with extensions whose members this file uses,
-	// whatever they extend.
+	// types from outside of the project, and those that declare what this file uses in an extension,
+	// whatever it extends, or at the top level.
 	RelatedFiles  []string `protobuf:"bytes,6,rep,name=related_files,json=relatedFiles,proto3" json:"related_files,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

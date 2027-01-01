@@ -282,14 +282,14 @@ struct Hoge: Titled {
 	checkDependencies(t, index, filepath.Join(dir, "External.swift"), -1)
 }
 
-// Nearly every file uses types like String, so a file with an extension of them only matters where its
-// members are used.
-func TestLoadIndexStore_FindsUsedMembersOfExtensions(t *testing.T) {
+// No type leads to these declarations. Nearly every file uses types like String, so a file with an
+// extension of them only matters where its members are used.
+func TestLoadIndexStore_FindsUsedDeclarations(t *testing.T) {
 	t.Parallel()
 	titled, store := indexSource(t, "protocol Titled { var title: String { get } }\n")
 	dir := filepath.Dir(titled)
 	files := []string{titled}
-	members := []struct{ name, extension, use string }{
+	declarations := []struct{ name, source, use string }{
 		{"Property", "extension String { var hogeProperty: Int { count } }", `let property = "".hogeProperty`},
 		{"Method", "extension String { func hogeMethod() {} }", `func method() { "".hogeMethod() }`},
 		{"Static", "extension Int { static var hogeStatic: Int { 1 } }", "let number: Int = .hogeStatic"},
@@ -304,11 +304,17 @@ func TestLoadIndexStore_FindsUsedMembersOfExtensions(t *testing.T) {
 		{"OwnProtocol", "extension Titled { func hogeTitled() {} }", "func show(_ titled: some Titled) { titled.hogeTitled() }"},
 		{"Default", "extension Titled { var title: String { \"\" } }", "struct Hoge: Titled {}"},
 		{"OutsideDefault", "extension CustomStringConvertible { var description: String { \"\" } }", "struct Fuga: CustomStringConvertible {}"},
+		{"NestedTypeAlias", "extension Int { typealias HogeNested = Int }", "let nested: Int.HogeNested = 1"},
+		{"TypeAlias", "typealias HogeAlias = Int", "let aliased: HogeAlias = 1"},
+		{"Function", "func hogeFunction() -> Int { 1 }", "let returned = hogeFunction()"},
+		{"OperatorFunction", "func * (a: String, b: Int) -> String { a }", `let repeated = "a" * 2`},
+		{"Constant", "let hogeConstant = 1", "let constant = hogeConstant"},
+		{"Variable", "var hogeVariable: Int { get { 1 } set {} }", "func setVariable() { hogeVariable = 1 }"},
 	}
-	for _, member := range members {
+	for _, d := range declarations {
 		files = append(files,
-			writeTemp(t, dir, member.name+".swift", member.extension+"\n"),
-			writeTemp(t, dir, "Uses"+member.name+".swift", member.use+"\n"))
+			writeTemp(t, dir, d.name+".swift", d.source+"\n"),
+			writeTemp(t, dir, "Uses"+d.name+".swift", d.use+"\n"))
 	}
 	unrelated := writeTemp(t, dir, "Unrelated.swift", "extension Int { var unused: Int { 1 } }\nlet text = String(1).uppercased()\nlet array = [1, 2].count\n")
 	// The call names the requirement, which only leads to the implementations through the types.
@@ -319,8 +325,8 @@ func TestLoadIndexStore_FindsUsedMembersOfExtensions(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, member := range members {
-		checkDependencies(t, index, filepath.Join(dir, "Uses"+member.name+".swift"), 1, member.name+".swift")
+	for _, d := range declarations {
+		checkDependencies(t, index, filepath.Join(dir, "Uses"+d.name+".swift"), 1, d.name+".swift")
 	}
 	checkDependencies(t, index, unrelated, -1)
 	checkDependencies(t, index, generic, 1, "UsesDefault.swift")
