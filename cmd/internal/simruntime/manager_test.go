@@ -510,25 +510,25 @@ func TestNew_StopsOrphans(t *testing.T) {
 	}
 }
 
-// Shutdown also deletes simulators that were not used for weeks, as they take a lot of space.
+// Shutdown also deletes simulators that axe has made and that were not used for weeks, as they take a
+// lot of space. Those that were there before belong to the user.
 func TestShutdown_DeletesSimulatorsThatNobodyUses(t *testing.T) {
 	t.Parallel()
 	withFakeMac(t, func(t *testing.T, mac *fakeMac) {
-		use := func() {
-			m := mac.manager(false)
+		m := mac.manager(false)
+		for range 3 { // one more than there are simulators
 			if _, err := m.CreateSession(t.Context(), CreateSessionRequest{DeviceType: testDeviceType, Runtime: testRuntime}); err != nil {
 				t.Fatal(err)
 			}
-			m.Shutdown(t.Context())
 		}
-		use()
+		m.Shutdown(t.Context())
 		if len(mac.deleted) > 0 {
 			t.Errorf("deleted %v right after the use", mac.deleted)
 		}
 		time.Sleep(60 * 24 * time.Hour)
 		mac.manager(false).Shutdown(t.Context())
-		if !slices.Equal(mac.deleted, []string{testUDID}) {
-			t.Errorf("deleted %v, want the one that was not used for 60 days", mac.deleted)
+		if !slices.Equal(mac.deleted, []string{cloneUDID}) {
+			t.Errorf("deleted %v, want only the one that axe has made", mac.deleted)
 		}
 	})
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -19,6 +20,7 @@ import (
 const (
 	testUDID       = "DEVICE-1"
 	otherUDID      = "DEVICE-2"
+	cloneUDID      = "DEVICE-3" // once it is made
 	testDeviceType = "com.apple.CoreSimulator.SimDeviceType.iPhone-16-Pro"
 	testRuntime    = "com.apple.CoreSimulator.SimRuntime.iOS-18-0"
 	testBundleID   = "axe.com.example.Hoge"
@@ -300,7 +302,7 @@ func (f *fakeMac) ListDevices(_ context.Context, setPath string) ([]platform.Sim
 		return nil, err
 	}
 	var devices []platform.SimDevice
-	for _, udid := range []string{testUDID, otherUDID} {
+	for _, udid := range slices.Sorted(maps.Keys(f.simulators)) {
 		state := "Shutdown"
 		if f.simulators[udid].booted {
 			state = "Booted"
@@ -328,7 +330,17 @@ func (f *fakeMac) ListDeviceTypes(context.Context) ([]byte, error) {
 	return fmt.Appendf(nil, `{"devicetypes":[{"identifier":%q,"name":"iPhone 16 Pro"}]}`, testDeviceType), nil
 }
 
+func (f *fakeMac) Clone(context.Context, string, string, string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.simulators[cloneUDID] = &fakeSimulator{data: f.t.TempDir(), defaults: map[string]string{}}
+	return cloneUDID, nil
+}
+
 func (f *fakeMac) Delete(_ context.Context, udid, _ string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.simulators, udid)
 	f.deleted = append(f.deleted, udid)
 	return nil
 }
