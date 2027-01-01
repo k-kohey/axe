@@ -52,6 +52,9 @@ Websites that you visit cannot use the API through your browser. For that, the H
 rejects requests that another website makes, and connections from this Mac that do not use
 `localhost` or an IP address as the host name.
 
+This protection is complete only on a loopback address such as the default. On other addresses the
+server accepts every host name, so a website can still get through with DNS rebinding.
+
 Use a custom CoreSimulator device set:
 
 ```sh

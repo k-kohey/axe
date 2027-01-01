@@ -59,7 +59,8 @@ func TestHTTPRejectsRequestsOfWebsites(t *testing.T) {
 	}
 }
 
-// Who lets other machines connect may give the Mac any name.
+// Who lets other machines connect may give the Mac any name. This leaves DNS rebinding possible there,
+// which the README says.
 func TestHTTPAcceptsNamesFromTheNetwork(t *testing.T) {
 	t.Parallel()
 	req := httptest.NewRequest(http.MethodGet, "http://mac.local:3977/v1/health", nil)
