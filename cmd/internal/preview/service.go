@@ -305,9 +305,6 @@ func runServeWithDeps(ctx context.Context, pc ProjectConfig, rules *nethook.Rule
 	if err != nil {
 		return fmt.Errorf("resolving device set path: %w", err)
 	}
-	if err := os.MkdirAll(deviceSetPath, 0o755); err != nil {
-		return fmt.Errorf("creating device set directory: %w", err)
-	}
 
 	runtime, err := deps.newRuntime(ctx, deviceSetPath)
 	if err != nil {

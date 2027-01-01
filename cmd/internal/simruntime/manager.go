@@ -91,6 +91,11 @@ func New(ctx context.Context, opts ...Option) (*RuntimeManager, error) {
 	for _, opt := range opts {
 		opt(m)
 	}
+	if m.deviceSetPath != "" { // simctl does not create it
+		if err := os.MkdirAll(m.deviceSetPath, 0o755); err != nil {
+			return nil, fmt.Errorf("creating device set directory: %w", err)
+		}
+	}
 	m.pool = platform.NewDevicePool(m.simctl, m.deviceSetPath, m.reuse)
 	if !m.skipOrphanCleanup {
 		if err := m.pool.CleanupOrphans(ctx); err != nil {

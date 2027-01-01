@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"os"
 	"os/exec"
 	"time"
 
@@ -58,9 +57,6 @@ func prepareSimulators(ctx context.Context, opts ReportOptions, preparer *build.
 		}
 		if cfg.DeviceSetPath, err = platform.AxeDeviceSetPath(); err != nil {
 			return nil, nil, err
-		}
-		if err := os.MkdirAll(cfg.DeviceSetPath, 0o755); err != nil {
-			return nil, nil, fmt.Errorf("creating device set directory: %w", err)
 		}
 		if _, err := preparer.Prepare(ctx); err != nil {
 			return nil, nil, err

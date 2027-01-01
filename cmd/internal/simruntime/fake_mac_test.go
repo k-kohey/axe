@@ -296,6 +296,9 @@ func (f *fakeMac) ListDevices(_ context.Context, setPath string) ([]platform.Sim
 	if setPath != f.setPath {
 		return nil, fmt.Errorf("unknown device set %q", setPath)
 	}
+	if _, err := os.Stat(setPath); err != nil {
+		return nil, err
+	}
 	var devices []platform.SimDevice
 	for _, udid := range []string{testUDID, otherUDID} {
 		state := "Shutdown"

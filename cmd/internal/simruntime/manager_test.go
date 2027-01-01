@@ -14,6 +14,17 @@ import (
 	"time"
 )
 
+// On a Mac where axe has never run, there is no device set, and simctl does not create one.
+func TestManager_FirstUse(t *testing.T) {
+	t.Parallel()
+	withFakeMac(t, func(t *testing.T, mac *fakeMac) {
+		mac.setPath = filepath.Join(t.TempDir(), "axe", "Simulator Devices")
+		m := mac.manager(false)
+		defer m.Shutdown(t.Context())
+		mac.create(m)
+	})
+}
+
 func TestSession_WithoutReuse(t *testing.T) {
 	t.Parallel()
 	withFakeMac(t, func(t *testing.T, mac *fakeMac) {
