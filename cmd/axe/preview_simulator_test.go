@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -29,6 +30,13 @@ func useSimulators(t *testing.T, udids ...string) *fakeSimctl {
 	t.Helper()
 	emptyDirectory(t)
 	replaceBackend(t)
+	deviceSet, err := platform.AxeDeviceSetPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(deviceSet, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	simctl := &fakeSimctl{}
 	for i, udid := range udids {
 		simctl.simulators = append(simctl.simulators, platform.SimDevice{
