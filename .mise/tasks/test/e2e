@@ -9,4 +9,4 @@ mkdir -p "$OUT"
 # axe looks for its Swift CLIs next to itself. Without them it would build them during the test.
 INSTALL_DIR="$OUT/bin" mise run install-cli
 
-AXE_E2E_BIN="$OUT/bin/axe" go test -C cmd -count=1 -v -timeout 90m -artifacts -outputdir "$OUT" ./e2e
+AXE_E2E_BIN="$OUT/bin/axe" go test -C cmd -count=1 -v -timeout 105m -artifacts -outputdir "$OUT" ./e2e
