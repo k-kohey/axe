@@ -24,21 +24,36 @@ func gitOutput(ctx context.Context, args ...string) (string, error) {
 	return strings.TrimSuffix(string(out), "\n"), nil
 }
 
-func affectedFiles(ctx context.Context, ref string, pc build.ProjectConfig, dirs build.ProjectDirs, preparer *build.Preparer) ([]fileBlocks, map[string][]string, error) {
-	root, err := gitOutput(ctx, "rev-parse", "--show-toplevel")
+// swiftChanges returns the root of the Git repository, the tracked Swift files in it, and those of
+// them that differ between rev and the working tree. The paths are relative to the root.
+func swiftChanges(ctx context.Context, rev string) (root string, tracked, changed []string, err error) {
+	root, err = gitOutput(ctx, "rev-parse", "--show-toplevel")
 	if err != nil {
-		return nil, nil, err
+		return "", nil, nil, err
 	}
-	rev, err := gitOutput(ctx, "rev-parse", "--verify", "--end-of-options", ref+"^{commit}")
+	commit, err := gitOutput(ctx, "rev-parse", "--verify", "--end-of-options", rev+"^{commit}")
 	if err != nil {
-		return nil, nil, fmt.Errorf("invalid revision %q: %w", ref, err)
+		return "", nil, nil, fmt.Errorf("invalid revision %q: %w", rev, err)
 	}
-	diff, err := gitOutput(ctx, "-C", root, "diff", "--no-renames", "--name-only", "-z", rev, "--", "*.swift")
-	if err != nil || diff == "" {
-		return nil, nil, err
-	}
-	paths, err := gitOutput(ctx, "-C", root, "ls-files", "-z", "--", "*.swift")
+	diff, err := gitOutput(ctx, "-C", root, "diff", "--no-renames", "--name-only", "-z", commit, "--", "*.swift")
 	if err != nil {
+		return "", nil, nil, err
+	}
+	files, err := gitOutput(ctx, "-C", root, "ls-files", "-z", "--", "*.swift")
+	if err != nil {
+		return "", nil, nil, err
+	}
+	paths := func(out string) []string {
+		return strings.FieldsFunc(out, func(r rune) bool { return r == 0 })
+	}
+	return root, paths(files), paths(diff), nil
+}
+
+// affectedFiles returns the files whose previews use a Swift file that has changed since rev, and
+// these changes for each of them.
+func affectedFiles(ctx context.Context, rev string, pc build.ProjectConfig, dirs build.ProjectDirs, preparer *build.Preparer) ([]fileBlocks, map[string][]string, error) {
+	root, tracked, changed, err := swiftChanges(ctx, rev)
+	if err != nil || len(changed) == 0 {
 		return nil, nil, err
 	}
 	// xcodebuild runs in a process group of its own, so Ctrl-C does not reach it. The other steps
@@ -58,7 +73,7 @@ func affectedFiles(ctx context.Context, ref string, pc build.ProjectConfig, dirs
 	if err != nil {
 		return nil, nil, err
 	}
-	return selectAffected(ctx, root, strings.Split(strings.TrimSuffix(paths, "\x00"), "\x00"), strings.Split(strings.TrimSuffix(diff, "\x00"), "\x00"), cache, result.Settings)
+	return selectAffected(ctx, root, tracked, changed, cache, result.Settings)
 }
 
 // The reader's typeFileMap keeps only one path per name. Include every
