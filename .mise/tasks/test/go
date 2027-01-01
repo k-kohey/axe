@@ -1,12 +1,6 @@
 #!/usr/bin/env bash
 #MISE description="Run Go tests"
-#MISE depends=["proto"]
+#MISE depends=["proto", "build-swift-tools"]
 
 set -euo pipefail
-
-# Build and cache the Swift tools before running all tests.
-# Without this, multiple test packages would try to build it in parallel,
-# each triggering a slow swift-syntax compilation (10+ min on CI).
-go test -C cmd -run='^TestBuildSwiftTools$' -count=1 -timeout 20m ./internal/preview/analysis/
-
-go test -C cmd ./... -cover
+go test -C cmd ./... -cover -timeout 15m

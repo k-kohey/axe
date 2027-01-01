@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+#MISE description="Build the Swift tools that the Go tests use, unless axe's cache has them"
+
+set -euo pipefail
+
+# Without this, several test packages would want to build the tools at the same time, and their
+# timeouts do not allow for that.
+go test -C cmd -run='^TestBuildSwiftTools$' -count=1 -timeout 20m ./internal/preview/analysis/
