@@ -24,6 +24,10 @@ import (
 //     picked, so versions that are idle now but were used recently (another
 //     worktree, for example) are kept too.
 //
+// Development builds of axe also keep the directories in which swift builds (see
+// openSharedSwiftBuildDir). They are trimmed in the same way, but whoever builds
+// in one holds an exclusive flock on it.
+//
 // axe binaries older than this scheme ignore both and still remove every other
 // version when they build.
 
@@ -57,9 +61,14 @@ func retainSwiftCacheLease(dir *os.File) {
 // leaseSwiftCacheVersion creates dir if needed, locks it against removal and
 // records the use. The lock is held until the returned file is closed.
 func leaseSwiftCacheVersion(dir string) (*os.File, error) {
-	deadline := time.Now().Add(swiftCacheLockTimeout)
-	for {
-		f, err := tryLeaseSwiftCacheVersion(dir)
+	return lockSwiftCacheDir(dir, syscall.LOCK_SH, swiftCacheLockTimeout)
+}
+
+// lockSwiftCacheDir is leaseSwiftCacheVersion for any mode of flock.
+func lockSwiftCacheDir(dir string, mode int, timeout time.Duration) (*os.File, error) {
+	deadline := time.Now().Add(timeout)
+	for attempt := 0; ; attempt++ {
+		f, err := tryLockSwiftCacheDir(dir, mode)
 		if err != nil {
 			return nil, fmt.Errorf("locking cache dir %s: %w", dir, err)
 		}
@@ -71,15 +80,18 @@ func leaseSwiftCacheVersion(dir string) (*os.File, error) {
 			return f, nil
 		}
 		if time.Now().After(deadline) {
-			return nil, fmt.Errorf("timed out waiting for the removal of cache dir %s", dir)
+			return nil, fmt.Errorf("timed out waiting for another process that uses cache dir %s", dir)
+		}
+		if attempt == 0 && mode == syscall.LOCK_EX {
+			fmt.Fprintln(os.Stderr, "Waiting for another build of the Swift tools...")
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
 }
 
-// tryLeaseSwiftCacheVersion returns nil without an error when dir is being
-// removed by another process and the caller should try again.
-func tryLeaseSwiftCacheVersion(dir string) (*os.File, error) {
+// tryLockSwiftCacheDir returns nil without an error when another process has a
+// conflicting lock or removes dir, and the caller should try again.
+func tryLockSwiftCacheDir(dir string, mode int) (*os.File, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
@@ -90,15 +102,9 @@ func tryLeaseSwiftCacheVersion(dir string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	leased := false
-	defer func() {
-		if !leased {
-			_ = f.Close()
-		}
-	}()
-
-	leased, err = lockCurrentDir(f, dir, syscall.LOCK_SH)
-	if err != nil || !leased {
+	locked, err := lockCurrentDir(f, dir, mode)
+	if err != nil || !locked {
+		_ = f.Close()
 		return nil, err
 	}
 	return f, nil
@@ -143,9 +149,9 @@ func tryFlock(f *os.File, mode int) (bool, error) {
 	}
 }
 
-// trimSwiftCache removes the versions under root that no process uses and that
-// were last picked more than maxIdle ago. Failures are only logged: a leftover
-// version is harmless and the next build tries again.
+// trimSwiftCache removes the versions and build directories under root that no
+// process uses and that were last picked more than maxIdle ago. Failures are
+// only logged: a leftover is harmless and the next build tries again.
 func trimSwiftCache(root string, maxIdle time.Duration) {
 	entries, err := os.ReadDir(root)
 	if err != nil {
