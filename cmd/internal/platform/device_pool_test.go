@@ -254,6 +254,7 @@ func TestAcquireUDID(t *testing.T) {
 		{"left running, for a session that wants a fresh one", device("A", stateBooted), time.Minute, nil, false},
 		{"idle time is over", device("A", stateBooted), -time.Minute, reuse, false},
 		{"left by a process that crashed", device("A", stateBooted), 0, reuse, false},
+		{"left running, but the Mac was restarted", device("A", stateShutdown), time.Minute, reuse, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -275,6 +276,18 @@ func TestAcquireUDID(t *testing.T) {
 				t.Error("the device in use is still recorded as idle")
 			}
 		})
+	}
+}
+
+func TestAcquireUDID_UnreadableLease(t *testing.T) {
+	t.Parallel()
+	simctl := newFakeSimctl(t, device("A", stateBooted))
+	if err := os.WriteFile(filepath.Join(simctl.setPath, "A.idle"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := NewDevicePool(simctl, simctl.setPath, reuse).Acquire(t.Context(), testDeviceType, testRuntime)
+	if want := (AcquiredDevice{UDID: "A"}); err != nil || got != want {
+		t.Errorf("Acquire() = %+v, %v, want %+v", got, err, want)
 	}
 }
 
@@ -608,9 +621,7 @@ func TestGarbageCollect_AfterAcquireUDID(t *testing.T) {
 		if _, err := pool.AcquireUDID(t.Context(), udid); err != nil {
 			t.Fatal(err)
 		}
-		if err := pool.Release(t.Context(), udid, false); err != nil {
-			t.Fatal(err)
-		}
+		pool.locks.Unlock(udid) // as the OS does if the session crashes
 	}
 
 	pool.GarbageCollect(t.Context())

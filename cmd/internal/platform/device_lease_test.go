@@ -78,6 +78,17 @@ func TestExpireIdleDevice(t *testing.T) {
 	}
 }
 
+func TestExpireIdleDevice_ShutdownFails(t *testing.T) {
+	t.Parallel()
+	simctl := newFakeSimctl(t, device("A", stateBooted))
+	simctl.fail["Shutdown"] = true
+	grantLease(t, simctl.setPath, "A", -time.Second)
+	if err := ExpireIdleDevice(t.Context(), simctl, simctl.setPath, "A"); !errors.Is(err, errSimctl) {
+		t.Errorf("error = %v, want that of simctl", err)
+	}
+	wantLocked(t, simctl.setPath, map[string]bool{"A": false})
+}
+
 func TestExpireIdleDevice_NotBeforeItsTime(t *testing.T) {
 	t.Parallel()
 	simctl := newFakeSimctl(t, device("A", stateBooted))
