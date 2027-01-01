@@ -1012,7 +1012,7 @@ func (x *StreamStatus) GetDiagnostic() string {
 	return ""
 }
 
-// InputStatus is sent when input stops to reach the app, and when it does again.
+// InputStatus is sent for every touch or text that does not reach the app, and when one does again.
 type InputStatus struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Error         string                 `protobuf:"bytes,1,opt,name=error,proto3" json:"error,omitempty"` // why it does not, or empty

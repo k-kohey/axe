@@ -70,7 +70,11 @@ export interface TouchEvent {
 }
 
 export interface TextEvent {
-  /** single character */
+  /**
+   * Any text, which goes into the text field that has the focus. Without one, the app gets it as keys,
+   * for which only the characters of a US keyboard work. "\n" and "\b" are always the keys Return and
+   * Delete.
+   */
   value: string;
 }
 
@@ -86,6 +90,7 @@ export interface Event {
   streamStatus?: StreamStatus | undefined;
   protocolError?: ProtocolError | undefined;
   hello?: Hello | undefined;
+  inputStatus?: InputStatus | undefined;
 }
 
 /** Frame contains a base64-encoded JPEG preview image. */
@@ -123,6 +128,17 @@ export interface StreamStatus {
    * The simulator boots during the build, so "booting" can come again after "building".
    */
   phase: string;
+  /**
+   * What is wrong, for the user to read: with "build_failed" why the code does not compile, with
+   * "running" why the app cannot show the preview. Empty if nothing is, or with other phases.
+   */
+  diagnostic: string;
+}
+
+/** InputStatus is sent for every touch or text that does not reach the app, and when one does again. */
+export interface InputStatus {
+  /** why it does not, or empty */
+  error: string;
 }
 
 /**

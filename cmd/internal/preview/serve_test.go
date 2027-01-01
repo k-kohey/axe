@@ -141,7 +141,7 @@ func newServeFixture(t *testing.T, configure func(*serveFixture)) *serveFixture 
 					if err != nil {
 						t.Error(err)
 					}
-					_, _ = fmt.Fprintln(conn, f.onText(string(text)))
+					_, _ = fmt.Fprintln(conn, f.onText(string(text))) //nolint:gosec // G705 false positive: a socket, not HTML
 				} else if f.onLoad != "" {
 					_, _ = fmt.Fprintln(conn, f.onLoad)
 				} else {

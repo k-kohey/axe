@@ -113,7 +113,7 @@ message StreamStatus {
   string diagnostic = 2;
 }
 
-// InputStatus is sent when input stops to reach the app, and when it does again.
+// InputStatus is sent for every touch or text that does not reach the app, and when one does again.
 message InputStatus {
   string error = 1;  // why it does not, or empty
 }

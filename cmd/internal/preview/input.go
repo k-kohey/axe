@@ -25,10 +25,11 @@ func queueInput(queue chan<- *pb.Input, input *pb.Input) {
 }
 
 // forwardInput sends queued events to the simulator in order, until ctx is done. It runs
-// beside the event loop, which is busy for many seconds during a rebuild. It calls report with the
-// first error, and with nil once input works again.
+// beside the event loop, which is busy for many seconds during a rebuild. It calls report once for
+// every touch or text that fails, and with nil when one arrives after that.
 func forwardInput(ctx context.Context, queue <-chan *pb.Input, hid inputHandler, report func(error)) {
 	var failing, touching bool
+	var reported bool // for the current touch or text
 	for {
 		var input *pb.Input
 		select {
@@ -38,6 +39,9 @@ func forwardInput(ctx context.Context, queue <-chan *pb.Input, hid inputHandler,
 		}
 		if hid == nil {
 			continue
+		}
+		if input.GetTouchDown() != nil || input.GetText() != nil {
+			reported = false
 		}
 		err := hid.HandleInput(ctx, input)
 		if ctx.Err() != nil {
@@ -52,10 +56,10 @@ func forwardInput(ctx context.Context, queue <-chan *pb.Input, hid inputHandler,
 		switch {
 		case err != nil:
 			slog.Warn("Input failed", "err", err)
-			if !failing {
+			if !reported {
 				report(err)
 			}
-			failing = true
+			failing, reported = true, true
 		case arrived && failing:
 			report(nil)
 			failing = false

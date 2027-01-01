@@ -142,7 +142,7 @@ func sendHID(stream pb.CompanionService_HidClient, event *pb.HIDEvent) error {
 func endHID(stream pb.CompanionService_HidClient) error {
 	_, err := stream.CloseAndRecv()
 	if err != nil && strings.Contains(err.Error(), "SimulatorKit is required") {
-		return fmt.Errorf("%w (idb_companion is too old for the selected Xcode; run: brew upgrade idb-companion)", err)
+		return fmt.Errorf("idb_companion is too old for the selected Xcode; run: brew upgrade idb-companion (%w)", err)
 	}
 	return err
 }

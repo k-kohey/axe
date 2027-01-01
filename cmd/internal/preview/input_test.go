@@ -146,7 +146,8 @@ func TestForwardInput_ReportsWhetherInputArrives(t *testing.T) {
 		want   []error
 	}{
 		"all arrives":                    {[]*pb.Input{down, up, text}, []error{nil, nil, nil}, nil},
-		"once per failure":               {[]*pb.Input{down, move, up, down, up}, []error{nil, refused, other, nil, refused}, []error{refused}},
+		"once per touch":                 {[]*pb.Input{down, move, up, down, up}, []error{nil, refused, other, nil, other}, []error{refused, other}},
+		"every text":                     {[]*pb.Input{text, text}, []error{refused, refused}, []error{refused, refused}},
 		"a touch arrives again":          {[]*pb.Input{down, up, down, up, down, up}, []error{nil, refused, nil, nil, nil, nil}, []error{refused, nil}},
 		"text arrives":                   {[]*pb.Input{down, up, text}, []error{nil, refused, nil}, []error{refused, nil}},
 		"without a finger on the screen": {[]*pb.Input{down, move, up}, []error{refused, nil, nil}, []error{refused}},
