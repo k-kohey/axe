@@ -1,6 +1,10 @@
+import base64
+from contextlib import redirect_stdout
+import io
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -39,70 +43,155 @@ def git(*args):
     return subprocess.run(["git", *identity, *args], check=True, capture_output=True, text=True).stdout.strip()
 
 
-class ReviewTest(unittest.TestCase):
-    def test_diff(self):
+class FakeGitHub:
+    """Answers the calls of gh, and keeps what it is told to create."""
+
+    def __init__(self, head="head", comments=()):
+        self.head, self.comments = head, list(comments)
+        self.blobs, self.trees, self.commits, self.refs = [], [], [], {}
+
+    def __call__(self, args, input=None, text=False):
+        endpoint = args[2].removeprefix("repos/demo/app/")
+        if endpoint == "pulls/5":
+            return self.head + "\n"
+        method = args[args.index("-X") + 1]
+        if (endpoint, method) == ("pulls/5/comments", "GET"):
+            half = len(self.comments) // 2
+            return json.dumps([self.comments[:half], self.comments[half:]]).encode()  # two pages
+        data = json.loads(input)
+        created = {}
+        if endpoint == "git/blobs":
+            self.blobs.append(base64.b64decode(data["content"]))
+            created = {"sha": len(self.blobs) - 1}
+        elif endpoint == "git/trees":
+            self.trees.append({entry["path"]: self.blobs[entry["sha"]] for entry in data["tree"]})
+            created = {"sha": len(self.trees) - 1}
+        elif endpoint == "git/commits":
+            self.commits.append(self.trees[data["tree"]])
+            created = {"sha": f"commit{len(self.commits) - 1}"}
+        elif endpoint == "git/refs":
+            self.refs[data["ref"]] = data["sha"]
+        elif endpoint == "pulls/5/comments":
+            self.comments.append(data | {"user": {"login": "github-actions[bot]"}})
+        else:
+            raise AssertionError(f"Unexpected request: {method} {endpoint}")
+        return json.dumps(created).encode()
+
+    def images(self, comment):
+        """The images that a reader of the comment sees."""
+        links = re.findall(r'src="https://github.com/demo/app/blob/commit(\d+)/([^"?]+)\?raw=true"', comment["body"])
+        return [self.commits[int(commit)][path] for commit, path in links]
+
+
+class AnchorTest(unittest.TestCase):
+    def test_anchor(self):
         diff = "@@ -2,1 +3,2 @@\n-old\n+new\n #Preview\n@@ -30 +31 @@\n-old\n+new"
-        self.assertEqual(review.anchor_line(diff, 4), 4)
-        self.assertEqual(review.anchor_line(diff, 22), 31)
+        for preview, line in ((3, 3), (4, 4), (5, 3), (16, 3), (22, 31), (99, 31)):
+            with self.subTest(preview=preview):
+                self.assertEqual(review.anchor_line(diff, preview), line)
+
+    def test_nothing_to_anchor_to(self):
         self.assertIsNone(review.anchor_line("@@ -1 +0,0 @@\n-old", 20))
+        self.assertIsNone(review.anchor_line("", 20))
 
-    @patch.dict(review.env, GITHUB_REPOSITORY="demo/app", GITHUB_RUN_ID="7", GITHUB_RUN_ATTEMPT="1")
-    @patch("review.subprocess.check_output")
-    def test_comment(self, gh):
-        with tempfile.TemporaryDirectory() as tmp:
-            directory = Path(tmp).resolve()
+
+class CommentTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.directory = Path(tmp.name).resolve()
+        self.github = FakeGitHub()
+
+    def report(self, *entries):
+        """Writes a report with an own image for each screenshot."""
+        for i, entry in enumerate(entries):
+            entry.setdefault("causes", [])
             for field in ("before", "image"):
-                (directory / f"0-{field}.png").write_bytes(b"\x89PNG\r\n\x1a\n")
-            report = directory / "previews.json"
-            report.write_text(json.dumps([dict(source="Parent.swift", line=15, before=True,
-                                               causes=["A&B.swift"])]))
-            pr = {"number": 5, "head": {"sha": "abc"}}
-            files = {"A&B.swift": "@@ -1 +1,2 @@\n context\n+test"}
-            gh.side_effect = ["abc", b"[[]]", b'{"sha":"1"}', b'{"sha":"2"}', b'{"sha":"3"}',
-                              b'{"sha":"4"}', b"{}", b"{}"]
-            review.comment(pr, files, directory, True)
-            create = gh.call_args_list[-2]
-            self.assertIn("POST", create.args[0])
-            self.assertEqual(json.loads(create.kwargs["input"])["ref"], "refs/heads/axe-previews/pr-5-7-1")
-            data = json.loads(gh.call_args.kwargs["input"])
-            self.assertEqual(data["path"], "A&B.swift")
-            self.assertEqual(data["line"], 2)
-            self.assertEqual(data["body"].count("<img"), 2)
-            self.assertIn("| Before | After |", data["body"])
-            gh.reset_mock()
-            gh.side_effect = ["abc", json.dumps([[dict(body=data["body"], user={"login": "github-actions[bot]"})]])]
-            review.comment(pr, files, directory, True)
-            self.assertEqual(gh.call_count, 2)
-            gh.reset_mock()
-            gh.side_effect = ["new-head"]
-            review.comment(pr, files, directory, True)
-            gh.assert_called_once()
-            self.assertEqual(review.screenshots(directory, {}), ([], {}))
+                (self.directory / f"{i}-{field}.png").write_bytes(PNG + f"{i} {field}".encode())
+        (self.directory / "previews.json").write_text(json.dumps(entries))
 
-    def test_new_preview(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            directory = Path(tmp).resolve()
-            (directory / "0-image.png").write_bytes(b"\x89PNG\r\n\x1a\n")
-            (directory / "previews.json").write_text(json.dumps([dict(source="Test.swift", line=4)]))
-            images, groups = review.screenshots(directory, {"Test.swift": "@@ -2 +4 @@\n+#Preview"})
-            self.assertEqual(len(images), 1)
-            self.assertEqual(groups[("Test.swift", 4)], [("Test.swift", 4, [0])])
+    def comment(self, files, compare=False, run="7"):
+        """Returns the comments that this run adds."""
+        known = len(self.github.comments)
+        with (patch.dict(review.env, GITHUB_REPOSITORY="demo/app", GITHUB_RUN_ID=run, GITHUB_RUN_ATTEMPT="1"),
+              patch("review.subprocess.check_output", self.github), redirect_stdout(io.StringIO())):
+            review.comment({"number": 5, "head": {"sha": "head"}}, files, self.directory, compare)
+        return self.github.comments[known:]
 
-    @patch.dict(review.env, GITHUB_REPOSITORY="demo/app")
-    @patch("review.publish", return_value="abc")
-    @patch("review.subprocess.check_output", return_value="head")
-    def test_comment_on_new_preview(self, _, publish):
-        for compare in (True, False):
-            with tempfile.TemporaryDirectory() as tmp, patch("review.api", return_value=[]) as api:
-                directory = Path(tmp).resolve()
-                (directory / "0-image.png").write_bytes(PNG)
-                (directory / "previews.json").write_text(json.dumps([dict(source="Test.swift", line=4)]))
-                review.comment({"number": 5, "head": {"sha": "head"}},
-                               {"Test.swift": "@@ -2 +4 @@\n+#Preview"}, directory, compare)
-                body = api.call_args.kwargs["body"]
-                self.assertEqual(body.count("<img"), 1)
-                self.assertEqual("| No baseline |" in body, compare)
-                self.assertEqual("Before" in body, compare)
+    def test_comments_on_the_line_of_the_preview(self):
+        self.report(dict(source="Test.swift", line=4), dict(source="Other.swift", line=9))
+        first, second = self.comment({"Test.swift": "@@ -3 +3,2 @@\n context\n+#Preview", "Other.swift": ""})
+
+        self.assertEqual((first["path"], first["line"], first["side"]), ("Test.swift", 4, "RIGHT"))
+        self.assertEqual(first["commit_id"], "head")
+        self.assertEqual(self.github.images(first), [PNG + b"0 image"])
+        # GitHub sends no patch for a large diff.
+        self.assertEqual((second["path"], second["subject_type"]), ("Other.swift", "file"))
+        self.assertNotIn("line", second)
+        self.assertEqual(self.github.images(second), [PNG + b"1 image"])
+        # Without a branch, GitHub would delete the images.
+        self.assertEqual(self.github.refs, {"refs/heads/axe-previews/pr-5-7-1": "commit0"})
+
+    def test_a_changed_view_shows_its_previews_in_other_files(self):
+        self.report(dict(source="Parent.swift", line=15, causes=["Unchanged.swift", "A&B.swift"]),
+                    dict(source="Another.swift", line=3, causes=["A&B.swift"]))
+        (comment,) = self.comment({"A&B.swift": "@@ -1 +1,2 @@\n context\n+test"})
+        self.assertEqual((comment["path"], comment["line"]), ("A&B.swift", 2))
+        self.assertEqual(self.github.images(comment), [PNG + b"0 image", PNG + b"1 image"])
+        self.assertIn("#L15", comment["body"])
+        self.assertIn("#L3", comment["body"])
+
+    def test_compares_with_the_base(self):
+        self.report(dict(source="Test.swift", line=4, before=True), dict(source="New.swift", line=4))
+        changed, new = self.comment({"Test.swift": "", "New.swift": ""}, compare=True)
+        self.assertEqual(self.github.images(changed), [PNG + b"0 before", PNG + b"0 image"])
+        self.assertIn("| Before | After |\n| --- | --- |\n| <img", changed["body"])
+        self.assertEqual(self.github.images(new), [PNG + b"1 image"])
+        self.assertIn("| No baseline | <img", new["body"])
+
+    def test_skips_previews_that_the_pull_request_does_not_affect(self):
+        self.report(dict(source="Test.swift", line=4))
+        self.assertEqual(self.comment({"README.swift": ""}), [])
+        self.assertEqual(self.github.refs, {})
+
+    def test_a_second_run_adds_only_what_is_missing(self):
+        self.report(dict(source="A.swift", line=1), dict(source="B.swift", line=1))
+        files = {"A.swift": "", "B.swift": ""}
+        posted = self.comment(files)
+        self.assertEqual(self.comment(files), [])
+
+        self.github.comments = [posted[0]]
+        (again,) = self.comment(files, run="8")
+        self.assertEqual(again["path"], "B.swift")
+        self.assertEqual(self.github.images(again), [PNG + b"1 image"])
+
+        # Anybody could write the marker.
+        self.github.comments = [comment | {"user": {"login": "somebody"}} for comment in posted]
+        self.assertEqual(len(self.comment(files, run="9")), 2)
+
+    def test_does_not_comment_on_an_outdated_head(self):
+        self.report(dict(source="Test.swift", line=4))
+        self.github.head = "newer"
+        self.assertEqual(self.comment({"Test.swift": ""}), [])
+        self.assertEqual(self.github.refs, {})
+
+    def test_rejects_files_that_are_no_screenshots(self):
+        # The build runs code of the pull request, which can write into the report.
+        files = {"Test.swift": ""}
+        secret = self.directory / "secret"
+        secret.write_bytes(PNG)
+        image = self.directory / "0-image.png"
+
+        self.report(dict(source="Test.swift", line=4))
+        image.write_bytes(b"token")
+        with self.assertRaisesRegex(ValueError, "Invalid screenshot"):
+            self.comment(files)
+
+        image.unlink()
+        image.symlink_to(secret)
+        with self.assertRaisesRegex(ValueError, "Unexpected screenshot path"):
+            self.comment(files)
+        self.assertEqual(self.github.blobs, [])
 
 
 class MainTest(unittest.TestCase):
