@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -35,6 +36,8 @@ image = "axe_swiftui_preview_report_assets/Test.png"
 entry = dict(source="Test.swift", line=4, image=image, causes=["Test.swift"])
 if "--baseline" in sys.argv:
     entry["before"] = image
+if view == "escape":
+    entry["image"] = "axe_swiftui_preview_report_assets/../../secret"
 (report / "previews.json").write_text(json.dumps([] if view == "no previews" else [entry]))
 """
 
@@ -251,15 +254,16 @@ class MainTest(unittest.TestCase):
         self.base, self.head = self.commit(base), self.commit(head)
         git("checkout", "-q", "--detach")  # like actions/checkout with a SHA
 
-    def run_main(self, command, compare=False, repo="demo/app"):
+    def run_main(self, command, compare=False, repo="demo/app", **environment):
         event, output = self.tmp / "event.json", self.tmp / "output"
         event.write_text(json.dumps({"pull_request": {
             "number": 5, "base": {"sha": self.base},
             "head": {"sha": self.head, "repo": {"full_name": repo}}}}))
         output.write_text("")
-        with patch.dict(review.env, GITHUB_EVENT_NAME="pull_request", GITHUB_EVENT_PATH=str(event),
-                        GITHUB_OUTPUT=str(output), GITHUB_REPOSITORY="demo/app",
-                        RUNNER_TEMP=str(self.tmp), COMPARE=str(compare).lower()):
+        environment = dict(GITHUB_EVENT_NAME="pull_request", GITHUB_EVENT_PATH=str(event),
+                           GITHUB_OUTPUT=str(output), GITHUB_REPOSITORY="demo/app",
+                           RUNNER_TEMP=str(self.tmp), COMPARE=str(compare).lower()) | environment
+        with patch.dict(review.env, environment):
             review.main(command)
         return output.read_text()
 
@@ -346,9 +350,75 @@ class MainTest(unittest.TestCase):
         self.assertEqual(self.run_main("capture"), "")
         self.assertFalse((self.tmp / "axe-report").exists())
 
+    def test_inputs_reach_axe_as_they_are(self):
+        self.commit_both()
+        self.run_main("capture", PROJECT="my apps/$(id).xcodeproj", WORKSPACE="", SCHEME="--help")
+        (_, _, args), = self.calls()
+        self.assertIn("--project=my apps/$(id).xcodeproj", args)
+        self.assertIn("--scheme=--help", args)
+        self.assertNotIn("--workspace", " ".join(args))
+
+    def test_takes_images_only_from_the_report(self):
+        (self.tmp / "secret").write_bytes(PNG)
+        self.commit_both(head="escape")
+        with self.assertRaisesRegex(ValueError, "Unexpected report path"):
+            self.run_main("capture")
+
+    def test_needs_the_head_of_the_pull_request(self):
+        self.commit_both()
+        git("checkout", "-q", self.base)  # actions/checkout uses a merge commit by default
+        with self.assertRaisesRegex(ValueError, "Check out the PR head"):
+            self.run_main("capture")
+        self.assertFalse((self.tmp / "calls").exists())
+
     def test_rejects(self):
         self.commit_both()
+        # It would run the code of strangers with the secrets of the repository.
+        with self.assertRaisesRegex(ValueError, "Expected a pull_request event"):
+            self.run_main("capture", GITHUB_EVENT_NAME="pull_request_target")
         with self.assertRaisesRegex(ValueError, "Fork"):
             self.run_main("capture", repo="fork/app")
         with self.assertRaisesRegex(ValueError, "Unknown command"):
             self.run_main("both")
+
+
+class SetupTest(unittest.TestCase):
+    """Runs setup.sh with fakes of the tools that download or build something."""
+
+    def run_setup(self, version):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name).resolve() / "my runner"
+        action, tools, log = root / "action", root / "tools", root / "log"
+        (action / ".mise").mkdir(parents=True)
+        shutil.copy(Path(review.__file__).parent.parent / "install.sh", action)
+        (action / ".mise" / "generate-idb.sh").write_text('echo generate-idb >> "$LOG"')
+        tools.mkdir()
+        for tool in ("curl", "go", "brew", "idb_companion", "protoc"):
+            # Writes the file after -o, as curl and "go build" do.
+            (tools / tool).write_text(f"""#!/bin/sh
+echo "{tool} $*" >> "$LOG"
+while [ $# -gt 0 ]; do [ "$1" = -o ] && echo {tool} > "$2"; shift; done
+""")
+            (tools / tool).chmod(0o755)
+        script = Path(review.__file__).parent / "setup.sh"
+        subprocess.run(["bash", script], check=True, capture_output=True, timeout=30, env={
+            "PATH": f"{tools}:/usr/bin:/bin", "HOME": str(root), "LOG": str(log), "VERSION": version,
+            "GITHUB_ACTION_PATH": str(action), "RUNNER_TEMP": str(root / "temp")})
+        axe = root / "temp" / "axe-bin" / "axe"
+        self.assertTrue(os.access(axe, os.R_OK))
+        return axe.read_text().strip(), log.read_text()
+
+    def test_a_release_uses_its_own_binary(self):
+        source, log = self.run_setup("v1.20.3")
+        self.assertEqual(source, "curl")
+        self.assertRegex(log, r"/k-kohey/axe/releases/download/v1\.20\.3/axe-darwin-")
+        self.assertNotIn("go ", log)
+
+    def test_anything_else_is_built_from_source(self):
+        for version in ("main", "", "v1", "v1.2.3-beta", "v1.2.3/../evil"):
+            with self.subTest(version=version):
+                source, log = self.run_setup(version)
+                self.assertEqual(source, "go")
+                self.assertNotIn("curl", log)
+                self.assertLess(log.index("generate-idb"), log.index("go build"))
