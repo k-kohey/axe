@@ -365,6 +365,60 @@ func TestTerminateApp_GivesUp(t *testing.T) {
 	})
 }
 
+// Without a limit, axe would wait forever for a simulator that hangs. But on an overloaded Mac,
+// one that works can take minutes for every step too.
+func TestManager_WaitsLongButNotForever(t *testing.T) {
+	t.Parallel()
+	start := func(mac *fakeMac) error {
+		m := mac.manager(false)
+		defer m.Shutdown(mac.t.Context())
+		_, err := m.CreateSession(mac.t.Context(), CreateSessionRequest{
+			DeviceUDID: testUDID, Target: LaunchTarget{AppBundle: &AppBundle{Path: mac.app("v1")}},
+		})
+		return err
+	}
+	for command, want := range map[string]string{
+		simctlBoot: "booting simulator", screenSize: "screen size", install: "simctl install", launch: "simctl launch",
+	} {
+		t.Run(command, func(t *testing.T) {
+			t.Parallel()
+			withFakeMac(t, func(t *testing.T, mac *fakeMac) {
+				if command == simctlBoot {
+					mac.setPath = "" // only simulators of Xcode are booted this way
+				}
+				mac.onNext(command, func(ctx context.Context) error {
+					select {
+					case <-time.After(5 * time.Minute):
+						return nil
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+				})
+				if err := start(mac); err != nil {
+					t.Errorf("a slow simulator: %v", err)
+				}
+				mac.hangNext(command)
+				if err := start(mac); !errors.Is(err, context.DeadlineExceeded) ||
+					!strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "no answer within") {
+					t.Errorf("a simulator that hangs: %v, want that %q has timed out", err, want)
+				}
+			})
+		})
+	}
+	t.Run("screenshot", func(t *testing.T) {
+		t.Parallel()
+		withFakeMac(t, func(t *testing.T, mac *fakeMac) {
+			m := mac.manager(false)
+			defer m.Shutdown(t.Context())
+			id := mac.create(m)
+			mac.client().hangs = true
+			if _, err := m.Screenshot(t.Context(), id); !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "screenshot: no answer within") {
+				t.Errorf("a simulator that hangs: %v, want a timeout", err)
+			}
+		})
+	})
+}
+
 func TestManager_LeavesOtherSimulatorsAlone(t *testing.T) {
 	t.Parallel()
 	withFakeMac(t, func(t *testing.T, mac *fakeMac) {
