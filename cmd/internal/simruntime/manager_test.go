@@ -212,6 +212,34 @@ func TestSession_OutlivesTheContextOfItsCreation(t *testing.T) {
 	})
 }
 
+func TestShutdown_EndsASessionThatIsStarting(t *testing.T) {
+	t.Parallel()
+	withFakeMac(t, func(t *testing.T, mac *fakeMac) {
+		m := mac.manager(false)
+		ready := make(chan struct{})
+		mac.onNext(connect, func(context.Context) error { <-ready; return nil })
+		failed := make(chan error)
+		go func() {
+			_, err := m.CreateSession(context.Background(), CreateSessionRequest{DeviceUDID: testUDID})
+			failed <- err
+		}()
+		synctest.Wait()
+		mac.simulators[testUDID].booted = true
+		m.Shutdown(t.Context())
+		mac.simulators[testUDID].booted = true // idb was faster than the shutdown
+		close(ready)
+		if err := <-failed; err == nil {
+			t.Error("CreateSession() has returned a session that the manager does not know")
+		}
+		synctest.Wait()
+		for _, c := range mac.companions {
+			if c.isRunning() {
+				t.Error("an idb_companion still runs")
+			}
+		}
+	})
+}
+
 func TestCreateSession_RejectsIncompleteRequests(t *testing.T) {
 	t.Parallel()
 	withFakeMac(t, func(t *testing.T, mac *fakeMac) {

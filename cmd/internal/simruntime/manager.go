@@ -140,6 +140,9 @@ func (m *RuntimeManager) CreateSession(ctx context.Context, req CreateSessionReq
 	if !detach() && err == nil {
 		err = ctx.Err()
 	}
+	if err == nil {
+		err = sessionCtx.Err() // Shutdown has ended the session, perhaps before it had everything
+	}
 	if err != nil {
 		cancel()
 		m.cleanupSession(context.Background(), s)
@@ -193,8 +196,7 @@ func (m *RuntimeManager) acquireDevice(ctx context.Context, s *Session, req Crea
 	if err != nil {
 		return fmt.Errorf("acquiring device: %w", err)
 	}
-	s.deviceUDID = device.UDID
-	s.setReusedDevice(device.Running)
+	s.setDevice(device.UDID, device.Running)
 	return nil
 }
 
@@ -514,19 +516,20 @@ func (m *RuntimeManager) lookup(id string) (*Session, error) {
 
 func (m *RuntimeManager) cleanupSession(ctx context.Context, s *Session) {
 	works := s.works()
-	if bundleID := s.info().BundleID; works && bundleID != "" {
+	info := s.info()
+	if works && info.BundleID != "" {
 		// The simulator may outlive the session, but the app must not.
-		if err := m.terminateApp(ctx, s.deviceUDID, bundleID, terminateTimeout); err != nil {
+		if err := m.terminateApp(ctx, info.DeviceUDID, info.BundleID, terminateTimeout); err != nil {
 			slog.Debug("terminate app (may not be running)", "session", s.id, "err", err)
 			works = !errors.Is(err, context.DeadlineExceeded)
 		}
 	}
 	s.disconnectIDB()
-	if s.deviceUDID == "" {
+	if info.DeviceUDID == "" {
 		return
 	}
-	if err := m.pool.Release(ctx, s.deviceUDID, works); err != nil {
-		slog.Warn("Failed to release simulator", "session", s.id, "udid", s.deviceUDID, "err", err)
+	if err := m.pool.Release(ctx, info.DeviceUDID, works); err != nil {
+		slog.Warn("Failed to release simulator", "session", s.id, "udid", info.DeviceUDID, "err", err)
 	}
 }
 

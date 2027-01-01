@@ -75,6 +75,13 @@ func (s *Session) setBundleID(bundleID string) {
 	s.bundleID = bundleID
 }
 
+func (s *Session) setDevice(udid string, reused bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.deviceUDID = udid
+	s.reusedDevice = reused
+}
+
 func (s *Session) reusesDevice() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
