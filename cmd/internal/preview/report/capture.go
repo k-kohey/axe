@@ -59,6 +59,10 @@ const (
 	captureMaxAttempts    = 3
 )
 
+// freezeClockTimeout limits how long the report waits for a fixed time in the status bar, which it
+// can do without. The screenshot that follows notices a simulator that hangs. Tests shorten it.
+var freezeClockTimeout = time.Minute
+
 // effectiveConcurrency returns the number of simulators for a report.
 func effectiveConcurrency(totalFiles, requested int) int {
 	if requested <= 0 {
@@ -123,12 +127,14 @@ func (r report) capture(ctx context.Context, visit func(file string, index int, 
 						return
 					}
 					png, err := captureWithRetries(ctx, sess, prefix, file, index, r.opts)
+					// Once ctx has ended, the error can be that of the worker that stopped the report.
+					hangs := ctx.Err() == nil && errors.Is(err, simruntime.ErrNoAnswer)
 					o := outcome{png, err}
 					outcomes[i] = append(outcomes[i], o)
 					if err := visit(file, index, o); err != nil {
 						stop(err)
 					}
-					if errors.Is(err, simruntime.ErrNoAnswer) {
+					if hangs {
 						lost[worker] = err
 						rest := previews[index+1:]
 						for range rest {
@@ -217,7 +223,10 @@ func captureWithSession(ctx context.Context, sess session,
 					args := append([]string{"simctl", "--set", setPath, "status_bar", device}, action...)
 					return exec.CommandContext(ctx, "xcrun", args...).Run()
 				}
-				if err := status(ctx, "override", "--time", "9:41"); err == nil {
+				freeze, cancel := context.WithTimeout(ctx, freezeClockTimeout)
+				err := status(freeze, "override", "--time", "9:41")
+				cancel()
+				if err == nil {
 					defer func() {
 						cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 						defer cancel()

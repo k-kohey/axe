@@ -1,10 +1,12 @@
 package report
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -582,6 +584,33 @@ func TestReport_OneSimulatorHangs(t *testing.T) {
 	})
 }
 
+// Not parallel: it reads the log. The interrupted steps of the other simulators fail with the error
+// that stopped the report, which does not mean that they hang too.
+func TestReport_PNGBlamesOnlyTheSimulatorThatHangs(t *testing.T) {
+	var log bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
+	defer slog.SetDefault(previous)
+	synctest.Test(t, func(t *testing.T) {
+		sims := &fakeSimulators{t: t}
+		sims.show = func(ctx context.Context, _ int, preview string) error {
+			if preview == "A.swift#0" {
+				return hang()
+			}
+			<-ctx.Done()
+			return fmt.Errorf("launch: %w", context.Cause(ctx))
+		}
+		blocks := []fileBlocks{swiftFile("A.swift", ""), swiftFile("B.swift", ""), swiftFile("C.swift", "")}
+		err := sims.write(t.Context(), ReportOptions{Format: "png", Output: t.TempDir()}, blocks)
+		if !errors.Is(err, simruntime.ErrNoAnswer) || !strings.Contains(err.Error(), "A.swift preview 0") {
+			t.Errorf("error = %v, want that of A.swift preview 0", err)
+		}
+	})
+	if n := strings.Count(log.String(), "a simulator does not answer"); n != 1 {
+		t.Errorf("the log blames %d simulators, want 1:\n%s", n, &log)
+	}
+}
+
 // A simulator that dies during the report fails every preview at once, so it takes the files away
 // from the others, which need the time of --wait for each preview. Right would be that only the
 // preview it was busy with is at risk: another simulator captures the rest, or the worker starts a
@@ -742,5 +771,31 @@ func TestReport_FreezesClock(t *testing.T) {
 		if got := readFile(t, calls); got != tt.want {
 			t.Errorf("%s: calls =\n%s, want\n%s", name, got, tt.want)
 		}
+	}
+}
+
+// Not parallel: it replaces xcrun and the limit.
+func TestReport_DoesNotWaitLongForTheClock(t *testing.T) {
+	bin := t.TempDir()
+	writeFile(t, filepath.Join(bin, "xcrun"), "#!/bin/sh\nexec sleep 20\n")
+	if err := os.Chmod(filepath.Join(bin, "xcrun"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":/usr/bin:/bin")
+	previous := freezeClockTimeout
+	freezeClockTimeout = 100 * time.Millisecond
+	defer func() { freezeClockTimeout = previous }()
+
+	dir := t.TempDir()
+	sims := &fakeSimulators{t: t, setPath: "/devices"}
+	began := time.Now()
+	if err := sims.write(t.Context(), ReportOptions{Format: "json", Output: dir}, []fileBlocks{swiftFile("A.swift", "")}); err != nil {
+		t.Error(err)
+	}
+	if took := time.Since(began); took > 10*time.Second {
+		t.Errorf("the report waits %v for a simulator that does not set its clock", took)
+	}
+	if n := len(readManifest(t, dir)); n != 1 {
+		t.Errorf("the report has %d previews, want 1", n)
 	}
 }
