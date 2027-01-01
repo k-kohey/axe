@@ -90,7 +90,7 @@ func (p *DevicePool) Acquire(ctx context.Context, deviceType, runtime string) (A
 			slog.Debug("Cannot take device", "udid", d.UDID, "err", err)
 			continue
 		}
-		p.writeMetaFile(d.UDID)
+		p.updateMetaFile(d.UDID)
 		slog.Info("Using existing device from set", "udid", d.UDID, "running", device.Running, "deviceType", deviceType, "runtime", runtime)
 		return device, nil
 	}
@@ -415,8 +415,9 @@ func (p *DevicePool) metaPath(udid string) string {
 	return filepath.Join(p.deviceSetPath, udid+".meta.json")
 }
 
-// updateMetaFile records that the device was used just now, unless it has no meta file.
-// GarbageCollect never collects such devices, like those that the user added.
+// updateMetaFile records that the device was used just now, unless it has no meta file. Only devices
+// that axe has made for itself get one. GarbageCollect never collects others, like those that the user
+// added, whose stored values would be lost.
 func (p *DevicePool) updateMetaFile(udid string) {
 	if _, err := p.readMetaFile(udid); err == nil {
 		p.writeMetaFile(udid)

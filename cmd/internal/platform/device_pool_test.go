@@ -135,8 +135,9 @@ func TestAcquire(t *testing.T) {
 			if _, leased := pool.leases.expiry(got.UDID); leased {
 				t.Error("the device in use is still recorded as idle")
 			}
-			if meta, err := pool.readMetaFile(got.UDID); err != nil || time.Since(meta.LastUsed) > time.Minute {
-				t.Errorf("last used %v, %v, want now", meta.LastUsed, err)
+			isNew := !slices.ContainsFunc(tt.devices, func(d simDevice) bool { return d.UDID == got.UDID })
+			if meta, err := pool.readMetaFile(got.UDID); (err == nil) != isNew || isNew && time.Since(meta.LastUsed) > time.Minute {
+				t.Errorf("last used %v, %v, want now for a new device and no record for others", meta.LastUsed, err)
 			}
 		})
 	}
@@ -613,24 +614,38 @@ func TestGarbageCollect_UsedInTheMeantime(t *testing.T) {
 	wantLocked(t, simctl.setPath, map[string]bool{"A": false, "B": false})
 }
 
-// Oneshot and watch take the device by its UDID.
-func TestGarbageCollect_AfterAcquireUDID(t *testing.T) {
+func TestGarbageCollect_AfterUse(t *testing.T) {
 	t.Parallel()
-	simctl := newFakeSimctl(t, device("OLD", stateShutdown), device("ADDED-BY-USER", stateShutdown))
-	writeLastUsed(t, simctl.setPath, "OLD", 15*24*time.Hour)
-	pool := NewDevicePool(simctl, simctl.setPath, nil)
-	for _, udid := range []string{"OLD", "ADDED-BY-USER"} {
-		if _, err := pool.AcquireUDID(t.Context(), udid); err != nil {
-			t.Fatal(err)
-		}
-		pool.locks.Unlock(udid) // as the OS does if the session crashes
-	}
+	for name, acquire := range map[string]func(ctx context.Context, pool *DevicePool, udid string) (AcquiredDevice, error){
+		"oneshot and watch": func(ctx context.Context, pool *DevicePool, udid string) (AcquiredDevice, error) {
+			return pool.AcquireUDID(ctx, udid)
+		},
+		"serve and a report with several simulators": func(ctx context.Context, pool *DevicePool, _ string) (AcquiredDevice, error) {
+			return pool.Acquire(ctx, testDeviceType, testRuntime)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			simctl := newFakeSimctl(t, device("OLD", stateShutdown), device("ADDED-BY-USER", stateShutdown))
+			writeLastUsed(t, simctl.setPath, "OLD", 15*24*time.Hour)
+			pool := NewDevicePool(simctl, simctl.setPath, nil)
+			udids := []string{"OLD", "ADDED-BY-USER"}
+			for _, udid := range udids {
+				if got, err := acquire(t.Context(), pool, udid); err != nil || got.UDID != udid {
+					t.Fatalf("acquired %+v, %v, want %s", got, err, udid)
+				}
+			}
+			for _, udid := range udids {
+				pool.locks.Unlock(udid) // as the OS does if the session crashes
+			}
 
-	pool.GarbageCollect(t.Context())
+			pool.GarbageCollect(t.Context())
 
-	simctl.wantStates(t, map[string]string{"OLD": stateShutdown, "ADDED-BY-USER": stateShutdown})
-	if _, err := pool.readMetaFile("ADDED-BY-USER"); err == nil {
-		t.Error("a simulator that the user added would be collected one day")
+			simctl.wantStates(t, map[string]string{"OLD": stateShutdown, "ADDED-BY-USER": stateShutdown})
+			if _, err := pool.readMetaFile("ADDED-BY-USER"); err == nil {
+				t.Error("a simulator that the user added would be collected one day")
+			}
+		})
 	}
 }
 
