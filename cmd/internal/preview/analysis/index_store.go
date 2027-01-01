@@ -83,6 +83,11 @@ func IndexSourceRoot(root string) string {
 }
 
 func (c *IndexStoreCache) fileDataLocked(path string) *pb.IndexFileData {
+	// Dependency graphs look up many files by the path from the index. Resolving symbolic links is
+	// slow in comparison, so only do it for the others.
+	if fd := c.files[filepath.Clean(path)]; fd != nil {
+		return fd
+	}
 	for _, candidate := range indexPathCandidates(path) {
 		if fd := c.files[candidate]; fd != nil {
 			return fd
@@ -160,6 +165,9 @@ func LoadIndexStore(ctx context.Context, indexStorePath string, scope IndexStore
 
 	for _, fd := range result.GetFiles() {
 		fd.FilePath = localPath(fd.GetFilePath())
+		for i, path := range fd.GetRelatedFiles() {
+			fd.RelatedFiles[i] = localPath(path)
+		}
 		cache.files[fd.GetFilePath()] = fd
 	}
 
@@ -201,6 +209,13 @@ func (c *IndexStoreCache) DefinedTypes(path string) []string {
 		return nil
 	}
 	return fd.GetDefinedTypeNames()
+}
+
+// RelatedFiles returns the other files with parts of the types that a file defines or extends.
+func (c *IndexStoreCache) RelatedFiles(path string) []string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.fileDataLocked(path).GetRelatedFiles()
 }
 
 // FileData returns the per-file Index Store data for the given path.

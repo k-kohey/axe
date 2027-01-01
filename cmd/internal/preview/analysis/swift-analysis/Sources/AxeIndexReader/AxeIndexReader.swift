@@ -57,6 +57,8 @@ private struct TypeRelations {
   var names: [String: String] = [:]  // type USR → name
   var parents: [String: String] = [:]  // type USR → USR of the enclosing type or extension
   var extendedTypes: [String: String] = [:]  // extension USR → type USR
+  var typeFiles: [String: Set<String>] = [:]  // type USR → files that define or extend it
+  var definedTypes: Set<String> = []  // USRs of the types that the project defines
   var inheritedTypes: [String: Set<String>] = [:]  // USR of a type or extension → declared names
 
   /// Returns the name of a type or of the type an extension extends, spelled like in the source
@@ -79,6 +81,17 @@ private struct TypeRelations {
     }
     return result
   }
+
+  /// Returns the files that define or extend one of the types. They are found by USR, because many
+  /// types can share a name, such as the nested State of every feature.
+  ///
+  /// Types from outside of the project are left out: nearly every file uses Color or String, so each
+  /// file that extends them would become a dependency of nearly every preview.
+  func files(of typeUSRs: Set<String>) -> Set<String> {
+    typeUSRs.intersection(definedTypes).reduce(into: []) {
+      $0.formUnion(typeFiles[$1, default: []])
+    }
+  }
 }
 
 /// Per-file accumulator for Index Store data.
@@ -86,6 +99,9 @@ private struct FileAccumulator {
   var types: [String: TypeBuilder] = [:]  // USR → TypeBuilder
   var referencedTypeNames: Set<String> = []
   var definedTypeNames: Set<String> = []
+  /// Types and protocols that the file defines or extends in moduleName. In other modules that
+  /// compile it, its own types are different ones.
+  var typeUSRs: Set<String> = []
   var moduleName: String = ""
 }
 
@@ -142,6 +158,29 @@ private func currentUnits(
     .map { ($0.value.unit, $0.value.recordName) }
 }
 
+/// Returns the modules that exist in the process of the app: its own one and those that it imports,
+/// directly or through other modules. Widgets, watch apps and tests can extend the types of a
+/// package or of the app, too, but the app does not import them.
+private func modules(
+  importedBy appModule: String, in units: [(unit: UnitReader, recordName: String)]
+) -> Set<String> {
+  var imports: [String: Set<String>] = [:]
+  for (unit, _) in units {
+    // swift-format-ignore: ReplaceForEachWithForLoop
+    unit.forEach { (dependency: UnitDependency) in
+      if dependency.kind == .unit, !dependency.isSystem {
+        imports[unit.moduleName, default: []].insert(dependency.moduleName)
+      }
+    }
+  }
+  var found: Set<String> = [appModule]
+  var queue = [appModule]
+  while let module = queue.popLast() {
+    queue += imports[module, default: []].filter { found.insert($0).inserted }
+  }
+  return found
+}
+
 /// Returns a target triple without architecture and version: "arm64-apple-ios17.0-simulator" is
 /// "apple-ios-simulator".
 private func platform(ofTarget target: String) -> String {
@@ -175,9 +214,9 @@ func readIndexStore(
   var getterPositions: [String: (line: Int, column: Int)] = [:]  // property USR → position
   var relations = TypeRelations()
 
-  for (unit, recordName) in currentUnits(
+  let units = currentUnits(
     in: store, indexStorePath: indexStorePath, sourceRoot: sourceRoot, appModule: appModule)
-  {
+  for (unit, recordName) in units {
     let mainFile = unit.mainFile
     let recordReader: RecordReader
     do {
@@ -199,6 +238,7 @@ func readIndexStore(
       guard !name.isEmpty, !name.hasPrefix("$") else { return }
 
       // --- Nesting of types, and their extensions ---
+      var isExtended = false
       if enclosingKinds.contains(symbol.kind) {
         // swift-format-ignore: ReplaceForEachWithForLoop
         occurrence.forEach { relatedSymbol, roles in
@@ -207,9 +247,21 @@ func readIndexStore(
           }
           if roles.contains(.extendedBy) {
             relations.extendedTypes[relatedSymbol.usr] = symbol.usr
+            isExtended = true
           }
         }
         relations.names[symbol.usr] = name
+
+        let isDefined = occurrence.roles.contains(.definition)
+        if isDefined {
+          relations.definedTypes.insert(symbol.usr)
+        }
+        if isDefined || isExtended {
+          relations.typeFiles[symbol.usr, default: []].insert(mainFile)
+          if fileAccumulators[mainFile]?.moduleName == unit.moduleName {
+            fileAccumulators[mainFile]?.typeUSRs.insert(symbol.usr)
+          }
+        }
       }
 
       // --- Type definitions ---
@@ -278,7 +330,9 @@ func readIndexStore(
       }
 
       // --- Type references ---
-      if occurrence.roles.contains(.reference), typeKinds.contains(symbol.kind) {
+      // That of an extension to its type is not one of them, because its name can lead to another
+      // type. TypeRelations.typeFiles has the right one.
+      if occurrence.roles.contains(.reference), typeKinds.contains(symbol.kind), !isExtended {
         fileAccumulators[mainFile]?.referencedTypeNames.insert(name)
       }
 
@@ -298,6 +352,7 @@ func readIndexStore(
 
   // Build output.
   let inheritedTypes = relations.inheritedTypesByType()
+  let appModules = appModule.map { modules(importedBy: $0, in: units) }
   var files: [IndexFileData] = []
 
   for (filePath, acc) in fileAccumulators {
@@ -345,6 +400,12 @@ func readIndexStore(
         $0.referencedTypeNames = Array(acc.referencedTypeNames).sorted()
         $0.definedTypeNames = Array(acc.definedTypeNames).sorted()
         $0.moduleName = acc.moduleName
+        $0.relatedFiles = relations.files(of: acc.typeUSRs).subtracting([filePath])
+          .filter {
+            guard let appModules, let module = fileAccumulators[$0]?.moduleName else { return true }
+            return module == acc.moduleName || appModules.contains(module)
+          }
+          .sorted()
       })
   }
 
