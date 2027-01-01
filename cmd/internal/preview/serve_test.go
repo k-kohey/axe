@@ -336,8 +336,17 @@ func TestServe_Commands(t *testing.T) {
 			f.source = f.other
 			f.edit(".padding(7)", ".padding(8)")
 			f.shows("FugaView().padding(8)")
-			if got := f.phases("a")[before:]; slices.Contains(got, "building") {
-				t.Errorf("phases = %q, want no build for code that the app has", got)
+			reload := []string{"compiling_thunk", "running"} // a switch has none
+			f.wait("the result of the edit", func(parsedEvent) bool { return len(f.phases("a")[before:]) >= 2*len(reload) })
+			if got, want := f.phases("a")[before:], slices.Repeat(reload, 2); !slices.Equal(got, want) {
+				t.Errorf("phases = %q, want %q, without a build for code that the app has", got, want)
+			}
+
+			f.send("a", `"removeStream":{}`)
+			f.waitForEnd("a")
+			thunks, err := filepath.Glob(filepath.Join(filepath.Dir(thunkIn(t, takeLaunches(f.runtime)[0].env)), "*.dylib"))
+			if err != nil || len(thunks) != 2 {
+				t.Errorf("after three hot reloads, the libraries %q are left, want the last two", thunks)
 			}
 		},
 		"rebuild": func(t *testing.T, f *serveFixture) {

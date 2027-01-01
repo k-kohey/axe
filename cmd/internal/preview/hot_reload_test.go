@@ -6,6 +6,7 @@ import (
 	"github.com/k-kohey/axe/internal/preview/build"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/k-kohey/axe/internal/preview/analysis"
@@ -176,90 +177,28 @@ struct V: View {
 
 func TestEvictLRU(t *testing.T) {
 	t.Parallel()
-	t.Run("no eviction needed", func(t *testing.T) {
-		tracked := []string{"/src/Target.swift", "/src/A.swift", "/src/B.swift"}
-		lastUsed := map[string]int64{"/src/Target.swift": 3, "/src/A.swift": 1, "/src/B.swift": 2}
-		result := evictLRU(tracked, "/src/Target.swift", 0, lastUsed)
-		if len(result) != 3 {
-			t.Errorf("expected 3 files, got %d: %v", len(result), result)
-		}
-	})
-
-	t.Run("evict least recently used", func(t *testing.T) {
-		tracked := []string{"/src/Target.swift", "/src/A.swift", "/src/B.swift", "/src/C.swift"}
-		// A has lowest tick → should be evicted first.
-		lastUsed := map[string]int64{"/src/Target.swift": 4, "/src/A.swift": 1, "/src/B.swift": 3, "/src/C.swift": 2}
-		result := evictLRU(tracked, "/src/Target.swift", 1, lastUsed)
-		if len(result) != 3 {
-			t.Fatalf("expected 3 files after evicting 1, got %d: %v", len(result), result)
-		}
-		// Target should always be kept.
-		if result[0] != "/src/Target.swift" {
-			t.Errorf("source file should be at index 0, got %q", result[0])
-		}
-		// A.swift (least recently used) should be evicted.
-		for _, f := range result {
-			if f == "/src/A.swift" {
-				t.Error("A.swift should have been evicted (LRU)")
+	// From the most to the least recently used, except for the source file. D was never used.
+	tracked := []string{"/src/A.swift", "/src/B.swift", "/src/Target.swift", "/src/C.swift", "/src/D.swift"}
+	lastUsed := map[string]int64{"/src/A.swift": 4, "/src/B.swift": 3, "/src/C.swift": 2, "/src/Target.swift": 1}
+	for name, tt := range map[string]struct {
+		source string
+		evict  int
+		want   []string
+	}{
+		"nothing":                         {source: "/src/Target.swift", evict: 0, want: tracked},
+		"negative":                        {source: "/src/Target.swift", evict: -1, want: tracked},
+		"the one that was never used":     {source: "/src/Target.swift", evict: 1, want: tracked[:4]},
+		"the two that are longest unused": {source: "/src/Target.swift", evict: 2, want: tracked[:3]},
+		"never the source":                {source: "/src/Target.swift", evict: 9, want: tracked[2:3]},
+		"source with another spelling":    {source: "/src/./Target.swift", evict: 9, want: tracked[2:3]},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if got := evictLRU(slices.Clone(tracked), tt.source, tt.evict, lastUsed); !slices.Equal(got, tt.want) {
+				t.Errorf("kept %q, want %q", got, tt.want)
 			}
-		}
-	})
-
-	t.Run("evict multiple by LRU order", func(t *testing.T) {
-		tracked := []string{"/src/Target.swift", "/src/A.swift", "/src/B.swift", "/src/C.swift"}
-		// C has highest tick (most recently used), A and B have lowest.
-		lastUsed := map[string]int64{"/src/Target.swift": 4, "/src/A.swift": 1, "/src/B.swift": 2, "/src/C.swift": 3}
-		result := evictLRU(tracked, "/src/Target.swift", 2, lastUsed)
-		if len(result) != 2 {
-			t.Fatalf("expected 2 files after evicting 2, got %d: %v", len(result), result)
-		}
-		if result[0] != "/src/Target.swift" {
-			t.Errorf("source file should remain, got %q", result[0])
-		}
-		if result[1] != "/src/C.swift" {
-			t.Errorf("only C.swift should remain as dep (most recently used), got %q", result[1])
-		}
-	})
-
-	t.Run("source file protected", func(t *testing.T) {
-		tracked := []string{"/src/Target.swift", "/src/A.swift"}
-		lastUsed := map[string]int64{"/src/Target.swift": 1, "/src/A.swift": 2}
-		result := evictLRU(tracked, "/src/Target.swift", 5, lastUsed) // try to evict more than available
-		if len(result) != 1 {
-			t.Fatalf("expected 1 file (source only), got %d: %v", len(result), result)
-		}
-		if result[0] != "/src/Target.swift" {
-			t.Errorf("source file should always be kept, got %q", result[0])
-		}
-	})
-
-	t.Run("source file matched with unclean path", func(t *testing.T) {
-		tracked := []string{"/src/Target.swift", "/src/A.swift"}
-		lastUsed := map[string]int64{"/src/Target.swift": 1, "/src/A.swift": 2}
-		// sourceFile has extra path components that filepath.Clean normalizes.
-		result := evictLRU(tracked, "/src/./Target.swift", 5, lastUsed)
-		if len(result) != 1 {
-			t.Fatalf("expected 1 file (source only), got %d: %v", len(result), result)
-		}
-		if result[0] != "/src/Target.swift" {
-			t.Errorf("source file should always be kept, got %q", result[0])
-		}
-	})
-
-	t.Run("missing lastUsed entries treated as zero tick", func(t *testing.T) {
-		tracked := []string{"/src/Target.swift", "/src/A.swift", "/src/B.swift"}
-		// A has no lastUsed entry (tick=0), B has tick=1 → A evicted first.
-		lastUsed := map[string]int64{"/src/Target.swift": 2, "/src/B.swift": 1}
-		result := evictLRU(tracked, "/src/Target.swift", 1, lastUsed)
-		if len(result) != 2 {
-			t.Fatalf("expected 2 files after evicting 1, got %d: %v", len(result), result)
-		}
-		for _, f := range result {
-			if f == "/src/A.swift" {
-				t.Error("A.swift should have been evicted (zero tick = oldest)")
-			}
-		}
-	})
+		})
+	}
 }
 
 // buildInfoFixtureV is the minimal previewable source used by the --build-info tests.
