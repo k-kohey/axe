@@ -8,6 +8,7 @@ import (
 	"github.com/k-kohey/axe/internal/preview/build"
 	pb "github.com/k-kohey/axe/internal/preview/previewproto"
 	"github.com/k-kohey/axe/internal/preview/protocol"
+	"github.com/k-kohey/axe/internal/preview/watch"
 )
 
 // newTestStream creates a stream with initialized channels for testing the event loop.
@@ -20,7 +21,7 @@ func newTestStream(id string) *stream {
 		switchFileCh:  make(chan string, 1),
 		nextPreviewCh: make(chan struct{}),
 		inputCh:       make(chan *pb.Input, inputQueueSize),
-		fileChangeCh:  make(chan string, 1),
+		fileChangeCh:  make(chan watch.Change, 1),
 		ws:            ws,
 	}
 }

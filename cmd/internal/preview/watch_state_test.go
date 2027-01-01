@@ -12,6 +12,7 @@ import (
 
 	pb "github.com/k-kohey/axe/internal/preview/analysisproto"
 	"github.com/k-kohey/axe/internal/preview/build"
+	"github.com/k-kohey/axe/internal/preview/watch"
 )
 
 const (
@@ -1038,17 +1039,18 @@ func TestWatch_OtherFileSavedDuringBuildOfOtherStream(t *testing.T) {
 func TestWatch_FolderMovedIntoProject(t *testing.T) {
 	t.Parallel()
 	usesNewView := change(t, hogeSource, "Text(title)", "NewView()")
-	for name, test := range map[string]func(f *watchFixture, edit func(path, source string, want ...string), move func()){
-		"before it is used": func(f *watchFixture, edit func(path, source string, want ...string), move func()) {
-			f.expect(move)
+	for name, test := range map[string]func(f *watchFixture, edit func(path, source string, want ...string), move func(noticed time.Time)){
+		"before it is used": func(f *watchFixture, edit func(path, source string, want ...string), move func(noticed time.Time)) {
+			f.expect(func() { move(time.Now()) })
 			edit(f.hogePath, usesNewView, "build", "launch")
 		},
-		"after it is used": func(f *watchFixture, edit func(path, source string, want ...string), move func()) {
+		"after it is used": func(f *watchFixture, edit func(path, source string, want ...string), move func(noticed time.Time)) {
+			noticed := time.Now() // while the loop is busy with the edit
 			edit(f.hogePath, usesNewView)
-			f.expect(move, "build", "launch")
+			f.expect(func() { move(noticed) }, "build", "launch")
 		},
-		"with unknown dependencies": func(f *watchFixture, _ func(path, source string, want ...string), move func()) {
-			f.expect(move, "build", "launch") // the preview may use it
+		"with unknown dependencies": func(f *watchFixture, _ func(path, source string, want ...string), move func(noticed time.Time)) {
+			f.expect(func() { move(time.Now()) }, "build", "launch") // the preview may use it
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -1071,15 +1073,36 @@ func TestWatch_FolderMovedIntoProject(t *testing.T) {
 				return ""
 			})
 
-			test(f, edit, func() {
+			test(f, edit, func(noticed time.Time) {
 				folder := filepath.Join(f.dirs.Root, "New")
 				if err := os.Rename(filepath.Dir(newView), folder); err != nil {
 					t.Fatal(err)
 				}
-				f.changes[0] <- filepath.Join(folder, "NewView.swift") // like the watcher does
+				f.changes[0] <- watch.Change{Path: filepath.Join(folder, "NewView.swift"), At: noticed}
 			})
 		})
 	}
+}
+
+// A change can wait for the loop until the app has been built from it. Such a file looks older than
+// the app, like a moved one, but a mistake elsewhere must not cost a rebuild because of it.
+func TestWatch_ChangeReceivedAfterItsBuild(t *testing.T) {
+	t.Parallel()
+	f := newWatchFixture(t)
+	edit, _ := f.watch(true)
+	f.set(nil, func(string) string {
+		if !f.taken("build") { // while the thunk is compiled, so before the build
+			for _, name := range []string{"Other.swift", "Other2.swift"} { // the loop looks at only one of them
+				f.save(filepath.Join(f.dirs.Root, name), "import SwiftUI\n")
+			}
+			return errorAt(f.hogePath, 5)
+		}
+		return ""
+	})
+	edit(f.hogePath, change(t, hogeSource, "Text(title)", "NewView()"), "build", "launch")
+
+	f.set(nil, func(string) string { return errorAt(f.hogePath, 5) })
+	edit(f.hogePath, change(t, hogeSource, "Text(title)", "Text(typo)"))
 }
 
 // appBuiltNow makes the app look like it was built after all current source files were saved.

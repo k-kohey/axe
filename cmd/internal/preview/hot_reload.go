@@ -13,6 +13,7 @@ import (
 	"github.com/k-kohey/axe/internal/preview/analysis"
 	"github.com/k-kohey/axe/internal/preview/build"
 	pb "github.com/k-kohey/axe/internal/preview/previewproto"
+	"github.com/k-kohey/axe/internal/preview/watch"
 )
 
 func sendWatchStatus(wctx watchContext, phase string) {
@@ -58,7 +59,7 @@ func runWatcher(ctx context.Context, sourceFile string, pc ProjectConfig,
 
 	fmt.Fprintf(os.Stderr, "Watching %s for changes (Enter to cycle previews, Ctrl+C to stop)...\n", watchRoot)
 
-	fileChangeCh := make(chan string, fileChangeBuffer)
+	fileChangeCh := make(chan watch.Change, fileChangeBuffer)
 	const singleStreamID = "single"
 	sw.AddListener(singleStreamID, fileChangeCh)
 

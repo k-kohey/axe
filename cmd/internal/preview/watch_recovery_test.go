@@ -20,6 +20,7 @@ import (
 	"github.com/k-kohey/axe/internal/preview/build"
 	"github.com/k-kohey/axe/internal/preview/protocol"
 	"github.com/k-kohey/axe/internal/preview/remote"
+	"github.com/k-kohey/axe/internal/preview/watch"
 )
 
 const (
@@ -77,8 +78,8 @@ type watchFixture struct {
 	typeMap map[string][]string
 
 	// Sources of events for the loops that watch starts.
-	changes  []chan string // one for each loop
-	idle     []chan error  // one for each loop
+	changes  []chan watch.Change // one for each loop
+	idle     []chan error        // one for each loop
 	switches chan string
 	nexts    chan struct{}
 	rebuilds chan struct{}
@@ -307,7 +308,7 @@ func (f *watchFixture) watch(justBuilt bool) (edit func(path, source string, wan
 	f.mu.Unlock()
 
 	ws = newWatchState(thunk, nil, "0", f.cache, f.log, f.maxThunkFiles, 0)
-	changes := make(chan string, fileChangeBuffer)
+	changes := make(chan watch.Change, fileChangeBuffer)
 	f.changes = append(f.changes, changes)
 	idle := make(chan error)
 	f.idle = append(f.idle, idle)
@@ -341,7 +342,7 @@ func (f *watchFixture) save(path, source string) {
 	writeFixtureFile(f.t, filepath.Dir(path), filepath.Base(path), source)
 	for _, changes := range f.changes {
 		select {
-		case changes <- path:
+		case changes <- watch.Change{Path: path, At: time.Now()}:
 		default:
 		}
 	}
