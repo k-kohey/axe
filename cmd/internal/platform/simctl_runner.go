@@ -1,6 +1,7 @@
 package platform
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"log/slog"
@@ -33,8 +34,21 @@ type SimctlRunner interface {
 // RealSimctlRunner executes real xcrun simctl commands.
 type RealSimctlRunner struct{}
 
+// runSimctl returns what simctl prints to stdout. Its stderr only goes into the error, because
+// simctl also prints warnings there when it succeeds.
+func runSimctl(ctx context.Context, args ...string) ([]byte, error) {
+	cmd := procgroup.Command(ctx, "xcrun", append([]string{"simctl"}, args...)...)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("%w\n%s%s", err, out, &stderr)
+	}
+	return out, nil
+}
+
 func (r *RealSimctlRunner) ListDevices(ctx context.Context, setPath string) ([]simDevice, error) {
-	out, err := procgroup.Command(ctx, "xcrun", "simctl", "--set", setPath, "list", "devices", "--json").Output()
+	out, err := runSimctl(ctx, "--set", setPath, "list", "devices", "--json")
 	if err != nil {
 		return nil, fmt.Errorf("simctl list devices in set: %w", err)
 	}
@@ -42,19 +56,17 @@ func (r *RealSimctlRunner) ListDevices(ctx context.Context, setPath string) ([]s
 }
 
 func (r *RealSimctlRunner) Clone(ctx context.Context, sourceUDID, name, setPath string) (string, error) {
-	out, err := procgroup.Command(ctx, "xcrun", "simctl", "--set", setPath, "clone", sourceUDID, name).CombinedOutput()
+	out, err := runSimctl(ctx, "--set", setPath, "clone", sourceUDID, name)
 	if err != nil {
-		return "", fmt.Errorf("simctl clone: %w\n%s", err, out)
+		return "", fmt.Errorf("simctl clone: %w", err)
 	}
 	return strings.TrimSpace(string(out)), nil
 }
 
 func (r *RealSimctlRunner) Create(ctx context.Context, name, deviceType, runtime, setPath string) (string, error) {
-	out, err := procgroup.Command(ctx, "xcrun", "simctl", "--set", setPath,
-		"create", name, deviceType, runtime,
-	).CombinedOutput()
+	out, err := runSimctl(ctx, "--set", setPath, "create", name, deviceType, runtime)
 	if err != nil {
-		return "", fmt.Errorf("simctl create: %w\n%s", err, out)
+		return "", fmt.Errorf("simctl create: %w", err)
 	}
 	udid := strings.TrimSpace(string(out))
 	if err := skipIntelligenceNotice(filepath.Join(setPath, udid)); err != nil {
@@ -64,46 +76,38 @@ func (r *RealSimctlRunner) Create(ctx context.Context, name, deviceType, runtime
 }
 
 func (r *RealSimctlRunner) Shutdown(ctx context.Context, udid, setPath string) error {
-	out, err := procgroup.Command(ctx, "xcrun", "simctl", "--set", setPath, "shutdown", udid).CombinedOutput()
-	if err != nil {
-		// "Unable to shutdown device in current state: Shutdown" means the device
-		// is already shut down — treat as success.
-		if strings.Contains(string(out), "current state: Shutdown") {
-			return nil
-		}
-		return fmt.Errorf("simctl shutdown: %w\n%s", err, out)
+	_, err := runSimctl(ctx, "--set", setPath, "shutdown", udid)
+	// "Unable to shutdown device in current state: Shutdown" means the device
+	// is already shut down — treat as success.
+	if err != nil && !strings.Contains(err.Error(), "current state: Shutdown") {
+		return fmt.Errorf("simctl shutdown: %w", err)
 	}
 	return nil
 }
 
 func (r *RealSimctlRunner) Delete(ctx context.Context, udid, setPath string) error {
-	out, err := procgroup.Command(ctx, "xcrun", "simctl", "--set", setPath, "delete", udid).CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("simctl delete: %w\n%s", err, out)
+	if _, err := runSimctl(ctx, "--set", setPath, "delete", udid); err != nil {
+		return fmt.Errorf("simctl delete: %w", err)
 	}
 	return nil
 }
 
 func (r *RealSimctlRunner) Boot(ctx context.Context, udid string) error {
-	out, err := procgroup.Command(ctx, "xcrun", "simctl", "boot", udid).CombinedOutput()
-	if err != nil {
-		// "Unable to boot device in current state: Booted" means it is
-		// already running — treat as success.
-		if strings.Contains(string(out), "current state: Booted") {
-			return nil
-		}
-		return fmt.Errorf("simctl boot: %w\n%s", err, out)
+	_, err := runSimctl(ctx, "boot", udid)
+	// "Unable to boot device in current state: Booted" means it is
+	// already running — treat as success.
+	if err != nil && !strings.Contains(err.Error(), "current state: Booted") {
+		return fmt.Errorf("simctl boot: %w", err)
 	}
 	return nil
 }
 
 func (r *RealSimctlRunner) ListAllDevices(ctx context.Context, onlyAvailable bool) ([]byte, error) {
-	args := []string{"simctl", "list", "devices"}
+	args := []string{"list", "devices"}
 	if onlyAvailable {
 		args = append(args, "available")
 	}
-	args = append(args, "--json")
-	out, err := procgroup.Command(ctx, "xcrun", args...).Output()
+	out, err := runSimctl(ctx, append(args, "--json")...)
 	if err != nil {
 		return nil, fmt.Errorf("simctl list devices: %w", err)
 	}
@@ -111,7 +115,7 @@ func (r *RealSimctlRunner) ListAllDevices(ctx context.Context, onlyAvailable boo
 }
 
 func (r *RealSimctlRunner) ListRuntimes(ctx context.Context) ([]byte, error) {
-	out, err := procgroup.Command(ctx, "xcrun", "simctl", "list", "runtimes", "available", "--json").Output()
+	out, err := runSimctl(ctx, "list", "runtimes", "available", "--json")
 	if err != nil {
 		return nil, fmt.Errorf("simctl list runtimes: %w", err)
 	}
@@ -119,7 +123,7 @@ func (r *RealSimctlRunner) ListRuntimes(ctx context.Context) ([]byte, error) {
 }
 
 func (r *RealSimctlRunner) ListDeviceTypes(ctx context.Context) ([]byte, error) {
-	out, err := procgroup.Command(ctx, "xcrun", "simctl", "list", "devicetypes", "--json").Output()
+	out, err := runSimctl(ctx, "list", "devicetypes", "--json")
 	if err != nil {
 		return nil, fmt.Errorf("simctl list devicetypes: %w", err)
 	}
