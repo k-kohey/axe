@@ -437,6 +437,30 @@ func TestReport_WithoutSimulator(t *testing.T) {
 	}
 }
 
+func TestReport_OneSimulatorDoesNotStart(t *testing.T) {
+	for _, format := range []string{"png", "md"} {
+		t.Run(format, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				dir := t.TempDir()
+				sims := &fakeSimulators{t: t}
+				sims.start = func(_ context.Context, sim int) error {
+					if sim == 1 {
+						return errors.New("cannot boot")
+					}
+					time.Sleep(time.Minute)
+					return nil
+				}
+				blocks := []fileBlocks{swiftFile("A.swift", ""), swiftFile("B.swift", ""), swiftFile("C.swift", "")}
+				opts := ReportOptions{Format: format, Output: dir}
+				if err := writeReport(t.Context(), opts, blocks, nil, nil, sims.outside()); err != nil {
+					t.Errorf("the other simulators could have captured everything: %v", err)
+				}
+				sims.checkStopped()
+			})
+		})
+	}
+}
+
 func TestReport_Interrupted(t *testing.T) {
 	blocks := []fileBlocks{swiftFile("A.swift", "", "", ""), swiftFile("B.swift", "", ""), swiftFile("C.swift", "")}
 	wait := func(ctx context.Context) error {

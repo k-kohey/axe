@@ -98,37 +98,14 @@ func runParallelCapture(ctx context.Context, opts ReportOptions, blocks []fileBl
 	// 5. Worker goroutines
 	var wg sync.WaitGroup
 	var firstErr atomic.Pointer[errBox] // for failFast
+	var startErr atomic.Pointer[errBox]
 
 	for workerIdx := range conc {
 		wg.Go(func() {
 			sess, sessErr := open(ctx)
 			if sessErr != nil {
-				slog.Error("worker session creation failed",
-					"worker", workerIdx, "err", sessErr)
-				// Drain the queue: mark all remaining jobs as failed.
-				for {
-					job := queue.Dequeue()
-					if job == nil {
-						break
-					}
-					resultMu.Lock()
-					for i, pb := range job.fb.previews {
-						results[job.fileIdx][i] = outcome{
-							failure: &captureFailure{
-								file:      job.fb.file,
-								index:     i,
-								title:     pb.Title,
-								startLine: pb.StartLine,
-								err:       sessErr,
-							},
-						}
-					}
-					resultMu.Unlock()
-					queue.Finish()
-					if failFast {
-						firstErr.CompareAndSwap(nil, &errBox{err: sessErr})
-					}
-				}
+				slog.Warn("a simulator did not start, the others take its files", "worker", workerIdx, "err", sessErr)
+				startErr.CompareAndSwap(nil, &errBox{err: sessErr})
 				return
 			}
 			defer sess.Close()
@@ -221,7 +198,11 @@ func runParallelCapture(ctx context.Context, opts ReportOptions, blocks []fileBl
 	// 6. Flatten results in file-order, preview-order.
 	//    Workers leave jobs unprocessed after Ctrl-C and, in failFast mode, after a failure.
 	//    Fill any zero-value outcomes as failures so callers see complete results.
+	//    If no simulator starts, they leave all of them.
 	stopErr := context.Cause(ctx)
+	if b := startErr.Load(); b != nil && stopErr == nil {
+		stopErr = b.err
+	}
 	if failFast {
 		if b := firstErr.Load(); b != nil {
 			stopErr = b.err
