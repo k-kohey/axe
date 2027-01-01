@@ -132,7 +132,8 @@ func TestSelectAffected(t *testing.T) {
 		"Deleted.swift": {types: []string{"Deleted"}},
 		"List.swift":    {uses: []string{"String", "Color"}},
 		"Brand.swift":   {uses: []string{"Color"}, related: []string{"Colors.swift"}},
-		"Colors.swift":  {extends: map[string][]string{"Color": nil}, content: "extension Color {}"},
+		"Colors.swift":  {extends: map[string][]string{"Color": nil}, related: []string{"Palette.swift"}, content: "extension Color {}"},
+		"Palette.swift": {extends: map[string][]string{"Color": nil}, content: "extension Color {}"},
 		"ID.swift":      {extends: map[string][]string{"String": {"Identifiable"}}, content: "extension String: Identifiable {}"},
 	}
 	for name, tt := range map[string]struct {
@@ -155,6 +156,10 @@ func TestSelectAffected(t *testing.T) {
 		"an extension of a type that many files use": {
 			changed: []string{"Colors.swift"},
 			want:    map[string][]string{"Brand.swift": {"Colors.swift"}},
+		},
+		"an extension that only another extension uses": {
+			changed: []string{"Palette.swift"},
+			want:    map[string][]string{"Brand.swift": {"Palette.swift"}},
 		},
 		"a conformance, whose use has no name": {
 			changed: []string{"ID.swift"},

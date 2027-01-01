@@ -351,7 +351,7 @@ func TestLoadIndexStore_KeepsMembersOfModulesApart(t *testing.T) {
 
 	checkDependencies(t, index, app, -1, "Hoge.swift")
 	checkDependencies(t, index, widget, -1, "Other.swift")
-	checkDependencies(t, index, shared, 1, "App.swift")
+	checkDependencies(t, index, shared, -1, "App.swift", "Hoge.swift") // one extension uses the other
 }
 
 // Modules can have types with the same name, and a target can extend what it shares with the app.
@@ -379,6 +379,32 @@ func TestLoadIndexStore_KeepsExtensionsOfModulesApart(t *testing.T) {
 	checkDependencies(t, index, app, -1, "Card+App.swift")
 	checkDependencies(t, index, widget, -1, "Card+Widget.swift")
 	checkDependencies(t, index, shared, -1, "Shared+App.swift")
+}
+
+// Every target that uses a package can extend its types, and tests can extend those of the app. The
+// preview runs in the app, where the code of widgets and tests does not exist.
+func TestLoadIndexStore_IgnoresExtensionsOutsideOfTheApp(t *testing.T) {
+	t.Parallel()
+	kit, store := indexSource(t, "public struct Fuga { public init() {} }\n")
+	root := filepath.Dir(kit)
+	compile := func(module, source string, files ...string) (path string) {
+		path = writeTemp(t, root, module+".swift", source)
+		flags := []string{"-I", root, "-module-name", module, "-emit-module-path", filepath.Join(root, module+".swiftmodule")}
+		indexFile(t, store, path, append(flags, files...)...)
+		return path
+	}
+	compile("Styles", "import Hoge\nextension Fuga { public var style: Int { 1 } }\n")
+	compile("Screens", "import Hoge\nimport Styles\npublic let style = Fuga().style\n")
+	extension := writeTemp(t, root, "Fuga+App.swift", "import Hoge\nextension Fuga { var app: Int { 1 } }\n")
+	app := compile("App", "import Hoge\nimport Screens\npublic struct HogeView { let fuga: Fuga }\n", extension)
+	compile("Widget", "import Hoge\nextension Fuga { var widget: Int { 1 } }\n")
+	compile("AppTests", "import App\nextension HogeView { var mock: Int { 1 } }\n")
+	index, err := LoadIndexStore(t.Context(), store, IndexStoreScope{SourceRoot: root, AppModule: "App"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	checkDependencies(t, index, app, -1, "Fuga+App.swift", "Hoge.swift", "Styles.swift")
 }
 
 // checkDependencies compares the names of the files that are at most depth steps away from path.
