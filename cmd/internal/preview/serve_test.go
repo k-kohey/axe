@@ -349,6 +349,18 @@ func TestServe_Commands(t *testing.T) {
 				t.Errorf("after three hot reloads, the libraries %q are left, want the last two", thunks)
 			}
 		},
+		"a file in a new folder": func(t *testing.T, f *serveFixture) {
+			f.source = filepath.Join(f.dir, "Features", "Piyo", "PiyoView.swift")
+			if err := os.MkdirAll(filepath.Dir(f.source), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			writeFixtureFile(t, filepath.Dir(f.source), "PiyoView.swift", strings.ReplaceAll(serveTestSource, "Hoge", "Piyo"))
+			f.send("a", fmt.Sprintf(`"switchFile":{"file":%q}`, f.source))
+			f.shows("PiyoView()")
+			time.Sleep(time.Second) // after a switch, the stream looks for changes by itself
+			f.edit("PiyoView() }", "PiyoView().opacity(0.5) }")
+			f.shows(".opacity(0.5)")
+		},
 		"rebuild": func(t *testing.T, f *serveFixture) {
 			built := make(chan struct{})
 			f.build.onBuild = func(context.Context) error { close(built); return nil }

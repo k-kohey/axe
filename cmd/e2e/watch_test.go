@@ -4,6 +4,7 @@ package e2e
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	_ "embed"
 	"encoding/json"
@@ -91,9 +92,21 @@ var hogeSource string
 //go:embed testdata/HogeApp/Packages/HogeUI/Sources/HogeUI/FugaView.swift
 var fugaSource string
 
+// piyoSource becomes a file in a folder that does not exist at the start. Its name is that of a
+// file in the app.
+const piyoSource = `import SwiftUI
+
+struct PiyoView: View {
+    var body: some View {
+        Color(red: 0, green: 0, blue: 1)
+    }
+}
+`
+
 var (
 	hogeView = view{"HogeApp/HogeView.swift", hogeSource, red, "    var body: some View {\n"}
 	fugaView = view{"Packages/HogeUI/Sources/HogeUI/FugaView.swift", fugaSource, green, "    public var body: some View {\n"}
+	piyoView = view{"Packages/HogeUI/Sources/HogeUI/Piyo/HogeView.swift", piyoSource, blue, "    var body: some View {\n"}
 )
 
 // version is the content of a view's source file.
@@ -101,6 +114,7 @@ type version struct {
 	view     view
 	color    color
 	property string // added to the view, which hot reload cannot do
+	instead  string // view to show instead of the color
 }
 
 const (
@@ -110,7 +124,7 @@ const (
 
 func (v version) render(t *testing.T) string {
 	t.Helper()
-	text := replaceOnce(t, v.view.source, v.view.color.String(), v.color.String())
+	text := replaceOnce(t, v.view.source, v.view.color.String(), cmp.Or(v.instead, v.color.String()))
 	if v.property != "" {
 		text = replaceOnce(t, text, v.view.body, "    "+v.property+"\n"+v.view.body)
 	}
@@ -151,20 +165,23 @@ var sessions = []session{
 			{"edit body", version{view: hogeView, color: yellow}, hotReloaded, screen{yellow, green}},
 			{"edit package", version{view: fugaView, color: blue}, depReloaded, screen{yellow, blue}},
 			{"edit package again", version{view: fugaView, color: magenta}, hotReloaded, screen{yellow, magenta}},
-			{"break structure", version{hogeView, green, brokenProperty}, buildFailed, screen{yellow, magenta}},
-			{"fix structure", version{hogeView, blue, validProperty}, rebuilt, screen{blue, magenta}},
-			{"change structure of package", version{fugaView, red, validProperty}, rebuilt, screen{blue, red}},
-			{"edit body again", version{hogeView, yellow, validProperty}, hotReloaded, screen{yellow, red}},
+			{"break structure", version{view: hogeView, color: green, property: brokenProperty}, buildFailed, screen{yellow, magenta}},
+			{"fix structure", version{view: hogeView, color: blue, property: validProperty}, rebuilt, screen{blue, magenta}},
+			{"change structure of package", version{view: fugaView, color: red, property: validProperty}, rebuilt, screen{blue, red}},
+			{"edit body again", version{view: hogeView, color: yellow, property: validProperty}, hotReloaded, screen{yellow, red}},
+			{"use a missing view", version{view: fugaView, property: validProperty, instead: "PiyoView()"}, buildFailed, screen{yellow, red}},
+			{"add it in a new folder", version{view: piyoView, color: blue}, rebuilt, screen{yellow, blue}},
+			{"edit the file in the new folder", version{view: piyoView, color: green}, depReloaded, screen{yellow, green}},
 		},
 	},
 	{
 		name:   "recover from a broken launch",
 		flags:  []string{"--reuse-build"},
-		launch: version{hogeView, green, brokenProperty},
-		screen: screen{blue, red}, // of the last build, which does not contain later hot reloads
+		launch: version{view: hogeView, color: green, property: brokenProperty},
+		screen: screen{yellow, blue}, // of the last build, which does not contain later hot reloads
 		steps: []step{
-			{"fix structure", version{hogeView, magenta, validProperty}, rebuilt, screen{magenta, red}},
-			{"edit body", version{hogeView, yellow, validProperty}, hotReloaded, screen{yellow, red}},
+			{"fix structure", version{view: hogeView, color: magenta, property: validProperty}, rebuilt, screen{magenta, green}},
+			{"edit body", version{view: hogeView, color: yellow, property: validProperty}, hotReloaded, screen{yellow, green}},
 		},
 	},
 }
@@ -211,6 +228,9 @@ func (e environment) write(t *testing.T, v version) {
 	t.Helper()
 	tmp := filepath.Join(t.TempDir(), "View.swift")
 	if err := os.WriteFile(tmp, []byte(v.render(t)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(e.path(v.view)), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Rename(tmp, e.path(v.view)); err != nil {

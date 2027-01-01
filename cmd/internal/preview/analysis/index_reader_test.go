@@ -180,19 +180,65 @@ struct Hoge: View, Other {
 	}
 }
 
-// The reader loses a conformance that an extension declares, because the Index Store relates it to
-// the extension instead of the type. So the error for a file without a #Preview says that it has
-// no View, although it has one. Once the reader assigns such conformances to the type, SourceFile
-// has to accept the file, and only the search for the #Preview fails.
-func TestKnownBug_ConformanceInExtensionIsLost(t *testing.T) {
+// The Index Store relates a conformance to the declaration that lists it, which can be an extension
+// in any file. But the type conforms everywhere. Otherwise the error for a file without a #Preview
+// would say that it has no View, although it has one.
+func TestLoadIndexStore_AssignsConformancesToTypes(t *testing.T) {
 	t.Parallel()
-	path, store := indexSource(t, "protocol View {}\nstruct Hoge {}\nextension Hoge: View {\n    var body: Int { 1 }\n}\n")
-	index, err := LoadIndexStore(t.Context(), store, IndexStoreScope{SourceRoot: filepath.Dir(path)})
+	hoge, store := indexSource(t, `
+protocol View {}
+protocol Other {}
+struct Hoge {}
+extension Hoge: View {
+    var body: Int { 1 }
+}
+struct Fuga: View {}
+struct Piyo {
+    struct Row { var body: Int { 1 } }
+}
+struct Box<Content> { var body: Int { 1 } }
+typealias IntBox = Box<Int>
+struct Unrelated { var body: Int { 1 } }
+extension Unrelated: Other {}
+`)
+	dir := filepath.Dir(hoge)
+	extensions := writeTemp(t, dir, "Extensions.swift", `
+extension Fuga {
+    var body: Int { 1 }
+}
+extension Piyo.Row: View, Other {}
+extension Box: View where Content: Other {}
+extension IntBox { var number: Int { 1 } }
+extension Int: Other { var body: Int { 1 } }
+`)
+	indexFile(t, store, hoge, extensions)
+	index, err := LoadIndexStore(t.Context(), store, IndexStoreScope{SourceRoot: dir})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if file, err := SourceFile(path, index, ""); err == nil {
-		t.Errorf("SourceFile() = %+v, which is right: turn this test around", file)
+
+	got := make(map[string][]string) // by file and type
+	for _, path := range []string{hoge, extensions} {
+		for _, typ := range index.FileData(path).GetTypes() {
+			name := strings.TrimSuffix(filepath.Base(path), ".swift") + "/" + typ.GetName()
+			if previous, ok := got[name]; ok && !slices.Equal(previous, typ.GetInheritedTypes()) {
+				t.Errorf("%s inherits %q and %q", name, previous, typ.GetInheritedTypes())
+			}
+			got[name] = typ.GetInheritedTypes()
+		}
+	}
+	for name, want := range map[string]string{
+		"Hoge/Hoge": "View", "Hoge/Fuga": "View", "Hoge/Piyo": "", "Hoge/Piyo.Row": "Other View", "Hoge/Box": "View", "Hoge/Unrelated": "Other",
+		"Extensions/Fuga": "View", "Extensions/Box": "View", "Extensions/Int": "Other",
+	} {
+		if types, ok := got[name]; !ok || strings.Join(types, " ") != want {
+			t.Errorf("%s inherits %q (found: %v), want %q", name, types, ok, want)
+		}
+	}
+	for _, path := range []string{hoge, extensions} {
+		if _, err := SourceFile(path, index, ""); err != nil {
+			t.Errorf("SourceFile(%s) = %v, although it has a View", filepath.Base(path), err)
+		}
 	}
 }
 

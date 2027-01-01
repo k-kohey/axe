@@ -13,7 +13,7 @@ import (
 	"strconv"
 
 	"github.com/k-kohey/axe/internal/preview/analysis"
-	"github.com/k-kohey/axe/internal/preview/codegen"
+	"github.com/k-kohey/axe/internal/preview/watch"
 )
 
 // watchState holds mutable state for the watch loop. Only the goroutine of the loop may use it.
@@ -199,11 +199,17 @@ func (ws *watchState) upToDate() bool {
 	return !ws.previewFailed && !slices.ContainsFunc(ws.sources(ws.target), ws.outdated)
 }
 
-// relevantChanges returns those of the changed files that the loop has to react to.
-func (ws *watchState) relevantChanges(paths []string) []string {
-	if ws.target.depGraph == nil {
-		for _, path := range paths {
-			ws.built.content(path) // makes it one of the sources
+// relevantChanges returns the paths of those changes that the loop has to react to.
+func (ws *watchState) relevantChanges(changes []watch.Change) []string {
+	paths := make([]string, len(changes))
+	for i, change := range changes {
+		paths[i] = change.Path
+		if !change.At.Before(ws.built.start) { // otherwise the app has it, and it was only received late
+			ws.built.noteMoved(change.Path)
+			ws.seen.noteMoved(change.Path)
+		}
+		if ws.target.depGraph == nil {
+			ws.built.content(change.Path) // makes it one of the sources
 		}
 	}
 	if ws.upToDate() {
@@ -313,9 +319,6 @@ func (ws *watchState) plan(job thunkJob, target *previewTarget, code *baseline, 
 		if err == nil {
 			err = ws.built.differsOnlyIn(file.Members(), path, content)
 		}
-		if err == nil && codegen.HasBaseNameCollision(path, tracked) {
-			err = fmt.Errorf("another file is called like %s", path)
-		}
 		if err != nil {
 			reject(path, err)
 			continue
@@ -323,7 +326,6 @@ func (ws *watchState) plan(job thunkJob, target *previewTarget, code *baseline, 
 		p.changes[path] = content
 		if len(file.Types) > 0 && (replaced || ws.built.differsOnlyIn(nil, path, content) != nil) {
 			added = append(added, file)
-			tracked = append(tracked, path)
 		}
 	}
 
@@ -442,6 +444,9 @@ func (ws *watchState) otherFilesChanged(ctx context.Context, sources SourceListe
 	}
 	return slices.ContainsFunc(projectFiles(ctx, sources, root), func(path string) bool {
 		path = filepath.Clean(path)
+		if ws.built.hasMoved(path) {
+			return true
+		}
 		modified := modTime(path)
 		if modified.Before(ws.built.appBuilt) || dependencies[resolveSymlinks(path)] {
 			return false

@@ -174,7 +174,7 @@ func newTypeInfo(name string, index *pb.IndexFileData, parsed *pb.ParseResult) T
 			info.Kind = protoKindToString[t.GetKind()]
 			info.AccessLevel = t.GetAccessLevel()
 		}
-		info.InheritedTypes = append(info.InheritedTypes, t.GetInheritedTypes()...)
+		info.InheritedTypes = t.GetInheritedTypes() // the same for all of them
 	}
 	if level, ok := parsed.GetTypeAccessLevels()[name]; ok {
 		info.AccessLevel = level

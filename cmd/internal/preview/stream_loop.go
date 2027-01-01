@@ -1,11 +1,11 @@
 package preview
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
 	"os"
-	"path/filepath"
 	"slices"
 
 	"github.com/k-kohey/axe/internal/nethook"
@@ -28,7 +28,7 @@ type eventLoopConfig struct {
 
 	// Event sources (receive-only channels).
 	// A nil channel blocks forever in select, effectively disabling that case.
-	fileChangeCh   <-chan string
+	fileChangeCh   <-chan watch.Change
 	switchFileCh   <-chan string
 	nextPreviewCh  <-chan struct{}
 	forceRebuildCh <-chan struct{}
@@ -49,16 +49,18 @@ type eventLoopConfig struct {
 // full, and the loop does not receive any while it builds.
 const fileChangeBuffer = 1000
 
-// receiveAll returns first and what is waiting in ch.
-func receiveAll(first string, ch <-chan string) []string {
-	paths := []string{filepath.Clean(first)}
+// receiveAll returns first and what is waiting in ch, but only the last change of each file.
+func receiveAll(first watch.Change, ch <-chan watch.Change) []watch.Change {
+	changes := []watch.Change{first}
 	for {
 		select {
-		case path := <-ch:
-			paths = append(paths, filepath.Clean(path))
+		case change := <-ch:
+			changes = append(changes, change)
 		default:
-			slices.Sort(paths)
-			return slices.Compact(paths)
+			slices.SortFunc(changes, func(a, b watch.Change) int {
+				return cmp.Or(cmp.Compare(a.Path, b.Path), b.At.Compare(a.At))
+			})
+			return slices.CompactFunc(changes, func(a, b watch.Change) bool { return a.Path == b.Path })
 		}
 	}
 }
@@ -107,8 +109,8 @@ func runEventLoop(ctx context.Context, cfg *eventLoopConfig) error {
 			}
 			return nil
 
-		case path := <-cfg.fileChangeCh:
-			for _, path := range cfg.ws.relevantChanges(receiveAll(path, cfg.fileChangeCh)) {
+		case change := <-cfg.fileChangeCh:
+			for _, path := range cfg.ws.relevantChanges(receiveAll(change, cfg.fileChangeCh)) {
 				db.HandleFileChange(path, cfg.ws.trackedSet())
 			}
 			reportRecovery()

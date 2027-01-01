@@ -32,7 +32,7 @@ type stream struct {
 	nextPreviewCh  chan struct{}
 	forceRebuildCh chan struct{}
 	inputCh        chan *pb.Input
-	fileChangeCh   chan string // from shared watcher
+	fileChangeCh   chan watch.Change // from shared watcher
 
 	// Runtime state (set during stream initialization in the launcher).
 	dirs      previewDirs
@@ -184,7 +184,7 @@ func (sm *StreamManager) handleAddStream(ctx context.Context, streamID string, a
 		nextPreviewCh:  make(chan struct{}, 1),
 		forceRebuildCh: make(chan struct{}, 1),
 		inputCh:        make(chan *pb.Input, inputQueueSize),
-		fileChangeCh:   make(chan string, fileChangeBuffer),
+		fileChangeCh:   make(chan watch.Change, fileChangeBuffer),
 	}
 	sm.streams[streamID] = s
 	sm.mu.Unlock()

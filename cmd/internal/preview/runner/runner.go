@@ -6,7 +6,9 @@ package runner
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -92,4 +94,18 @@ func (r *SourceList) SwiftFiles(ctx context.Context, root string) ([]string, err
 func (r *SourceList) SwiftDirs(ctx context.Context, root string) ([]string, error) {
 	files, err := r.SwiftFiles(ctx, root)
 	return watch.DirsOf(files), err
+}
+
+// IgnoredDirs returns those of dirs that git ignores. All paths have to be absolute.
+func (r *SourceList) IgnoredDirs(ctx context.Context, root string, dirs []string) ([]string, error) {
+	cmd := procgroup.Command(ctx, "git", "-C", root, "check-ignore", "-z", "--stdin")
+	cmd.Stdin = strings.NewReader(strings.Join(dirs, "\x00"))
+	out, err := cmd.Output()
+	if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() == 1 {
+		return nil, nil // none of them
+	}
+	if err != nil {
+		return nil, fmt.Errorf("git check-ignore: %w", err)
+	}
+	return strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00"), nil
 }
