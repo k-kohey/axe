@@ -242,10 +242,25 @@ type touch struct {
 	end    context.CancelFunc
 }
 
-// endWith ends the touch if ctx ends before the returned function is called. A simulator that hangs
-// does not answer, so that an event would otherwise wait until the end of the session.
-func (t *touch) endWith(ctx context.Context) (release func() bool) {
-	return context.AfterFunc(ctx, t.end)
+// answerTimeout is how long an event may take after the client has stopped waiting for it.
+const answerTimeout = time.Second
+
+// endWith ends the touch if ctx ends and the returned function is not called soon after. A simulator
+// that hangs does not answer, so that an event would otherwise wait until the end of the session.
+// But a client that does not wait for answers still wants its events to arrive.
+func (t *touch) endWith(ctx context.Context) (release func()) {
+	released := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		select {
+		case <-released:
+		case <-time.After(answerTimeout):
+			t.end()
+		}
+	})
+	return func() {
+		stop()
+		close(released)
+	}
 }
 
 // setTouch replaces the finger on the screen and returns the one before, or nil.
@@ -275,7 +290,9 @@ func (s *Session) touchDown(ctx context.Context, client idb.IDBClient, p *Point)
 		end()
 		return err
 	}
-	s.setTouch(t)
+	if other := s.setTouch(t); other != nil {
+		other.end() // of a request that ran at the same time
+	}
 	return nil
 }
 

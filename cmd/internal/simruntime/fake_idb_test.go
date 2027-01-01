@@ -19,8 +19,9 @@ type fakeIDBClient struct {
 	mu      sync.Mutex
 	closed  bool
 	inputs  []string
-	downErr error // of the next TouchDown
-	hangs   bool  // takes touches, but never ends a stream
+	downErr error  // of the next TouchDown
+	onOpen  func() // called once, while a stream is being opened
+	hangs   bool   // takes touches, but never ends a stream
 	streams []*fakeHIDStream
 
 	fps    int
@@ -81,6 +82,10 @@ func (c *fakeIDBClient) Screenshot(context.Context) ([]byte, error) { return []b
 
 // OpenHIDStream returns a stream that ends with ctx, as one of gRPC does.
 func (c *fakeIDBClient) OpenHIDStream(ctx context.Context) (idb.HIDStream, error) {
+	if onOpen := c.onOpen; onOpen != nil {
+		c.onOpen = nil
+		onOpen()
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	stream := &fakeHIDStream{ctx: ctx, hangs: c.hangs}

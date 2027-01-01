@@ -71,6 +71,27 @@ func TestSendInput_TouchWithoutAnswer(t *testing.T) {
 	}
 }
 
+// A client may send a touch without waiting for the answers. The finger must not stay on the screen.
+func TestSendInput_TouchOfClientThatDoesNotWait(t *testing.T) {
+	t.Parallel()
+	withFakeMac(t, func(t *testing.T, mac *fakeMac) {
+		m := mac.manager(false)
+		defer m.Shutdown(t.Context())
+		id := mac.create(m)
+		gone, cancel := context.WithCancel(t.Context())
+		cancel()
+		for _, input := range []InputEvent{{TouchDown: &Point{}}, {TouchMove: &Point{}}, {TouchUp: &Point{}}} {
+			if err := m.SendInput(gone, id, input); err != nil {
+				t.Errorf("SendInput(%+v) = %v", input, err)
+			}
+			time.Sleep(time.Minute)
+		}
+		if got, want := mac.client().inputs, []string{"down 0,0", "move 0,0", "up 0,0"}; !slices.Equal(got, want) {
+			t.Errorf("inputs = %q, want %q", got, want)
+		}
+	})
+}
+
 func TestSendInput_Touch(t *testing.T) {
 	t.Parallel()
 	down := InputEvent{TouchDown: &Point{X: 0.5, Y: 0.5}}
@@ -138,6 +159,14 @@ func TestSendInput_Touch(t *testing.T) {
 		t.Parallel()
 		expect(t, run(t, func(_ *fakeMac, send func(InputEvent) error) {
 			must(t, send(down))
+			must(t, send(down))
+			must(t, send(up))
+		}), "down 195,422", "down 195,422", "up 39,633")
+	})
+	t.Run("down while another one is not finished", func(t *testing.T) {
+		t.Parallel()
+		expect(t, run(t, func(mac *fakeMac, send func(InputEvent) error) {
+			mac.client().onOpen = func() { must(t, send(down)) }
 			must(t, send(down))
 			must(t, send(up))
 		}), "down 195,422", "down 195,422", "up 39,633")
