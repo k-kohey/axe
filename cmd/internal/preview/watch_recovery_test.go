@@ -750,6 +750,28 @@ func TestSwitchFile_RebuildsForNewFile(t *testing.T) {
 	}
 }
 
+// The installed app then only fits the thunk of the new file, but the preview is still the old one.
+func TestSwitchFile_RebuiltAppDoesNotStart(t *testing.T) {
+	t.Parallel()
+	f := newWatchFixture(t)
+	_, p := f.watch(true)
+	f.set(nil, func(string) string {
+		if f.taken("build") {
+			return ""
+		}
+		return errorAt(f.fugaPath, 5)
+	})
+	f.app.launchErr = errors.New("no app today")
+
+	f.switchTo(f.fugaPath, "build", "launch")
+	f.stop()
+
+	f.app.launchErr = nil
+	if err := p.relaunchOnRequest(t.Context()); err == nil {
+		t.Error("the relaunch claims to show the preview, but the app shows that of the other file")
+	}
+}
+
 // The rebuild that follows a failed hot reload does not report a phase with --build-info, so
 // the reload itself must not leave clients in the compiling phase.
 func TestReload_FailureEndsCompilingPhase(t *testing.T) {

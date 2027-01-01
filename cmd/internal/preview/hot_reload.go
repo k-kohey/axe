@@ -294,7 +294,7 @@ func (p *livePreview) launchRebuilt(ctx context.Context, rebuilt *rebuiltPreview
 		return fmt.Errorf("install: %w", err)
 	}
 	// The only thunk that matches the installed app, even if the launch fails.
-	ws.thunkDylib, ws.previewMissing = rebuilt.dylibPath, false
+	ws.thunkDylib, ws.previewMissing = rebuilt.dylibPath, rebuilt.target.sourceFile != ws.target.sourceFile
 	if err := p.launchPreview(ctx, rebuilt.dylibPath, "Preview rebuilt and relaunched."); err != nil {
 		return err
 	}
