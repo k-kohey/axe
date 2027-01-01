@@ -612,24 +612,13 @@ func TestCompileLaunchThunk_ReusedAppLacksEditOfDependency(t *testing.T) {
 func TestCompileLaunchThunk_ReportsAmbiguousMembers(t *testing.T) {
 	f := newWatchFixture(t)
 	writeFixtureFile(t, f.dirs.Root, "HogeView.swift", ambiguousTitle)
-	stderr, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	original := os.Stderr
-	os.Stderr = stderr
-	_, err = compileLaunchThunk(t.Context(), f.launchConfig(true))
-	os.Stderr = original
-	_ = stderr.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	output, err := os.ReadFile(stderr.Name())
-	if err != nil {
-		t.Fatal(err)
-	}
+	output := captureStderr(t, func() {
+		if _, err := compileLaunchThunk(t.Context(), f.launchConfig(true)); err != nil {
+			t.Error(err)
+		}
+	})
 	for _, want := range []string{"HogeView.title (HogeView.swift:10)", "HogeView.title (HogeView.swift:12)"} {
-		if !strings.Contains(string(output), want) {
+		if !strings.Contains(output, want) {
 			t.Errorf("output does not contain %q:\n%s", want, output)
 		}
 	}

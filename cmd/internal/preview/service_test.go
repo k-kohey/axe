@@ -6,8 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -200,6 +203,15 @@ func TestRun_OneshotGivesTheScreenshot(t *testing.T) {
 	}
 }
 
+// details returns what the user learns of err, which the start of watch has printed before it returns.
+func details(err error) string {
+	var shown *shownError
+	if errors.As(err, &shown) {
+		err = shown.err
+	}
+	return fmt.Sprint(err)
+}
+
 // Whatever goes wrong, the user has to learn of it, and no simulator may keep running.
 func TestRun_Failures(t *testing.T) {
 	t.Parallel()
@@ -217,7 +229,7 @@ func TestRun_Failures(t *testing.T) {
 		{"no runtime", func(f *runFixture) {
 			f.deps.newRuntime = func(context.Context, string) (simruntime.Manager, error) { return nil, broken }
 		}, "creating simulator runtime: broken", true},
-		{"does not build", func(f *runFixture) { f.build.buildErr = broken }, "broken", true},
+		{"does not build", func(f *runFixture) { f.build.buildErr = broken }, "broken", false},
 		{"no session", func(f *runFixture) { f.runtime.createErr = broken }, "creating simulator session: broken", false},
 		{"not installed", func(f *runFixture) { f.runtime.installErr = broken }, "broken", false},
 		{"not launched", func(f *runFixture) { f.runtime.failLaunches = 9 }, "launch failed", false},
@@ -232,7 +244,7 @@ func TestRun_Failures(t *testing.T) {
 				ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 				defer cancel()
 				err := runWithDeps(ctx, f.opts, f.deps)
-				if err == nil || !strings.Contains(err.Error(), tt.want) {
+				if !strings.Contains(details(err), tt.want) {
 					t.Errorf("error = %v, want one with %q", err, tt.want)
 				}
 				if !tt.tooEarly && !f.runtime.isShutDown() {
@@ -241,6 +253,195 @@ func TestRun_Failures(t *testing.T) {
 			})
 		}
 	}
+}
+
+// atTheSameTime returns what two parts of the start have to call. A call waits until the other part has
+// called too, and fails if that runs only later. It goes on waiting if its context ends, because the
+// other part may cancel that as soon as both have called.
+func atTheSameTime() (one, other func(context.Context) error) {
+	meet := func(mine, others chan struct{}) func(context.Context) error {
+		return func(context.Context) error {
+			close(mine)
+			select {
+			case <-others:
+				return nil
+			case <-time.After(30 * time.Second):
+				return errors.New("one part waits for the other")
+			}
+		}
+	}
+	a, b := make(chan struct{}), make(chan struct{})
+	return meet(a, b), meet(b, a)
+}
+
+func nothing(context.Context) error { return nil }
+
+// stepToolchain calls a step before it compiles the first thunk.
+type stepToolchain struct {
+	ToolchainRunner
+	once      sync.Once
+	onCompile func(context.Context) error
+}
+
+func (r *stepToolchain) CompileSwift(ctx context.Context, args []string) ([]byte, error) {
+	var err error
+	r.once.Do(func() { err = r.onCompile(ctx) })
+	if err != nil {
+		return nil, err
+	}
+	return r.ToolchainRunner.CompileSwift(ctx, args)
+}
+
+func TestRun_WatchStartsTheSimulatorDuringTheBuild(t *testing.T) {
+	t.Parallel()
+	f := newRunFixture(t)
+	f.opts.Watch = true
+	onBuild, bootDuringBuild := atTheSameTime()
+	onCompile, bootDuringCompile := atTheSameTime()
+	f.deps.runners.build = &stepBuildRunner{fakeBuildRunner: *f.build, onFetch: nothing, onBuild: onBuild}
+	f.deps.runners.toolchain = &stepToolchain{ToolchainRunner: f.deps.runners.toolchain, onCompile: onCompile}
+	f.runtime.onCreate = func(ctx context.Context) error {
+		if err := bootDuringBuild(ctx); err != nil {
+			return err
+		}
+		return bootDuringCompile(ctx)
+	}
+	f.runtime.installErr = errors.New("far enough")
+	if err := runWithDeps(t.Context(), f.opts, f.deps); err == nil || !strings.Contains(err.Error(), "far enough") {
+		t.Errorf("error = %v, want that of the installation", err)
+	}
+}
+
+// Whichever part of the start ends early also ends the other one, and the user learns why.
+func TestRun_WatchEndsDuringTheStart(t *testing.T) {
+	t.Parallel()
+	type part func(ctx context.Context, stop func()) error
+	ready := func(context.Context, func()) error { return nil }
+	fails := func(context.Context, func()) error { return errors.New("broken") }
+	goesOn := func(ctx context.Context, _ func()) error { <-ctx.Done(); return ctx.Err() }
+	stopped := func(ctx context.Context, stop func()) error { stop(); return goesOn(ctx, nil) }
+	for name, tt := range map[string]struct {
+		build, boot part // once both have started
+		want        string
+		booted      bool
+	}{
+		"build fails during the boot":      {build: fails, boot: goesOn, want: "xcodebuild build failed: broken"},
+		"build fails after the boot":       {build: fails, boot: ready, want: "xcodebuild build failed: broken", booted: true},
+		"boot fails during the build":      {build: goesOn, boot: fails, want: "creating simulator session: broken"},
+		"user stops axe during both":       {build: stopped, boot: goesOn, want: "context canceled"},
+		"user stops axe during the build":  {build: stopped, boot: ready, want: "context canceled", booted: true},
+		"user stops axe during the boot":   {build: ready, boot: stopped, want: "context canceled"},
+		"boot fails after the build ended": {build: ready, boot: fails, want: "creating simulator session: broken"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newRunFixture(t)
+			f.opts.Watch = true
+			ctx, stop := context.WithTimeout(t.Context(), time.Minute)
+			defer stop()
+			buildStarts, bootStarts := atTheSameTime()
+			step := func(starts func(context.Context) error, then part) func(context.Context) error {
+				return func(ctx context.Context) error {
+					if err := starts(ctx); err != nil {
+						return err
+					}
+					return then(ctx, stop)
+				}
+			}
+			f.deps.runners.build = &stepBuildRunner{fakeBuildRunner: *f.build, onFetch: nothing, onBuild: step(buildStarts, tt.build)}
+			f.runtime.onCreate = step(bootStarts, tt.boot)
+
+			err := runWithDeps(ctx, f.opts, f.deps)
+			if !strings.Contains(details(err), tt.want) {
+				t.Errorf("error = %v, want one with %q", err, tt.want)
+			}
+			if !f.runtime.isShutDown() {
+				t.Error("the simulator was not shut down")
+			}
+			// Without a session, the simulator may be in use by another axe process, and the socket as well.
+			if _, err := os.Lstat(f.dirs.Socket); errors.Is(err, fs.ErrNotExist) != tt.booted {
+				t.Errorf("socket: %v, want it removed: %v", err, tt.booted)
+			}
+		})
+	}
+}
+
+// Not parallel, because it replaces os.Stderr.
+func TestRun_WatchReportsItsProgress(t *testing.T) {
+	tests := []struct {
+		name    string
+		arrange func(*runFixture)
+		want    []string // the lines of parts that run at the same time are sorted
+	}{
+		{"until the launch", func(f *runFixture) { f.runtime.failLaunches = 9 }, []string{
+			"[1/4] Resolving simulator... (0s)",
+			"[2/4] Building app and starting simulator...",
+			"      Building app (0s)",
+			"      Compiling thunk (0s)",
+			"      Starting simulator (0s)",
+			"[3/4] Installing app on simulator... (0s)",
+			"[4/4] Launching app... (0s)",
+		}},
+		{"build fails during the boot", func(f *runFixture) {
+			buildStarts, bootStarts := atTheSameTime()
+			f.build.buildErr = errors.New("broken")
+			f.deps.runners.build = &stepBuildRunner{fakeBuildRunner: *f.build, onFetch: nothing, onBuild: func(ctx context.Context) error {
+				return errors.Join(buildStarts(ctx), errors.New("broken"))
+			}}
+			f.runtime.onCreate = func(ctx context.Context) error {
+				_ = bootStarts(ctx)
+				<-ctx.Done()
+				return ctx.Err()
+			}
+		}, []string{
+			"[1/4] Resolving simulator... (0s)",
+			"[2/4] Building app and starting simulator...",
+			"      Building app failed (0s)",
+			"xcodebuild build failed: broken",
+			"the output of xcodebuild",
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newRunFixture(t)
+			f.opts.Watch = true
+			tt.arrange(f)
+			output := captureStderr(t, func() {
+				if err := runWithDeps(t.Context(), f.opts, f.deps); err == nil {
+					t.Error("no error")
+				}
+			})
+			got := strings.Split(strings.TrimSpace(regexp.MustCompile(`\([0-9.]+s\)`).ReplaceAllString(output, "(0s)")), "\n")
+			// Printed by the first test that runs after a change to the tools.
+			got = slices.DeleteFunc(got, func(line string) bool { return line == "Waiting for another build of the Swift tools..." })
+			parts := slices.DeleteFunc(slices.Clone(got), func(line string) bool { return !strings.HasPrefix(line, " ") })
+			slices.Sort(parts)
+			if i := slices.IndexFunc(got, func(line string) bool { return strings.HasPrefix(line, " ") }); i >= 0 {
+				copy(got[i:], parts)
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("output:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(tt.want, "\n"))
+			}
+		})
+	}
+}
+
+func captureStderr(t *testing.T, f func()) string {
+	t.Helper()
+	stderr, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := os.Stderr
+	os.Stderr = stderr
+	f()
+	os.Stderr = original
+	_ = stderr.Close()
+	output, err := os.ReadFile(stderr.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(output)
 }
 
 func TestRun_ShowsTheWindowOfAnExternalSimulator(t *testing.T) {

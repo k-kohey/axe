@@ -97,7 +97,6 @@ func newServeFixture(t *testing.T, configure func(*serveFixture)) *serveFixture 
 	t.Helper()
 	dir := t.TempDir()
 	pc, _, copier := setupSimRuntimeStreamTestProject(t, dir)
-	nothing := func(context.Context) error { return nil }
 	f := &serveFixture{
 		t: t, dir: dir, source: writeFixtureFile(t, dir, "HogeView.swift", serveTestSource),
 		other:   writeFixtureFile(t, dir, "FugaView.swift", strings.ReplaceAll(serveTestSource, "Hoge", "Fuga")),

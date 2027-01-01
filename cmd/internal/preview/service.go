@@ -14,6 +14,7 @@ import (
 	"github.com/k-kohey/axe/internal/preview/watch"
 	"github.com/k-kohey/axe/internal/procgroup"
 	"github.com/k-kohey/axe/internal/simruntime"
+	"golang.org/x/sync/errgroup"
 )
 
 // serviceDeps is what Run and RunServe use outside of this process.
@@ -61,13 +62,48 @@ func (s *stepper) begin(label string) func() {
 	if s == nil {
 		return func() {}
 	}
-	s.n++
-	fmt.Fprintf(os.Stderr, "[%d/%d] %s", s.n, s.total, label)
+	s.next(label)
 	start := time.Now()
 	return func() {
 		fmt.Fprintf(os.Stderr, " (%.1fs)\n", time.Since(start).Seconds())
 	}
 }
+
+// next prints "[n/total] label".
+func (s *stepper) next(label string) {
+	s.n++
+	fmt.Fprintf(os.Stderr, "[%d/%d] %s", s.n, s.total, label)
+}
+
+// beginPart times a part of a step whose parts run at the same time. The returned function prints how
+// it ended, on a line of its own, because other parts print in between, and returns the error to fail
+// with. A part that fails after ctx has ended was only canceled, so it is not reported.
+func beginPart(ctx context.Context, label string) func(error) error {
+	start := time.Now()
+	return func(err error) error {
+		if err != nil && ctx.Err() != nil {
+			return err
+		}
+		elapsed := time.Since(start).Seconds()
+		if err != nil {
+			// With the reason, because axe first ends the other parts, which takes a while for a boot.
+			fmt.Fprintf(os.Stderr, "      %s failed (%.1fs)\n%v\n", label, elapsed, err)
+			return &shownError{label, err}
+		}
+		fmt.Fprintf(os.Stderr, "      %s (%.1fs)\n", label, elapsed)
+		return nil
+	}
+}
+
+// shownError is an error whose details the user has already seen.
+type shownError struct {
+	part string
+	err  error
+}
+
+func (e *shownError) Error() string { return e.part + " failed" }
+
+func (e *shownError) Unwrap() error { return e.err }
 
 // shutDown gives the simulators back. It does not use the context of the caller, which has ended by
 // then if the user stopped axe.
@@ -100,7 +136,7 @@ func runWithDeps(ctx context.Context, opts RunOptions, deps serviceDeps) error {
 
 // runWatch shows the preview and reloads it at every edit, until ctx is done.
 func runWatch(ctx context.Context, opts RunOptions, deps serviceDeps) error {
-	step := &stepper{total: 6}
+	step := &stepper{total: 4}
 
 	done := step.begin("Resolving simulator...")
 	device, deviceSetPath, isExternalDevice, err := deps.resolveDevice(ctx, opts.PreferredDevice)
@@ -114,53 +150,69 @@ func runWatch(ctx context.Context, opts RunOptions, deps serviceDeps) error {
 		return err
 	}
 
-	done = step.begin("Building...")
+	step.next("Building app and starting simulator...\n")
 	builds := &buildLog{}
 	builds.expect(opts.SourceFile)
-	result, err := build.Prepare(ctx, opts.PC, dirs.ProjectDirs, opts.ReuseBuild, builds.runner(deps.runners.build))
-	done()
-	if err != nil {
-		return err
-	}
 	cfg := launchConfig{
 		opts:       opts.Options,
 		runners:    deps.runners,
 		sourceFile: opts.SourceFile,
 		selector:   opts.PreviewSelector,
-		bs:         result.Settings,
 		dirs:       dirs,
 		indexCache: newSharedIndexCache(nil),
 		builds:     builds,
-		justBuilt:  result.Built,
 		device:     device,
 		hooks:      func() hooks { return hooks{rules: opts.NetworkRules, values: opts.StoredValues, live: true} },
 		progress:   step,
 	}
-	done = step.begin("Compiling thunk...")
-	thunk, err := compileLaunchThunk(ctx, cfg)
-	done()
-	if err != nil {
-		return err
-	}
+	g, gctx := errgroup.WithContext(ctx)
 
-	done = step.begin("Creating simulator session...")
-	runtime, err := deps.newRuntime(ctx, deviceSetPath)
-	if err != nil {
-		done()
-		return fmt.Errorf("creating simulator runtime: %w", err)
-	}
+	var thunk *launchThunk
+	g.Go(func() error {
+		done := beginPart(gctx, "Building app")
+		result, err := build.Prepare(gctx, opts.PC, dirs.ProjectDirs, opts.ReuseBuild, builds.runner(deps.runners.build))
+		if err = done(err); err != nil {
+			return err
+		}
+		cfg.bs, cfg.justBuilt = result.Settings, result.Built
+
+		done = beginPart(gctx, "Compiling thunk")
+		thunk, err = compileLaunchThunk(gctx, cfg)
+		return done(err)
+	})
+
+	var runtime simruntime.Manager
+	var session *simruntime.SessionInfo
+	g.Go(func() (err error) {
+		done := beginPart(gctx, "Starting simulator")
+		defer func() { err = done(err) }()
+		created, err := deps.newRuntime(gctx, deviceSetPath)
+		if err != nil {
+			return fmt.Errorf("creating simulator runtime: %w", err)
+		}
+		runtime = created // not on failure, when it can be an interface with a nil pointer
+		session, err = runtime.CreateSession(gctx, simruntime.CreateSessionRequest{
+			DeviceUDID: device,
+			NoHeadless: opts.NoHeadless || isExternalDevice,
+		})
+		if err != nil {
+			return fmt.Errorf("creating simulator session: %w", err)
+		}
+		return nil
+	})
+
+	err = g.Wait()
 	// Runs on normal return, error return, and signal-triggered return.
 	defer func() {
-		removeSocket(dirs.Socket)
-		shutDown(runtime) // also stops the session
+		if session != nil { // otherwise the socket can be that of another axe process with this simulator
+			removeSocket(dirs.Socket)
+		}
+		if runtime != nil {
+			shutDown(runtime) // also stops the session
+		}
 	}()
-	session, err := runtime.CreateSession(ctx, simruntime.CreateSessionRequest{
-		DeviceUDID: device,
-		NoHeadless: opts.NoHeadless || isExternalDevice,
-	})
-	done()
 	if err != nil {
-		return fmt.Errorf("creating simulator session: %w", err)
+		return err
 	}
 
 	p, err := startPreview(ctx, cfg, thunk, newSimRuntimeAppRunner(runtime, session.ID))
