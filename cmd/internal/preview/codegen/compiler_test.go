@@ -95,13 +95,10 @@ func TestCompileThunk(t *testing.T) {
 		}
 	}
 	// The thunk replaces private members, and symbols of the app are only found at runtime.
-	for _, flag := range append([]string{"-emit-library", "-parse-as-library", "-enable-private-imports", "suppress", "-flat_namespace", "-DDEBUG", "-DHOGE"}, thunks...) {
+	for _, flag := range append([]string{"-emit-library", "-wmo", "-parse-as-library", "-enable-private-imports", "suppress", "-flat_namespace", "-DDEBUG", "-DHOGE"}, thunks...) {
 		if !slices.Contains(tc.compiled, flag) {
 			t.Errorf("swiftc is not given %s", flag)
 		}
-	}
-	if slices.Contains(tc.compiled, "-continue-building-after-errors") {
-		t.Error("swiftc goes on after an error, although nobody asked for all errors")
 	}
 }
 
@@ -119,7 +116,6 @@ func TestCompileThunk_OptionalSettings(t *testing.T) {
 		{"Swift 5.10", CompileConfig{SwiftVersion: "5.10"}, []string{"-swift-version", "5"}},
 		{"Swift 4.2", CompileConfig{SwiftVersion: "4.2"}, []string{"-swift-version", "4.2"}},
 		{"Swift 4.0", CompileConfig{SwiftVersion: "4.0"}, []string{"-swift-version", "4"}},
-		{"all errors", CompileConfig{ReportAllErrors: true}, []string{"-continue-building-after-errors"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

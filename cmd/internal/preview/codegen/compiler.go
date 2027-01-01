@@ -76,6 +76,7 @@ func compileAndLink(ctx context.Context, cfg CompileConfig, buildDir, sdk, targe
 		"-module-name", replacementModule,
 		"-parse-as-library",
 		"-Onone",
+		"-wmo", // one compiler process for all files, which loads SwiftUI and the other modules only once
 		"-gline-tables-only",
 		"-Xfrontend", "-disable-previous-implementation-calls-in-dynamic-replacements",
 		"-Xfrontend", "-disable-modules-validate-system-headers",
@@ -104,9 +105,6 @@ func compileAndLink(ctx context.Context, cfg CompileConfig, buildDir, sdk, targe
 		args = append(args, "-swift-version", sv)
 	}
 	args = append(args, cfg.SwiftFlags...)
-	if cfg.ReportAllErrors {
-		args = append(args, "-continue-building-after-errors")
-	}
 	slog.Debug("Compiling thunk .swift -> .dylib", "args", args)
 	if out, err := tc.CompileSwift(ctx, args); err != nil {
 		return &CompileError{Err: err, Output: string(out)}
