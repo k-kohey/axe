@@ -15,6 +15,23 @@ import (
 	"time"
 )
 
+// TestBuildSwiftTools puts the tools into axe's cache, where the tests of all packages look for them.
+// CI and `mise run test:go` run it by its name before all others: compiling swift-syntax takes many
+// minutes, and otherwise several packages would start with that at once.
+func TestBuildSwiftTools(t *testing.T) {
+	for product, ensure := range map[string]func() (string, error){
+		"axe-parser": ensureSwiftParser, "axe-index-reader": ensureIndexReader,
+	} {
+		path, err := ensure()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info, err := os.Stat(path); err != nil || filepath.Base(path) != product || info.Mode()&0o111 == 0 {
+			t.Errorf("%s is not an executable: %s, %v", product, path, err)
+		}
+	}
+}
+
 func TestFindPreinstalledBinaryInDir(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
