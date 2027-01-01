@@ -3,6 +3,7 @@ package protocol
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -15,34 +16,37 @@ import (
 // Empty lines are skipped; invalid JSON lines are logged and notified via ew.
 // Returns when the reader is exhausted (EOF) or context is cancelled.
 func ReadCommands(ctx context.Context, r io.Reader, ew *EventWriter, handle func(*pb.Command)) {
-	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 0, 64*1024), 64*1024)
-	for scanner.Scan() {
-		select {
-		case <-ctx.Done():
+	// Not a bufio.Scanner: it ends at a line that exceeds its limit, which would end all previews.
+	reader := bufio.NewReader(r)
+	for {
+		line, readErr := reader.ReadString('\n')
+		if ctx.Err() != nil {
 			return
-		default:
 		}
-
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
-			continue
+		if line = strings.TrimSpace(line); line != "" {
+			handleLine(line, ew, handle)
 		}
-		cmd, err := UnmarshalCommand([]byte(line))
-		if err != nil {
-			slog.Warn("Invalid command JSON, skipping", "err", err, "line", line)
-			if ew != nil {
-				_ = ew.Send(&pb.Event{
-					Payload: &pb.Event_ProtocolError{
-						ProtocolError: &pb.ProtocolError{Message: fmt.Sprintf("invalid command: %v", err)},
-					},
-				})
+		if readErr != nil {
+			if !errors.Is(readErr, io.EOF) {
+				slog.Warn("Failed to read commands", "err", readErr)
 			}
-			continue
+			return
 		}
-		handle(cmd)
 	}
-	if err := scanner.Err(); err != nil {
-		slog.Warn("stdin scanner error", "err", err)
+}
+
+func handleLine(line string, ew *EventWriter, handle func(*pb.Command)) {
+	cmd, err := UnmarshalCommand([]byte(line))
+	if err != nil {
+		slog.Warn("Invalid command JSON, skipping", "err", err, "line", line)
+		if ew != nil {
+			_ = ew.Send(&pb.Event{
+				Payload: &pb.Event_ProtocolError{
+					ProtocolError: &pb.ProtocolError{Message: fmt.Sprintf("invalid command: %v", err)},
+				},
+			})
+		}
+		return
 	}
+	handle(cmd)
 }
