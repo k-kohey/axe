@@ -173,14 +173,15 @@ func (p *DevicePool) claim(ctx context.Context, d simDevice) (AcquiredDevice, er
 }
 
 // claimNew claims a device that was just cloned or created. Losing it to a concurrent
-// Acquire is fine: that session uses it instead.
+// Acquire is fine: that session uses it instead. The other session cannot tell who has made the device,
+// so that is recorded first.
 func (p *DevicePool) claimNew(ctx context.Context, udid string) (AcquiredDevice, error) {
+	p.writeMetaFile(udid, deviceMeta{LastUsed: time.Now(), AutoCreated: true})
 	device, err := p.claim(ctx, simDevice{UDID: udid, State: stateShutdown})
 	if err != nil {
 		slog.Debug("New device already claimed by concurrent acquire", "udid", udid, "err", err)
 		return AcquiredDevice{}, err
 	}
-	p.writeMetaFile(udid, deviceMeta{LastUsed: time.Now(), AutoCreated: true})
 	return device, nil
 }
 

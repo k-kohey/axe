@@ -206,9 +206,15 @@ func TestAcquire_AnotherProcessIsFaster(t *testing.T) {
 				}
 			}
 			simctl.after = map[string]func(string){"Clone": take, "Create": take}
-			got, err := NewDevicePool(simctl, simctl.setPath, nil).Acquire(t.Context(), testDeviceType, testRuntime)
+			pool := NewDevicePool(simctl, simctl.setPath, nil)
+			got, err := pool.Acquire(t.Context(), testDeviceType, testRuntime)
 			if got.UDID != tt.want || (err != nil) != (tt.want == "") {
 				t.Errorf("Acquire() = %+v, %v, want %q", got, err, tt.want)
+			}
+			for _, d := range simctl.devices[len(tt.devices):] {
+				if meta, err := pool.readMetaFile(d.UDID); err != nil || !meta.AutoCreated {
+					t.Errorf("%s would never be collected: %+v, %v", d.UDID, meta, err)
+				}
 			}
 		})
 	}
