@@ -298,6 +298,10 @@ func (l *buildLog) finish(code *baseline, err error) {
 
 // appCode returns the code that the app in the build directory was built from, which was last
 // changed at written (zero = there is none).
+//
+// A build that is running may still replace the app before the stream installs it. That is only
+// noticed for the files that the stream depends on, because they are compared with the source. For
+// others it would take an edit that is undone after that build, and then a switch to such a file.
 func (l *buildLog) appCode(written time.Time) *baseline {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -324,6 +328,7 @@ func (l *buildLog) appCode(written time.Time) *baseline {
 // compiled returns the code that a module was compiled from. A successful build brings all modules up
 // to date, but a failed one only some of them, so written is needed, the time when the module was
 // last written (zero = unknown). The result is nil if no build in the log has compiled the module.
+// It is not noticed if another process has compiled it since, which can cost a rebuild.
 func (l *buildLog) compiled(written time.Time) *baseline {
 	l.mu.Lock()
 	defer l.mu.Unlock()
