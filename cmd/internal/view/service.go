@@ -69,7 +69,22 @@ func (i *inspector) run(commands ...lldbCommand) (string, error) {
 		lines = append(lines, c.name+" "+c.args)
 	}
 	slog.Info("Attaching to process", "name", name, "pid", pid)
-	return i.runLLDB(pid, lines)
+	output, err := i.runLLDB(pid, lines)
+	if err != nil {
+		return output, fmt.Errorf("%w%s", err, lldbErrors(output))
+	}
+	return output, nil
+}
+
+// lldbErrors returns what LLDB printed about a failure, to append it to an error.
+func lldbErrors(output string) string {
+	var b strings.Builder
+	for line := range strings.Lines(output) {
+		if message, ok := strings.CutPrefix(line, "error: "); ok {
+			b.WriteString(": " + strings.TrimSpace(message))
+		}
+	}
+	return b.String()
 }
 
 // lldbCommand is a command that the script of the same name adds to LLDB.
@@ -147,7 +162,6 @@ func (i *inspector) fetchSwiftUI(address string) ([]byte, error) {
 					"  xcrun simctl terminate booted <BUNDLE_ID>\n" +
 					"  xcrun simctl launch booted <BUNDLE_ID>")
 			}
-			slog.Debug("LLDB output for SwiftUI tree", "output", output)
 			return fmt.Errorf("failed to fetch SwiftUI tree: %w", err)
 		}
 		if data, err = os.ReadFile(file); err != nil {
@@ -234,8 +248,7 @@ func (i *inspector) detail(address, swiftUI string) (DetailOutput, error) {
 	if detail.UIKit.IsHostingView && swiftUI != "none" {
 		nodes, err := i.swiftUITree(address, swiftUI == "compact")
 		if err != nil {
-			slog.Warn("Failed to fetch SwiftUI tree", "error", err)
-			fmt.Fprintln(os.Stderr, "\nNote: SwiftUI tree could not be retrieved. _viewDebugData() may not be supported for this view.")
+			fmt.Fprintf(os.Stderr, "\nNote: SwiftUI tree could not be retrieved. _viewDebugData() may not be supported for this view.\n%v\n", err)
 		} else if len(nodes) > 0 {
 			detail.SwiftUI = &SwiftUIOutput{Tree: nodes}
 		}

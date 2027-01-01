@@ -270,6 +270,21 @@ func TestFailuresOfInspection(t *testing.T) {
 	}
 }
 
+func TestFailuresOfLLDBSayWhy(t *testing.T) {
+	failed := errors.New("exit status 1")
+	for _, tt := range []struct{ name, output, want string }{
+		{"attach", "(lldb) process attach --pid 42\nerror: attach failed: not allowed\n", "attach failed: not allowed"},
+		{"SwiftUI without its variable", "error: SWIFTUI_VIEW_DEBUG_NOT_SET: The target process\n", "export SIMCTL_CHILD_SWIFTUI_VIEW_DEBUG=287"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := inspect(t, &fakeLLDB{output: tt.output, err: failed}).fetchSwiftUI("0x1")
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("error = %v, want %s", err, tt.want)
+			}
+		})
+	}
+}
+
 // The address becomes part of LLDB commands and of file names.
 func TestFetchSwiftUIRejectsWrongAddresses(t *testing.T) {
 	lldb := &fakeLLDB{swiftUI: "[]"}
