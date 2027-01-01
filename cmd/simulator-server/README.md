@@ -138,6 +138,9 @@ curl -X POST http://127.0.0.1:3977/v1/sessions/<session_id>/terminate \
   -d '{"bundleId":"com.example.MyApp"}'
 ```
 
+The app sees the variables of `env` without the prefix `SIMCTL_CHILD_`. Variables that do not
+start with it are rejected.
+
 Send input. Coordinates are normalized from `0.0` to `1.0`:
 
 ```sh

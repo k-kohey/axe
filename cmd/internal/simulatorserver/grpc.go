@@ -3,6 +3,7 @@ package simulatorserver
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"github.com/k-kohey/axe/internal/simruntime"
 	simulatorv1 "github.com/k-kohey/axe/pkg/simulatorapi/v1"
@@ -63,6 +64,12 @@ func (s *GRPCServer) InstallApp(ctx context.Context, req *simulatorv1.InstallApp
 }
 
 func (s *GRPCServer) LaunchApp(ctx context.Context, req *simulatorv1.LaunchAppRequest) (*simulatorv1.LaunchAppResponse, error) {
+	for name := range req.GetEnv() {
+		// Others would not reach the app, but simctl. With DEVELOPER_DIR a client could run any program.
+		if !strings.HasPrefix(name, "SIMCTL_CHILD_") {
+			return nil, status.Errorf(codes.InvalidArgument, "environment variable %q has to start with SIMCTL_CHILD_, which the app does not see", name)
+		}
+	}
 	if _, err := s.runtime.LaunchApp(ctx, req.GetSessionId(), req.GetBundleId(), req.GetEnv(), req.GetArgs()); err != nil {
 		return nil, apiError(err)
 	}

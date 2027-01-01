@@ -288,6 +288,26 @@ func TestGRPCRejectsInputWithoutAnEvent(t *testing.T) {
 	}
 }
 
+// simctl runs on the Mac, and DEVELOPER_DIR decides which program that is.
+func TestLaunchRejectsVariablesForSimctl(t *testing.T) {
+	t.Parallel()
+	manager := newFakeManager()
+	resp := send(t, serveHTTP(t, manager), "POST", "/v1/sessions/session-1/launch",
+		`{"bundleId":"com.example.App","env":{"SIMCTL_CHILD_FOO":"bar","DEVELOPER_DIR":"/tmp/evil"}}`)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("HTTP status = %d", resp.StatusCode)
+	}
+	_, err := dialGRPC(t, manager).LaunchApp(t.Context(), &simulatorv1.LaunchAppRequest{
+		SessionId: "session-1", BundleId: "com.example.App", Env: map[string]string{"DEVELOPER_DIR": "/tmp/evil"},
+	})
+	if status.Code(err) != codes.InvalidArgument {
+		t.Errorf("gRPC error = %v", err)
+	}
+	if calls := manager.recorded(); len(calls) > 0 {
+		t.Errorf("the manager was asked for %+v", calls)
+	}
+}
+
 func TestHealth(t *testing.T) {
 	t.Parallel()
 	want := &simulatorv1.HealthResponse{Status: "ok", Version: "test-version"}
