@@ -3,6 +3,7 @@ package simulatorserver
 import (
 	"net/http"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/k-kohey/axe/internal/simruntime"
@@ -36,6 +37,8 @@ func TestHTTPRejectsWrongRequests(t *testing.T) {
 		{"install with broken JSON", "POST", "/v1/sessions/session-1/install", "[]", http.StatusBadRequest},
 		{"launch with a wrong type", "POST", "/v1/sessions/session-1/launch", `{"bundleId":1}`, http.StatusBadRequest},
 		{"terminate with broken JSON", "POST", "/v1/sessions/session-1/terminate", "{", http.StatusBadRequest},
+
+		{"create with too much data", "POST", "/v1/sessions", strings.Repeat(" ", 5<<20) + "{}", http.StatusRequestEntityTooLarge},
 
 		{"input without an event", "POST", "/v1/sessions/session-1/input", `{}`, http.StatusBadRequest},
 		{"input with a misspelled event", "POST", "/v1/sessions/session-1/input", `{"input":{"tpa":{"x":0.5,"y":0.5}}}`, http.StatusBadRequest},

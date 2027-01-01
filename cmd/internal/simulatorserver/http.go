@@ -19,6 +19,9 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+// The same as the default of gRPC.
+const maxRequestBytes = 4 << 20
+
 // HTTPServer offers the service as JSON over HTTP. The methods of GRPCServer do the work, except
 // for the streams, which look different over HTTP.
 type HTTPServer struct {
@@ -256,7 +259,11 @@ func readPost(w http.ResponseWriter, r *http.Request, msg proto.Message) bool {
 	if !allow(w, r, http.MethodPost) {
 		return false
 	}
-	data, err := io.ReadAll(r.Body)
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRequestBytes))
+	if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+		writeError(w, http.StatusRequestEntityTooLarge, err)
+		return false
+	}
 	if err == nil {
 		err = protojson.UnmarshalOptions{DiscardUnknown: true}.Unmarshal(data, msg)
 	}
