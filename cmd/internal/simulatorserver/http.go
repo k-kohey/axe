@@ -1,7 +1,6 @@
 package simulatorserver
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -17,16 +16,18 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+// HTTPServer offers the service as JSON over HTTP. The methods of GRPCServer do the work, except
+// for the streams, which look different over HTTP.
 type HTTPServer struct {
 	runtime simruntime.Manager
-	version string
+	service *GRPCServer
 	mux     *http.ServeMux
 }
 
 func NewHTTPServer(runtime simruntime.Manager, version string) *HTTPServer {
 	s := &HTTPServer{
 		runtime: runtime,
-		version: version,
+		service: NewGRPCServer(runtime, version),
 		mux:     http.NewServeMux(),
 	}
 	s.routes()
@@ -45,52 +46,34 @@ func (s *HTTPServer) routes() {
 }
 
 func (s *HTTPServer) handleHealth(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		methodNotAllowed(w)
+	if !allow(w, r, http.MethodGet) {
 		return
 	}
-	writeProto(w, &simulatorv1.HealthResponse{Status: "ok", Version: s.version})
+	resp, err := s.service.Health(r.Context(), &simulatorv1.HealthRequest{})
+	respond(w, resp, err)
 }
 
 func (s *HTTPServer) handleDevices(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		methodNotAllowed(w)
+	if !allow(w, r, http.MethodGet) {
 		return
 	}
-	devices, err := s.runtime.ListDevices(r.Context())
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	writeProto(w, &simulatorv1.ListDevicesResponse{DeviceTypes: deviceTypesToProto(devices)})
+	resp, err := s.service.ListDevices(r.Context(), &simulatorv1.ListDevicesRequest{})
+	respond(w, resp, err)
 }
 
 func (s *HTTPServer) handleSessions(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path != "/v1/sessions" {
-		http.NotFound(w, r)
-		return
-	}
-	if r.Method != http.MethodPost {
-		methodNotAllowed(w)
-		return
-	}
 	req := &simulatorv1.CreateSessionRequest{}
-	if err := readProto(r, req); err != nil {
-		writeError(w, http.StatusBadRequest, err)
+	if !readPost(w, r, req) {
 		return
 	}
-	session, err := s.runtime.CreateSession(r.Context(), createSessionFromProto(req))
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	writeProto(w, &simulatorv1.CreateSessionResponse{Session: sessionToProto(session)})
+	resp, err := s.service.CreateSession(r.Context(), req)
+	respond(w, resp, err)
 }
 
 func (s *HTTPServer) handleSessionResource(w http.ResponseWriter, r *http.Request) {
 	rest := strings.TrimPrefix(r.URL.Path, "/v1/sessions/")
 	parts := strings.Split(strings.Trim(rest, "/"), "/")
-	if len(parts) == 0 || parts[0] == "" {
+	if parts[0] == "" {
 		http.NotFound(w, r)
 		return
 	}
@@ -124,111 +107,74 @@ func (s *HTTPServer) handleSessionResource(w http.ResponseWriter, r *http.Reques
 func (s *HTTPServer) handleSession(w http.ResponseWriter, r *http.Request, sessionID string) {
 	switch r.Method {
 	case http.MethodGet:
-		session, err := s.runtime.GetSession(sessionID)
+		session, err := s.service.GetSession(r.Context(), &simulatorv1.GetSessionRequest{SessionId: sessionID})
 		if err != nil {
 			writeError(w, http.StatusNotFound, err)
 			return
 		}
-		writeProto(w, sessionToProto(session))
+		respond(w, session, nil)
 	case http.MethodDelete:
-		if err := s.runtime.StopSession(r.Context(), sessionID); err != nil {
+		resp, err := s.service.StopSession(r.Context(), &simulatorv1.StopSessionRequest{SessionId: sessionID})
+		if err != nil {
 			writeError(w, http.StatusNotFound, err)
 			return
 		}
-		writeProto(w, &simulatorv1.StopSessionResponse{})
+		respond(w, resp, nil)
 	default:
 		methodNotAllowed(w)
 	}
 }
 
 func (s *HTTPServer) handleInput(w http.ResponseWriter, r *http.Request, sessionID string) {
-	if r.Method != http.MethodPost {
-		methodNotAllowed(w)
-		return
-	}
 	req := &simulatorv1.SendInputRequest{}
-	if err := readProto(r, req); err != nil {
-		writeError(w, http.StatusBadRequest, err)
+	if !readPost(w, r, req) {
 		return
 	}
 	if req.SessionId == "" {
 		req.SessionId = sessionID
 	}
-	if err := s.runtime.SendInput(r.Context(), req.GetSessionId(), inputFromProto(req.GetInput())); err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	writeProto(w, &simulatorv1.SendInputResponse{})
+	resp, err := s.service.SendInput(r.Context(), req)
+	respond(w, resp, err)
 }
 
 func (s *HTTPServer) handleInstall(w http.ResponseWriter, r *http.Request, sessionID string) {
-	if r.Method != http.MethodPost {
-		methodNotAllowed(w)
-		return
-	}
 	req := &simulatorv1.InstallAppRequest{}
-	if err := readProto(r, req); err != nil {
-		writeError(w, http.StatusBadRequest, err)
+	if !readPost(w, r, req) {
 		return
 	}
 	if req.SessionId == "" {
 		req.SessionId = sessionID
 	}
-	if err := s.runtime.InstallApp(r.Context(), req.GetSessionId(), req.GetAppPath()); err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	writeProto(w, &simulatorv1.InstallAppResponse{})
+	resp, err := s.service.InstallApp(r.Context(), req)
+	respond(w, resp, err)
 }
 
 func (s *HTTPServer) handleLaunch(w http.ResponseWriter, r *http.Request, sessionID string) {
-	if r.Method != http.MethodPost {
-		methodNotAllowed(w)
-		return
-	}
 	req := &simulatorv1.LaunchAppRequest{}
-	if err := readProto(r, req); err != nil {
-		writeError(w, http.StatusBadRequest, err)
+	if !readPost(w, r, req) {
 		return
 	}
 	if req.SessionId == "" {
 		req.SessionId = sessionID
 	}
-	if _, err := s.runtime.LaunchApp(r.Context(), req.GetSessionId(), req.GetBundleId(), req.GetEnv(), req.GetArgs()); err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	writeProto(w, &simulatorv1.LaunchAppResponse{})
+	resp, err := s.service.LaunchApp(r.Context(), req)
+	respond(w, resp, err)
 }
 
 func (s *HTTPServer) handleTerminate(w http.ResponseWriter, r *http.Request, sessionID string) {
-	if r.Method != http.MethodPost {
-		methodNotAllowed(w)
-		return
-	}
 	req := &simulatorv1.TerminateAppRequest{}
-	if err := readProto(r, req); err != nil {
-		writeError(w, http.StatusBadRequest, err)
+	if !readPost(w, r, req) {
 		return
 	}
 	if req.SessionId == "" {
 		req.SessionId = sessionID
 	}
-	if err := s.runtime.TerminateApp(r.Context(), req.GetSessionId(), req.GetBundleId()); err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	writeProto(w, &simulatorv1.TerminateAppResponse{})
+	resp, err := s.service.TerminateApp(r.Context(), req)
+	respond(w, resp, err)
 }
 
 func (s *HTTPServer) handleEvents(w http.ResponseWriter, r *http.Request, sessionID string) {
-	if r.Method != http.MethodGet {
-		methodNotAllowed(w)
-		return
-	}
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		writeError(w, http.StatusInternalServerError, fmt.Errorf("streaming is not supported"))
+	if !allow(w, r, http.MethodGet) {
 		return
 	}
 	events, err := s.runtime.SubscribeEvents(r.Context(), sessionID)
@@ -236,6 +182,7 @@ func (s *HTTPServer) handleEvents(w http.ResponseWriter, r *http.Request, sessio
 		writeError(w, http.StatusNotFound, err)
 		return
 	}
+	stream := http.NewResponseController(w)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	for {
@@ -254,19 +201,15 @@ func (s *HTTPServer) handleEvents(w http.ResponseWriter, r *http.Request, sessio
 			if _, err := fmt.Fprintf(w, "data: %s\n\n", data); err != nil {
 				return
 			}
-			flusher.Flush()
+			if err := stream.Flush(); err != nil {
+				return
+			}
 		}
 	}
 }
 
 func (s *HTTPServer) handleVideo(w http.ResponseWriter, r *http.Request, sessionID string) {
-	if r.Method != http.MethodGet {
-		methodNotAllowed(w)
-		return
-	}
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		writeError(w, http.StatusInternalServerError, fmt.Errorf("streaming is not supported"))
+	if !allow(w, r, http.MethodGet) {
 		return
 	}
 	frames, err := s.runtime.WatchVideo(r.Context(), sessionID, 30)
@@ -274,6 +217,7 @@ func (s *HTTPServer) handleVideo(w http.ResponseWriter, r *http.Request, session
 		writeError(w, http.StatusNotFound, err)
 		return
 	}
+	stream := http.NewResponseController(w)
 	mw := multipart.NewWriter(w)
 	defer func() {
 		if err := mw.Close(); err != nil {
@@ -298,32 +242,43 @@ func (s *HTTPServer) handleVideo(w http.ResponseWriter, r *http.Request, session
 			if _, err := part.Write(frame.JPEG); err != nil {
 				return
 			}
-			flusher.Flush()
+			if err := stream.Flush(); err != nil {
+				return
+			}
 		}
 	}
 }
 
-func readProto(r *http.Request, msg proto.Message) error {
-	defer func() {
-		if err := r.Body.Close(); err != nil {
-			slog.Debug("failed to close request body", "err", err)
-		}
-	}()
-	data, err := readAll(r.Context(), r)
+func allow(w http.ResponseWriter, r *http.Request, method string) bool {
+	if r.Method != method {
+		methodNotAllowed(w)
+		return false
+	}
+	return true
+}
+
+// readPost reads the message in the body of a POST request. It returns false if it has already
+// answered with an error.
+func readPost(w http.ResponseWriter, r *http.Request, msg proto.Message) bool {
+	if !allow(w, r, http.MethodPost) {
+		return false
+	}
+	data, err := io.ReadAll(r.Body)
+	if err == nil {
+		err = protojson.UnmarshalOptions{DiscardUnknown: true}.Unmarshal(data, msg)
+	}
 	if err != nil {
-		return err
+		writeError(w, http.StatusBadRequest, err)
+		return false
 	}
-	return protojson.UnmarshalOptions{DiscardUnknown: true}.Unmarshal(data, msg)
+	return true
 }
 
-func readAll(ctx context.Context, r *http.Request) ([]byte, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
+func respond(w http.ResponseWriter, msg proto.Message, err error) {
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
 	}
-	return io.ReadAll(r.Body)
-}
-
-func writeProto(w http.ResponseWriter, msg proto.Message) {
 	data, err := protojson.MarshalOptions{EmitDefaultValues: true}.Marshal(msg)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
