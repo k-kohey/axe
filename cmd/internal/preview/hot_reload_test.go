@@ -103,6 +103,12 @@ func (e *errSourceLister) SwiftDirs(ctx context.Context, _ string) ([]string, er
 	}
 	return nil, e.err
 }
+func (e *errSourceLister) IgnoredDirs(ctx context.Context, _ string, _ []string) ([]string, error) {
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	return nil, e.err
+}
 
 // errToolchainRunner is a ToolchainRunner that returns the given error, respecting context cancellation.
 type errToolchainRunner struct{ err error }

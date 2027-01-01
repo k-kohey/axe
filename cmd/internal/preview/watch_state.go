@@ -201,8 +201,10 @@ func (ws *watchState) upToDate() bool {
 
 // relevantChanges returns those of the changed files that the loop has to react to.
 func (ws *watchState) relevantChanges(paths []string) []string {
-	if ws.target.depGraph == nil {
-		for _, path := range paths {
+	for _, path := range paths {
+		ws.built.noteMoved(path)
+		ws.seen.noteMoved(path)
+		if ws.target.depGraph == nil {
 			ws.built.content(path) // makes it one of the sources
 		}
 	}
@@ -442,6 +444,9 @@ func (ws *watchState) otherFilesChanged(ctx context.Context, sources SourceListe
 	}
 	return slices.ContainsFunc(projectFiles(ctx, sources, root), func(path string) bool {
 		path = filepath.Clean(path)
+		if ws.built.hasMoved(path) {
+			return true
+		}
 		modified := modTime(path)
 		if modified.Before(ws.built.appBuilt) || dependencies[resolveSymlinks(path)] {
 			return false

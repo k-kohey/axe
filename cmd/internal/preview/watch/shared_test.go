@@ -3,18 +3,31 @@ package watch
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 )
 
 type fakeDirLister struct {
-	dirs []string
-	err  error
+	dirs    []string
+	ignored string // name of the directories that git ignores
+	err     error
 }
 
 func (l fakeDirLister) SwiftDirs(context.Context, string) ([]string, error) { return l.dirs, l.err }
+
+func (l fakeDirLister) IgnoredDirs(_ context.Context, _ string, dirs []string) (ignored []string, err error) {
+	for _, dir := range dirs {
+		if filepath.Base(dir) == l.ignored {
+			ignored = append(ignored, dir)
+		}
+	}
+	return ignored, l.err
+}
 
 func startWatcher(t *testing.T, root string, dl DirLister) *SharedWatcher {
 	t.Helper()
@@ -147,23 +160,156 @@ func TestSharedWatcher_MissingRoot(t *testing.T) {
 	}
 }
 
-// BUG: the directories are listed once, at the start. Edits of a file in a directory that is added
-// later go unnoticed until something else updates the preview. Right would be that Fuga.swift is
-// reported first. Turn this test around when that is fixed.
-func TestKnownBug_NewDirectoriesAreNotWatched(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	ch := listen(startWatcher(t, dir, fakeDirLister{dirs: []string{dir}}), "a")
+// tree creates directories and files below dir. Names of directories end with a slash.
+func tree(t *testing.T, dir string, names ...string) {
+	t.Helper()
+	for _, name := range names {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if strings.HasSuffix(name, "/") {
+			if err := os.MkdirAll(path, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			write(t, path)
+		}
+	}
+}
 
-	added := filepath.Join(dir, "Added")
-	if err := os.Mkdir(added, 0o755); err != nil {
+func move(t *testing.T, from, to string) {
+	t.Helper()
+	if err := os.Rename(from, to); err != nil {
 		t.Fatal(err)
 	}
-	write(t, filepath.Join(added, "Fuga.swift"))
-	hoge := filepath.Join(dir, "Hoge.swift")
-	write(t, hoge)
+}
 
-	if got := nextChange(t, ch, ""); got != hoge {
-		t.Errorf("first reported change = %s, want %s as long as new directories are not watched", got, hoge)
+// expectChange waits until the file at path is reported.
+func expectChange(t *testing.T, ch <-chan string, path string) {
+	t.Helper()
+	timeout := time.After(5 * time.Second)
+	for {
+		select {
+		case got := <-ch:
+			if got == path {
+				return
+			}
+		case <-timeout:
+			t.Fatalf("no change of %s was reported", path)
+		}
+	}
+}
+
+func TestSharedWatcher_WatchesNewDirectories(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name   string
+		create func(t *testing.T, root, outside string)
+		want   string // below root, reported without another edit
+	}{
+		{"file", func(t *testing.T, root, _ string) { tree(t, root, "Added/Fuga.swift") }, "Added/Fuga.swift"},
+		{"nested", func(t *testing.T, root, _ string) { tree(t, root, "Added/Views/Cells/Fuga.swift") }, "Added/Views/Cells/Fuga.swift"},
+		{"between directories with code", func(t *testing.T, root, _ string) { tree(t, root, "Packages/Added/Fuga.swift") }, "Packages/Added/Fuga.swift"},
+		{"named like a file", func(t *testing.T, root, _ string) { tree(t, root, "SQLite.swift/Fuga.swift") }, "SQLite.swift/Fuga.swift"},
+		{"moved from elsewhere", func(t *testing.T, root, outside string) {
+			tree(t, outside, "Added/Views/Fuga.swift")
+			move(t, filepath.Join(outside, "Added"), filepath.Join(root, "Added"))
+		}, "Added/Views/Fuga.swift"},
+		{"renamed", func(t *testing.T, root, _ string) {
+			move(t, filepath.Join(root, "Packages"), filepath.Join(root, "Modules"))
+		}, "Modules/HogeUI/Sources/Piyo.swift"},
+		// What fsnotify remembers of the old directory must not hide the new one.
+		{"replaced", func(t *testing.T, root, outside string) {
+			move(t, filepath.Join(root, "Packages"), filepath.Join(outside, "Packages"))
+			tree(t, root, "Packages/HogeUI/Sources/Piyo.swift")
+		}, "Packages/HogeUI/Sources/Piyo.swift"},
+	} {
+		for lister, git := range map[string]func(dirs ...string) fakeDirLister{
+			"git": func(dirs ...string) fakeDirLister { return fakeDirLister{dirs: dirs} },
+			"walk": func(...string) fakeDirLister {
+				return fakeDirLister{err: errors.New("not a git repository")}
+			},
+		} {
+			t.Run(tt.name+"/"+lister, func(t *testing.T) {
+				t.Parallel()
+				root, outside := t.TempDir(), t.TempDir()
+				tree(t, root, "App/Hoge.swift", "Packages/HogeUI/Sources/Piyo.swift")
+				dl := git(filepath.Join(root, "App"), filepath.Join(root, "Packages/HogeUI/Sources"))
+				ch := listen(startWatcher(t, root, dl), "a")
+
+				tt.create(t, root, outside)
+				want := filepath.Join(root, tt.want)
+				expectChange(t, ch, want)
+
+				// Once more, now that the directory is watched: by writing to the file, and by
+				// adding another one and a subdirectory.
+				other := filepath.Join(filepath.Dir(want), "Other.swift")
+				write(t, other)
+				expectChange(t, ch, other)
+				write(t, want)
+				expectChange(t, ch, want)
+				below := filepath.Join(filepath.Dir(want), "Below", "Below.swift")
+				tree(t, filepath.Dir(want), "Below/Below.swift")
+				expectChange(t, ch, below)
+			})
+		}
+	}
+}
+
+// Nobody can tell when the watcher has noticed a new directory. So files that are saved shortly
+// after it was created have to be reported in any case.
+func TestSharedWatcher_MissesNoFileInNewDirectories(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	ch := listen(startWatcher(t, root, fakeDirLister{dirs: []string{root}}), "a")
+	for i := range 200 {
+		dir := filepath.Join(root, fmt.Sprint("Added", i), "Views")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Duration(i) * 10 * time.Microsecond)
+		path := filepath.Join(dir, "Fuga.swift")
+		write(t, path)
+		expectChange(t, ch, path)
+	}
+}
+
+// Changes are not reported in the order of their directories, but the events of a directory are in
+// order. So each directory that must not be watched is created before one that must be.
+func TestSharedWatcher_IgnoresNewDirectoriesWithoutSources(t *testing.T) {
+	t.Parallel()
+	for name, tt := range map[string]struct {
+		lister fakeDirLister
+		hidden []string
+	}{
+		"git":  {fakeDirLister{ignored: "Generated"}, []string{"Generated", ".git", "build"}},
+		"walk": {fakeDirLister{err: errors.New("not a git repository")}, []string{".build", "build", "DerivedData"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			tt.lister.dirs = []string{root}
+			sw := startWatcher(t, root, tt.lister)
+			ch := listen(sw, "a")
+
+			for _, hidden := range tt.hidden {
+				tree(t, root, hidden+"/Hidden.swift", "Added/"+hidden+"/Views/Hidden.swift")
+			}
+			if err := os.Symlink(t.TempDir(), filepath.Join(root, "link")); err != nil {
+				t.Fatal(err)
+			}
+			last := filepath.Join(root, "Last", "Fuga.swift")
+			tree(t, root, "Last/Fuga.swift")
+			for got := ""; got != last; {
+				if got = nextChange(t, ch, got); got != last {
+					t.Errorf("%s was reported", got)
+				}
+			}
+			want := []string{root, filepath.Join(root, "Added"), filepath.Join(root, "Last")}
+			if got := slices.Sorted(slices.Values(append(sw.watchers[0].WatchList(), sw.watchers[1].WatchList()...))); !slices.Equal(got, want) {
+				t.Errorf("watched directories = %q, want %q", got, want)
+			}
+		})
 	}
 }

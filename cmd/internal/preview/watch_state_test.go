@@ -1002,6 +1002,54 @@ func TestWatch_OtherFileSavedDuringBuildOfOtherStream(t *testing.T) {
 	edit(f.hogePath, change(t, hogeSource, "Text(title)", "NewView()"), "build", "launch")
 }
 
+// A folder that is moved into the project has files that look older than the app.
+func TestWatch_FolderMovedIntoProject(t *testing.T) {
+	t.Parallel()
+	usesNewView := change(t, hogeSource, "Text(title)", "NewView()")
+	for name, test := range map[string]func(f *watchFixture, edit func(path, source string, want ...string), move func()){
+		"before it is used": func(f *watchFixture, edit func(path, source string, want ...string), move func()) {
+			f.expect(move)
+			edit(f.hogePath, usesNewView, "build", "launch")
+		},
+		"after it is used": func(f *watchFixture, edit func(path, source string, want ...string), move func()) {
+			edit(f.hogePath, usesNewView)
+			f.expect(move, "build", "launch")
+		},
+		"with unknown dependencies": func(f *watchFixture, _ func(path, source string, want ...string), move func()) {
+			f.expect(move, "build", "launch") // the preview may use it
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newWatchFixture(t)
+			if name == "with unknown dependencies" {
+				f.cache.Set(nil)
+			}
+			newView := writeFixtureFile(t, t.TempDir(), "NewView.swift", "import SwiftUI\n")
+			hourAgo := time.Now().Add(-time.Hour)
+			if err := os.Chtimes(newView, hourAgo, hourAgo); err != nil {
+				t.Fatal(err)
+			}
+			f.appBuiltNow()
+			edit, _ := f.watch(false)
+			f.set(nil, func(thunks string) string {
+				if strings.Contains(thunks, "NewView()") && !f.taken("build") {
+					return errorAt(f.hogePath, 5)
+				}
+				return ""
+			})
+
+			test(f, edit, func() {
+				folder := filepath.Join(f.dirs.Root, "New")
+				if err := os.Rename(filepath.Dir(newView), folder); err != nil {
+					t.Fatal(err)
+				}
+				f.changes[0] <- filepath.Join(folder, "NewView.swift") // like the watcher does
+			})
+		})
+	}
+}
+
 // appBuiltNow makes the app look like it was built after all current source files were saved.
 func (f *watchFixture) appBuiltNow() {
 	f.t.Helper()

@@ -5,6 +5,7 @@ import (
 
 	"github.com/k-kohey/axe/internal/preview/build"
 	"github.com/k-kohey/axe/internal/preview/runner"
+	"github.com/k-kohey/axe/internal/preview/watch"
 )
 
 // BuildRunner is an alias for build.Runner, kept for backward compatibility.
@@ -38,7 +39,7 @@ type FileCopier interface {
 // SourceLister abstracts git-based source file listing for testability.
 type SourceLister interface {
 	SwiftFiles(ctx context.Context, root string) ([]string, error)
-	SwiftDirs(ctx context.Context, root string) ([]string, error)
+	watch.DirLister
 }
 
 // Compile-time interface compliance checks.

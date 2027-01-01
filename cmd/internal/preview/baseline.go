@@ -95,6 +95,26 @@ func (b *baseline) store(path string, content []byte) {
 	delete(b.snapshots, path)
 }
 
+// noteMoved records that the file at path, which was reported as changed, may not have existed yet if
+// it looks older than b. Files that are moved keep their modification time, so content would take
+// this one for old code. An event from just before the build looks the same, which can cost a rebuild.
+func (b *baseline) noteMoved(path string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	modified := modTime(path)
+	if _, known := b.files[path]; !known && !modified.IsZero() && modified.Before(b.start) {
+		b.store(path, nil)
+	}
+}
+
+// hasMoved reports whether the file at path looks older than b, but may not have existed yet.
+func (b *baseline) hasMoved(path string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	content, known := b.files[path]
+	return known && content == nil && modTime(path).Before(b.start)
+}
+
 // paths returns the files that b was asked for.
 func (b *baseline) paths() []string {
 	b.mu.Lock()

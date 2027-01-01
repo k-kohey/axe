@@ -227,3 +227,39 @@ func TestSourceList(t *testing.T) {
 	check(repo, []string{untracked, tracked, quoted, other}, []string{app, filepath.Join(app, "画面"), filepath.Join(repo, "Other")})
 	check(app, []string{untracked, tracked, quoted}, []string{app, filepath.Join(app, "画面")})
 }
+
+func TestSourceList_IgnoredDirs(t *testing.T) {
+	clearGitEnv(t)
+	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+	repo := t.TempDir()
+	app := filepath.Join(repo, "App")
+	under := func(names ...string) (dirs []string) {
+		for _, name := range names {
+			dir := filepath.Join(app, name)
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			dirs = append(dirs, dir)
+		}
+		return dirs
+	}
+	sources := &SourceList{}
+	dirs := under("画面", "生成", "生成/画面", "Views", "Views/Generated")
+	if ignored, err := sources.IgnoredDirs(t.Context(), app, dirs); err == nil {
+		t.Errorf("no repository: IgnoredDirs() = %q, want an error", ignored)
+	}
+
+	if out, err := exec.CommandContext(t.Context(), "git", "-C", repo, "init", "-q").CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v\n%s", err, out)
+	}
+	// Not only the file next to the directories counts.
+	if err := os.WriteFile(filepath.Join(repo, ".gitignore"), []byte("Generated/\n/App/生成/\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := sources.IgnoredDirs(t.Context(), app, dirs); err != nil || !slices.Equal(got, under("生成", "生成/画面", "Views/Generated")) {
+		t.Errorf("IgnoredDirs() = %q, %v", got, err)
+	}
+	if got, err := sources.IgnoredDirs(t.Context(), app, under("Views")); err != nil || len(got) > 0 {
+		t.Errorf("IgnoredDirs() = %q, %v, want none", got, err)
+	}
+}
