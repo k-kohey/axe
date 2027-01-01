@@ -21,10 +21,11 @@ type SharedWatcher struct {
 	dirs DirLister
 
 	// watchers hold the directories at an even and an odd depth, see watch. Only the goroutine of
-	// loop uses them and the next two fields, once it runs.
+	// loop uses them and the next three fields, once it runs.
 	watchers [2]*fsnotify.Watcher
 	all      []*fsnotify.Watcher // also those that were in watchers before
 	moved    map[string]bool     // directories that were moved away from a path that watchers know
+	skipped  map[string]bool     // directories with too many files, of which only those below are watched
 
 	notices chan notice
 
@@ -54,7 +55,8 @@ const noticeBuffer = 1000
 
 // maxOtherFiles is the number of files that a new directory without Swift files may have to be
 // watched. Each of them takes a file descriptor on macOS, and axe cannot even read the source when
-// there are none left.
+// there are none left. This does not help when a directory is filled after it was created, as cp does:
+// fsnotify opens new files by itself, and Remove is no way to stop it (see renewWatchers).
 const maxOtherFiles = 1000
 
 // ignoreTimeout limits how long new directories can hold up the events of the others.
@@ -82,6 +84,7 @@ func NewSharedWatcher(ctx context.Context, watchRoot string, dl DirLister) (*Sha
 		root:      watchRoot,
 		dirs:      dl,
 		notices:   make(chan notice, noticeBuffer),
+		skipped:   make(map[string]bool),
 		listeners: make(map[string]chan<- Change),
 		cancel:    cancel,
 	}
@@ -90,7 +93,7 @@ func NewSharedWatcher(ctx context.Context, watchRoot string, dl DirLister) (*Sha
 		return nil, err
 	}
 	for _, d := range withParents(watchRoot, watchDirs) {
-		if err := sw.watch(ctx, d); err != nil {
+		if err := sw.watch(d); err != nil {
 			slog.Debug("Cannot watch directory", "path", d, "err", err)
 		}
 	}
@@ -119,12 +122,7 @@ func withParents(root string, dirs []string) []string {
 // subdirectories of each directory, but only for their removal. It renews that whenever the parent
 // changes, and if this happens while the subdirectory is added to the same watcher, new files in it
 // can go unnoticed for good.
-func (sw *SharedWatcher) watch(ctx context.Context, dir string) error {
-	if sw.moved[dir] {
-		if err := sw.renewWatchers(ctx); err != nil {
-			return err
-		}
-	}
+func (sw *SharedWatcher) watch(dir string) error {
 	return sw.watchers[watcherOf(dir)].Add(dir)
 }
 
@@ -222,9 +220,10 @@ func (sw *SharedWatcher) loop(ctx context.Context) {
 func (sw *SharedWatcher) handle(ctx context.Context, notices []notice) {
 	var dirs []string
 	for _, n := range notices {
-		// Other watchers than that of the directory itself also report this, maybe much later.
-		if n.Has(fsnotify.Rename) && n.watcher == watcherOf(n.Name) {
+		// The watcher of the parent also reports this, maybe much later.
+		if n.Has(fsnotify.Rename) && (n.watcher == watcherOf(n.Name) || sw.skipped[n.Name]) {
 			sw.moved[n.Name] = true
+			delete(sw.skipped, n.Name)
 		}
 		// A directory that was moved away or removed can have a successor already, for which there
 		// may be no event of its own.
@@ -255,9 +254,16 @@ func (sw *SharedWatcher) watchNew(ctx context.Context, dirs []string) {
 			if ctx.Err() != nil {
 				return
 			}
+			if sw.moved[dir] {
+				if err := sw.renewWatchers(ctx); err != nil {
+					slog.Warn("Cannot watch directory", "path", dir, "err", err)
+					continue
+				}
+			}
 			if hasManyOtherFiles(dir) {
+				sw.skipped[dir] = true
 				slog.Info("New directory has too many files to watch it", "path", dir)
-			} else if err := sw.watch(ctx, dir); err != nil {
+			} else if err := sw.watch(dir); err != nil {
 				// Also if a file disappears meanwhile, like the temporary ones that many programs
 				// write before they replace a file. That is an event for which fsnotify looks again.
 				slog.Debug("Cannot watch directory", "path", dir, "err", err)

@@ -1085,12 +1085,13 @@ func TestWatch_FolderMovedIntoProject(t *testing.T) {
 }
 
 // A change can wait for the loop until the app has been built from it. Such a file looks older than
-// the app, like a moved one, but a mistake elsewhere must not cost a rebuild because of it.
+// the app, like a moved one, but must not cost another build: neither the same one again if it has
+// failed, nor one for a later mistake elsewhere.
 func TestWatch_ChangeReceivedAfterItsBuild(t *testing.T) {
 	t.Parallel()
 	f := newWatchFixture(t)
 	edit, _ := f.watch(true)
-	f.set(nil, func(string) string {
+	rejectUntilBuild := func(string) string {
 		if !f.taken("build") { // while the thunk is compiled, so before the build
 			for _, name := range []string{"Other.swift", "Other2.swift"} { // the loop looks at only one of them
 				f.save(filepath.Join(f.dirs.Root, name), "import SwiftUI\n")
@@ -1098,8 +1099,11 @@ func TestWatch_ChangeReceivedAfterItsBuild(t *testing.T) {
 			return errorAt(f.hogePath, 5)
 		}
 		return ""
-	})
-	edit(f.hogePath, change(t, hogeSource, "Text(title)", "NewView()"), "build", "launch")
+	}
+	f.set(errBuild, rejectUntilBuild)
+	edit(f.hogePath, change(t, hogeSource, "Text(title)", "NewView()"), "build")
+	f.set(nil, rejectUntilBuild)
+	edit(f.hogePath, change(t, hogeSource, "Text(title)", "NewView().bold()"), "build", "launch")
 
 	f.set(nil, func(string) string { return errorAt(f.hogePath, 5) })
 	edit(f.hogePath, change(t, hogeSource, "Text(title)", "Text(typo)"))

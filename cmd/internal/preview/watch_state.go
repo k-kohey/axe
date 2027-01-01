@@ -204,10 +204,8 @@ func (ws *watchState) relevantChanges(changes []watch.Change) []string {
 	paths := make([]string, len(changes))
 	for i, change := range changes {
 		paths[i] = change.Path
-		if !change.At.Before(ws.built.start) { // otherwise the app has it, and it was only received late
-			ws.built.noteMoved(change.Path)
-			ws.seen.noteMoved(change.Path)
-		}
+		ws.built.noteMoved(change)
+		ws.seen.noteMoved(change)
 		if ws.target.depGraph == nil {
 			ws.built.content(change.Path) // makes it one of the sources
 		}
