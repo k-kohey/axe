@@ -139,7 +139,7 @@ func (b *browser) load() {
 	if err != nil {
 		stop()
 		b.app.QueueUpdateDraw(func() {
-			b.loadingView.SetText(fmt.Sprintf("\n   Error: %v", err))
+			b.loadingView.SetText("\n   Error: " + tview.Escape(err.Error()))
 		})
 		return
 	}
@@ -231,7 +231,7 @@ func (b *browser) showDetail(view rawViewNode) {
 	b.swiftJSON = nil
 
 	b.updateDetail()
-	b.detailView.SetTitle(fmt.Sprintf(" Detail: %s ", b.current.Class))
+	b.detailView.SetTitle(fmt.Sprintf(" Detail: %s ", tview.Escape(b.current.Class)))
 	b.detailView.ScrollToBeginning()
 	b.pages.SwitchToPage("detail")
 }

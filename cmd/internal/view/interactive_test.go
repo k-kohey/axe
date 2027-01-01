@@ -135,8 +135,8 @@ func TestInteractiveEndsFromTheTree(t *testing.T) {
 }
 
 func TestInteractiveShowsWhyLoadingFails(t *testing.T) {
-	ui := startTUI(t, &fakeLLDB{err: errors.New("no such process")})
-	ui.waitFor("no such process")
+	ui := startTUI(t, &fakeLLDB{err: errors.New("no such process [42]")})
+	ui.waitFor("no such process [42]")
 	ui.press("q")
 	ui.waitForEnd()
 }
@@ -280,7 +280,7 @@ func TestInteractiveSelectsWhatTheFilterPicks(t *testing.T) {
 			})
 			ui.waitFor("UIWindow")
 			ui.press("f")
-			if lines := <-offered; len(lines) != 4 || !strings.HasPrefix(lines[3], "0x4\t") || !strings.Contains(lines[3], "UIButton") {
+			if lines := <-offered; len(lines) != 4 || lines[0] != "0x1\t  UIWindow 402x874" || lines[3] != "0x4\t    UIButton" {
 				t.Errorf("offered %q", lines)
 			}
 			ui.press("<enter>")
@@ -303,4 +303,30 @@ func TestInteractiveSelectsWhatTheFilterPicks(t *testing.T) {
 		ui.press("f", "<enter>")
 		ui.waitFor("Detail: UIWindow")
 	})
+}
+
+// tview takes "[red]" for a color and hides it.
+func TestInteractiveShowsBracketsOfTheApp(t *testing.T) {
+	hierarchy := makeBplistMap([]map[string]any{{
+		"class": "_TtMangled", "address": "0x2",
+		"layer":       map[string]any{"class": "Layer<[B]>", "address": "0x9"},
+		"constraints": []any{map[string]any{"firstItem": "0x2", "secondItem": "0x2", "priority": 1000.0, "multiplier": 1.0}},
+	}}, map[string]string{"_TtMangled": "UIHostingView<[A]>/UIView"})
+	lldb := &fakeLLDB{hierarchy: hierarchy, swiftUI: `[{"type":"SwiftUI.Text","value":"[OK]","size":"(1, 1)"}]`}
+	offered := make(chan []string, 1)
+	ui := startTUI(t, lldb, func(b *browser) {
+		b.inspector.demangle = func([]string) map[string]string { return map[string]string{"_TtMangled": "HostingView<[Int]>"} }
+		b.pick = func(lines []string) (string, error) { offered <- lines; return "", nil }
+	})
+	ui.waitFor("HostingView<[Int]>")
+	ui.press("f")
+	if lines := <-offered; !strings.Contains(lines[0], "HostingView<[Int]>") {
+		t.Errorf("offered to fzf: %q", lines)
+	}
+	ui.press("<enter>", "s")
+	ui.waitFor("Detail: HostingView<[Int]>")
+	ui.waitFor("UIHostingView<[A]>/UIView")
+	ui.waitFor("Layer<[B]>")
+	ui.waitFor("HostingView<[Int]>.notAnAttribute == HostingView<[Int]>.notAnAttribute")
+	ui.waitFor("[OK]")
 }
