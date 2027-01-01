@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"os/user"
@@ -132,7 +133,9 @@ func waitUntilReachable(t *testing.T, p *probe) {
 	t.Helper()
 	deadline := time.Now().Add(time.Minute)
 	for {
-		if _, err := os.Stat(p.Socket); err == nil {
+		// The socket exists a moment before it accepts connections.
+		if conn, err := net.Dial("unix", p.Socket); err == nil {
+			_ = conn.Close()
 			return
 		}
 		if time.Now().After(deadline) {
