@@ -262,6 +262,18 @@ struct V: View {
 	}
 }
 
+// writePreviews writes a source file that has a preview for each of titles.
+func writePreviews(t *testing.T, path string, titles ...string) {
+	t.Helper()
+	source := []byte("import SwiftUI\n")
+	for _, title := range titles {
+		source = fmt.Appendf(source, "#Preview(%q) { Text(\"\") }\n", title)
+	}
+	if err := os.WriteFile(path, source, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // An edit can move the preview that is shown, and its name can look like an index.
 func TestUpdatePreviewCount_KeepsThePreview(t *testing.T) {
 	t.Parallel()
@@ -284,29 +296,36 @@ func TestUpdatePreviewCount_KeepsThePreview(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			path := filepath.Join(t.TempDir(), "V.swift")
-			write := func(titles []string) {
-				source := []byte("import SwiftUI\n")
-				for _, title := range titles {
-					source = fmt.Appendf(source, "#Preview(%q) { Text(\"\") }\n", title)
-				}
-				if err := os.WriteFile(path, source, 0o644); err != nil {
-					t.Fatal(err)
-				}
-			}
-			write(tt.before)
+			writePreviews(t, path, tt.before...)
 			ws := newTestWatchState(nil)
 			ws.adopt(&previewTarget{sourceFile: path, code: readBaseline([]string{path})}, tt.selector)
 			if ws.previewIndex != tt.start {
 				t.Errorf("starts with preview %d, want %d", ws.previewIndex, tt.start)
 			}
 
-			write(tt.after)
+			writePreviews(t, path, tt.after...)
 			ws.updatePreviewCount()
 
 			if ws.previewIndex != tt.want || ws.previewSelector != tt.wantSelector {
 				t.Errorf("preview = %d, %q, want %d, %q", ws.previewIndex, ws.previewSelector, tt.want, tt.wantSelector)
 			}
 		})
+	}
+}
+
+// Enter can come before the watcher has reported an edit.
+func TestHandleNextPreviewCmd_AfterAnEdit(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "V.swift")
+	writePreviews(t, path, "A", "B")
+	p := newTestPreview(newTestStream("edited"))
+	p.ws.adopt(&previewTarget{sourceFile: path, code: readBaseline([]string{path})}, "A")
+	writePreviews(t, path, "New", "A", "B")
+
+	p.handleNextPreviewCmd(t.Context())
+
+	if p.ws.previewIndex != 2 || p.ws.previewCount != 3 {
+		t.Errorf("shows preview %d of %d, want the one after A, which is 2 of 3", p.ws.previewIndex, p.ws.previewCount)
 	}
 }
 
