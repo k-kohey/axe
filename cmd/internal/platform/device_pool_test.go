@@ -530,6 +530,36 @@ func TestGarbageCollect(t *testing.T) {
 	}
 }
 
+// A preview server runs as long as the editor is open.
+func TestGarbageCollect_AfterALongSession(t *testing.T) {
+	t.Parallel()
+	for name, end := range map[string]func(*DevicePool) error{
+		"left running": func(p *DevicePool) error { return p.Release(t.Context(), "A", true) },
+		"shut down":    func(p *DevicePool) error { return p.Release(t.Context(), "A", false) },
+		"at exit": func(p *DevicePool) error {
+			p.ShutdownAll(t.Context())
+			return nil
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			simctl := newFakeSimctl(t, device("A", stateShutdown))
+			pool := NewDevicePool(simctl, simctl.setPath, reuse)
+			if _, err := pool.Acquire(t.Context(), testDeviceType, testRuntime); err != nil {
+				t.Fatal(err)
+			}
+			writeLastUsed(t, simctl.setPath, "A", 15*24*time.Hour) // when the session began
+			if err := end(pool); err != nil {
+				t.Fatal(err)
+			}
+			pool.GarbageCollect(t.Context())
+			if len(simctl.devices) != 1 {
+				t.Error("the device that was just used is gone")
+			}
+		})
+	}
+}
+
 func TestGarbageCollect_DeletingFails(t *testing.T) {
 	t.Parallel()
 	simctl := newFakeSimctl(t, device("A", stateShutdown))

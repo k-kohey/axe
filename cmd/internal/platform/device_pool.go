@@ -146,10 +146,8 @@ func (p *DevicePool) AcquireUDID(ctx context.Context, udid string) (AcquiredDevi
 			continue
 		}
 		device, err := p.take(ctx, d)
-		// Without this, GarbageCollect could take a device that is only used by its UDID for an
-		// unused one. It never collects devices without the file, like those that the user added.
-		if _, metaErr := p.readMetaFile(udid); err == nil && metaErr == nil {
-			p.writeMetaFile(udid)
+		if err == nil {
+			p.updateMetaFile(udid)
 		}
 		return device, err
 	}
@@ -217,6 +215,7 @@ func (p *DevicePool) Release(ctx context.Context, udid string, keep bool) error 
 	if !held {
 		return fmt.Errorf("device %s not found in active pool", udid)
 	}
+	p.updateMetaFile(udid)
 
 	if keep && p.reuse != nil {
 		err := p.leaveRunning(udid)
@@ -284,6 +283,7 @@ func (p *DevicePool) ShutdownAll(ctx context.Context) {
 	p.mu.Unlock()
 
 	for udid := range held {
+		p.updateMetaFile(udid)
 		if err := p.shutdown(ctx, udid); err != nil {
 			slog.Debug("Failed to shutdown device during ShutdownAll", "udid", udid, "err", err)
 		}
@@ -414,6 +414,14 @@ func (p *DevicePool) delete(ctx context.Context, udid string) error {
 
 func (p *DevicePool) metaPath(udid string) string {
 	return filepath.Join(p.deviceSetPath, udid+".meta.json")
+}
+
+// updateMetaFile records that the device was used just now, unless it has no meta file.
+// GarbageCollect never collects such devices, like those that the user added.
+func (p *DevicePool) updateMetaFile(udid string) {
+	if _, err := p.readMetaFile(udid); err == nil {
+		p.writeMetaFile(udid)
+	}
 }
 
 // writeMetaFile writes or updates the meta file for a device.
