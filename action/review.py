@@ -159,8 +159,11 @@ def comment(pr, files, directory, compare):
     existing = {c["body"].split("\n")[0] for c in api(endpoint)
                 if c["user"]["login"] == "github-actions[bot]"}
     revision = None
-    for (name, anchor), entries in groups.items():
-        key = hashlib.sha256(json.dumps([name, anchor]).encode()).hexdigest()
+    # GitHub rejects a comment of more than 65536 characters. A preview takes about 500.
+    chunks = [(name, anchor, start, entries[start:start + 50])
+              for (name, anchor), entries in groups.items() for start in range(0, len(entries), 50)]
+    for name, anchor, start, entries in chunks:
+        key = hashlib.sha256(json.dumps([name, anchor, start]).encode()).hexdigest()
         marker = f"<!-- axe:{sha}:{key} -->"
         if marker in existing:
             continue

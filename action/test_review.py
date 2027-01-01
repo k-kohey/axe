@@ -181,6 +181,16 @@ class CommentTest(unittest.TestCase):
         self.assertEqual(self.comment({"Test.swift": ""}), [])
         self.assertEqual(self.github.refs, {})
 
+    def test_splits_what_github_would_reject(self):
+        count = 300
+        self.report(*(dict(source=f"Sources/Feature/Views/View{i}.swift", line=10, causes=["Color.swift"], before=True)
+                      for i in range(count)))
+        comments = self.comment({"Color.swift": ""}, compare=True)
+        self.assertLess(max(len(comment["body"]) for comment in comments), 65536)
+        images = [image for comment in comments for image in self.github.images(comment)]
+        self.assertEqual(images, [PNG + f"{i} {field}".encode() for i in range(count) for field in ("before", "image")])
+        self.assertEqual(self.comment({"Color.swift": ""}, compare=True), [])
+
     def test_a_file_name_is_only_text(self):
         for name in ("<img src=x onerror=alert(1)>", "</code>**bold**", "`code`", "_My_*View*", "[a](b)", "![a](b)",
                      "a\n\n# Heading", "@somebody", "www.example.com", "https:__example.com", "a|b", "&lt;", "\\*"):
