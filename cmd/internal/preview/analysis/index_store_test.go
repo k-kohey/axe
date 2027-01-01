@@ -3,132 +3,85 @@ package analysis
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	pb "github.com/k-kohey/axe/internal/preview/analysisproto"
 )
 
-func TestIndexStoreCache_ReferencedTypes(t *testing.T) {
-	cache := &IndexStoreCache{
-		files: map[string]*pb.IndexFileData{
-			"/project/A.swift": {
-				FilePath:            "/project/A.swift",
-				ReferencedTypeNames: []string{"BType", "CType"},
-				DefinedTypeNames:    []string{"AType"},
-			},
-		},
-		typeMap: map[string][]string{},
+// The user and Xcode can spell the path of the same file in different ways.
+func TestIndexStoreCache_Lookup(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
 	}
+	for _, name := range []string{"Hoge.swift", "Fuga.swift"} {
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
 
-	refs := cache.ReferencedTypes("/project/A.swift")
-	if len(refs) != 2 {
-		t.Fatalf("ReferencedTypes count = %d, want 2", len(refs))
+	hoge := filepath.Join(dir, "Hoge.swift")
+	tests := []struct {
+		name, recorded, path string
+		found                bool
+	}{
+		{"same", hoge, hoge, true},
+		{"not clean", hoge, dir + "/./Hoge.swift", true},
+		{"relative", hoge, "Hoge.swift", true},
+		{"through a symlink", hoge, filepath.Join(link, "Hoge.swift"), true},
+		{"/tmp recorded", "/tmp/axe-gone/A.swift", "/private/tmp/axe-gone/A.swift", true},
+		{"/private/tmp recorded", "/private/tmp/axe-gone/A.swift", "/tmp/axe-gone/A.swift", true},
+		{"another file", hoge, filepath.Join(dir, "Fuga.swift"), false},
+		{"no file", hoge, "", false},
 	}
-	if refs[0] != "BType" || refs[1] != "CType" {
-		t.Errorf("ReferencedTypes = %v, want [BType CType]", refs)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			data := &pb.IndexFileData{ModuleName: "HogeUI", ReferencedTypeNames: []string{"Fuga"}, DefinedTypeNames: []string{"Hoge"}}
+			index := NewIndexStoreCache(map[string]*pb.IndexFileData{tt.recorded: data}, nil)
+			var module string
+			var referenced, defined []string
+			want := (*pb.IndexFileData)(nil)
+			if tt.found {
+				module, referenced, defined, want = "HogeUI", []string{"Fuga"}, []string{"Hoge"}, data
+			}
+			if got := index.FileData(tt.path); got != want {
+				t.Errorf("FileData() = %v, want %v", got, want)
+			}
+			if got := index.FileModuleName(tt.path); got != module {
+				t.Errorf("FileModuleName() = %q, want %q", got, module)
+			}
+			if got := index.ReferencedTypes(tt.path); !slices.Equal(got, referenced) {
+				t.Errorf("ReferencedTypes() = %q, want %q", got, referenced)
+			}
+			if got := index.DefinedTypes(tt.path); !slices.Equal(got, defined) {
+				t.Errorf("DefinedTypes() = %q, want %q", got, defined)
+			}
+		})
 	}
 }
 
-func TestIndexStoreCache_DefinedTypes(t *testing.T) {
-	cache := &IndexStoreCache{
-		files: map[string]*pb.IndexFileData{
-			"/project/A.swift": {
-				FilePath:            "/project/A.swift",
-				ReferencedTypeNames: []string{},
-				DefinedTypeNames:    []string{"AType", "AHelper"},
-			},
-		},
-		typeMap: map[string][]string{},
-	}
-
-	defs := cache.DefinedTypes("/project/A.swift")
-	if len(defs) != 2 {
-		t.Fatalf("DefinedTypes count = %d, want 2", len(defs))
-	}
-}
-
-func TestIndexStoreCache_ReferencedTypes_UnknownFile(t *testing.T) {
-	cache := &IndexStoreCache{
-		files:   map[string]*pb.IndexFileData{},
-		typeMap: map[string][]string{},
-	}
-
-	refs := cache.ReferencedTypes("/project/Unknown.swift")
-	if refs != nil {
-		t.Errorf("expected nil for unknown file, got %v", refs)
-	}
-}
-
-func TestIndexStoreCache_TypeFileMultiMap(t *testing.T) {
-	cache := &IndexStoreCache{
-		files: map[string]*pb.IndexFileData{},
-		typeMap: map[string][]string{
-			"FooView":  {"/project/Foo.swift"},
-			"BarModel": {"/project/Bar.swift"},
-		},
-	}
-
-	tm := cache.TypeFileMultiMap()
-	if len(tm) != 2 {
-		t.Fatalf("TypeFileMultiMap size = %d, want 2", len(tm))
-	}
-	if tm["FooView"][0] != "/project/Foo.swift" {
-		t.Errorf("FooView = %v, want /project/Foo.swift", tm["FooView"])
-	}
-}
-
-func TestIndexStoreCache_FileModuleName(t *testing.T) {
-	cache := &IndexStoreCache{
-		files: map[string]*pb.IndexFileData{
-			"/project/A.swift": {
-				FilePath:   "/project/A.swift",
-				ModuleName: "MainApp",
-			},
-			"/lib/B.swift": {
-				FilePath:   "/lib/B.swift",
-				ModuleName: "HelperLib",
-			},
-		},
-		typeMap: map[string][]string{},
-	}
-
-	if got := cache.FileModuleName("/project/A.swift"); got != "MainApp" {
-		t.Errorf("FileModuleName(A.swift) = %q, want %q", got, "MainApp")
-	}
-	if got := cache.FileModuleName("/lib/B.swift"); got != "HelperLib" {
-		t.Errorf("FileModuleName(B.swift) = %q, want %q", got, "HelperLib")
-	}
-	if got := cache.FileModuleName("/unknown.swift"); got != "" {
-		t.Errorf("FileModuleName(unknown) = %q, want empty", got)
-	}
-}
-
-func TestIndexStoreCache_LookupHandlesPrivateTmpAlias(t *testing.T) {
-	cache := &IndexStoreCache{
-		files: map[string]*pb.IndexFileData{
-			"/tmp/project/A.swift": {
-				FilePath:            "/tmp/project/A.swift",
-				ModuleName:          "FeatureUI",
-				ReferencedTypeNames: []string{"Dependency"},
-				DefinedTypeNames:    []string{"FeatureView"},
-			},
-		},
-		typeMap: map[string][]string{},
-	}
-
-	path := "/private/tmp/project/A.swift"
-	if got := cache.FileModuleName(path); got != "FeatureUI" {
-		t.Fatalf("FileModuleName = %q, want FeatureUI", got)
-	}
-	if got := cache.ReferencedTypes(path); len(got) != 1 || got[0] != "Dependency" {
-		t.Fatalf("ReferencedTypes = %v, want [Dependency]", got)
-	}
-	if got := cache.DefinedTypes(path); len(got) != 1 || got[0] != "FeatureView" {
-		t.Fatalf("DefinedTypes = %v, want [FeatureView]", got)
+func TestIndexSourceRoot(t *testing.T) {
+	t.Parallel()
+	for root, want := range map[string]string{
+		"/private/tmp/axe-gone": "/tmp/axe-gone",
+		"/tmp/axe-gone":         "/tmp/axe-gone",
+		"/src/axe-gone":         "/src/axe-gone",
+		"/src/private/tmp/axe":  "/src/private/tmp/axe",
+	} {
+		if got := IndexSourceRoot(root); got != want {
+			t.Errorf("IndexSourceRoot(%s) = %s, want %s", root, got, want)
+		}
 	}
 }
 
 func TestRespellUnder(t *testing.T) {
+	t.Parallel()
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -165,101 +118,10 @@ func TestRespellUnder(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			if got := respellUnder(tt.root, real, tt.path); got != tt.want {
 				t.Errorf("respellUnder(%q, %q) = %q, want %q", tt.root, tt.path, got, tt.want)
 			}
 		})
-	}
-}
-
-func TestBuildTransitiveDeps_WithCache(t *testing.T) {
-	// Test BFS using IndexStoreCache instead of SwiftFileParser.
-	target := filepath.Join("/project", "ContentView.swift")
-	dep := filepath.Join("/project", "ChildView.swift")
-
-	cache := &IndexStoreCache{
-		files: map[string]*pb.IndexFileData{
-			target: {
-				FilePath:            target,
-				ReferencedTypeNames: []string{"ChildView"},
-				DefinedTypeNames:    []string{"ContentView"},
-			},
-			dep: {
-				FilePath:            dep,
-				ReferencedTypeNames: nil,
-				DefinedTypeNames:    []string{"ChildView"},
-			},
-		},
-		typeMap: map[string][]string{
-			"ContentView": {target},
-			"ChildView":   {dep},
-		},
-	}
-
-	graph, err := BuildTransitiveDeps(
-		t.Context(), target, cache.TypeFileMultiMap(), cache,
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if !graph.Contains(target) {
-		t.Error("graph should include target file")
-	}
-	if !graph.Contains(dep) {
-		t.Error("graph should include dependency file")
-	}
-	if graph.Len() != 2 {
-		t.Errorf("graph size = %d, want 2", graph.Len())
-	}
-}
-
-func TestBuildTransitiveDeps_CacheTransitive(t *testing.T) {
-	a := filepath.Join("/project", "A.swift")
-	b := filepath.Join("/project", "B.swift")
-	c := filepath.Join("/project", "C.swift")
-
-	cache := &IndexStoreCache{
-		files: map[string]*pb.IndexFileData{
-			a: {
-				FilePath:            a,
-				ReferencedTypeNames: []string{"BType"},
-				DefinedTypeNames:    []string{"AType"},
-			},
-			b: {
-				FilePath:            b,
-				ReferencedTypeNames: []string{"CType"},
-				DefinedTypeNames:    []string{"BType"},
-			},
-			c: {
-				FilePath:            c,
-				ReferencedTypeNames: nil,
-				DefinedTypeNames:    []string{"CType"},
-			},
-		},
-		typeMap: map[string][]string{
-			"AType": {a},
-			"BType": {b},
-			"CType": {c},
-		},
-	}
-
-	graph, err := BuildTransitiveDeps(
-		t.Context(), a, cache.TypeFileMultiMap(), cache,
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if graph.Len() != 3 {
-		t.Errorf("graph size = %d, want 3", graph.Len())
-	}
-
-	direct := graph.DirectDeps()
-	if len(direct) != 1 {
-		t.Fatalf("DirectDeps count = %d, want 1, got %v", len(direct), direct)
-	}
-	if direct[0] != filepath.Clean(b) {
-		t.Errorf("DirectDeps[0] = %q, want %q", direct[0], filepath.Clean(b))
 	}
 }

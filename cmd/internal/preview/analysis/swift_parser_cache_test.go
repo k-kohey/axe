@@ -247,8 +247,10 @@ func TestLockCurrentDir_RejectsRemovedDirectory(t *testing.T) {
 }
 
 // Picking a version that is being removed waits, then locks a new directory.
+//
+// Not parallel: a process that another test starts just then inherits the lease for a moment, so
+// closing it here would not release the lock at once.
 func TestLeaseSwiftCacheVersion_WaitsForRemoval(t *testing.T) {
-	t.Parallel()
 	root := t.TempDir()
 	dir := filepath.Dir(addCachedVersion(t, root, "version", time.Now()))
 

@@ -80,8 +80,7 @@ func readIndexStore(ctx context.Context, indexStorePath string, scope IndexStore
 	}
 	out, err := cmd.Output()
 	if err != nil {
-		var ee *exec.ExitError
-		if errors.As(err, &ee) {
+		if ee, ok := errors.AsType[*exec.ExitError](err); ok {
 			return nil, fmt.Errorf("axe-index-reader failed: %w\n%s", err, ee.Stderr)
 		}
 		return nil, fmt.Errorf("running axe-index-reader: %w", err)
