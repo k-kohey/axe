@@ -97,6 +97,11 @@ func psApp(pid, udid, app string) string {
 	return pid + " /Users/hoge/Library/Developer/CoreSimulator/Devices/" + udid + "/data/Containers/Bundle/Application/CCCC-3/" + app + ".app/" + app + "\n"
 }
 
+// psWidget is an extension, which runs in a process of its own.
+func psWidget(pid, udid, app string) string {
+	return pid + " /Users/hoge/Library/Developer/CoreSimulator/Devices/" + udid + "/data/Containers/Bundle/Application/CCCC-3/" + app + ".app/PlugIns/Widget.appex/Widget\n"
+}
+
 func simctlWithApps(t *testing.T) *fakeSimctl {
 	simctl := newFakeSimctl(t)
 	simctl.xcodeDevices = []simDevice{{Name: "iPhone 17", UDID: "AAAA-1"}, {Name: "iPhone 16e", UDID: "BBBB-2"}}
@@ -121,7 +126,7 @@ func TestListSimulatorProcesses(t *testing.T) {
 
 func TestListSimulatorProcesses_BundleID(t *testing.T) {
 	t.Parallel()
-	app := filepath.Join(t.TempDir(), "CoreSimulator/Devices/AAAA-1/data/Hoge.app")
+	app := filepath.Join(t.TempDir(), "CoreSimulator/Devices/AAAA-1/data/Hoge Fuga.app")
 	if err := os.MkdirAll(app, 0o750); err != nil {
 		t.Fatal(err)
 	}
@@ -133,15 +138,16 @@ func TestListSimulatorProcesses_BundleID(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, err := ListSimulatorProcesses(simctlWithApps(t), fakeProcessLister{output: psHeader + "1 " + app + "/Hoge --flag /a/b\n"})
-	if err != nil || len(got) != 1 || got[0].BundleID != "com.example.hoge" {
-		t.Errorf("ListSimulatorProcesses() = %+v, %v, want the bundle id", got, err)
+	got, err := ListSimulatorProcesses(simctlWithApps(t), fakeProcessLister{output: psHeader + "1 " + app + "/Hoge Fuga --open /a/Other.app/b\n"})
+	want := []SimProcess{{PID: 1, App: "Hoge Fuga", BundleID: "com.example.hoge", DeviceUDID: "AAAA-1", DeviceName: "iPhone 17"}}
+	if err != nil || !slices.Equal(got, want) {
+		t.Errorf("ListSimulatorProcesses() = %+v, %v, want %+v", got, err, want)
 	}
 }
 
 func TestFindProcess(t *testing.T) {
 	t.Parallel()
-	ps := psHeader + psApp("1", "AAAA-1", "Fuga") + psApp("2", "AAAA-1", "Hoge") + psApp("3", "BBBB-2", "Hoge")
+	ps := psHeader + psApp("1", "AAAA-1", "Fuga") + psWidget("9", "AAAA-1", "Hoge") + psApp("2", "AAAA-1", "Hoge") + psApp("3", "BBBB-2", "Hoge")
 	tests := []struct {
 		app, device string
 		want        int // 0 for an error
