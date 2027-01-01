@@ -15,7 +15,6 @@ import (
 	"github.com/k-kohey/axe/internal/preview/build"
 	"github.com/k-kohey/axe/internal/preview/codegen"
 	pb "github.com/k-kohey/axe/internal/preview/previewproto"
-	"github.com/k-kohey/axe/internal/preview/protocol"
 	"github.com/k-kohey/axe/internal/preview/remote"
 	"github.com/k-kohey/axe/internal/storehook"
 )
@@ -29,22 +28,27 @@ func NewProjectConfig(project, workspace, scheme, configuration string) (Project
 	return build.NewProjectConfig(project, workspace, scheme, configuration)
 }
 
-// RunOptions holds all parameters for a single-stream preview Run invocation.
+// Options are the parameters that Run and RunServe have in common.
+type Options struct {
+	PC            ProjectConfig
+	Strict        bool              // members that fail in the thunk are an error instead of being excluded
+	MaxThunkFiles int               // max tracked files for incremental thunk (0 = unlimited)
+	PreThunkDepth int               // initial thunk generation depth (0 = target only, 1 = direct deps)
+	NetworkRules  *nethook.Rules    // nil leaves the app's network traffic alone
+	StoredValues  *storehook.Values // the app starts with them; nil leaves alone what is stored
+	Reuse         *platform.Reuse   // nil starts with a fresh simulator and shuts it down
+}
+
+// RunOptions are the parameters of Run.
 type RunOptions struct {
+	Options
 	SourceFile      string
-	PC              ProjectConfig
 	Watch           bool
 	PreviewSelector string
 	Expr            string // Swift expression to show instead of a #Preview (oneshot only)
 	PreferredDevice string
 	ReuseBuild      bool
-	Strict          bool
 	NoHeadless      bool
-	MaxThunkFiles   int               // max tracked files for incremental thunk (0 = unlimited)
-	PreThunkDepth   int               // initial thunk generation depth (0 = target only, 1 = direct deps)
-	NetworkRules    *nethook.Rules    // nil leaves the app's network traffic alone
-	StoredValues    *storehook.Values // the app starts with them; nil leaves alone what is stored
-	Reuse           *platform.Reuse   // nil starts with a fresh simulator and shuts it down
 
 	// OnScreenshot is called with a runtime-captured screenshot after the
 	// preview is ready. Used by the CLI oneshot path to write PNG bytes.
@@ -106,26 +110,6 @@ func (s *sharedIndexCache) Set(c *analysis.IndexStoreCache) {
 // before forcing a full rebuild. This prevents the depGraph from becoming too stale:
 // body-only changes can introduce new type references that the stale graph misses.
 const defaultStaleThreshold = 5
-
-// watchContext holds the configuration for the watch loop. It is set once during
-// initialization, except for injection, which the event loop replaces when the
-// network rules change.
-type watchContext struct {
-	device        string // simulator device identifier for simctl
-	deviceSetPath string // custom device set path for simctl --set
-	injection     injection
-	networkRules  *nethook.Rules        // the rules at launch, whose file the loop follows
-	streamID      string                // protocol stream id in serve mode
-	strict        bool                  // true when members that fail in the thunk are an error
-	ew            *protocol.EventWriter // nil outside of serve mode
-
-	// Injected runners for testability.
-	build     build.Runner
-	toolchain ToolchainRunner
-	app       AppRunner
-	copier    FileCopier
-	sources   SourceLister
-}
 
 // previewDirs manages temp directories scoped per project path.
 // Build artifacts (via embedded ProjectDirs) are shared across sessions,

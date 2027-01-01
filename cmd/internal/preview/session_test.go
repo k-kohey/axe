@@ -305,23 +305,15 @@ func TestCapturePreview_SingleCapture(t *testing.T) {
 	// Create a fake Unix socket listener that answers for the loader.
 	startFakeSocket(t, sess)
 
-	var onReadyCalled bool
 	err := sess.CapturePreview(t.Context(), CaptureRequest{
 		SourceFile:      sourceFile,
 		PreviewSelector: "0",
-		OnReady: func(_ context.Context, device, setPath string) error {
-			onReadyCalled = true
-			if device != cfg.DeviceUDID {
-				t.Errorf("OnReady device = %q, want %q", device, cfg.DeviceUDID)
-			}
-			return nil
-		},
 	})
 	if err != nil {
 		t.Fatalf("CapturePreview() error: %v", err)
 	}
-	if !onReadyCalled {
-		t.Error("OnReady was not called")
+	if device, _ := sess.Device(); device != cfg.DeviceUDID {
+		t.Errorf("device = %q, want %q", device, cfg.DeviceUDID)
 	}
 
 	// Without a #Preview, only an expression can be captured.
@@ -356,9 +348,6 @@ func TestCapturePreview_MultipleCaptures_UsesHotReload(t *testing.T) {
 		err := sess.CapturePreview(t.Context(), CaptureRequest{
 			SourceFile:      sourceFile,
 			PreviewSelector: "0",
-			OnReady: func(_ context.Context, _, _ string) error {
-				return nil
-			},
 		})
 		if err != nil {
 			t.Fatalf("CapturePreview(%d) error: %v", i, err)
@@ -508,14 +497,14 @@ func captureOutcomes(t *testing.T, sess *PreviewSession, sourceFile string, capt
 	})
 	var errs []error
 	for range captures {
-		errs = append(errs, sess.CapturePreview(t.Context(), CaptureRequest{
+		err := sess.CapturePreview(t.Context(), CaptureRequest{
 			SourceFile:      sourceFile,
 			PreviewSelector: "0",
-			OnReady: func(ctx context.Context, _, _ string) error {
-				_, err := sess.Screenshot(ctx)
-				return err
-			},
-		}))
+		})
+		if err == nil {
+			_, err = sess.Screenshot(t.Context())
+		}
+		errs = append(errs, err)
 	}
 	if len(next) != 0 {
 		t.Errorf("%d responses of the loader were not asked for", len(next))

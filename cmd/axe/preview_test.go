@@ -112,17 +112,11 @@ func project(t *testing.T, axerc ...string) (dir string) {
 type invocation struct {
 	run    preview.RunOptions
 	report report.ReportOptions
-	serve  serveOptions
+	serve  preview.Options
 	build  preview.ProjectConfig
 
 	reuse         bool
 	rules, values bool
-}
-
-type serveOptions struct {
-	pc                           preview.ProjectConfig
-	strict                       bool
-	maxThunkFiles, preThunkDepth int
 }
 
 // invoke runs a command line and returns what it asks for.
@@ -147,9 +141,10 @@ func invoke(t *testing.T, args ...string) invocation {
 		got.report = o
 		return nil
 	}
-	backend.serve = func(pc preview.ProjectConfig, rules *nethook.Rules, values *storehook.Values, reuse *platform.Reuse, strict bool, maxThunkFiles, preThunkDepth int) error {
-		note(rules, values, reuse)
-		got.serve = serveOptions{pc, strict, maxThunkFiles, preThunkDepth}
+	backend.serve = func(o preview.Options) error {
+		note(o.NetworkRules, o.StoredValues, o.Reuse)
+		o.NetworkRules, o.StoredValues, o.Reuse = nil, nil, nil
+		got.serve = o
 		return nil
 	}
 	backend.build = func(pc preview.ProjectConfig) error {
@@ -177,21 +172,21 @@ func TestPreviewFlagsReachTheBackend(t *testing.T) {
 		want invocation
 	}{
 		"oneshot": {"HogeView.swift --fresh=false", invocation{reuse: true,
-			run: preview.RunOptions{SourceFile: source, PC: pc, PreferredDevice: "RC-UDID"}}},
+			run: preview.RunOptions{Options: preview.Options{PC: pc}, SourceFile: source, PreferredDevice: "RC-UDID"}}},
 		"oneshot with flags": {"HogeView.swift --preview Dark --reuse-build --fresh --device UDID --workspace Fuga.xcworkspace --scheme Fuga --configuration Release",
-			invocation{run: preview.RunOptions{SourceFile: source, PC: flagPC, PreferredDevice: "UDID", PreviewSelector: "Dark", ReuseBuild: true}}},
+			invocation{run: preview.RunOptions{Options: preview.Options{PC: flagPC}, SourceFile: source, PreferredDevice: "UDID", PreviewSelector: "Dark", ReuseBuild: true}}},
 		"oneshot with an expression": {"HogeView.swift --expr HogeView() --fresh=false", invocation{reuse: true,
-			run: preview.RunOptions{SourceFile: source, PC: pc, PreferredDevice: "RC-UDID", Expr: "HogeView()"}}},
+			run: preview.RunOptions{Options: preview.Options{PC: pc}, SourceFile: source, PreferredDevice: "RC-UDID", Expr: "HogeView()"}}},
 
 		"watch": {"watch HogeView.swift --fresh=false", invocation{reuse: true,
-			run: preview.RunOptions{SourceFile: source, PC: pc, PreferredDevice: "RC-UDID", Watch: true, NoHeadless: true, MaxThunkFiles: 32}}},
+			run: preview.RunOptions{Options: preview.Options{PC: pc, MaxThunkFiles: 32}, SourceFile: source, PreferredDevice: "RC-UDID", Watch: true, NoHeadless: true}}},
 		"watch with flags": {"watch HogeView.swift --preview 1 --reuse-build --strict --headless --max-thunk-files 0 --pre-thunk-depth 1 --fresh --device UDID",
-			invocation{run: preview.RunOptions{SourceFile: source, PC: pc, PreferredDevice: "UDID", Watch: true,
-				PreviewSelector: "1", ReuseBuild: true, Strict: true, PreThunkDepth: 1}}},
+			invocation{run: preview.RunOptions{Options: preview.Options{PC: pc, Strict: true, PreThunkDepth: 1}, SourceFile: source,
+				PreferredDevice: "UDID", Watch: true, PreviewSelector: "1", ReuseBuild: true}}},
 
-		"serve": {"serve --fresh=false", invocation{reuse: true, serve: serveOptions{pc: pc, maxThunkFiles: 32}}},
+		"serve": {"serve --fresh=false", invocation{reuse: true, serve: preview.Options{PC: pc, MaxThunkFiles: 32}}},
 		"serve with flags": {"serve --strict --max-thunk-files 5 --pre-thunk-depth 1 --fresh",
-			invocation{serve: serveOptions{pc: pc, strict: true, maxThunkFiles: 5, preThunkDepth: 1}}},
+			invocation{serve: preview.Options{PC: pc, Strict: true, MaxThunkFiles: 5, PreThunkDepth: 1}}},
 
 		// Screenshots are compared with each other, so a report starts afresh everywhere.
 		"report": {"report HogeView.swift FugaView.swift -o out", invocation{
@@ -255,9 +250,7 @@ func TestPreviewCommandsReject(t *testing.T) {
 	backend.run = func(preview.RunOptions) error { return called }
 	backend.report = func(report.ReportOptions) error { return called }
 	backend.build = func(preview.ProjectConfig) error { return called }
-	backend.serve = func(preview.ProjectConfig, *nethook.Rules, *storehook.Values, *platform.Reuse, bool, int, int) error {
-		return called
-	}
+	backend.serve = func(preview.Options) error { return called }
 
 	reject := func(t *testing.T, wantErr string, args ...string) {
 		t.Helper()

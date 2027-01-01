@@ -16,8 +16,8 @@ import (
 	"howett.net/plist"
 )
 
-func terminateApp(ctx context.Context, bs *build.Settings, device, deviceSetPath string, ar AppRunner) {
-	if err := ar.Terminate(ctx, device, bs.BundleID, deviceSetPath); err != nil {
+func terminateApp(ctx context.Context, bs *build.Settings, ar AppRunner) {
+	if err := ar.Terminate(ctx, bs.BundleID); err != nil {
 		slog.Debug("terminate app (may not be running)", "err", err)
 	}
 }
@@ -53,7 +53,7 @@ func stageAppBundle(ctx context.Context, bs *build.Settings, dirs previewDirs, f
 	return stagedAppPath, nil
 }
 
-func installApp(ctx context.Context, bs *build.Settings, dirs previewDirs, device, deviceSetPath string, ar AppRunner, fc FileCopier) (string, error) {
+func installApp(ctx context.Context, bs *build.Settings, dirs previewDirs, ar AppRunner, fc FileCopier) (string, error) {
 	// Stage the app bundle under shared lock (reads dirs.Build).
 	stagedAppPath, err := stageAppBundle(ctx, bs, dirs, fc)
 	if err != nil {
@@ -70,7 +70,7 @@ func installApp(ctx context.Context, bs *build.Settings, dirs previewDirs, devic
 	)
 	rewriteEmbeddedAppExtensionBundleIDs(stagedAppPath, bs.OriginalBundleID, bs.BundleID)
 
-	if err := ar.Install(ctx, device, stagedAppPath, deviceSetPath); err != nil {
+	if err := ar.Install(ctx, stagedAppPath); err != nil {
 		return "", fmt.Errorf("install: %w", err)
 	}
 
@@ -162,7 +162,7 @@ func rewriteEmbeddedAppExtensionBundleID(plistPath, originalBundleID, bundleID s
 // launchWithHotReload launches the app with the injected libraries and the
 // initial thunk dylib, plus the socket path for hot-reload communication.
 // It returns the process for codegen.ShowAtLaunch.
-func launchWithHotReload(ctx context.Context, bs *build.Settings, inj injection, thunkPath, socketPath string, device, deviceSetPath string, ar AppRunner) (pid int, err error) {
+func launchWithHotReload(ctx context.Context, bs *build.Settings, inj injection, thunkPath, socketPath string, ar AppRunner) (pid int, err error) {
 	libraries := slices.Concat(inj.libraries, []string{thunkPath})
 
 	env := map[string]string{
@@ -174,16 +174,16 @@ func launchWithHotReload(ctx context.Context, bs *build.Settings, inj injection,
 		env["SIMCTL_CHILD_"+name] = value
 	}
 
-	return ar.Launch(ctx, device, bs.BundleID, deviceSetPath, env, nil)
+	return ar.Launch(ctx, bs.BundleID, env)
 }
 
 // showPreview launches the app and has it show the preview of the thunk at thunkPath. If that
 // fails with a simulator or an app that was reused, it tries once more with fresh ones.
 // launched reports whether the app started with the values that inj stores; any error is
 // then about the preview.
-func showPreview(ctx context.Context, bs *build.Settings, inj injection, thunkPath, socketPath string, device, deviceSetPath string, ar AppRunner) (launched bool, err error) {
+func showPreview(ctx context.Context, bs *build.Settings, inj injection, thunkPath, socketPath string, ar AppRunner) (launched bool, err error) {
 	attempt := func() (bool, error) {
-		pid, err := launchWithHotReload(ctx, bs, inj, thunkPath, socketPath, device, deviceSetPath, ar)
+		pid, err := launchWithHotReload(ctx, bs, inj, thunkPath, socketPath, ar)
 		if err != nil {
 			return false, fmt.Errorf("launch: %w", err)
 		}

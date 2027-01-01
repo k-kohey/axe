@@ -64,17 +64,16 @@ func filterEvents(events []parsedEvent, streamID string) []parsedEvent {
 }
 
 // nopRunners returns no-op fakes for all runner interfaces.
-func nopRunners() (BuildRunner, ToolchainRunner, FileCopier, SourceLister) {
-	return &fakeBuildRunner{}, &fakeToolchainRunner{sdkPathResult: "/fake/sdk"}, &fakeFileCopier{}, &errSourceLister{}
+func nopRunners() runners {
+	return runners{build: &fakeBuildRunner{}, toolchain: &fakeToolchainRunner{sdkPathResult: "/fake/sdk"}, copier: &fakeFileCopier{}, sources: &errSourceLister{}}
 }
 
 // newTestStreamManagerWithRunners creates a StreamManager for tests of a single stream's loop, which
 // need no project. TestServe_* cover whole streams.
 func newTestStreamManagerWithRunners(ew *protocol.EventWriter) *StreamManager {
-	br, tc, fc, sl := nopRunners()
-	pc := ProjectConfig{}
-	preparer := build.NewPreparer(pc, build.ProjectDirs{}, false, br)
-	return newStreamManager(newFakeSimRuntimeManager(), ew, pc, "", preparer, &buildLog{}, br, tc, fc, sl, false, 32, 0)
+	tools := nopRunners()
+	preparer := build.NewPreparer(ProjectConfig{}, build.ProjectDirs{}, false, tools.build)
+	return newStreamManager(newFakeSimRuntimeManager(), ew, Options{MaxThunkFiles: 32}, tools, preparer, &buildLog{}, nil)
 }
 
 // syncBuffer is a thread-safe bytes.Buffer wrapper for use as an io.Writer
@@ -100,8 +99,8 @@ func (sb *syncBuffer) Bytes() []byte {
 func TestStreamManager_StreamsShareTheirBuilds(t *testing.T) {
 	t.Parallel()
 	sm := newTestStreamManagerWithRunners(protocol.NewEventWriter(&syncBuffer{}))
-	config := func() launchThunkConfig {
-		return sm.launchThunkConfig(&stream{}, &build.Settings{}, true, func(string) {})
+	config := func() launchConfig {
+		return sm.launchConfig(&stream{}, "", &build.Settings{}, true)
 	}
 	first, second := config(), config()
 	if first.builds == nil || first.builds != second.builds {

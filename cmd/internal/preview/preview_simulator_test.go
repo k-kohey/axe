@@ -25,17 +25,10 @@ type fakeAppRunner struct {
 	launchErr    error
 
 	// Captured args for assertions.
-	terminateDevice    string
-	terminateBundleID  string
-	terminateDeviceSet string
-	installDevice      string
-	installAppPath     string
-	installDeviceSet   string
-	launchDevice       string
-	launchBundleID     string
-	launchDeviceSet    string
-	launchEnv          map[string]string
-	launchArgs         []string
+	terminateBundleID string
+	installAppPath    string
+	launchBundleID    string
+	launchEnv         map[string]string
 
 	// Optional callback invoked on Launch for test observation.
 	onLaunch func()
@@ -51,26 +44,19 @@ func (f *fakeAppRunner) StartOver(context.Context) (bool, error) {
 	return f.startOver()
 }
 
-func (f *fakeAppRunner) Terminate(_ context.Context, device, bundleID, deviceSetPath string) error {
-	f.terminateDevice = device
+func (f *fakeAppRunner) Terminate(_ context.Context, bundleID string) error {
 	f.terminateBundleID = bundleID
-	f.terminateDeviceSet = deviceSetPath
 	return f.terminateErr
 }
 
-func (f *fakeAppRunner) Install(_ context.Context, device, appPath, deviceSetPath string) error {
-	f.installDevice = device
+func (f *fakeAppRunner) Install(_ context.Context, appPath string) error {
 	f.installAppPath = appPath
-	f.installDeviceSet = deviceSetPath
 	return f.installErr
 }
 
-func (f *fakeAppRunner) Launch(_ context.Context, device, bundleID, deviceSetPath string, env map[string]string, args []string) (int, error) {
-	f.launchDevice = device
+func (f *fakeAppRunner) Launch(_ context.Context, bundleID string, env map[string]string) (int, error) {
 	f.launchBundleID = bundleID
-	f.launchDeviceSet = deviceSetPath
 	f.launchEnv = env
-	f.launchArgs = args
 	if f.onLaunch != nil {
 		f.onLaunch()
 	}
@@ -103,16 +89,10 @@ func TestTerminateApp_Success(t *testing.T) {
 	ar := &fakeAppRunner{}
 	bs := &build.Settings{BundleID: "axe.com.example.TestModule"}
 
-	terminateApp(context.Background(), bs, "device-uuid", "/device/set", ar)
+	terminateApp(context.Background(), bs, ar)
 
-	if ar.terminateDevice != "device-uuid" {
-		t.Errorf("terminateDevice = %q, want %q", ar.terminateDevice, "device-uuid")
-	}
 	if ar.terminateBundleID != "axe.com.example.TestModule" {
 		t.Errorf("terminateBundleID = %q, want %q", ar.terminateBundleID, "axe.com.example.TestModule")
-	}
-	if ar.terminateDeviceSet != "/device/set" {
-		t.Errorf("terminateDeviceSet = %q, want %q", ar.terminateDeviceSet, "/device/set")
 	}
 }
 
@@ -124,7 +104,7 @@ func TestTerminateApp_ErrorDoesNotPanic(t *testing.T) {
 	bs := &build.Settings{BundleID: "axe.com.example.TestModule"}
 
 	// Should not panic or fail.
-	terminateApp(context.Background(), bs, "device-uuid", "", ar)
+	terminateApp(context.Background(), bs, ar)
 }
 
 // --- stageAppBundle tests ---
@@ -252,7 +232,7 @@ func TestInstallApp_Success(t *testing.T) {
 	ar := &fakeAppRunner{}
 	fc := &fakeFileCopier{}
 
-	stagedAppPath, err := installApp(context.Background(), bs, dirs, "device-uuid", "/device/set", ar, fc)
+	stagedAppPath, err := installApp(context.Background(), bs, dirs, ar, fc)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -260,12 +240,6 @@ func TestInstallApp_Success(t *testing.T) {
 	// Verify install was called with the staged path.
 	if ar.installAppPath != stagedAppPath {
 		t.Errorf("installAppPath = %q, want %q", ar.installAppPath, stagedAppPath)
-	}
-	if ar.installDevice != "device-uuid" {
-		t.Errorf("installDevice = %q, want %q", ar.installDevice, "device-uuid")
-	}
-	if ar.installDeviceSet != "/device/set" {
-		t.Errorf("installDeviceSet = %q, want %q", ar.installDeviceSet, "/device/set")
 	}
 }
 
@@ -292,7 +266,7 @@ func TestInstallApp_InstallError(t *testing.T) {
 	ar := &fakeAppRunner{installErr: errors.New("simctl install failed")}
 	fc := &fakeFileCopier{}
 
-	_, err := installApp(context.Background(), bs, dirs, "device-uuid", "", ar, fc)
+	_, err := installApp(context.Background(), bs, dirs, ar, fc)
 	if err == nil {
 		t.Fatal("expected error, got nil")
 	}
@@ -318,7 +292,7 @@ func TestInstallApp_StageError(t *testing.T) {
 	ar := &fakeAppRunner{}
 	fc := &fakeFileCopier{}
 
-	_, err := installApp(context.Background(), bs, dirs, "device-uuid", "", ar, fc)
+	_, err := installApp(context.Background(), bs, dirs, ar, fc)
 	if err == nil {
 		t.Fatal("expected error, got nil")
 	}
@@ -440,7 +414,7 @@ func TestShowPreview_StartsOver(t *testing.T) {
 				return tt.reused, tt.startOverErr
 			}
 
-			launched, err := showPreview(t.Context(), &build.Settings{}, injection{}, "/tmp/thunk.dylib", socket, "", "", app)
+			launched, err := showPreview(t.Context(), &build.Settings{}, injection{}, "/tmp/thunk.dylib", socket, app)
 			if launched != tt.wantLaunched || launches != tt.wantLaunches || startOvers != tt.wantStartOvers {
 				t.Errorf("launched = %v, launches = %d, start overs = %d; want %v, %d, %d",
 					launched, launches, startOvers, tt.wantLaunched, tt.wantLaunches, tt.wantStartOvers)
@@ -477,7 +451,7 @@ func TestShowPreview_ReportsValuesThatTheAppCannotStore(t *testing.T) {
 	}}
 	for values, wantErr := range map[bool]string{true: "keychain[0]: no entitlement", false: ""} {
 		inj := injection{libraries: []string{"loader.dylib"}, storage: &hookedStorage{socket: storage, values: values}}
-		launched, err := showPreview(t.Context(), &build.Settings{}, inj, "/tmp/thunk.dylib", loader, "", "", app)
+		launched, err := showPreview(t.Context(), &build.Settings{}, inj, "/tmp/thunk.dylib", loader, app)
 		if wantErr == "" {
 			if !launched || err != nil {
 				t.Errorf("without values: launched = %v, %v", launched, err)
@@ -499,22 +473,14 @@ func TestLaunchWithHotReload_Success(t *testing.T) {
 	_, err := launchWithHotReload(
 		context.Background(), bs,
 		injection{libraries: []string{"/path/to/loader.dylib"}}, "/path/to/thunk.dylib", "/path/to/socket.sock",
-		"device-uuid", "/device/set",
 		ar,
 	)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	// Verify device and bundle ID.
-	if ar.launchDevice != "device-uuid" {
-		t.Errorf("launchDevice = %q, want %q", ar.launchDevice, "device-uuid")
-	}
 	if ar.launchBundleID != "axe.com.example.TestModule" {
 		t.Errorf("launchBundleID = %q, want %q", ar.launchBundleID, "axe.com.example.TestModule")
-	}
-	if ar.launchDeviceSet != "/device/set" {
-		t.Errorf("launchDeviceSet = %q, want %q", ar.launchDeviceSet, "/device/set")
 	}
 
 	// Verify DYLD_INSERT_LIBRARIES contains both loader and thunk.
@@ -548,7 +514,6 @@ func TestLaunchWithHotReload_Error(t *testing.T) {
 	_, err := launchWithHotReload(
 		context.Background(), bs,
 		injection{libraries: []string{"/path/to/loader.dylib"}}, "/path/to/thunk.dylib", "/path/to/socket.sock",
-		"device-uuid", "",
 		ar,
 	)
 	if err == nil {
@@ -590,7 +555,7 @@ func TestLaunchWithHotReload_Environment(t *testing.T) {
 
 			ar := &fakeAppRunner{}
 			bs := &build.Settings{BundleID: "axe.com.example.TestModule"}
-			if _, err := launchWithHotReload(context.Background(), bs, tt.inj, "/thunk.dylib", "/socket.sock", "device-uuid", "", ar); err != nil {
+			if _, err := launchWithHotReload(context.Background(), bs, tt.inj, "/thunk.dylib", "/socket.sock", ar); err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
 			if !maps.Equal(ar.launchEnv, tt.want) {

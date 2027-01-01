@@ -119,8 +119,10 @@ func (s *fakeSession) CapturePreview(ctx context.Context, req preview.CaptureReq
 		}
 	}
 	s.screen = name
-	return req.OnReady(ctx, "DEVICE", f.setPath)
+	return nil
 }
+
+func (s *fakeSession) Device() (udid, setPath string) { return "DEVICE", s.simulators.setPath }
 
 func (s *fakeSession) Screenshot(ctx context.Context) ([]byte, error) {
 	if ctx.Err() != nil {

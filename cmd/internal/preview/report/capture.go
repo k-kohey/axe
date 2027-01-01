@@ -212,51 +212,51 @@ func sleepWithContext(ctx context.Context, d time.Duration) error {
 // and returns the PNG data.
 func captureWithSession(ctx context.Context, sess session,
 	file string, previewIndex int, opts ReportOptions) ([]byte, error) {
-	var png []byte
 	err := sess.CapturePreview(ctx, preview.CaptureRequest{
 		SourceFile:      file,
 		PreviewSelector: strconv.Itoa(previewIndex),
-		OnReady: func(ctx context.Context, device, setPath string) error {
-			// Keep the status clock from producing spurious visual changes on managed devices.
-			if opts.Format == reportFormatJSON && setPath != "" {
-				status := func(ctx context.Context, action ...string) error {
-					args := append([]string{"simctl", "--set", setPath, "status_bar", device}, action...)
-					if err := exec.CommandContext(ctx, "xcrun", args...).Run(); err != nil {
-						return errors.Join(err, ctx.Err()) // the first only says that the process was killed
-					}
-					return nil
-				}
-				freeze, cancel := context.WithTimeout(ctx, freezeClockTimeout)
-				err := status(freeze, "override", "--time", "9:41")
-				cancel()
-				if err == nil {
-					defer func() {
-						cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-						defer cancel()
-						if err := status(cleanup, "clear"); err != nil {
-							slog.Warn("Cannot clear simulator clock", "err", err)
-						}
-					}()
-				} else {
-					slog.Warn("Cannot freeze simulator clock", "err", err)
-				}
-			}
-			if err := sleepWithContext(ctx, opts.RenderDelay); err != nil {
-				return err
-			}
-			data, err := sess.Screenshot(ctx)
-			if err != nil {
-				return err
-			}
-			png = data
-			return nil
-		},
 	})
 	if err != nil {
 		return nil, err
+	}
+	png, err := takePicture(ctx, sess, opts)
+	if err != nil {
+		return nil, fmt.Errorf("on-ready: %w", err)
 	}
 	if len(png) == 0 {
 		return nil, fmt.Errorf("screenshot data was empty")
 	}
 	return png, nil
+}
+
+// takePicture returns the picture of the preview on the screen once it had opts.RenderDelay to render.
+func takePicture(ctx context.Context, sess session, opts ReportOptions) ([]byte, error) {
+	// Keep the status clock from producing spurious visual changes on managed devices.
+	if device, setPath := sess.Device(); opts.Format == reportFormatJSON && setPath != "" {
+		status := func(ctx context.Context, action ...string) error {
+			args := append([]string{"simctl", "--set", setPath, "status_bar", device}, action...)
+			if err := exec.CommandContext(ctx, "xcrun", args...).Run(); err != nil {
+				return errors.Join(err, ctx.Err()) // the first only says that the process was killed
+			}
+			return nil
+		}
+		freeze, cancel := context.WithTimeout(ctx, freezeClockTimeout)
+		err := status(freeze, "override", "--time", "9:41")
+		cancel()
+		if err == nil {
+			defer func() {
+				cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				if err := status(cleanup, "clear"); err != nil {
+					slog.Warn("Cannot clear simulator clock", "err", err)
+				}
+			}()
+		} else {
+			slog.Warn("Cannot freeze simulator clock", "err", err)
+		}
+	}
+	if err := sleepWithContext(ctx, opts.RenderDelay); err != nil {
+		return nil, err
+	}
+	return sess.Screenshot(ctx)
 }

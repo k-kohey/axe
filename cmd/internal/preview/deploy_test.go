@@ -52,7 +52,8 @@ func TestDeploy(t *testing.T) {
 
 			app := &fakeAppRunner{onLaunch: func() { launches++ }}
 			ws := newTestWatchState(nil)
-			err = deploy(t.Context(), "/tmp/thunk_1.dylib", hotReloadedMessage, dirs, &build.Settings{}, watchContext{app: app}, ws)
+			p := &livePreview{bs: &build.Settings{}, dirs: dirs, app: app, ws: ws}
+			err = p.deploy(t.Context(), "/tmp/thunk_1.dylib", hotReloadedMessage)
 			if err != nil {
 				t.Errorf("deploy() = %v, want no error because the thunk is in the app", err)
 			}

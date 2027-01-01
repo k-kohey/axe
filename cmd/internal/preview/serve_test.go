@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/k-kohey/axe/internal/platform"
+	"github.com/k-kohey/axe/internal/preview/watch"
 	"github.com/k-kohey/axe/internal/simruntime"
 )
 
@@ -140,11 +141,9 @@ func newServeFixture(t *testing.T, configure func(*serveFixture)) *serveFixture 
 	f.commands = commands
 	served := make(chan error, 1)
 	go func() {
-		served <- runServeWithDeps(t.Context(), pc, nil, nil, false, 32, 0, serviceDeps{
+		served <- runServeWithDeps(t.Context(), Options{PC: pc, MaxThunkFiles: 32}, serviceDeps{
 			in: in, out: &f.events,
-			runners: func() (BuildRunner, ToolchainRunner, FileCopier, SourceLister) {
-				return f.build, f.swift, copier, &errSourceLister{err: errors.New("not a git repository")}
-			},
+			runners: runners{build: f.build, toolchain: f.swift, copier: copier, sources: &errSourceLister{err: errors.New("not a git repository")}},
 			newRuntime: func(_ context.Context, deviceSet string) (simruntime.Manager, error) {
 				if want, err := platform.AxeDeviceSetPath(); err != nil || deviceSet != want {
 					t.Errorf("device set = %q, want %q (%v)", deviceSet, want, err)
@@ -593,6 +592,22 @@ func TestServe_EndsWithItsInput(t *testing.T) {
 		if _, err := os.Lstat(socket); !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("%s is left: %v", socket, err)
 		}
+	}
+	if !f.runtime.isShutDown() {
+		t.Error("the simulators were not given back")
+	}
+}
+
+// The end of serve also gives the simulators back if it could not even start.
+func TestServe_ShutsDownWhenItCannotWatch(t *testing.T) {
+	t.Parallel()
+	f := newRunFixture(t)
+	f.deps.out = &syncBuffer{}
+	f.deps.newWatcher = func(context.Context, string, SourceLister) (*watch.SharedWatcher, error) {
+		return nil, errors.New("too many open files")
+	}
+	if err := runServeWithDeps(t.Context(), f.opts.Options, f.deps); err == nil || !strings.Contains(err.Error(), "too many open files") {
+		t.Errorf("error = %v, want that of the watcher", err)
 	}
 	if !f.runtime.isShutDown() {
 		t.Error("the simulators were not given back")

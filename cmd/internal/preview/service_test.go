@@ -109,13 +109,11 @@ func newRunFixture(t *testing.T) *runFixture {
 	in, enter := io.Pipe()
 	t.Cleanup(func() { _ = enter.Close() })
 	return &runFixture{
-		opts:    RunOptions{SourceFile: source, PC: pc, PreviewSelector: "0", PreferredDevice: "wanted"},
+		opts:    RunOptions{Options: Options{PC: pc}, SourceFile: source, PreviewSelector: "0", PreferredDevice: "wanted"},
 		runtime: runtime, build: br, dirs: dirs, enter: enter, loaded: loaded, source: source,
 		deps: serviceDeps{
-			in: in,
-			runners: func() (BuildRunner, ToolchainRunner, FileCopier, SourceLister) {
-				return br, &sessionToolchainRunner{sdkPathResult: "/fake/sdk"}, copier, &errSourceLister{}
-			},
+			in:      in,
+			runners: runners{build: br, toolchain: &sessionToolchainRunner{sdkPathResult: "/fake/sdk"}, copier: copier, sources: &errSourceLister{}},
 			resolveDevice: func(_ context.Context, preferredUDID string) (string, string, bool, error) {
 				if preferredUDID != "wanted" {
 					return "", "", false, fmt.Errorf("asked for the simulator %q", preferredUDID)

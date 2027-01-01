@@ -12,46 +12,14 @@ import (
 
 	"github.com/k-kohey/axe/internal/preview/analysis"
 	"github.com/k-kohey/axe/internal/preview/build"
-	pb "github.com/k-kohey/axe/internal/preview/previewproto"
 	"github.com/k-kohey/axe/internal/preview/watch"
 )
 
-func sendWatchStatus(wctx watchContext, phase string) {
-	if wctx.ew == nil {
-		return
-	}
-	if err := wctx.ew.Send(&pb.Event{
-		StreamId: wctx.streamID,
-		Payload: &pb.Event_StreamStatus{
-			StreamStatus: &pb.StreamStatus{Phase: phase},
-		},
-	}); err != nil {
-		slog.Warn("Failed to send StreamStatus in watcher", "phase", phase, "err", err)
-	}
-}
-
-// resultPhase returns the phase after a launch, reload or rebuild. buildFailed means that the
-// current code does not compile, so that the preview shows an older version.
-func resultPhase(buildFailed bool) string {
-	if buildFailed {
-		return "build_failed"
-	}
-	return "running"
-}
-
-func sendResult(wctx watchContext, ws *watchState, buildFailed bool) {
-	ws.reportedFailure = buildFailed
-	sendWatchStatus(wctx, resultPhase(buildFailed))
-}
-
 // runWatcher follows the source files and the lines of in, each of which asks for the next
 // preview, and delegates to the unified event loop.
-func runWatcher(ctx context.Context, sourceFile string, pc ProjectConfig,
-	bs *build.Settings, dirs previewDirs, wctx watchContext, ws *watchState,
-	in io.Reader, newWatcher newWatcherFunc, runtimeErrCh <-chan error) error {
-
-	watchRoot := pc.ProjectRoot()
-	sw, err := newWatcher(ctx, watchRoot, wctx.sources)
+func runWatcher(ctx context.Context, p *livePreview, in io.Reader, newWatcher newWatcherFunc, runtimeErrCh <-chan error) error {
+	watchRoot := p.pc.ProjectRoot()
+	sw, err := newWatcher(ctx, watchRoot, p.sources)
 	if err != nil {
 		return fmt.Errorf("creating file watcher: %w", err)
 	}
@@ -66,42 +34,35 @@ func runWatcher(ctx context.Context, sourceFile string, pc ProjectConfig,
 	nextPreviewCh := make(chan struct{}, 1)
 	go cyclePreviews(in, nextPreviewCh)
 
-	cfg := &eventLoopConfig{
-		sourceFile:    sourceFile,
-		pc:            pc,
-		bs:            bs,
-		dirs:          dirs,
-		wctx:          wctx,
-		ws:            ws,
+	return p.runEventLoop(ctx, &eventLoopConfig{
 		fileChangeCh:  fileChangeCh,
 		nextPreviewCh: nextPreviewCh,
-		rulesCh:       watchRules(ctx, wctx.networkRules),
+		rulesCh:       watchRules(ctx, p.networkRules),
 		runtimeErrCh:  runtimeErrCh,
 		onCancel: func() {
 			fmt.Fprintln(os.Stderr, "\nStopping watcher...")
 		},
-	}
-
-	return runEventLoop(ctx, cfg)
+	})
 }
 
 const hotReloadedMessage = "Preview hot-reloaded."
 
 // showCurrentCode brings the current code of all files that the preview depends on into the
 // running app, by hot reload if that is possible.
-func showCurrentCode(ctx context.Context, sourceFile string, pc ProjectConfig, bs *build.Settings, dirs previewDirs, wctx watchContext, ws *watchState) {
-	updatePreviewCount(sourceFile, ws)
+func (p *livePreview) showCurrentCode(ctx context.Context) {
+	ws := p.ws
+	ws.updatePreviewCount()
 	ws.seen = ws.readCode(ws.target)
 
 	// Created AFTER updatePreviewCount so that a selector reset (e.g. preview
 	// removed) is reflected in this compile cycle.
-	job := newWatchJob(sourceFile, bs, dirs, wctx, ws)
-	plan := ws.plan(job, ws.target, ws.seen, pc.UsesBuildInfo())
-	if pc.UsesBuildInfo() && len(plan.rejected) > 0 {
+	job := p.newJob(ws.target.sourceFile, ws.previewSelector)
+	plan := ws.plan(job, ws.target, ws.seen, p.pc.UsesBuildInfo())
+	if p.pc.UsesBuildInfo() && len(plan.rejected) > 0 {
 		// These changes stay out of the preview until the app is built elsewhere. Accept them as
 		// the new baseline, or later body edits would not be hot-reloaded anymore.
 		slog.Warn("Rebuild error", "err", errNeedsRebuild)
-		ws.acceptUnbuiltCode(plan.rejected, ws.seen, bs.SwiftFlagsModule)
+		ws.acceptUnbuiltCode(plan.rejected, ws.seen, p.bs.SwiftFlagsModule)
 		if ws.upToDate() {
 			return
 		}
@@ -110,9 +71,9 @@ func showCurrentCode(ctx context.Context, sourceFile string, pc ProjectConfig, b
 	if plan.added > 0 && ws.incrementalCount >= defaultStaleThreshold {
 		plan.missing = fmt.Errorf("the dependencies may be outdated after %d incremental reloads", ws.incrementalCount)
 	}
-	if plan.missing != nil && !pc.UsesBuildInfo() {
+	if plan.missing != nil && !p.pc.UsesBuildInfo() {
 		slog.Info("Change is not hot-reloadable, performing full rebuild", "reason", plan.missing)
-		rebuildAndRelaunch(ctx, sourceFile, pc, bs, dirs, wctx, ws)
+		p.rebuildAndRelaunch(ctx)
 		return
 	}
 
@@ -125,30 +86,30 @@ func showCurrentCode(ctx context.Context, sourceFile string, pc ProjectConfig, b
 	// A body-only change could introduce a new type reference (e.g. NewView()),
 	// but recomputing the graph here would add latency to the fastest path.
 	// The graph is refreshed on the next structural change (rebuild) or file switch.
-	err := reload(ctx, job, plan, wctx, ws)
+	err := p.reload(ctx, job, plan)
 	if err == nil || ctx.Err() != nil {
 		return
 	}
 	if plan.added > 0 {
 		slog.Info("Incremental reload failed, performing full rebuild", "err", err)
-		rebuildAndRelaunch(ctx, sourceFile, pc, bs, dirs, wctx, ws)
+		p.rebuildAndRelaunch(ctx)
 		return
 	}
 	slog.Warn("Hot-reload error", "err", err)
 	// Usually a mistake in the edit, which a rebuild would only report more slowly. But the edit
 	// may also use code from other files that the app does not have yet, or be compiled against
 	// modules that do not fit the app. Or the thunk has a member that cannot be replaced.
-	if ws.buildFailed || ws.savedDuringBuild() || ws.otherFilesChanged(ctx, wctx.sources, pc.ProjectRoot()) {
+	if ws.buildFailed || ws.savedDuringBuild() || ws.otherFilesChanged(ctx, p.sources, p.pc.ProjectRoot()) {
 		slog.Info("The error may have another cause, performing full rebuild")
-		rebuildAndRelaunch(ctx, sourceFile, pc, bs, dirs, wctx, ws)
+		p.rebuildAndRelaunch(ctx)
 	}
 }
 
 // reload compiles a thunk for plan and hot-reloads it.
-func reload(ctx context.Context, job thunkJob, plan *reloadPlan, wctx watchContext, ws *watchState) error {
-	sendWatchStatus(wctx, "compiling_thunk")
+func (p *livePreview) reload(ctx context.Context, job thunkJob, plan *reloadPlan) error {
+	p.sendStatus("compiling_thunk")
 	dylibPath, err := job.compile(ctx, plan.files)
-	defer sendResult(wctx, ws, ctx.Err() == nil && cmp.Or(err, plan.missing) != nil)
+	defer p.sendResult(ctx.Err() == nil && cmp.Or(err, plan.missing) != nil)
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -159,33 +120,33 @@ func reload(ctx context.Context, job thunkJob, plan *reloadPlan, wctx watchConte
 	if plan.added > 0 {
 		message = "Preview incrementally reloaded."
 	}
-	if err := deploy(ctx, dylibPath, message, job.dirs, job.bs, wctx, ws); err != nil {
+	if err := p.deploy(ctx, dylibPath, message); err != nil {
 		return err
 	}
-	ws.reloaded(plan)
-	cleanOldDylibs(job.dirs.Thunk, job.counter-1)
+	p.ws.reloaded(plan)
+	cleanOldDylibs(p.dirs.Thunk, job.counter-1)
 	return nil
 }
 
-// newWatchJob creates a job for the next thunk of the current preview.
-func newWatchJob(sourceFile string, bs *build.Settings, dirs previewDirs, wctx watchContext, ws *watchState) thunkJob {
+// newJob creates a job for the next thunk, which shows a preview of sourceFile.
+func (p *livePreview) newJob(sourceFile, selector string) thunkJob {
 	job := thunkJob{
 		sourceFile: sourceFile,
-		selector:   ws.previewSelector,
-		counter:    ws.reloadCounter,
-		cache:      ws.indexCache.Get(),
-		bs:         bs,
-		dirs:       dirs,
-		toolchain:  wctx.toolchain,
-		strict:     wctx.strict,
+		selector:   selector,
+		counter:    p.ws.reloadCounter,
+		cache:      p.ws.indexCache.Get(),
+		bs:         p.bs,
+		dirs:       p.dirs,
+		toolchain:  p.toolchain,
+		strict:     p.strict,
 	}
-	ws.reloadCounter++
+	p.ws.reloadCounter++
 	return job
 }
 
 // switchFile shows the preview of another source file, by hot reload if the running app contains
 // everything that it needs. After an error, the current preview stays.
-func switchFile(ctx context.Context, newSourceFile string, pc ProjectConfig, bs *build.Settings, dirs previewDirs, wctx watchContext, ws *watchState) error {
+func (p *livePreview) switchFile(ctx context.Context, newSourceFile string) error {
 	if _, err := os.Stat(newSourceFile); err != nil {
 		return fmt.Errorf("source file not found: %s", newSourceFile)
 	}
@@ -195,9 +156,9 @@ func switchFile(ctx context.Context, newSourceFile string, pc ProjectConfig, bs 
 		return err
 	}
 
+	ws := p.ws
 	const selector = "0"
-	job := newWatchJob(newSourceFile, bs, dirs, wctx, ws)
-	job.selector = selector
+	job := p.newJob(newSourceFile, selector)
 	target, err := job.resolveTarget(ctx, ws.preThunkDepth)
 	if err != nil {
 		return err
@@ -209,7 +170,7 @@ func switchFile(ctx context.Context, newSourceFile string, pc ProjectConfig, bs 
 	// Compiled before a build is tried, because a failed one can leave behind a module that is
 	// newer than the running app.
 	var dylibPath string
-	if pc.UsesBuildInfo() {
+	if p.pc.UsesBuildInfo() {
 		// There is no rebuild to fall back to, so show what compiles, even of the missing changes.
 		dylibPath, plan.files, err = job.compileExcludingFailures(ctx, plan.target.files)
 		plan.target.files = plan.files
@@ -219,34 +180,34 @@ func switchFile(ctx context.Context, newSourceFile string, pc ProjectConfig, bs 
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if err != nil && pc.UsesBuildInfo() {
+	if err != nil && p.pc.UsesBuildInfo() {
 		return err
 	}
 
 	var buildErr error
-	if reason := cmp.Or(plan.missing, err); reason != nil && !pc.UsesBuildInfo() {
+	if reason := cmp.Or(plan.missing, err); reason != nil && !p.pc.UsesBuildInfo() {
 		slog.Info("The running app cannot show the current code of the file, rebuilding", "reason", reason)
 		var rebuilt *rebuiltPreview
-		rebuilt, code, buildErr = rebuildPreview(ctx, newSourceFile, selector, target, pc, bs, dirs, wctx, ws)
+		rebuilt, code, buildErr = p.rebuildPreview(ctx, target, selector)
 		if buildErr == nil {
-			return launchRebuilt(ctx, rebuilt, code, selector, bs, dirs, wctx, ws)
+			return p.launchRebuilt(ctx, rebuilt, code, selector)
 		}
 		if err != nil || plan.wrongModule != nil || ctx.Err() != nil {
 			return buildErr
 		}
 	}
 
-	if err := deploy(ctx, dylibPath, hotReloadedMessage, dirs, bs, wctx, ws); err != nil {
+	if err := p.deploy(ctx, dylibPath, hotReloadedMessage); err != nil {
 		return err
 	}
 	ws.adopt(plan.target, selector)
 	ws.reloaded(plan)
 	ws.seen = code
-	cleanOldDylibs(dirs.Thunk, job.counter-1)
+	cleanOldDylibs(p.dirs.Thunk, job.counter-1)
 	switch {
-	case plan.missing != nil && pc.UsesBuildInfo():
+	case plan.missing != nil && p.pc.UsesBuildInfo():
 		slog.Warn("Rebuild error", "err", errNeedsRebuild)
-		ws.acceptUnbuiltCode(plan.rejected, code, bs.SwiftFlagsModule)
+		ws.acceptUnbuiltCode(plan.rejected, code, p.bs.SwiftFlagsModule)
 	case buildErr != nil:
 		reportLastBuildShown(buildErr)
 	}
@@ -263,13 +224,13 @@ var errNeedsRebuild = fmt.Errorf("this change needs a rebuild: %w", build.ErrReb
 
 // rebuildAndRelaunch rebuilds the app for changes that hot reload cannot bring in, and
 // restarts it with the current preview. After an error, the previous app keeps running.
-func rebuildAndRelaunch(ctx context.Context, sourceFile string, pc ProjectConfig, bs *build.Settings, dirs previewDirs, wctx watchContext, ws *watchState) {
-	updatePreviewCount(sourceFile, ws)
-	selector := ws.previewSelector
-	rebuilt, code, err := rebuildPreview(ctx, sourceFile, selector, ws.target, pc, bs, dirs, wctx, ws)
-	ws.seen = code
+func (p *livePreview) rebuildAndRelaunch(ctx context.Context) {
+	p.ws.updatePreviewCount()
+	selector := p.ws.previewSelector
+	rebuilt, code, err := p.rebuildPreview(ctx, p.ws.target, selector)
+	p.ws.seen = code
 	if err == nil {
-		err = launchRebuilt(ctx, rebuilt, code, selector, bs, dirs, wctx, ws)
+		err = p.launchRebuilt(ctx, rebuilt, code, selector)
 	}
 	if err != nil {
 		slog.Warn("Rebuild error", "err", err)
@@ -283,32 +244,32 @@ type rebuiltPreview struct {
 	counter   int // thunkJob.counter
 }
 
-// rebuildPreview performs an incremental build and generates a thunk for sourceFile. The running
-// app is not affected. target tells which files the preview depended on before. The returned
+// rebuildPreview performs an incremental build and generates a thunk for the source file of target,
+// whose dependencies can be others afterwards. The running app is not affected. The returned
 // baseline is the code that was built, also after an error.
-func rebuildPreview(ctx context.Context, sourceFile, selector string, target *previewTarget, pc ProjectConfig, bs *build.Settings, dirs previewDirs, wctx watchContext, ws *watchState) (_ *rebuiltPreview, code *baseline, err error) {
+func (p *livePreview) rebuildPreview(ctx context.Context, target *previewTarget, selector string) (_ *rebuiltPreview, code *baseline, err error) {
+	ws := p.ws
 	// Checked up front, not left to build.Run: the "building" status below would otherwise
 	// reach serve clients although nothing is built.
-	if pc.UsesBuildInfo() {
+	if p.pc.UsesBuildInfo() {
 		return nil, ws.readCode(target), errNeedsRebuild
 	}
 	fmt.Fprintln(os.Stderr, "\nRebuilding...")
-	sendWatchStatus(wctx, "building")
+	p.sendStatus("building")
 	defer func() {
 		if err != nil {
 			ws.buildFailed = true
-			sendResult(wctx, ws, ctx.Err() == nil)
+			p.sendResult(ctx.Err() == nil)
 		}
 	}()
 
-	code, err = rebuildApp(ctx, pc, bs, dirs, ws.indexCache, ws.builds, ws.knownFiles(target), wctx.build)
+	code, err = rebuildApp(ctx, p.pc, p.bs, p.dirs, ws.indexCache, ws.builds, ws.knownFiles(target), p.build)
 	ws.reportGenerated(code)
 	if err != nil {
 		return nil, code, err
 	}
-	sendWatchStatus(wctx, "compiling_thunk")
-	job := newWatchJob(sourceFile, bs, dirs, wctx, ws)
-	job.selector = selector
+	p.sendStatus("compiling_thunk")
+	job := p.newJob(target.sourceFile, selector)
 	rebuilt := &rebuiltPreview{counter: job.counter}
 	if rebuilt.target, err = job.resolveTarget(ctx, ws.preThunkDepth); err != nil {
 		return nil, code, err
@@ -320,26 +281,27 @@ func rebuildPreview(ctx context.Context, sourceFile, selector string, target *pr
 }
 
 // launchRebuilt replaces the running app with a new build of code.
-func launchRebuilt(ctx context.Context, rebuilt *rebuiltPreview, code *baseline, selector string, bs *build.Settings, dirs previewDirs, wctx watchContext, ws *watchState) error {
+func (p *livePreview) launchRebuilt(ctx context.Context, rebuilt *rebuiltPreview, code *baseline, selector string) error {
+	ws := p.ws
 	// Until the new app runs there is none, so if this fails, the next change has to try again.
 	ws.replaceApp(&baseline{})
 	ws.seen = code
-	terminateApp(ctx, bs, wctx.device, wctx.deviceSetPath, wctx.app)
+	terminateApp(ctx, p.bs, p.app)
 
-	sendWatchStatus(wctx, "installing")
-	defer sendResult(wctx, ws, false)
-	if _, err := installApp(ctx, bs, dirs, wctx.device, wctx.deviceSetPath, wctx.app, wctx.copier); err != nil {
+	p.sendStatus("installing")
+	defer p.sendResult(false)
+	if _, err := installApp(ctx, p.bs, p.dirs, p.app, p.copier); err != nil {
 		return fmt.Errorf("install: %w", err)
 	}
 	// The only thunk that matches the installed app, even if the launch fails.
-	ws.thunkDylib, ws.previewMissing = rebuilt.dylibPath, false
-	if err := launchPreview(ctx, rebuilt.dylibPath, "Preview rebuilt and relaunched.", dirs, bs, wctx, ws); err != nil {
+	ws.thunkDylib, ws.previewMissing = rebuilt.dylibPath, rebuilt.target.sourceFile != ws.target.sourceFile
+	if err := p.launchPreview(ctx, rebuilt.dylibPath, "Preview rebuilt and relaunched."); err != nil {
 		return err
 	}
 
 	ws.replaceApp(code)
 	ws.adopt(rebuilt.target, selector)
-	cleanOldDylibs(dirs.Thunk, rebuilt.counter-1)
+	cleanOldDylibs(p.dirs.Thunk, rebuilt.counter-1)
 	return nil
 }
 
@@ -391,50 +353,42 @@ func evictLRU(tracked []string, sourceFile string, evictCount int, lastUsed map[
 	return result
 }
 
-// handleSwitchFileCmd handles a file switch command from either legacy stdin or
-// the protocol. It returns the source file that is previewed afterwards.
-func handleSwitchFileCmd(
-	ctx context.Context, newFile, sourceFile string,
-	pc ProjectConfig, bs *build.Settings, dirs previewDirs, wctx watchContext, ws *watchState,
-) string {
+// handleSwitchFileCmd switches to the file of a command and reports an error to the user.
+func (p *livePreview) handleSwitchFileCmd(ctx context.Context, newFile string) {
 	if newFile == "" {
-		return sourceFile
+		return
 	}
 	fmt.Fprintf(os.Stderr, "\nSwitching file to %s...\n", newFile)
-	if err := switchFile(ctx, newFile, pc, bs, dirs, wctx, ws); err != nil {
+	if err := p.switchFile(ctx, newFile); err != nil {
 		fmt.Fprintf(os.Stderr, "File switch error: %v\n", err)
-		return sourceFile
 	}
-	return newFile
 }
 
 // handleNextPreviewCmd cycles to the next preview index and hot-reloads.
-func handleNextPreviewCmd(
-	ctx context.Context, sourceFile string,
-	pc ProjectConfig, bs *build.Settings, dirs previewDirs, wctx watchContext, ws *watchState,
-) {
+func (p *livePreview) handleNextPreviewCmd(ctx context.Context) {
+	ws := p.ws
 	count := ws.previewCount
 	if count <= 1 {
 		return
 	}
 	ws.choosePreview((ws.previewIndex + 1) % count)
 	fmt.Fprintf(os.Stderr, "\nSwitching to preview %d/%d...\n", ws.previewIndex+1, count)
-	job := newWatchJob(sourceFile, bs, dirs, wctx, ws)
+	job := p.newJob(ws.target.sourceFile, ws.previewSelector)
 	ws.seen = ws.readCode(ws.target)
 	plan := ws.plan(job, ws.target, ws.seen, true)
 	if plan.wrongModule != nil {
 		slog.Info("Performing full rebuild", "reason", plan.wrongModule)
-		rebuildAndRelaunch(ctx, sourceFile, pc, bs, dirs, wctx, ws)
+		p.rebuildAndRelaunch(ctx)
 		return
 	}
-	err := reload(ctx, job, plan, wctx, ws)
+	err := p.reload(ctx, job, plan)
 	switch {
 	case ctx.Err() != nil:
 	case err != nil:
 		fmt.Fprintf(os.Stderr, "Reload error: %v\n", err)
 		if ws.buildFailed {
 			slog.Info("The modules may be from a failed build, performing full rebuild")
-			rebuildAndRelaunch(ctx, sourceFile, pc, bs, dirs, wctx, ws)
+			p.rebuildAndRelaunch(ctx)
 		}
 	case plan.missing != nil:
 		reportLastBuildShown(plan.missing)

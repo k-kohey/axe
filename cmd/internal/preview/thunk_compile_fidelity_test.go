@@ -44,7 +44,6 @@ func buildEditableFixture(t *testing.T, source string, moduleFlags ...string) (t
 	writeFixtureFile(t, dir, "FixtureView.swift", source)
 	analysis.ResetCache()
 
-	_, toolchain, _, _ := defaultRunners()
 	return thunkJob{
 		sourceFile: path,
 		selector:   "0",
@@ -58,7 +57,7 @@ func buildEditableFixture(t *testing.T, source string, moduleFlags ...string) (t
 			ProjectDirs: build.ProjectDirs{Build: filepath.Join(dir, "build")},
 			Thunk:       filepath.Join(dir, "thunk"),
 		},
-		toolchain: toolchain,
+		toolchain: defaultRunners().toolchain,
 	}, path
 }
 

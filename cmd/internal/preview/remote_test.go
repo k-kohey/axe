@@ -27,7 +27,7 @@ func remotePreview(t *testing.T, f *watchFixture) remote.Preview {
 func TestRemoteRelaunchKeepsTheThunk(t *testing.T) {
 	t.Parallel()
 	f := newWatchFixture(t)
-	edit, ws := f.watch(true)
+	edit, live := f.watch(true)
 	edit(f.hogePath, strings.Replace(hogeSource, `"a"`, `"b"`, 1), "reload")
 	p := remotePreview(t, f)
 
@@ -37,8 +37,8 @@ func TestRemoteRelaunchKeepsTheThunk(t *testing.T) {
 		}
 	}, "launch")
 	f.stop()
-	if want := "thunk_1.dylib"; filepath.Base(ws.thunkDylib) != want {
-		t.Errorf("thunk = %q, want %q, which has the edit", ws.thunkDylib, want)
+	if want := "thunk_1.dylib"; filepath.Base(live.ws.thunkDylib) != want {
+		t.Errorf("thunk = %q, want %q, which has the edit", live.ws.thunkDylib, want)
 	}
 }
 

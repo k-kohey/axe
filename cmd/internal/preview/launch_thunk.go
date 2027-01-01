@@ -11,26 +11,27 @@ import (
 	"github.com/k-kohey/axe/internal/preview/build"
 )
 
-// launchThunkConfig holds what compileLaunchThunk needs to compile the thunk an app is
-// launched with in watch and serve mode.
-type launchThunkConfig struct {
-	sourceFile    string
-	selector      string
-	pc            ProjectConfig
-	bs            *build.Settings
-	dirs          previewDirs
-	indexCache    *sharedIndexCache
-	builds        *buildLog
-	preThunkDepth int
-	strict        bool
-	build         BuildRunner
-	toolchain     ToolchainRunner
+// launchConfig holds what is known about a preview in watch or serve before its thunk is compiled
+// and its app runs. compileLaunchThunk and startPreview share it.
+type launchConfig struct {
+	opts Options
+	runners
+	sourceFile string
+	selector   string
+	bs         *build.Settings
+	dirs       previewDirs
+	indexCache *sharedIndexCache
+	builds     *buildLog
 
 	// justBuilt is false when the app is from an earlier run or another stream, and may not match
 	// the source.
 	justBuilt bool
-	// onStatus reports the phase to serve clients.
-	onStatus func(phase string)
+
+	device string // UDID of the simulator
+	// hooks is called right before the launch.
+	hooks    func() hooks
+	progress *stepper // may be nil
+	streamClient
 }
 
 // launchThunk is a compiled thunk with what is needed to keep it up to date.
@@ -43,10 +44,10 @@ type launchThunk struct {
 
 // compileLaunchThunk compiles the thunk to launch the app with. When an app from an earlier
 // run does not match the source anymore, it is rebuilt first.
-func compileLaunchThunk(ctx context.Context, cfg launchThunkConfig) (*launchThunk, error) {
+func compileLaunchThunk(ctx context.Context, cfg launchConfig) (*launchThunk, error) {
 	written := appBuildTime(cfg.bs, cfg.dirs)
 	code := cfg.appCode(written)
-	loadIndexCache(ctx, cfg.pc, cfg.bs, cfg.dirs, cfg.indexCache)
+	loadIndexCache(ctx, cfg.opts.PC, cfg.bs, cfg.dirs, cfg.indexCache)
 
 	if !cfg.justBuilt {
 		thunk, err := cfg.compileForReusedApp(ctx, code, written)
@@ -58,20 +59,20 @@ func compileLaunchThunk(ctx context.Context, cfg launchThunkConfig) (*launchThun
 		}
 
 		slog.Info("Previous build does not match the source, rebuilding", "err", err)
-		cfg.onStatus("building")
-		code, err = rebuildApp(ctx, cfg.pc, cfg.bs, cfg.dirs, cfg.indexCache, cfg.builds, []string{cfg.sourceFile}, cfg.build)
+		cfg.sendStatus("building")
+		code, err = rebuildApp(ctx, cfg.opts.PC, cfg.bs, cfg.dirs, cfg.indexCache, cfg.builds, []string{cfg.sourceFile}, cfg.build)
 		// An app described by build info is not xcodebuild's to rebuild; make do with it.
 		if err != nil && !errors.Is(err, build.ErrRebuildUnsupported) {
-			if cfg.strict || ctx.Err() != nil {
+			if cfg.opts.Strict || ctx.Err() != nil {
 				return nil, err
 			}
 			return cfg.compileForStaleApp(ctx, code, err)
 		}
 	}
 
-	cfg.onStatus("compiling_thunk")
+	cfg.sendStatus("compiling_thunk")
 	job := cfg.job()
-	target, err := job.resolveTarget(ctx, cfg.preThunkDepth)
+	target, err := job.resolveTarget(ctx, cfg.opts.PreThunkDepth)
 	if err != nil {
 		return nil, err
 	}
@@ -84,8 +85,8 @@ func compileLaunchThunk(ctx context.Context, cfg launchThunkConfig) (*launchThun
 
 // appCode returns the code that the app in the build directory was built from, which was last
 // changed at written.
-func (cfg launchThunkConfig) appCode(written time.Time) *baseline {
-	if !cfg.pc.UsesBuildInfo() {
+func (cfg launchConfig) appCode(written time.Time) *baseline {
+	if !cfg.opts.PC.UsesBuildInfo() {
 		return cfg.builds.appCode(written)
 	}
 	code := readBaseline([]string{cfg.sourceFile})
@@ -96,19 +97,19 @@ func (cfg launchThunkConfig) appCode(written time.Time) *baseline {
 // compileForReusedApp returns an error if the app, which was built from code and last changed at
 // written, may be outdated. It compiles without excluding members, because errors most likely mean
 // the same.
-func (cfg launchThunkConfig) compileForReusedApp(ctx context.Context, code *baseline, written time.Time) (*launchThunk, error) {
-	cfg.onStatus("compiling_thunk")
+func (cfg launchConfig) compileForReusedApp(ctx context.Context, code *baseline, written time.Time) (*launchThunk, error) {
+	cfg.sendStatus("compiling_thunk")
 	job := cfg.job()
 	if job.cache == nil || job.cache.FileData(cfg.sourceFile) == nil {
 		return nil, fmt.Errorf("%s is not part of the previous build", cfg.sourceFile)
 	}
-	target, err := job.resolveTarget(ctx, cfg.preThunkDepth)
+	target, err := job.resolveTarget(ctx, cfg.opts.PreThunkDepth)
 	if err != nil {
 		return nil, err
 	}
 	// A thunk only contains bodies, so it also compiles when the app lacks other changes. An app
 	// described by build info cannot be rebuilt.
-	if !cfg.pc.UsesBuildInfo() {
+	if !cfg.opts.PC.UsesBuildInfo() {
 		cfg.builds.preview(cfg.sourceFile, target.sources()) // so that a rebuild reads them when it starts
 		for _, path := range target.sources() {
 			saved := modTime(path)
@@ -129,8 +130,8 @@ func (cfg launchThunkConfig) compileForReusedApp(ctx context.Context, code *base
 
 // compileForStaleApp previews with the app of the last successful build, after building code failed
 // with buildErr. The next change retries the build.
-func (cfg launchThunkConfig) compileForStaleApp(ctx context.Context, code *baseline, buildErr error) (*launchThunk, error) {
-	cfg.onStatus("compiling_thunk")
+func (cfg launchConfig) compileForStaleApp(ctx context.Context, code *baseline, buildErr error) (*launchThunk, error) {
+	cfg.sendStatus("compiling_thunk")
 	// Replacements would mix the broken source into the old app, so only show its #Preview.
 	preview, err := analysis.FindPreview(cfg.sourceFile, cfg.selector)
 	if err != nil {
@@ -154,7 +155,7 @@ func (cfg launchThunkConfig) compileForStaleApp(ctx context.Context, code *basel
 	}, nil
 }
 
-func (cfg launchThunkConfig) job() thunkJob {
+func (cfg launchConfig) job() thunkJob {
 	return thunkJob{
 		sourceFile: cfg.sourceFile,
 		selector:   cfg.selector,
@@ -163,7 +164,7 @@ func (cfg launchThunkConfig) job() thunkJob {
 		bs:         cfg.bs,
 		dirs:       cfg.dirs,
 		toolchain:  cfg.toolchain,
-		strict:     cfg.strict,
+		strict:     cfg.opts.Strict,
 	}
 }
 

@@ -16,7 +16,6 @@ import (
 
 	"github.com/k-kohey/axe/internal/nethook"
 	"github.com/k-kohey/axe/internal/preview/build"
-	"github.com/k-kohey/axe/internal/preview/protocol"
 	"github.com/k-kohey/axe/internal/simruntime"
 	"github.com/k-kohey/axe/internal/storehook"
 )
@@ -222,12 +221,10 @@ func serveFile(t *testing.T, pc ProjectConfig, source string, h hooks, br BuildR
 	in, commands := io.Pipe()
 	served := make(chan error, 1)
 	go func() {
-		served <- runServeWithDeps(t.Context(), pc, h.rules, h.values, false, 32, 0, serviceDeps{
-			in:  in,
-			out: &syncBuffer{},
-			runners: func() (BuildRunner, ToolchainRunner, FileCopier, SourceLister) {
-				return br, &sessionToolchainRunner{sdkPathResult: "/fake/sdk"}, copier, &errSourceLister{}
-			},
+		served <- runServeWithDeps(t.Context(), Options{PC: pc, MaxThunkFiles: 32, NetworkRules: h.rules, StoredValues: h.values}, serviceDeps{
+			in:         in,
+			out:        &syncBuffer{},
+			runners:    runners{build: br, toolchain: &sessionToolchainRunner{sdkPathResult: "/fake/sdk"}, copier: copier, sources: &errSourceLister{}},
 			newRuntime: func(context.Context, string) (simruntime.Manager, error) { return runtime, nil },
 			newWatcher: defaultServiceDeps(nil).newWatcher,
 		})
@@ -408,13 +405,13 @@ func TestServeShowsAPreviewDespiteAMistakeInTheValues(t *testing.T) {
 func TestRelaunchAfterRebuildInjectsNetworkRules(t *testing.T) {
 	t.Parallel()
 	injectionCases(t, true, func(t *testing.T, rules *nethook.Rules, check func(*testing.T, map[string]string)) {
-		s, sm, bs, runtime := launchedStream(t, rules)
-		startFakeWatchSocket(t, s.dirs.Socket)
+		s, p, runtime := launchedStream(t, rules)
+		startFakeWatchSocket(t, p.dirs.Socket)
 		s.forceRebuildCh = make(chan struct{}, 1)
 
 		ctx, cancel := context.WithCancel(t.Context())
 		done := make(chan error, 1)
-		go func() { done <- runStreamLoop(ctx, s, sm, bs, nil) }()
+		go func() { done <- runStreamLoop(ctx, s, p, nil) }()
 		s.forceRebuildCh <- struct{}{}
 		waitForLaunches(t, runtime, 1)
 		cancel()
@@ -426,30 +423,29 @@ func TestRelaunchAfterRebuildInjectsNetworkRules(t *testing.T) {
 // Each loop follows the file by itself, so all are run.
 func TestChangedRulesRelaunchThePreview(t *testing.T) {
 	t.Parallel()
-	loops := map[string]func(ctx context.Context, s *stream, sm *StreamManager, bs *build.Settings) error{
-		"serve": func(ctx context.Context, s *stream, sm *StreamManager, bs *build.Settings) error {
-			return runStreamLoop(ctx, s, sm, bs, nil)
+	loops := map[string]func(ctx context.Context, s *stream, p *livePreview) error{
+		"serve": func(ctx context.Context, s *stream, p *livePreview) error {
+			return runStreamLoop(ctx, s, p, nil)
 		},
-		"watch": func(ctx context.Context, s *stream, sm *StreamManager, bs *build.Settings) error {
-			wctx := watchContext{device: s.deviceUDID, injection: s.injection, networkRules: s.networkRules,
-				toolchain: sm.toolchain, app: s.appRunner, copier: sm.copier, sources: sm.sources}
-			return runWatcher(ctx, s.file, sm.pc, bs, s.dirs, wctx, s.ws, strings.NewReader(""), defaultServiceDeps(nil).newWatcher, nil)
+		"watch": func(ctx context.Context, _ *stream, p *livePreview) error {
+			p.streamClient = streamClient{}
+			return runWatcher(ctx, p, strings.NewReader(""), defaultServiceDeps(nil).newWatcher, nil)
 		},
 	}
 	for name, loop := range loops {
 		t.Run(name, func(t *testing.T) {
 			path, rules := writeTestRules(t, "https://hoge.invalid/one")
-			s, sm, bs, runtime := launchedStream(t, rules)
+			s, p, runtime := launchedStream(t, rules)
 
 			// The app shows the result of a hot reload when the rules change.
-			startFakeWatchSocket(t, s.dirs.Socket)
-			if err := deploy(t.Context(), "/thunks/thunk_1.dylib", hotReloadedMessage, s.dirs, bs, watchContext{}, s.ws); err != nil {
+			startFakeWatchSocket(t, p.dirs.Socket)
+			if err := p.deploy(t.Context(), "/thunks/thunk_1.dylib", hotReloadedMessage); err != nil {
 				t.Fatal(err)
 			}
 
 			ctx, cancel := context.WithCancel(t.Context())
 			done := make(chan error, 1)
-			go func() { done <- loop(ctx, s, sm, bs) }()
+			go func() { done <- loop(ctx, s, p) }()
 			defer func() {
 				cancel()
 				if err := <-done; err != nil {
@@ -486,12 +482,12 @@ func TestChangedRulesRelaunchThePreview(t *testing.T) {
 func TestChangedRulesKeepTheThunkOfTheLastRebuild(t *testing.T) {
 	t.Parallel()
 	path, rules := writeTestRules(t, "https://hoge.invalid/one")
-	s, sm, bs, runtime := launchedStream(t, rules)
-	startFakeWatchSocket(t, s.dirs.Socket)
+	s, p, runtime := launchedStream(t, rules)
+	startFakeWatchSocket(t, p.dirs.Socket)
 	s.forceRebuildCh = make(chan struct{}, 1)
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
-	go func() { done <- runStreamLoop(ctx, s, sm, bs, nil) }()
+	go func() { done <- runStreamLoop(ctx, s, p, nil) }()
 
 	s.forceRebuildCh <- struct{}{}
 	waitForLaunches(t, runtime, 1)
@@ -510,13 +506,13 @@ func TestChangedRulesKeepTheThunkOfTheLastRebuild(t *testing.T) {
 func TestChangedRulesAfterARebuildThatCouldNotLaunch(t *testing.T) {
 	t.Parallel()
 	path, rules := writeTestRules(t, "https://hoge.invalid/one")
-	s, sm, bs, runtime := launchedStream(t, rules)
-	startFakeWatchSocket(t, s.dirs.Socket)
+	s, p, runtime := launchedStream(t, rules)
+	startFakeWatchSocket(t, p.dirs.Socket)
 	runtime.failLaunches = 1
 	s.forceRebuildCh = make(chan struct{}, 1)
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
-	go func() { done <- runStreamLoop(ctx, s, sm, bs, nil) }()
+	go func() { done <- runStreamLoop(ctx, s, p, nil) }()
 
 	s.forceRebuildCh <- struct{}{}
 	waitForCondition(t, 5*time.Minute, func() bool { // see waitForLaunches
@@ -544,28 +540,28 @@ func TestChangedRulesAfterARebuildThatCouldNotLaunch(t *testing.T) {
 // The installed app is still the old one, so the thunk from before still fits it.
 func TestThunkAfterAFailedDeploy(t *testing.T) {
 	t.Parallel()
-	s, _, bs, runtime := launchedStream(t, nil)
-	before := s.ws.thunkDylib
+	_, p, runtime := launchedStream(t, nil)
+	before := p.ws.thunkDylib
 	runtime.failLaunches = 1
 
-	err := deploy(t.Context(), "/thunks/thunk_1.dylib", hotReloadedMessage, s.dirs, bs, watchContext{app: s.appRunner}, s.ws)
+	err := p.deploy(t.Context(), "/thunks/thunk_1.dylib", hotReloadedMessage)
 	if err == nil {
 		t.Fatal("deploy succeeded, want the error of the launch")
 	}
-	if s.ws.thunkDylib != before {
-		t.Errorf("thunk = %q, want %q", s.ws.thunkDylib, before)
+	if p.ws.thunkDylib != before {
+		t.Errorf("thunk = %q, want %q", p.ws.thunkDylib, before)
 	}
 }
 
 func TestChangedRulesSurviveAFailedLaunch(t *testing.T) {
 	t.Parallel()
 	path, rules := writeTestRules(t, "https://hoge.invalid/one")
-	s, sm, bs, runtime := launchedStream(t, rules)
-	startFakeWatchSocket(t, s.dirs.Socket)
+	s, p, runtime := launchedStream(t, rules)
+	startFakeWatchSocket(t, p.dirs.Socket)
 	runtime.failLaunches = 1
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
-	go func() { done <- runStreamLoop(ctx, s, sm, bs, nil) }()
+	go func() { done <- runStreamLoop(ctx, s, p, nil) }()
 
 	rewriteTestRules(t, path, "https://hoge.invalid/two")
 	waitForLaunches(t, runtime, 1)
@@ -578,7 +574,7 @@ func TestChangedRulesSurviveAFailedLaunch(t *testing.T) {
 
 // launchedStream returns a stream as it is after the first launch of its app,
 // which is not counted in the launches of the returned runtime.
-func launchedStream(t *testing.T, rules *nethook.Rules) (*stream, *StreamManager, *build.Settings, *fakeSimRuntimeManager) {
+func launchedStream(t *testing.T, rules *nethook.Rules) (*stream, *livePreview, *fakeSimRuntimeManager) {
 	t.Helper()
 	dir := t.TempDir()
 	pc, bs, copier := setupSimRuntimeStreamTestProject(t, dir)
@@ -587,24 +583,31 @@ func launchedStream(t *testing.T, rules *nethook.Rules) (*stream, *StreamManager
 	if err != nil {
 		t.Fatal(err)
 	}
+	dirs, err := newPreviewDirs(pc.PrimaryPath(), session.DeviceUDID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	toolchain := &sessionToolchainRunner{sdkPathResult: "/fake/sdk"}
-	sm := newStreamManager(runtime, protocol.NewEventWriter(&syncBuffer{}), pc, "", nil,
-		&buildLog{}, &fakeBuildRunner{}, toolchain, copier, &errSourceLister{}, false, 32, 0)
-
+	inj, err := prepareInjection(t.Context(), dirs, bs.DeploymentTarget, hooks{rules: rules, live: true}, toolchain)
+	if err != nil {
+		t.Fatal(err)
+	}
 	s := newTestStream("a")
-	s.file = writeFixtureFile(t, dir, "HogeView.swift", injectionTestSource)
-	s.deviceUDID = session.DeviceUDID
-	s.networkRules = rules
-	s.appRunner = newSimRuntimeAppRunner(runtime, session.ID)
-	s.ws = newTestWatchState(nil)
-	s.ws.thunkDylib = "/thunks/thunk_0.dylib"
-	if s.dirs, err = newPreviewDirs(pc.PrimaryPath(), session.DeviceUDID); err != nil {
-		t.Fatal(err)
+	p := &livePreview{
+		pc:           pc,
+		bs:           bs,
+		dirs:         dirs,
+		runners:      runners{build: &fakeBuildRunner{}, toolchain: toolchain, copier: copier, sources: &errSourceLister{}},
+		app:          newSimRuntimeAppRunner(runtime, session.ID),
+		injection:    inj,
+		networkRules: rules,
+		ws:           newTestWatchState(nil),
+		device:       session.DeviceUDID,
+		streamClient: s.streamClient,
 	}
-	if s.injection, err = prepareInjection(t.Context(), s.dirs, bs.DeploymentTarget, hooks{rules: rules, live: true}, toolchain); err != nil {
-		t.Fatal(err)
-	}
-	return s, sm, bs, runtime
+	p.ws.target.sourceFile = writeFixtureFile(t, dir, "HogeView.swift", injectionTestSource)
+	p.ws.thunkDylib = "/thunks/thunk_0.dylib"
+	return s, p, runtime
 }
 
 func waitForLaunches(t *testing.T, runtime *fakeSimRuntimeManager, n int) {

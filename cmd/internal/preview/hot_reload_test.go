@@ -14,16 +14,12 @@ import (
 	"github.com/k-kohey/axe/internal/preview/protocol"
 )
 
-func TestSendWatchStatus_StreamScoped(t *testing.T) {
+func TestSendStatus_StreamScoped(t *testing.T) {
 	t.Parallel()
 	var buf syncBuffer
 	ew := protocol.NewEventWriter(&buf)
 
-	wctx := watchContext{
-		streamID: "stream-a",
-		ew:       ew,
-	}
-	sendWatchStatus(wctx, "building")
+	streamClient{streamID: "stream-a", ew: ew}.sendStatus("building")
 
 	events := collectEvents(t, &buf)
 	if len(events) != 1 {
@@ -43,13 +39,13 @@ func TestSendWatchStatus_StreamScoped(t *testing.T) {
 func TestReload_SendsCompilingStatusInServeMode(t *testing.T) {
 	t.Parallel()
 	var buf syncBuffer
-	wctx := watchContext{
-		streamID: "stream-a",
-		ew:       protocol.NewEventWriter(&buf),
+	p := &livePreview{
+		ws:           newTestWatchState(nil),
+		streamClient: streamClient{streamID: "stream-a", ew: protocol.NewEventWriter(&buf)},
 	}
 
 	// Missing types is fine for this test; we only verify that status is emitted.
-	_ = reload(context.Background(), thunkJob{}, &reloadPlan{target: &previewTarget{}}, wctx, newTestWatchState(nil))
+	_ = p.reload(context.Background(), thunkJob{}, &reloadPlan{target: &previewTarget{}})
 
 	events := filterEvents(collectEvents(t, &buf), "stream-a")
 	if len(events) == 0 {
@@ -72,13 +68,10 @@ func newTestWatchState(indexCache *sharedIndexCache) *watchState {
 
 func TestSwitchFile_NonexistentPath(t *testing.T) {
 	t.Parallel()
-	ws := newTestWatchState(nil)
 	pc, _ := NewProjectConfig("dummy.xcodeproj", "", "Scheme", "")
-	bs := &build.Settings{}
-	dirs := previewDirs{}
+	p := &livePreview{pc: pc, bs: &build.Settings{}, ws: newTestWatchState(nil)}
 
-	wctx := watchContext{}
-	err := switchFile(context.Background(), "/nonexistent/path/File.swift", pc, bs, dirs, wctx, ws)
+	err := p.switchFile(context.Background(), "/nonexistent/path/File.swift")
 	if err == nil {
 		t.Fatal("expected error for nonexistent file, got nil")
 	}
@@ -158,21 +151,24 @@ struct V: View {
 	}
 	analysis.ResetCache()
 
-	ws := newTestWatchState(nil)
 	pc, _ := NewProjectConfig(filepath.Join(dir, "dummy.xcodeproj"), "", "Scheme", "")
-	bs := &build.Settings{ModuleName: "TestModule"}
-	dirs := previewDirs{Thunk: dir}
 	errFake := errors.New("cancelled")
-	wctx := watchContext{
-		sources:   &errSourceLister{err: errFake},
-		toolchain: &errToolchainRunner{err: errFake},
+	p := &livePreview{
+		pc:   pc,
+		bs:   &build.Settings{ModuleName: "TestModule"},
+		dirs: previewDirs{Thunk: dir},
+		runners: runners{
+			sources:   &errSourceLister{err: errFake},
+			toolchain: &errToolchainRunner{err: errFake},
+		},
+		ws: newTestWatchState(nil),
 	}
 
 	// Cancel the context before calling switchFile.
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	err := switchFile(ctx, sourcePath, pc, bs, dirs, wctx, ws)
+	err := p.switchFile(ctx, sourcePath)
 	if err == nil {
 		t.Fatal("expected error for cancelled context, got nil")
 	}
@@ -231,13 +227,6 @@ func TestSwitchFile_BuildInfoCompileFailureKeepsOriginalError(t *testing.T) {
 
 	errCompile := errors.New("swiftc exploded")
 	br := &fakeBuildRunner{}
-	pc := ProjectConfig{BuildInfoPath: filepath.Join(dir, "build-info.json")}
-	wctx := watchContext{
-		sources:   &errSourceLister{err: errCompile},
-		toolchain: &errToolchainRunner{err: errCompile},
-		build:     br,
-	}
-
 	cache := buildTestCache(map[string]*pb.IndexFileData{
 		sourcePath: {
 			Types: []*pb.IndexTypeInfo{{
@@ -249,9 +238,19 @@ func TestSwitchFile_BuildInfoCompileFailureKeepsOriginalError(t *testing.T) {
 			}},
 		},
 	})
-	ws := newTestWatchState(newSharedIndexCache(cache))
+	p := &livePreview{
+		pc:   ProjectConfig{BuildInfoPath: filepath.Join(dir, "build-info.json")},
+		bs:   &build.Settings{ModuleName: "TestModule"},
+		dirs: previewDirs{Thunk: dir},
+		runners: runners{
+			sources:   &errSourceLister{err: errCompile},
+			toolchain: &errToolchainRunner{err: errCompile},
+			build:     br,
+		},
+		ws: newTestWatchState(newSharedIndexCache(cache)),
+	}
 
-	err := switchFile(context.Background(), sourcePath, pc, &build.Settings{ModuleName: "TestModule"}, previewDirs{Thunk: dir}, wctx, ws)
+	err := p.switchFile(context.Background(), sourcePath)
 	if !errors.Is(err, errCompile) {
 		t.Fatalf("expected the original compile error, got %v", err)
 	}
@@ -266,11 +265,15 @@ func TestRebuildPreview_BuildInfoFailsBeforeBuildingStatus(t *testing.T) {
 	t.Parallel()
 	var buf syncBuffer
 	br := &fakeBuildRunner{}
-	wctx := watchContext{streamID: "s", ew: protocol.NewEventWriter(&buf), build: br}
-	pc := ProjectConfig{BuildInfoPath: "/tmp/build-info.json"}
-	ws := newTestWatchState(nil)
+	p := &livePreview{
+		pc:           ProjectConfig{BuildInfoPath: "/tmp/build-info.json"},
+		bs:           &build.Settings{},
+		runners:      runners{build: br},
+		ws:           newTestWatchState(nil),
+		streamClient: streamClient{streamID: "s", ew: protocol.NewEventWriter(&buf)},
+	}
 
-	_, _, err := rebuildPreview(context.Background(), "/tmp/V.swift", "0", ws.target, pc, &build.Settings{}, previewDirs{}, wctx, ws)
+	_, _, err := p.rebuildPreview(context.Background(), p.ws.target, "0")
 	if !errors.Is(err, build.ErrRebuildUnsupported) {
 		t.Fatalf("expected ErrRebuildUnsupported, got %v", err)
 	}

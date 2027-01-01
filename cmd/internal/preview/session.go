@@ -42,7 +42,6 @@ type CaptureRequest struct {
 	SourceFile      string
 	PreviewSelector string
 	Expr            string // Swift expression to show instead of a #Preview
-	OnReady         func(ctx context.Context, device, setPath string) error
 }
 
 // PreviewSession manages the Boot/Install lifecycle for a simulator,
@@ -124,9 +123,9 @@ func NewPreviewSession(ctx context.Context, cfg SessionConfig) (_ *PreviewSessio
 
 	// Sequential: Install + injected libraries (requires both Build result and Boot completion)
 	appRunner := newSimRuntimeAppRunner(cfg.RuntimeManager, info.ID)
-	terminateApp(ctx, bs, info.DeviceUDID, cfg.DeviceSetPath, appRunner)
+	terminateApp(ctx, bs, appRunner)
 
-	if _, err := installApp(ctx, bs, dirs, info.DeviceUDID, cfg.DeviceSetPath, appRunner, cfg.Copier); err != nil {
+	if _, err := installApp(ctx, bs, dirs, appRunner, cfg.Copier); err != nil {
 		return nil, fmt.Errorf("install: %w", err)
 	}
 
@@ -168,21 +167,17 @@ func (s *PreviewSession) CapturePreview(ctx context.Context, req CaptureRequest)
 		return mountErr
 	}
 
-	// Increment counter once the app has loaded the dylib, before OnReady.
+	// Increment counter once the app has loaded the dylib, also if the preview fails.
 	// This ensures dlopen sees a unique path next time (avoids cache hit).
 	s.reloadCounter++
 	cleanOldDylibs(s.dirs.Thunk, counter-1)
-	if mountErr != nil {
-		return mountErr
-	}
+	return mountErr
+}
 
-	if req.OnReady != nil {
-		if err := req.OnReady(ctx, s.cfg.DeviceUDID, s.cfg.DeviceSetPath); err != nil {
-			return fmt.Errorf("on-ready: %w", err)
-		}
-	}
-
-	return nil
+// Device returns the simulator of the session and the device set it is in, which is empty for the
+// default one.
+func (s *PreviewSession) Device() (udid, setPath string) {
+	return s.cfg.DeviceUDID, s.cfg.DeviceSetPath
 }
 
 // mount shows the preview of the dylib in the running app, or in a new one.
@@ -206,9 +201,9 @@ func (s *PreviewSession) mount(ctx context.Context, dylibPath string) error {
 // the screen.
 func (s *PreviewSession) coldStart(ctx context.Context, dylibPath string) error {
 	appRunner := newSimRuntimeAppRunner(s.runtime, s.sessionID)
-	terminateApp(ctx, s.bs, s.cfg.DeviceUDID, s.cfg.DeviceSetPath, appRunner)
+	terminateApp(ctx, s.bs, appRunner)
 
-	_, err := showPreview(ctx, s.bs, s.injection, dylibPath, s.dirs.Socket, s.cfg.DeviceUDID, s.cfg.DeviceSetPath, appRunner)
+	_, err := showPreview(ctx, s.bs, s.injection, dylibPath, s.dirs.Socket, appRunner)
 	if err == nil {
 		err = s.waitForLaunchAnimation(ctx)
 	}

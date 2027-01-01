@@ -17,6 +17,7 @@ import (
 type session interface {
 	CapturePreview(ctx context.Context, req preview.CaptureRequest) error
 	Screenshot(ctx context.Context) ([]byte, error)
+	Device() (udid, setPath string)
 	Close()
 }
 
