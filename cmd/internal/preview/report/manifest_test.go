@@ -223,3 +223,22 @@ func writeFile(t *testing.T, path, content string) {
 		t.Fatal(err)
 	}
 }
+
+func TestBaseline_FailureDoesNotShiftTheOthers(t *testing.T) {
+	t.Parallel()
+	before := t.TempDir()
+	baseline := map[string][]byte{"A.swift#0": screen(t, 2, 1, red, png.NoCompression), "A.swift#1": screen(t, 2, 1, green, png.NoCompression)}
+	blocks := []fileBlocks{swiftFile("A.swift", "", "")}
+	if _, err := writeManifest(t, before, "", blocks, baseline); err != nil {
+		t.Fatal(err)
+	}
+
+	after := t.TempDir()
+	if _, err := writeManifest(t, after, before, blocks, map[string][]byte{"A.swift#1": screen(t, 2, 1, blue, png.NoCompression)}); err == nil {
+		t.Error("the report hides the failure from its caller")
+	}
+	entries := readManifest(t, after)
+	if len(entries) != 1 || readFile(t, filepath.Join(before, entries[0].Before)) != string(baseline["A.swift#1"]) {
+		t.Errorf("the second preview is not compared with its own picture: %+v", entries)
+	}
+}

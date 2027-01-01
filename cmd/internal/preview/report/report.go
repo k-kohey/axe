@@ -141,7 +141,20 @@ type report struct {
 func (r report) write(ctx context.Context) error {
 	switch r.opts.Format {
 	case reportFormatJSON:
-		return r.writeDocument(ctx, manifestFile, jsonRenderer(r.causes, r.opts.Baseline))
+		if len(r.blocks) == 0 { // nothing is affected
+			path, _, err := prepareReportOutputPaths(r.opts.Output, manifestFile)
+			if err != nil {
+				return err
+			}
+			return os.WriteFile(path, []byte("[]\n"), 0o644)
+		}
+		return r.writeDocument(ctx, manifestFile, func(captures []reportCapture, _ []captureFailure, cwd, _ string) (string, error) {
+			base, err := readBaseline(r.opts.Baseline)
+			if err != nil {
+				return "", err
+			}
+			return r.manifest(base, captures, cwd)
+		})
 	case reportFormatMD:
 		return r.writeDocument(ctx, markdownReportFileName, renderMarkdownReport)
 	case reportFormatHTML:
@@ -181,9 +194,6 @@ func (r report) writeDocument(ctx context.Context, name string, render func([]re
 	reportPath, assetsDir, err := prepareReportOutputPaths(r.opts.Output, name)
 	if err != nil {
 		return err
-	}
-	if len(r.blocks) == 0 {
-		return os.WriteFile(reportPath, []byte("[]\n"), 0o644)
 	}
 
 	result := r.capture(ctx, func(string, int, outcome) error { return nil })
