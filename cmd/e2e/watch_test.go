@@ -93,11 +93,11 @@ var hogeSource string
 var fugaSource string
 
 // piyoSource becomes a file in a folder that does not exist at the start. Its name is that of a
-// file in the app.
+// file in the app, and the view that it extends is in another file.
 const piyoSource = `import SwiftUI
 
-struct PiyoView: View {
-    var body: some View {
+extension FugaView {
+    var piyo: some View {
         Color(red: 0, green: 0, blue: 1)
     }
 }
@@ -106,7 +106,7 @@ struct PiyoView: View {
 var (
 	hogeView = view{"HogeApp/HogeView.swift", hogeSource, red, "    var body: some View {\n"}
 	fugaView = view{"Packages/HogeUI/Sources/HogeUI/FugaView.swift", fugaSource, green, "    public var body: some View {\n"}
-	piyoView = view{"Packages/HogeUI/Sources/HogeUI/Piyo/HogeView.swift", piyoSource, blue, "    var body: some View {\n"}
+	piyoView = view{"Packages/HogeUI/Sources/HogeUI/Piyo/HogeView.swift", piyoSource, blue, "    var piyo: some View {\n"}
 )
 
 // version is the content of a view's source file.
@@ -169,7 +169,7 @@ var sessions = []session{
 			{"fix structure", version{view: hogeView, color: blue, property: validProperty}, rebuilt, screen{blue, magenta}},
 			{"change structure of package", version{view: fugaView, color: red, property: validProperty}, rebuilt, screen{blue, red}},
 			{"edit body again", version{view: hogeView, color: yellow, property: validProperty}, hotReloaded, screen{yellow, red}},
-			{"use a missing view", version{view: fugaView, property: validProperty, instead: "PiyoView()"}, buildFailed, screen{yellow, red}},
+			{"use a missing property", version{view: fugaView, property: validProperty, instead: "piyo"}, buildFailed, screen{yellow, red}},
 			{"add it in a new folder", version{view: piyoView, color: blue}, rebuilt, screen{yellow, blue}},
 			{"edit the file in the new folder", version{view: piyoView, color: green}, depReloaded, screen{yellow, green}},
 		},

@@ -242,6 +242,116 @@ extension Int: Other { var body: Int { 1 } }
 	}
 }
 
+// A type can be spread over several files. Edits of any of them change its previews.
+func TestLoadIndexStore_FindsExtensions(t *testing.T) {
+	t.Parallel()
+	hoge, store := indexSource(t, `
+protocol Titled {}
+struct Hoge: Titled {
+    struct Row {}
+    let number: Int
+    let text: String
+}
+`)
+	dir := filepath.Dir(hoge)
+	files := []string{hoge}
+	for name, source := range map[string]string{
+		"Hoge+Header.swift": "extension Hoge { var header: Header { Header() } }\n",
+		"Hoge+Titled.swift": "protocol Other {}\nextension Hoge: Other {}\n",
+		"Row.swift":         "extension Hoge.Row { func select() {} }\n",
+		"Titled.swift":      "extension Titled { var title: String { \"\" } }\n",
+		"Header.swift":      "struct Header {}\n", // only an extension uses it
+		// Nearly every file uses these types, but hardly any the extension.
+		"External.swift":        "extension Int { var half: Int { self / 2 } }\nextension String: Titled {}\nextension Collection { var second: Element? { dropFirst().first } }\n",
+		"Unrelated.swift":       "struct Unrelated {}\n",
+		"Unrelated+Hoge.swift":  "extension Unrelated { var hoge: Hoge? { nil } }\n",
+		"Unrelated+Other.swift": "extension Unrelated: Other {}\n",
+	} {
+		files = append(files, writeTemp(t, dir, name, source))
+	}
+	indexFile(t, store, files[0], files[1:]...)
+	index, err := LoadIndexStore(t.Context(), store, IndexStoreScope{SourceRoot: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	checkDependencies(t, index, hoge, 1, "Hoge+Header.swift", "Hoge+Titled.swift", "Row.swift", "Titled.swift")
+	checkDependencies(t, index, hoge, -1, "Header.swift", "Hoge+Header.swift", "Hoge+Titled.swift", "Row.swift", "Titled.swift")
+	checkDependencies(t, index, filepath.Join(dir, "Row.swift"), 1, "Hoge.swift")
+	checkDependencies(t, index, filepath.Join(dir, "Header.swift"), -1)
+	checkDependencies(t, index, filepath.Join(dir, "External.swift"), -1)
+}
+
+// Modules can have types with the same name, and a target can extend what it shares with the app.
+func TestLoadIndexStore_KeepsExtensionsOfModulesApart(t *testing.T) {
+	t.Parallel()
+	shared, store := indexSource(t, "struct Shared {}\n")
+	root := filepath.Dir(shared)
+	compile := func(module string) (card string) {
+		dir := filepath.Join(root, module)
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		card = writeTemp(t, dir, "Card.swift", "struct Card {}\n")
+		extensions := writeTemp(t, dir, "Card+"+module+".swift", "extension Card { var number: Int { 1 } }\n")
+		sharedExtensions := writeTemp(t, dir, "Shared+"+module+".swift", "extension Shared { var number: Int { 1 } }\n")
+		indexFile(t, store, card, extensions, shared, sharedExtensions, "-module-name", module)
+		return card
+	}
+	app, widget := compile("App"), compile("Widget")
+	index, err := LoadIndexStore(t.Context(), store, IndexStoreScope{SourceRoot: root, AppModule: "App"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	checkDependencies(t, index, app, -1, "Card+App.swift")
+	checkDependencies(t, index, widget, -1, "Card+Widget.swift")
+	checkDependencies(t, index, shared, -1, "Shared+App.swift")
+}
+
+// Every target that uses a package can extend its types, and tests can extend those of the app. The
+// preview runs in the app, where the code of widgets and tests does not exist.
+func TestLoadIndexStore_IgnoresExtensionsOutsideOfTheApp(t *testing.T) {
+	t.Parallel()
+	kit, store := indexSource(t, "public struct Fuga { public init() {} }\n")
+	root := filepath.Dir(kit)
+	compile := func(module, source string, files ...string) (path string) {
+		path = writeTemp(t, root, module+".swift", source)
+		flags := []string{"-I", root, "-module-name", module, "-emit-module-path", filepath.Join(root, module+".swiftmodule")}
+		indexFile(t, store, path, append(flags, files...)...)
+		return path
+	}
+	compile("Styles", "import Hoge\nextension Fuga { public var style: Int { 1 } }\n")
+	compile("Screens", "import Hoge\nimport Styles\npublic let style = Fuga().style\n")
+	extension := writeTemp(t, root, "Fuga+App.swift", "import Hoge\nextension Fuga { var app: Int { 1 } }\n")
+	app := compile("App", "import Hoge\nimport Screens\npublic struct HogeView { let fuga: Fuga }\n", extension)
+	compile("Widget", "import Hoge\nextension Fuga { var widget: Int { 1 } }\n")
+	compile("AppTests", "import App\nextension HogeView { var mock: Int { 1 } }\n")
+	index, err := LoadIndexStore(t.Context(), store, IndexStoreScope{SourceRoot: root, AppModule: "App"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	checkDependencies(t, index, app, -1, "Fuga+App.swift", "Hoge.swift", "Styles.swift")
+}
+
+// checkDependencies compares the names of the files that are at most depth steps away from path.
+func checkDependencies(t *testing.T, index *IndexStoreCache, path string, depth int, want ...string) {
+	t.Helper()
+	graph, _, err := ResolveTransitiveDependencies(t.Context(), path, index)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, dependency := range graph.DepsUpTo(depth) {
+		got = append(got, filepath.Base(dependency))
+	}
+	slices.Sort(got)
+	if !slices.Equal(got, want) {
+		t.Errorf("dependencies of %s up to %d steps = %q, want %q", filepath.Base(path), depth, got, want)
+	}
+}
+
 func TestLoadIndexStore_NoStore(t *testing.T) {
 	t.Parallel()
 	if index, err := LoadIndexStore(t.Context(), filepath.Join(t.TempDir(), "gone"), IndexStoreScope{}); err == nil {
@@ -296,7 +406,8 @@ func TestLoadIndexStore_ProjectBelowSourceRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	app := writeTemp(t, project, "Fuga.swift", "struct Fuga {}\n")
-	indexFile(t, store, app, "-file-prefix-map", project+"=.")
+	extension := writeTemp(t, project, "Fuga+Number.swift", "extension Fuga { var number: Int { 1 } }\n")
+	indexFile(t, store, app, extension, "-file-prefix-map", project+"=.")
 
 	cache, err := LoadIndexStore(t.Context(), store, IndexStoreScope{SourceRoot: root, WorkingDir: project})
 	if err != nil {
@@ -306,6 +417,9 @@ func TestLoadIndexStore_ProjectBelowSourceRoot(t *testing.T) {
 		if got := cache.TypeFileMultiMap()[name]; !slices.Equal(got, []string{path}) {
 			t.Errorf("%s is in %v, want %s", name, got, path)
 		}
+	}
+	if got := cache.RelatedFiles(app); !slices.Equal(got, []string{extension}) {
+		t.Errorf("files with other parts of Fuga = %q, want %s", got, extension)
 	}
 }
 

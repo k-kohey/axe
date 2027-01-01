@@ -11,12 +11,13 @@ import (
 )
 
 // indexOfTypes returns an index in which the files refer to the given types. A type T is defined
-// in /src/T.swift, unless definedIn has other files for it.
-func indexOfTypes(refs map[string][]string, definedIn map[string][]string) *IndexStoreCache {
+// in /src/T.swift, unless definedIn has other files for it. related has the other parts of the types
+// in a file.
+func indexOfTypes(refs, definedIn, related map[string][]string) *IndexStoreCache {
 	files := make(map[string]*pb.IndexFileData)
 	typeMap := make(map[string][]string)
 	for path, types := range refs {
-		files[path] = &pb.IndexFileData{FilePath: path, ReferencedTypeNames: types}
+		files[path] = &pb.IndexFileData{FilePath: path, ReferencedTypeNames: types, RelatedFiles: related[path]}
 	}
 	for _, name := range []string{"A", "B", "C", "D"} {
 		typeMap[name] = []string{"/src/" + name + ".swift"}
@@ -28,11 +29,13 @@ func indexOfTypes(refs map[string][]string, definedIn map[string][]string) *Inde
 func TestResolveTransitiveDependencies(t *testing.T) {
 	t.Parallel()
 	const a, b, c, d = "/src/A.swift", "/src/B.swift", "/src/C.swift", "/src/D.swift"
+	const aExtension, bExtension = "/src/A+Header.swift", "/src/B+Header.swift"
 	tests := []struct {
 		name      string
 		target    string // a if empty
 		refs      map[string][]string
 		definedIn map[string][]string
+		related   map[string][]string
 		want      [][]string // dependencies that are 1, 2, ... steps away
 	}{
 		{name: "none", refs: map[string][]string{a: nil}},
@@ -64,6 +67,25 @@ func TestResolveTransitiveDependencies(t *testing.T) {
 			want:      [][]string{{"/src/new/B.swift", "/src/old/B.swift"}},
 		},
 		{
+			name:    "extension of the target, and what only the extension uses",
+			refs:    map[string][]string{a: nil, aExtension: {"B"}, b: {"C"}},
+			related: map[string][]string{a: {aExtension}, aExtension: {a}},
+			want:    [][]string{{aExtension}, {b}, {c}},
+		},
+		{
+			name:    "extension of a dependency",
+			refs:    map[string][]string{a: {"B"}, b: nil, bExtension: nil},
+			related: map[string][]string{b: {bExtension}, bExtension: {b}, c: {"/src/C+Header.swift"}},
+			want:    [][]string{{b}, {bExtension}},
+		},
+		{
+			name:    "the target extends a type",
+			target:  bExtension,
+			refs:    map[string][]string{bExtension: nil, b: {"C"}},
+			related: map[string][]string{b: {bExtension}, bExtension: {b}},
+			want:    [][]string{{b}, {c}},
+		},
+		{
 			name:      "several spellings of a path",
 			refs:      map[string][]string{a: {"B", "C"}, b: {"D"}},
 			definedIn: map[string][]string{"B": {"/src/x/../B.swift"}, "C": {"/src//B.swift"}},
@@ -85,7 +107,7 @@ func TestResolveTransitiveDependencies(t *testing.T) {
 			if target == "" {
 				target = a
 			}
-			graph, direct, err := ResolveTransitiveDependencies(t.Context(), target, indexOfTypes(tt.refs, tt.definedIn))
+			graph, direct, err := ResolveTransitiveDependencies(t.Context(), target, indexOfTypes(tt.refs, tt.definedIn, tt.related))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -128,7 +150,7 @@ func TestResolveTransitiveDependencies_Errors(t *testing.T) {
 	}
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
-	index := indexOfTypes(map[string][]string{"/src/A.swift": {"B"}}, nil)
+	index := indexOfTypes(map[string][]string{"/src/A.swift": {"B"}}, nil, nil)
 	if _, _, err := ResolveTransitiveDependencies(canceled, "/src/A.swift", index); !errors.Is(err, context.Canceled) {
 		t.Errorf("error = %v, want context.Canceled", err)
 	}

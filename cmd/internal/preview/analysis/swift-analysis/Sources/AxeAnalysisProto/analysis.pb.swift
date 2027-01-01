@@ -382,6 +382,10 @@ public struct Axe_Analysis_IndexFileData: Sendable {
   /// Swift module this file belongs to (e.g. "TodoApp", "DSComponents")
   public var moduleName: String = String()
 
+  /// Other files that define or extend the types which this file defines or extends. Types from
+  /// outside of the project do not count.
+  public var relatedFiles: [String] = []
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -904,7 +908,7 @@ extension Axe_Analysis_IndexTypeInfo: SwiftProtobuf.Message, SwiftProtobuf._Mess
 
 extension Axe_Analysis_IndexFileData: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".IndexFileData"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}file_path\0\u{1}types\0\u{3}referenced_type_names\0\u{3}defined_type_names\0\u{3}module_name\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}file_path\0\u{1}types\0\u{3}referenced_type_names\0\u{3}defined_type_names\0\u{3}module_name\0\u{3}related_files\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -917,6 +921,7 @@ extension Axe_Analysis_IndexFileData: SwiftProtobuf.Message, SwiftProtobuf._Mess
       case 3: try { try decoder.decodeRepeatedStringField(value: &self.referencedTypeNames) }()
       case 4: try { try decoder.decodeRepeatedStringField(value: &self.definedTypeNames) }()
       case 5: try { try decoder.decodeSingularStringField(value: &self.moduleName) }()
+      case 6: try { try decoder.decodeRepeatedStringField(value: &self.relatedFiles) }()
       default: break
       }
     }
@@ -938,6 +943,9 @@ extension Axe_Analysis_IndexFileData: SwiftProtobuf.Message, SwiftProtobuf._Mess
     if !self.moduleName.isEmpty {
       try visitor.visitSingularStringField(value: self.moduleName, fieldNumber: 5)
     }
+    if !self.relatedFiles.isEmpty {
+      try visitor.visitRepeatedStringField(value: self.relatedFiles, fieldNumber: 6)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -947,6 +955,7 @@ extension Axe_Analysis_IndexFileData: SwiftProtobuf.Message, SwiftProtobuf._Mess
     if lhs.referencedTypeNames != rhs.referencedTypeNames {return false}
     if lhs.definedTypeNames != rhs.definedTypeNames {return false}
     if lhs.moduleName != rhs.moduleName {return false}
+    if lhs.relatedFiles != rhs.relatedFiles {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
