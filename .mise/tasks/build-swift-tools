@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 #MISE description="Build the Swift tools that the Go tests use, unless axe's cache has them"
+#MISE wait_for=["proto"]
 
 set -euo pipefail
 
