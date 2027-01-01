@@ -6,13 +6,13 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"sync"
 	"time"
 
+	"github.com/k-kohey/axe/internal/platform"
 	"github.com/k-kohey/axe/internal/preview"
 	"github.com/k-kohey/axe/internal/preview/codegen"
 	"github.com/k-kohey/axe/internal/simruntime"
@@ -234,8 +234,8 @@ func takePicture(ctx context.Context, sess session, opts ReportOptions) ([]byte,
 	// Keep the status clock from producing spurious visual changes on managed devices.
 	if device, setPath := sess.Device(); opts.Format == reportFormatJSON && setPath != "" {
 		status := func(ctx context.Context, action ...string) error {
-			args := append([]string{"simctl", "--set", setPath, "status_bar", device}, action...)
-			if err := exec.CommandContext(ctx, "xcrun", args...).Run(); err != nil {
+			args := append([]string{"--set", setPath, "status_bar", device}, action...)
+			if _, err := platform.RunSimctl(ctx, nil, args...); err != nil {
 				return errors.Join(err, ctx.Err()) // the first only says that the process was killed
 			}
 			return nil
