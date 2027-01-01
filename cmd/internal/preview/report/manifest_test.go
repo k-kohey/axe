@@ -155,9 +155,10 @@ func TestBaseline_Invalid(t *testing.T) {
 }
 
 func TestManifest_Sources(t *testing.T) {
-	root := newRepo(t, map[string]string{"App/A.swift": ""})
-	t.Chdir(filepath.Join(root, "App"))
+	root := newRepo(t, nil)
 	source := filepath.Join(root, "App", "A.swift")
+	writeFile(t, source, "")
+	t.Chdir(filepath.Dir(source))
 	causes := []string{"App/Card.swift", "Kit/Button.swift"}
 	for name, tt := range map[string]struct {
 		causes map[string][]string
@@ -185,7 +186,7 @@ func TestManifest_Sources(t *testing.T) {
 	}
 }
 
-// newRepo returns the path of a Git repository with the files in one commit.
+// newRepo returns the path of a Git repository with the files in one commit, if there are any.
 func newRepo(t *testing.T, files map[string]string) string {
 	t.Helper()
 	isolateGit(t)
@@ -194,6 +195,9 @@ func newRepo(t *testing.T, files map[string]string) string {
 		t.Fatal(err)
 	}
 	git(t, root, "init", "-q")
+	if len(files) == 0 {
+		return root
+	}
 	for name, content := range files {
 		writeFile(t, filepath.Join(root, name), content)
 	}

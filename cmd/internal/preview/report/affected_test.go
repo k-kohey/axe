@@ -71,7 +71,7 @@ func TestReport_NothingAffected(t *testing.T) {
 }
 
 func TestReport_CannotCompareWithRevision(t *testing.T) {
-	repo := newRepo(t, map[string]string{"A.swift": ""})
+	repo := newRepo(t, nil)
 	t.Setenv("LC_ALL", "C")
 	for name, dir := range map[string]string{"no such revision": repo, "no repository": t.TempDir()} {
 		t.Run(name, func(t *testing.T) {
