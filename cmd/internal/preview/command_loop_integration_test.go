@@ -3,6 +3,7 @@ package preview
 import (
 	"bytes"
 	"context"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -167,5 +168,35 @@ func TestRunCommandLoop_SendsProtocolErrorForInvalidJSON(t *testing.T) {
 	output := eventBuf.Bytes()
 	if !bytes.Contains(output, []byte("protocolError")) {
 		t.Errorf("expected ProtocolError event in output, got: %s", output)
+	}
+}
+
+// silentReader is a terminal in which nobody types.
+type silentReader struct{ asked, closed chan struct{} }
+
+func (r silentReader) Read([]byte) (int, error) {
+	close(r.asked)
+	<-r.closed
+	return 0, io.EOF
+}
+
+// The extension, or a user in a terminal, ends serve with a signal while it waits for a command.
+func TestRunCommandLoop_EndsWhileItWaitsForACommand(t *testing.T) {
+	t.Parallel()
+	ew := protocol.NewEventWriter(&syncBuffer{})
+	in := silentReader{asked: make(chan struct{}), closed: make(chan struct{})}
+	defer close(in.closed)
+	ctx, cancel := context.WithCancel(t.Context())
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		runCommandLoop(ctx, in, ew, newTestStreamManager(newFakeSimRuntimeManager(), ew))
+	}()
+	<-in.asked
+	cancel()
+	select {
+	case <-ended:
+	case <-time.After(time.Minute):
+		t.Fatal("still waiting for a command")
 	}
 }
