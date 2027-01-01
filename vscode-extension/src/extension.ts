@@ -121,21 +121,22 @@ export function activate(
 		},
 	});
 
-	// Connect WebView input events (touch/text) to the preview process.
-	webviewPanel.setInputHandler((msg) => {
-		previewManager.sendInput(msg);
-	});
-
-	// Connect WebView control messages (removeStream, changeDevice, nextPreview, forceRebuild).
-	webviewPanel.setWebViewMessageHandler((msg) => {
-		if (msg.type === "removeStream" && msg.streamId) {
-			untrackStream(msg.streamId);
-		} else if (msg.type === "changeDevice" && msg.streamId) {
-			void handleChangeDevice(msg.streamId);
-		} else if (msg.type === "nextPreview" && msg.streamId) {
-			previewManager.nextPreview(msg.streamId);
-		} else if (msg.type === "forceRebuild" && msg.streamId) {
-			previewManager.forceRebuild(msg.streamId);
+	webviewPanel.setMessageHandler((msg) => {
+		switch (msg.type) {
+			case "removeStream":
+				untrackStream(msg.streamId);
+				break;
+			case "changeDevice":
+				void handleChangeDevice(msg.streamId);
+				break;
+			case "nextPreview":
+				previewManager.nextPreview(msg.streamId);
+				break;
+			case "forceRebuild":
+				previewManager.forceRebuild(msg.streamId);
+				break;
+			default:
+				previewManager.sendInput(msg);
 		}
 	});
 
@@ -151,7 +152,6 @@ export function activate(
 	const showPreviewCmd = vscode.commands.registerCommand(
 		"axe.showPreview",
 		() => {
-			webviewPanel.resetDismissed();
 			const editor = vscode.window.activeTextEditor;
 			if (!editor) {
 				return;
@@ -394,7 +394,6 @@ async function replaceWithNewStream(
 	}
 	activeStreams.clear();
 
-	webviewPanel.resetDismissed();
 	webviewPanel.show(() => {
 		previewManager.stopPreview();
 		activeStreams.clear();
@@ -426,7 +425,6 @@ async function addStreamForFile(
 	const streamId = generateStreamId();
 	const fileName = path.basename(file);
 
-	webviewPanel.resetDismissed();
 	webviewPanel.show(() => {
 		// WebView panel closed by user — stop all streams.
 		previewManager.stopPreview();

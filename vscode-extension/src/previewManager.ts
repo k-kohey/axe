@@ -6,7 +6,8 @@ import {
 	buildArgs,
 	getConfig as defaultGetConfig,
 } from "./config";
-import { type Command, serializeCommand } from "./protocol";
+import { type Command, type Input, serializeCommand } from "./protocol";
+import type { InputMessage } from "./simulatorWebview";
 
 // Longer than axe takes to shut down its simulators. Killed before that, it would leave them running.
 const KILL_TIMEOUT_MS = 60_000;
@@ -44,12 +45,6 @@ export interface StatusBarLike {
 	showRunning(fileName: string): void;
 	showError(): void;
 	hide(): void;
-}
-
-export interface InputMessage {
-	type: string;
-	streamId: string;
-	[key: string]: unknown;
 }
 
 export interface StreamInfo {
@@ -210,32 +205,13 @@ export class PreviewManager {
 		this.process.stdin.write(`${serializeCommand(cmd)}\n`);
 	}
 
-	// sendInput converts a WebView InputMessage to a protocol Command and sends it.
+	/** Forward a touch or a key to the app of a stream. */
 	sendInput(msg: InputMessage): void {
-		if (!this.process?.stdin) {
-			return;
-		}
-		if (!msg.streamId) {
-			return;
-		}
-		const cmd: Command = { streamId: msg.streamId };
-		switch (msg.type) {
-			case "touchDown":
-				cmd.input = { touchDown: { x: msg.x as number, y: msg.y as number } };
-				break;
-			case "touchMove":
-				cmd.input = { touchMove: { x: msg.x as number, y: msg.y as number } };
-				break;
-			case "touchUp":
-				cmd.input = { touchUp: { x: msg.x as number, y: msg.y as number } };
-				break;
-			case "text":
-				cmd.input = { text: { value: msg.value as string } };
-				break;
-			default:
-				return;
-		}
-		this.sendCommand(cmd);
+		const input: Input =
+			msg.type === "text"
+				? { text: { value: msg.value } }
+				: { [msg.type]: { x: msg.x, y: msg.y } };
+		this.sendCommand({ streamId: msg.streamId, input });
 	}
 
 	get isRunning(): boolean {
