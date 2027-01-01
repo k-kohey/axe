@@ -101,7 +101,12 @@ export function activate(context: vscode.ExtensionContext): void {
 				webviewPanel.postStatus(event.streamId, event.streamStatus.phase);
 			}
 		},
-		onPreviewStop: () => {
+		onPreviewStop: (failure) => {
+			if (failure) {
+				void vscode.window.showErrorMessage(
+					`axe stopped: ${failure}. See the output "SwiftUI Preview with axe".`,
+				);
+			}
 			// Process exited — clear all tracking and remove cards.
 			for (const [, streamId] of activeStreams) {
 				webviewPanel.removeCard(streamId);

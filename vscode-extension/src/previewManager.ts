@@ -12,6 +12,8 @@ import { type Command, serializeCommand } from "./protocol";
 const KILL_TIMEOUT_MS = 60_000;
 
 export interface AxeProcess {
+	/** Undefined if the process could not be started. */
+	pid?: number;
 	stdin: NodeJS.WritableStream | null;
 	stdout: NodeJS.ReadableStream | null;
 	stderr: NodeJS.ReadableStream | null;
@@ -61,7 +63,8 @@ export interface PreviewManagerDeps {
 	getConfig?: () => AxeConfig;
 	resolveExecutablePath?: () => Promise<string>;
 	onStdoutLine?: (line: string) => void;
-	onPreviewStop?: () => void;
+	/** Gets a description if axe ended by itself because of a failure. */
+	onPreviewStop?: (failure?: string) => void;
 }
 
 export class PreviewManager {
@@ -74,7 +77,7 @@ export class PreviewManager {
 	private getConfigFn: () => AxeConfig;
 	private resolveExecutablePath?: () => Promise<string>;
 	private onStdoutLine?: (line: string) => void;
-	private onPreviewStop?: () => void;
+	private onPreviewStop?: (failure?: string) => void;
 	private stdoutBuf = "";
 
 	constructor(
@@ -281,24 +284,36 @@ export class PreviewManager {
 			this.outputChannel.append(data.toString());
 		});
 
-		this.process.on("error", (err: Error) => {
-			this.outputChannel.appendLine(`[axe error] ${err.message}`);
-			this.statusBar.showError();
-		});
-
 		const proc = this.process;
-		this.process.on("exit", (code: number | null, signal: string | null) => {
-			if (signal) {
-				this.outputChannel.appendLine(`[axe] terminated by ${signal}`);
-			} else if (code !== 0) {
-				this.outputChannel.appendLine(`[axe] exited with code ${code}`);
-				this.statusBar.showError();
+		const onEnd = (failure?: string) => {
+			if (failure) {
+				this.outputChannel.appendLine(`[axe] ${failure}`);
 			}
-			if (this.process === proc) {
-				this.process = null;
-				this.streams.clear();
+			if (this.process !== proc) {
+				return; // Stopped on purpose.
+			}
+			this.process = null;
+			this.streams.clear();
+			if (failure) {
+				this.statusBar.showError();
+			} else {
 				this.statusBar.hide();
-				this.onPreviewStop?.();
+			}
+			this.onPreviewStop?.(failure);
+		};
+
+		proc.on("error", (err: Error) => {
+			if (proc.pid === undefined) {
+				onEnd(err.message); // Node emits no "exit" then.
+			} else {
+				this.outputChannel.appendLine(`[axe error] ${err.message}`);
+			}
+		});
+		proc.on("exit", (code: number | null, signal: string | null) => {
+			if (signal) {
+				onEnd(`terminated by ${signal}`);
+			} else {
+				onEnd(code ? `exited with code ${code}` : undefined);
 			}
 		});
 	}

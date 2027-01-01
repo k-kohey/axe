@@ -7,6 +7,7 @@ import { PreviewManager, type PreviewManagerDeps } from "../previewManager";
 
 /** Behaves like a ChildProcess of Node. It runs until the test calls exit(). */
 class FakeProcess extends EventEmitter {
+	pid: number | undefined = 1;
 	signals: string[] = [];
 	stdin = new PassThrough();
 	stdout = new PassThrough();
@@ -42,7 +43,12 @@ const config: AxeConfig = {
 function createManager(deps?: PreviewManagerDeps) {
 	const processes: FakeProcess[] = [];
 	const spawned: { command: string; args: string[] }[] = [];
-	const seen = { output: "", status: "", lines: [] as string[], stops: 0 };
+	const seen = {
+		output: "",
+		status: "",
+		lines: [] as string[],
+		stops: [] as unknown[],
+	};
 	const write = (text: string) => {
 		seen.output += text;
 	};
@@ -67,9 +73,7 @@ function createManager(deps?: PreviewManagerDeps) {
 			},
 			getConfig: () => config,
 			onStdoutLine: (line) => seen.lines.push(line),
-			onPreviewStop: () => {
-				seen.stops++;
-			},
+			onPreviewStop: (failure) => seen.stops.push(failure),
 			...deps,
 		},
 	);
@@ -199,7 +203,7 @@ suite("PreviewManager", () => {
 		assert.deepStrictEqual(processes[0].commands(), [removed("b")]);
 		assert.deepStrictEqual(processes[0].signals, ["SIGTERM"]);
 		assert.strictEqual(seen.status, "");
-		assert.strictEqual(seen.stops, 1);
+		assert.deepStrictEqual(seen.stops, [undefined]);
 	});
 
 	test("replaces all streams without a new process", async () => {
@@ -270,11 +274,51 @@ suite("PreviewManager", () => {
 		await add("a");
 		processes[0].exit(0);
 		assert.strictEqual(manager.isRunning, false);
-		assert.strictEqual(seen.stops, 1);
+		assert.deepStrictEqual(seen.stops, [undefined]);
 		assert.strictEqual(seen.status, "");
 
 		await add("a");
 		assert.deepStrictEqual(processes[1].commands(), [added("a")]);
+	});
+
+	const failures: [string, RegExp, (process: FakeProcess) => void][] = [
+		["an exit code", /code 2/, (process) => process.exit(2)],
+		["a crash", /SIGSEGV/, (process) => process.exit(null, "SIGSEGV")],
+		[
+			"an executable that does not start",
+			/spawn axe ENOENT/,
+			(process) => {
+				process.pid = undefined;
+				process.emit("error", new Error("spawn axe ENOENT")); // No exit follows.
+			},
+		],
+	];
+	for (const [name, message, fail] of failures) {
+		test(`the user learns about ${name}, and can start again`, async () => {
+			const { manager, add, processes, seen } = createManager();
+			await add("a");
+
+			fail(processes[0]);
+			assert.strictEqual(seen.status, "error");
+			assert.strictEqual(seen.stops.length, 1);
+			assert.match(String(seen.stops[0]), message);
+			assert.match(seen.output, message);
+			assert.strictEqual(manager.isRunning, false);
+
+			await add("a");
+			assert.deepStrictEqual(processes[1].commands(), [added("a")]);
+		});
+	}
+
+	test("an old process does not disturb the next one", async () => {
+		const { manager, add, processes, seen } = createManager();
+		await add("a");
+		manager.stopPreview();
+		await add("b");
+		processes[0].exit(1);
+		assert.strictEqual(seen.status, "b.swift");
+		assert.strictEqual(manager.isRunning, true);
+		assert.deepStrictEqual(seen.stops, [undefined]);
 	});
 
 	for (const stop of ["stopPreview", "dispose"] as const) {
@@ -287,7 +331,7 @@ suite("PreviewManager", () => {
 			assert.deepStrictEqual(processes[0].signals, ["SIGTERM"]);
 			assert.ok(processes[0].stdin.writableEnded, "axe waits for commands");
 			assert.strictEqual(manager.isRunning, false);
-			assert.strictEqual(seen.stops, 1);
+			assert.deepStrictEqual(seen.stops, [undefined]);
 
 			mock.timers.tick(30_000); // axe may still be shutting down simulators
 			assert.deepStrictEqual(processes[0].signals, ["SIGTERM"]);
