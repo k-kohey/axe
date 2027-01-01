@@ -47,7 +47,7 @@ func TestInputQueue_KeepsRoomForTouchUp(t *testing.T) {
 			if last.GetTouchUp() == nil {
 				t.Errorf("last queued event = %v, want the touch up", last)
 			}
-			if got := queue.lost.Load(); got != tt.isLost {
+			if got := len(queue.lost) > 0; got != tt.isLost {
 				t.Errorf("lost = %t, want %t", got, tt.isLost)
 			}
 		})
@@ -72,6 +72,13 @@ func TestForwardInput_ReportsLostInput(t *testing.T) {
 		synctest.Wait()
 		if want := []error{errInputLost, nil}; !slices.Equal(reported, want) {
 			t.Errorf("after more text, reported %v, want %v", reported, want)
+		}
+
+		// put can find the queue full just before the last events are sent.
+		queue.lost <- struct{}{}
+		synctest.Wait()
+		if want := []error{errInputLost, nil, errInputLost}; !slices.Equal(reported, want) {
+			t.Errorf("without more text, reported %v, want %v", reported, want)
 		}
 	})
 }

@@ -369,6 +369,13 @@ func TestServe_Commands(t *testing.T) {
 			f.send("a", `"nextPreview":{}`)
 			f.shows(".blur(3)")
 		},
+		"an edit that removes all previews": func(_ *testing.T, f *serveFixture) {
+			f.edit("#Preview { HogeView().padding(7) }\n", "")
+			f.edit("#Preview { HogeView() }\n", "")
+			f.wait("the number of previews", func(e parsedEvent) bool {
+				return e.StreamStarted != nil && e.StreamStarted["previewCount"] == 0.0
+			})
+		},
 		"an edit that removes the shown preview": func(_ *testing.T, f *serveFixture) {
 			f.send("a", `"nextPreview":{}`)
 			f.shows(".padding(7)")

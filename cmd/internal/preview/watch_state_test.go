@@ -473,6 +473,7 @@ func TestWatch_BuildInfoShowsWhatItCan(t *testing.T) {
 	if !f.shows(`"b"`) {
 		t.Error("the change of the dependency is not shown")
 	}
+	f.expectProblem("running", errNeedsRebuild.Error()) // for the other change
 
 	f.refer(f.fugaPath, "PiyoView")
 	edit(f.fugaPath, addProperty(t, fugaSource, "n"))
@@ -1456,6 +1457,27 @@ func TestWatch_TellsClientsWhenSwitchShowsOldCode(t *testing.T) {
 	f.expectPhase("build_failed")
 	edit(f.hogePath, hogeSource)
 	f.expectPhase("running")
+}
+
+func TestWatch_TellsClientsWhenAnAddedPreviewIsUndone(t *testing.T) {
+	t.Parallel()
+	f := newWatchFixture(t)
+	edit, _ := f.watch(true)
+	f.set(errBuild, nil)
+	count := func() any {
+		started := slices.DeleteFunc(collectEvents(t, &f.events), func(e parsedEvent) bool { return e.StreamStarted == nil })
+		return started[len(started)-1].StreamStarted["previewCount"]
+	}
+
+	edit(f.hogePath, addProperty(t, hogeSource, "n")+"#Preview { HogeView().blur(3) }\n", "build")
+	if got := count(); got != 2.0 {
+		t.Errorf("after adding a preview, there are %v, want 2", got)
+	}
+	edit(f.hogePath, hogeSource)
+	f.expectPhase("running")
+	if got := count(); got != 1.0 {
+		t.Errorf("after undoing that, there are %v, want 1", got)
+	}
 }
 
 func TestWatch_TellsClientsWhenNextPreviewShowsOldCode(t *testing.T) {

@@ -22,7 +22,7 @@ type watchState struct {
 	thunkDylib      string // matches the installed app: what it runs, or has to be launched with
 	previewSelector string
 	previewIndex    int               // current 0-based preview index
-	previewCount    int               // total number of #Preview blocks (0 = unknown)
+	previewCount    int               // total number of #Preview blocks
 	indexCache      *sharedIndexCache // shared Index Store cache (nil = fallback to parser)
 
 	// target is the current preview with the members that the thunk replaces. All other code needs
@@ -124,10 +124,13 @@ func (ws *watchState) choosePreview(index int) {
 // Until then, compiling the thunk reports it.
 func (ws *watchState) updatePreviewCount() {
 	blocks, err := analysis.PreviewBlocks(ws.target.sourceFile)
-	if err != nil || len(blocks) == 0 {
+	if err != nil {
 		return
 	}
 	ws.previewCount = len(blocks)
+	if len(blocks) == 0 {
+		return
+	}
 	if i, err := analysis.PreviewIndex(blocks, ws.previewSelector); err == nil {
 		ws.previewIndex = i
 	} else if ws.previewSelector == strconv.Itoa(ws.previewIndex) { // it was chosen by its index
@@ -267,6 +270,8 @@ type reloadPlan struct {
 	wrongModule error
 	// rejected holds the clean paths of the files with such changes.
 	rejected []string
+	// needsRebuild is set if other changes were given up, which the user has to know.
+	needsRebuild bool
 }
 
 // plan finds out how to show the preview of target with the given code, which has just been read.

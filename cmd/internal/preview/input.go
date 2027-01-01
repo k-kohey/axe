@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"sync/atomic"
 
 	pb "github.com/k-kohey/axe/internal/preview/previewproto"
 )
@@ -18,11 +17,11 @@ var errInputLost = errors.New("some of it was lost, because the simulator does n
 // inputQueue holds the input events that forwardInput has yet to send.
 type inputQueue struct {
 	events chan *pb.Input
-	lost   atomic.Bool // whether events were dropped that the user has to know about
+	lost   chan struct{} // has an element if events were dropped that the user has to know about
 }
 
 func newInputQueue() *inputQueue {
-	return &inputQueue{events: make(chan *pb.Input, inputQueueSize)}
+	return &inputQueue{events: make(chan *pb.Input, inputQueueSize), lost: make(chan struct{}, 1)}
 }
 
 // put adds an event without blocking. Only one goroutine may call it. When the simulator does not keep
@@ -34,7 +33,10 @@ func (q *inputQueue) put(input *pb.Input) {
 		return // the next one tells where the finger is
 	case room == 0, room == 1 && input.GetTouchUp() == nil:
 		slog.Warn("Input dropped because the simulator does not keep up")
-		q.lost.Store(true)
+		select {
+		case q.lost <- struct{}{}:
+		default: // still to be reported
+		}
 		return
 	}
 	q.events <- input
@@ -47,10 +49,19 @@ func forwardInput(ctx context.Context, queue *inputQueue, hid inputHandler, repo
 	var failing, touching bool
 	var reported bool // for the current touch or text
 	for {
+		// What is still in the queue came before the loss, so it must not end the error.
+		var lost <-chan struct{}
+		if len(queue.events) == 0 {
+			lost = queue.lost
+		}
 		var input *pb.Input
 		select {
 		case <-ctx.Done():
 			return
+		case <-lost:
+			report(errInputLost)
+			failing = true
+			continue
 		case input = <-queue.events:
 		}
 		if input.GetTouchDown() != nil || input.GetText() != nil {
@@ -76,11 +87,6 @@ func forwardInput(ctx context.Context, queue *inputQueue, hid inputHandler, repo
 		case arrived && failing:
 			report(nil)
 			failing = false
-		}
-		// What was still in the queue came before the loss, so it does not end the error.
-		if len(queue.events) == 0 && queue.lost.Swap(false) {
-			report(errInputLost)
-			failing = true
 		}
 	}
 }

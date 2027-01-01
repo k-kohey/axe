@@ -74,7 +74,11 @@ func (p *livePreview) runEventLoop(ctx context.Context, cfg *eventLoopConfig) er
 	// Undoing an edit that does not compile needs no reload, but the client has to know.
 	reportRecovery := func() {
 		if p.ws.reportedFailure && !p.ws.failedUnedited && p.ws.upToDate() {
+			p.ws.updatePreviewCount()
 			p.sendResult(nil)
+		}
+		if p.ws.previewCount != p.sentCount {
+			p.sendStarted()
 		}
 	}
 	// Finds changes from before the watcher was started, and those of dropped events.
@@ -83,9 +87,6 @@ func (p *livePreview) runEventLoop(ctx context.Context, cfg *eventLoopConfig) er
 			db.HandleFileChange(path, p.ws.trackedSet())
 		}
 		reportRecovery()
-		if p.ws.previewCount != p.sentCount {
-			p.sendStarted()
-		}
 	}
 	update := func() {
 		if !p.ws.upToDate() {

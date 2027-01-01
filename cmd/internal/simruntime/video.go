@@ -85,14 +85,15 @@ func detectFrameDimensions(dataSize, screenW, screenH int) (stride, height int) 
 	totalPixels := dataSize / 4
 	aspect := float64(screenW) / float64(screenH)
 	approxW := int(math.Sqrt(float64(totalPixels) * aspect)) // without any padding
+	// Both sides of the screen are rounded to whole pixels, so the rows can seem too short.
+	rounding := (1 + aspect) / 2
 	least := float64(maxPadding)
 	for w := max(approxW-1, 1); w < approxW+maxPadding; w++ {
 		if totalPixels%w != 0 {
 			continue
 		}
 		h := totalPixels / w
-		// Slightly negative if the width of the screen was rounded down.
-		if padding := float64(w) - float64(h)*aspect; padding > -1 && padding < least {
+		if padding := float64(w) - float64(h)*aspect; padding >= -rounding && padding < least {
 			stride, height, least = w, h, padding
 		}
 	}

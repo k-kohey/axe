@@ -48,7 +48,7 @@ type stream struct {
 func (s *stream) sendStopped(reason, message, diagnostic string) {
 	s.stoppedOnce.Do(func() {
 		if message != "" { // in full, because the client gets a shortened text
-			fmt.Fprintf(os.Stderr, "\nThe preview of %s has ended: %s\n", s.file, strings.TrimSpace(message+"\n"+diagnostic))
+			fmt.Fprintf(os.Stderr, "\nThe preview has ended: %s\n", strings.TrimSpace(message+"\n"+diagnostic))
 		}
 		if err := s.ew.Send(&pb.Event{
 			StreamId: s.streamID,

@@ -175,16 +175,27 @@ static BOOL isAccepted(UIResponder *view, NSString *text) {
     return YES;
 }
 
+// Whether axe has stopped waiting for the reply, because the main thread was busy for too long.
+static BOOL hasLeft(int client) {
+    char c;
+    return recv(client, &c, 1, MSG_PEEK | MSG_DONTWAIT) == 0;
+}
+
 // Main thread only. Types text into the focused view. Key events are no alternative: they only have
 // the keys of a US keyboard, and with a Japanese input mode these start a conversion.
-static const char *insertText(NSString *text) {
+static const char *insertText(NSString *text, int client) {
     if (!text) return "ERR:the text is not valid";
+    // The main thread can have been busy for too long. The user knows that the text has not arrived,
+    // and may have typed it again.
+    if (hasLeft(client)) return "ERR:axe has stopped waiting";
     focused = nil;
     // Without a target, UIKit sends an action to the first responder.
     [UIApplication.sharedApplication sendAction:@selector(axe_noteFocus:) to:nil from:nil forEvent:nil];
     UIResponder *view = focused;
     if (![view conformsToProtocol:@protocol(UIKeyInput)]) return "NO_FOCUS";
-    if (isAccepted(view, text)) [(id<UIKeyInput>)view insertText:text];
+    if (!isAccepted(view, text)) return "OK";
+    if (hasLeft(client)) return "ERR:axe has stopped waiting"; // the app has taken its time to accept
+    [(id<UIKeyInput>)view insertText:text];
     return "OK";
 }
 
@@ -203,12 +214,6 @@ static char *readLine(int client) {
     }
     free(line);
     return NULL;
-}
-
-// Whether axe has stopped waiting for the reply, because the main thread was busy for too long.
-static BOOL hasLeft(int client) {
-    char c;
-    return recv(client, &c, 1, MSG_PEEK | MSG_DONTWAIT) == 0;
 }
 
 static void *listener_thread(void *arg) {
@@ -257,10 +262,7 @@ static void *listener_thread(void *arg) {
                 NSData *data = [[NSData alloc] initWithBase64EncodedString:@(line + 5) options:0];
                 NSString *text = data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
                 __block const char *result = NULL;
-                dispatch_sync(dispatch_get_main_queue(), ^{
-                    // The user knows that the text has not arrived, and may have typed it again.
-                    result = hasLeft(client) ? "ERR:axe has stopped waiting" : insertText(text);
-                });
+                dispatch_sync(dispatch_get_main_queue(), ^{ result = insertText(text, client); });
                 reply(client, "", result);
             }
         } else {

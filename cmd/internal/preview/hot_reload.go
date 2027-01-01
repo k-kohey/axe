@@ -69,6 +69,7 @@ func (p *livePreview) showCurrentCode(ctx context.Context, postpone func() bool)
 			return
 		}
 		plan = ws.plan(job, ws.target, ws.seen, true)
+		plan.needsRebuild = true
 	}
 	if plan.added > 0 && ws.incrementalCount >= defaultStaleThreshold {
 		plan.missing = fmt.Errorf("the dependencies may be outdated after %d incremental reloads", ws.incrementalCount)
@@ -118,10 +119,16 @@ func (p *livePreview) reload(ctx context.Context, job thunkJob, plan *reloadPlan
 		return ctx.Err()
 	}
 	codeErr := err
-	if codeErr == nil && plan.missing != nil {
+	if codeErr == nil && plan.missing != nil && !plan.needsRebuild {
 		codeErr = cmp.Or(p.ws.buildErr, plan.missing) // the user can only fix the first one
 	}
-	defer func() { p.sendResult(codeErr) }() // when it is known whether the app shows the preview
+	defer func() { // when it is known whether the app shows the preview
+		if plan.needsRebuild && cmp.Or(codeErr, p.ws.previewErr) == nil {
+			p.sendNeedsRebuild()
+		} else {
+			p.sendResult(codeErr)
+		}
+	}()
 	if err != nil {
 		return err
 	}

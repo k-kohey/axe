@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 )
 
@@ -35,8 +36,8 @@ func TestRejectWebsites(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			called := false
-			server := httptest.NewServer(RejectWebsites(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { called = true })))
+			var called atomic.Bool
+			server := httptest.NewServer(RejectWebsites(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { called.Store(true) })))
 			defer server.Close()
 			req, err := http.NewRequestWithContext(t.Context(), tt.method, server.URL, nil)
 			if err != nil {
@@ -51,8 +52,8 @@ func TestRejectWebsites(t *testing.T) {
 				t.Fatal(err)
 			}
 			_ = resp.Body.Close()
-			if resp.StatusCode != tt.want || called != (tt.want == http.StatusOK) {
-				t.Errorf("status = %d, want %d; the server was asked: %t", resp.StatusCode, tt.want, called)
+			if resp.StatusCode != tt.want || called.Load() != (tt.want == http.StatusOK) {
+				t.Errorf("status = %d, want %d; the server was asked: %t", resp.StatusCode, tt.want, called.Load())
 			}
 		})
 	}

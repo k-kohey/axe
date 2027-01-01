@@ -36,6 +36,7 @@ func TestDetectFrameDimensions(t *testing.T) {
 		{"iPhone 16 Pro", 402, 874, 603, 1311},
 		{"iPhone 17 Pro Max", 440, 956, 660, 1434},
 		{"iPhone in landscape", 844, 390, 1266, 585},
+		{"iPhone 16 in landscape", 852, 393, 1278, 590},
 		{"iPad mini", 744, 1133, 744, 1133},
 		{"iPad Pro 13-inch", 1032, 1376, 1032, 1376},
 		{"data that is not a whole frame", 375, 667, 0, 0},
