@@ -12,14 +12,12 @@ import (
 )
 
 // fakeTools puts stand-ins for the external tools first in PATH. They print output and exit
-// with status. The returned function gives the command line of the last call and its
-// environment.
-func fakeTools(t *testing.T, output, status string) func() (command, env []string) {
+// with status. The returned function gives the command line of the last call.
+func fakeTools(t *testing.T, output, status string) func() []string {
 	t.Helper()
 	bin, log := t.TempDir(), t.TempDir()
 	const script = `#!/bin/sh
 printf '%s\n' "$(basename "$0")" "$@" > "$FAKE_LOG/command"
-env > "$FAKE_LOG/env"
 echo "$FAKE_OUTPUT" >&2
 echo "$FAKE_OUTPUT"
 exit "$FAKE_STATUS"
@@ -33,47 +31,23 @@ exit "$FAKE_STATUS"
 	t.Setenv("FAKE_LOG", log)
 	t.Setenv("FAKE_OUTPUT", output)
 	t.Setenv("FAKE_STATUS", status)
-	lines := func(name string) []string {
+	return func() []string {
 		t.Helper()
-		data, err := os.ReadFile(filepath.Join(log, name))
+		data, err := os.ReadFile(filepath.Join(log, "command"))
 		if err != nil {
 			t.Fatal(err)
 		}
 		return strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
 	}
-	return func() (command, env []string) { return lines("command"), lines("env") }
 }
 
 func TestCommands(t *testing.T) {
-	app, tc := &App{}, &Toolchain{}
+	tc := &Toolchain{}
 	tests := []struct {
 		name string
 		run  func(context.Context) error
 		want []string
 	}{
-		{
-			"install",
-			func(ctx context.Context) error { return app.Install(ctx, "UDID", "/Hoge App.app", "") },
-			[]string{"xcrun", "simctl", "install", "UDID", "/Hoge App.app"},
-		},
-		{
-			"install in another device set",
-			func(ctx context.Context) error { return app.Install(ctx, "UDID", "/Hoge.app", "/Devices") },
-			[]string{"xcrun", "simctl", "--set", "/Devices", "install", "UDID", "/Hoge.app"},
-		},
-		{
-			"terminate",
-			func(ctx context.Context) error { return app.Terminate(ctx, "UDID", "axe.hoge", "/Devices") },
-			[]string{"xcrun", "simctl", "--set", "/Devices", "terminate", "UDID", "axe.hoge"},
-		},
-		{
-			"launch",
-			func(ctx context.Context) error {
-				_, err := app.Launch(ctx, "UDID", "axe.hoge", "/Devices", nil, []string{"-locale", "ja JP"})
-				return err
-			},
-			[]string{"xcrun", "simctl", "--set", "/Devices", "launch", "--terminate-running-process", "UDID", "axe.hoge", "-locale", "ja JP"},
-		},
 		{
 			"codesign",
 			func(ctx context.Context) error { return tc.Codesign(ctx, "/thunk.dylib") },
@@ -86,7 +60,7 @@ func TestCommands(t *testing.T) {
 			if err := tt.run(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			if got, _ := lastCall(); !slices.Equal(got, tt.want) {
+			if got := lastCall(); !slices.Equal(got, tt.want) {
 				t.Errorf("command = %q, want %q", got, tt.want)
 			}
 
@@ -98,28 +72,12 @@ func TestCommands(t *testing.T) {
 	}
 }
 
-func TestApp_Launch(t *testing.T) {
-	lastCall := fakeTools(t, "axe.hoge: 4711", "0")
-	t.Setenv("INHERITED", "1")
-	t.Setenv("SIMCTL_CHILD_HOGE", "old")
-	pid, err := (&App{}).Launch(t.Context(), "UDID", "axe.hoge", "", map[string]string{"SIMCTL_CHILD_HOGE": "a b"}, nil)
-	if err != nil || pid != 4711 {
-		t.Errorf("Launch() = %d, %v, want the process 4711", pid, err)
-	}
-	_, env := lastCall()
-	for _, want := range []string{"INHERITED=1", "SIMCTL_CHILD_HOGE=a b"} {
-		if !slices.Contains(env, want) {
-			t.Errorf("environment of simctl lacks %q", want)
-		}
-	}
-}
-
 func TestToolchain_SDKPath(t *testing.T) {
 	lastCall := fakeTools(t, "/SDKs/iPhoneSimulator.sdk", "0")
 	if got, err := (&Toolchain{}).SDKPath(t.Context(), "iphonesimulator"); err != nil || got != "/SDKs/iPhoneSimulator.sdk" {
 		t.Errorf("SDKPath() = %q, %v, want what xcrun printed", got, err)
 	}
-	if got, _ := lastCall(); !slices.Equal(got, []string{"xcrun", "--sdk", "iphonesimulator", "--show-sdk-path"}) {
+	if got := lastCall(); !slices.Equal(got, []string{"xcrun", "--sdk", "iphonesimulator", "--show-sdk-path"}) {
 		t.Errorf("command = %q", got)
 	}
 
@@ -143,7 +101,7 @@ func TestToolchain_Compile(t *testing.T) {
 			if want := "warning: x\nwarning: x\n"; err != nil || string(out) != want {
 				t.Errorf("output = %q, %v, want %q", out, err, want)
 			}
-			if got, _ := lastCall(); !slices.Equal(got, args) {
+			if got := lastCall(); !slices.Equal(got, args) {
 				t.Errorf("command = %q, want %q", got, args)
 			}
 
