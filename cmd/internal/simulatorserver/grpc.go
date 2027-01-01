@@ -77,6 +77,9 @@ func (s *GRPCServer) TerminateApp(ctx context.Context, req *simulatorv1.Terminat
 }
 
 func (s *GRPCServer) SendInput(ctx context.Context, req *simulatorv1.SendInputRequest) (*simulatorv1.SendInputResponse, error) {
+	if req.GetInput().GetEvent() == nil {
+		return nil, status.Error(codes.InvalidArgument, "input needs one of: touch_down, touch_move, touch_up, text, tap, swipe")
+	}
 	if err := s.runtime.SendInput(ctx, req.GetSessionId(), inputFromProto(req.GetInput())); err != nil {
 		return nil, apiError(err)
 	}

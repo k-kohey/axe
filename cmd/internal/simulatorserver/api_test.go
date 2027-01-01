@@ -274,6 +274,20 @@ func TestErrorsOfTheManagerReachTheClient(t *testing.T) {
 	}
 }
 
+func TestGRPCRejectsInputWithoutAnEvent(t *testing.T) {
+	t.Parallel()
+	manager := newFakeManager()
+	for _, input := range []*simulatorv1.InputEvent{nil, {}} {
+		_, err := dialGRPC(t, manager).SendInput(t.Context(), &simulatorv1.SendInputRequest{SessionId: "session-1", Input: input})
+		if status.Code(err) != codes.InvalidArgument {
+			t.Errorf("input %v: %v", input, err)
+		}
+	}
+	if calls := manager.recorded(); len(calls) > 0 {
+		t.Errorf("the manager was asked for %+v", calls)
+	}
+}
+
 func TestHealth(t *testing.T) {
 	t.Parallel()
 	want := &simulatorv1.HealthResponse{Status: "ok", Version: "test-version"}

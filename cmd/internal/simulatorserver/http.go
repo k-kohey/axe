@@ -290,7 +290,10 @@ func respond(w http.ResponseWriter, msg proto.Message, err error) {
 func writeAPIError(w http.ResponseWriter, err error) {
 	s := status.Convert(err)
 	code := http.StatusInternalServerError
-	if s.Code() == codes.NotFound {
+	switch s.Code() {
+	case codes.InvalidArgument:
+		code = http.StatusBadRequest
+	case codes.NotFound:
 		code = http.StatusNotFound
 	}
 	writeError(w, code, errors.New(s.Message()))
