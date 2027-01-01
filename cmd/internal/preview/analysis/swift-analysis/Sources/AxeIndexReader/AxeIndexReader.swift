@@ -99,8 +99,8 @@ private struct FileAccumulator {
   var types: [String: TypeBuilder] = [:]  // USR → TypeBuilder
   var referencedTypeNames: Set<String> = []
   var definedTypeNames: Set<String> = []
-  /// Types and protocols that the file defines or extends in moduleName. Other modules that compile
-  /// it have types of their own, whose extensions do not matter for the app.
+  /// Types and protocols that the file defines or extends in moduleName. In other modules that
+  /// compile it, its own types are different ones.
   var typeUSRs: Set<String> = []
   var moduleName: String = ""
 }
@@ -158,6 +158,29 @@ private func currentUnits(
     .map { ($0.value.unit, $0.value.recordName) }
 }
 
+/// Returns the modules that exist in the process of the app: its own one and those that it imports,
+/// directly or through other modules. Widgets, watch apps and tests can extend the types of a
+/// package or of the app, too, but the app does not import them.
+private func modules(
+  importedBy appModule: String, in units: [(unit: UnitReader, recordName: String)]
+) -> Set<String> {
+  var imports: [String: Set<String>] = [:]
+  for (unit, _) in units {
+    // swift-format-ignore: ReplaceForEachWithForLoop
+    unit.forEach { (dependency: UnitDependency) in
+      if dependency.kind == .unit, !dependency.isSystem {
+        imports[unit.moduleName, default: []].insert(dependency.moduleName)
+      }
+    }
+  }
+  var found: Set<String> = [appModule]
+  var queue = [appModule]
+  while let module = queue.popLast() {
+    queue += imports[module, default: []].filter { found.insert($0).inserted }
+  }
+  return found
+}
+
 /// Returns a target triple without architecture and version: "arm64-apple-ios17.0-simulator" is
 /// "apple-ios-simulator".
 private func platform(ofTarget target: String) -> String {
@@ -191,9 +214,9 @@ func readIndexStore(
   var getterPositions: [String: (line: Int, column: Int)] = [:]  // property USR → position
   var relations = TypeRelations()
 
-  for (unit, recordName) in currentUnits(
+  let units = currentUnits(
     in: store, indexStorePath: indexStorePath, sourceRoot: sourceRoot, appModule: appModule)
-  {
+  for (unit, recordName) in units {
     let mainFile = unit.mainFile
     let recordReader: RecordReader
     do {
@@ -329,6 +352,7 @@ func readIndexStore(
 
   // Build output.
   let inheritedTypes = relations.inheritedTypesByType()
+  let appModules = appModule.map { modules(importedBy: $0, in: units) }
   var files: [IndexFileData] = []
 
   for (filePath, acc) in fileAccumulators {
@@ -376,7 +400,12 @@ func readIndexStore(
         $0.referencedTypeNames = Array(acc.referencedTypeNames).sorted()
         $0.definedTypeNames = Array(acc.definedTypeNames).sorted()
         $0.moduleName = acc.moduleName
-        $0.relatedFiles = relations.files(of: acc.typeUSRs).subtracting([filePath]).sorted()
+        $0.relatedFiles = relations.files(of: acc.typeUSRs).subtracting([filePath])
+          .filter {
+            guard let appModules, let module = fileAccumulators[$0]?.moduleName else { return true }
+            return module == acc.moduleName || appModules.contains(module)
+          }
+          .sorted()
       })
   }
 

@@ -83,6 +83,11 @@ func IndexSourceRoot(root string) string {
 }
 
 func (c *IndexStoreCache) fileDataLocked(path string) *pb.IndexFileData {
+	// Dependency graphs look up many files by the path from the index. Resolving symbolic links is
+	// slow in comparison, so only do it for the others.
+	if fd := c.files[filepath.Clean(path)]; fd != nil {
+		return fd
+	}
 	for _, candidate := range indexPathCandidates(path) {
 		if fd := c.files[candidate]; fd != nil {
 			return fd
