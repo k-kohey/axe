@@ -408,6 +408,26 @@ func TestReport_PNGStopsAtFirstFailure(t *testing.T) {
 	})
 }
 
+func TestReport_PNGKeepsWhatItCaptured(t *testing.T) {
+	eachVariant(t, func(t *testing.T, concurrency int) {
+		dir := t.TempDir()
+		sims := &fakeSimulators{t: t}
+		sims.show = func(_ context.Context, _ int, preview string) error {
+			if preview == "A.swift#1" {
+				if got := readFile(t, filepath.Join(dir, "A--preview-0.png")); got != "A.swift#0" {
+					t.Errorf("the first picture shows %q", got)
+				}
+				return &codegen.PreviewError{Message: "not available"}
+			}
+			return nil
+		}
+		opts := ReportOptions{Format: "png", Output: dir, Concurrency: concurrency}
+		if err := writeReport(t.Context(), opts, []fileBlocks{swiftFile("A.swift", "", ""), swiftFile("B.swift", "")}, nil, nil, sims.outside()); err == nil {
+			t.Error("the report hides the failure from its caller")
+		}
+	})
+}
+
 func TestReport_PNGNamesThePreviewThatFailed(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {

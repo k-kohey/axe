@@ -62,9 +62,10 @@ func allFailures(blocks []fileBlocks, err error) captureResult {
 }
 
 // runParallelCapture orchestrates multi-simulator capture.
-// It pre-warms the build cache and dispatches file-level jobs to worker goroutines.
+// It gives each picture to save, if there is one, and then stops at the first failure.
 func runParallelCapture(ctx context.Context, opts ReportOptions, blocks []fileBlocks,
-	preparer *build.Preparer, out outside, failFast bool) captureResult {
+	preparer *build.Preparer, out outside, save func(file string, index int, png []byte) error) captureResult {
+	failFast := save != nil
 
 	conc := effectiveConcurrency(len(blocks), opts.Concurrency)
 	slog.Info("parallel capture", "concurrency", conc, "files", len(blocks))
@@ -112,6 +113,9 @@ func runParallelCapture(ctx context.Context, opts ReportOptions, blocks []fileBl
 						return
 					}
 					png, err := captureWithRetries(ctx, sess, prefix, fb.file, i, opts)
+					if err == nil && save != nil {
+						err = save(fb.file, i, png)
+					}
 					if err != nil {
 						results[fileIdx][i].failure = &captureFailure{
 							file:      fb.file,
@@ -193,16 +197,11 @@ func runReportPNGParallel(ctx context.Context, opts ReportOptions, blocks []file
 		}
 	}
 
-	result := runParallelCapture(ctx, opts, blocks, preparer, out, true)
+	result := runParallelCapture(ctx, opts, blocks, preparer, out, func(file string, index int, png []byte) error {
+		return os.WriteFile(computeOutputPath(opts.Output, file, index, outputIsDir), png, 0o644)
+	})
 	if len(result.failures) > 0 {
 		return result.stopped
-	}
-
-	for _, c := range result.captures {
-		outputPath := computeOutputPath(opts.Output, c.file, c.index, outputIsDir)
-		if err := os.WriteFile(outputPath, c.png, 0o644); err != nil {
-			return err
-		}
 	}
 	return nil
 }
@@ -224,7 +223,7 @@ func runReportDocumentParallel(
 
 	slog.Info("parallel report capture begin", "format", reportFileName, "fileCount", len(blocks))
 
-	result := runParallelCapture(ctx, opts, blocks, preparer, out, false)
+	result := runParallelCapture(ctx, opts, blocks, preparer, out, nil)
 
 	slog.Info("parallel report capture done",
 		"captureCount", len(result.captures), "failureCount", len(result.failures))
