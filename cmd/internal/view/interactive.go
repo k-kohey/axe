@@ -200,6 +200,7 @@ func (b *browser) handleTreeKey(event *tcell.EventKey) *tcell.EventKey {
 			b.filter()
 			return nil
 		}
+	default:
 	}
 	return event
 }
@@ -311,6 +312,7 @@ func (b *browser) handleDetailKey(event *tcell.EventKey) *tcell.EventKey {
 			}
 			return nil
 		}
+	default:
 	}
 	return event
 }

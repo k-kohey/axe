@@ -49,7 +49,7 @@ func TestHTTPRejectsRequestsOfWebsites(t *testing.T) {
 			if tt.header != nil {
 				req.Header = tt.header
 			}
-			if got := do(t, req).StatusCode; got != tt.want {
+			if got := do(t, req).status; got != tt.want {
 				t.Errorf("status = %d, want %d", got, tt.want)
 			}
 			if calls := manager.recorded(); (len(calls) > 0) != (tt.want == http.StatusOK) {
@@ -62,7 +62,7 @@ func TestHTTPRejectsRequestsOfWebsites(t *testing.T) {
 // Who lets other machines connect may give the Mac any name.
 func TestHTTPAcceptsNamesFromTheNetwork(t *testing.T) {
 	t.Parallel()
-	req := httptest.NewRequest("GET", "http://mac.local:3977/v1/health", nil)
+	req := httptest.NewRequest(http.MethodGet, "http://mac.local:3977/v1/health", nil)
 	req = req.WithContext(context.WithValue(req.Context(), http.LocalAddrContextKey, &net.TCPAddr{IP: net.IPv4(192, 168, 1, 2), Port: 3977}))
 	rec := httptest.NewRecorder()
 	NewHTTPServer(newFakeManager(), "test").Handler().ServeHTTP(rec, req)

@@ -46,7 +46,7 @@ func TestHTTPRejectsWrongRequests(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			manager := newFakeManager()
-			if got := send(t, serveHTTP(t, manager), tt.method, tt.path, tt.body).StatusCode; got != tt.want {
+			if got := send(t, serveHTTP(t, manager), tt.method, tt.path, tt.body).status; got != tt.want {
 				t.Errorf("status = %d, want %d", got, tt.want)
 			}
 			if calls := manager.recorded(); len(calls) > 0 {
@@ -69,8 +69,8 @@ func TestHTTPActsOnTheSessionInThePath(t *testing.T) {
 			manager := newFakeManager()
 			body := `{"sessionId":"session-2","bundleId":"com.example.App","appPath":"/tmp/App.app","input":{"text":{"value":"a"}}}`
 			resp := send(t, serveHTTP(t, manager), "POST", "/v1/sessions/session-1/"+resource, body)
-			if got := manager.recorded(); resp.StatusCode != http.StatusOK || !reflect.DeepEqual(got, []any{want}) {
-				t.Errorf("status = %d, manager calls = %+v, want %+v", resp.StatusCode, got, want)
+			if got := manager.recorded(); resp.status != http.StatusOK || !reflect.DeepEqual(got, []any{want}) {
+				t.Errorf("status = %d, manager calls = %+v, want %+v", resp.status, got, want)
 			}
 		})
 	}

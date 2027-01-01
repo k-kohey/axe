@@ -16,7 +16,7 @@ func TestServeUntilTheContextEnds(t *testing.T) {
 	manager := newFakeManager()
 	s := startServing(t, manager)
 
-	if got := send(t, s.url, "GET", "/v1/health", "").StatusCode; got != http.StatusOK {
+	if got := send(t, s.url, "GET", "/v1/health", "").status; got != http.StatusOK {
 		t.Errorf("HTTP status = %d", got)
 	}
 	if resp, err := s.client.Health(t.Context(), &simulatorv1.HealthRequest{}); err != nil || resp.GetVersion() != "test-version" {
@@ -24,7 +24,7 @@ func TestServeUntilTheContextEnds(t *testing.T) {
 	}
 
 	s.stop()
-	receive(t, manager.shutdown)
+	_ = receive(t, manager.shutdown)
 	if err := receive(t, s.done); err != nil {
 		t.Errorf("Serve = %v", err)
 	}
@@ -128,7 +128,7 @@ func TestServeFailsWithOneOfItsServers(t *testing.T) {
 				t.Fatal(err)
 			}
 			_ = listenerOf(s).Close()
-			receive(t, manager.shutdown)
+			_ = receive(t, manager.shutdown)
 			if err := receive(t, s.done); err == nil {
 				t.Error("Serve reports no error")
 			}

@@ -294,12 +294,14 @@ func respond(w http.ResponseWriter, msg proto.Message, err error) {
 // writeAPIError answers with an error of GRPCServer.
 func writeAPIError(w http.ResponseWriter, err error) {
 	s := status.Convert(err)
-	code := http.StatusInternalServerError
+	var code int
 	switch s.Code() {
 	case codes.InvalidArgument:
 		code = http.StatusBadRequest
 	case codes.NotFound:
 		code = http.StatusNotFound
+	default:
+		code = http.StatusInternalServerError
 	}
 	writeError(w, code, errors.New(s.Message()))
 }

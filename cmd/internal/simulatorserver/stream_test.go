@@ -51,7 +51,8 @@ func TestHTTPEvents(t *testing.T) {
 	t.Parallel()
 	manager := newFakeManager()
 	manager.events <- eventCases[0].event
-	resp := send(t, serveHTTP(t, manager), "GET", "/v1/sessions/session-1/events", "")
+	resp := openStream(t, serveHTTP(t, manager)+"/v1/sessions/session-1/events")
+	defer func() { _ = resp.Body.Close() }()
 	if got := resp.Header.Get("Content-Type"); got != "text/event-stream" {
 		t.Errorf("content type = %q", got)
 	}
@@ -113,7 +114,8 @@ func TestHTTPVideo(t *testing.T) {
 		manager.frames <- simruntime.VideoFrame{JPEG: []byte(jpeg)}
 	}
 	close(manager.frames)
-	resp := send(t, serveHTTP(t, manager), "GET", "/v1/sessions/session-1/video", "")
+	resp := openStream(t, serveHTTP(t, manager)+"/v1/sessions/session-1/video")
+	defer func() { _ = resp.Body.Close() }()
 	mediaType, params, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	if err != nil || mediaType != "multipart/x-mixed-replace" {
 		t.Fatalf("content type = %q, %v", mediaType, err)
@@ -146,10 +148,12 @@ func TestGRPCVideo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	manager.frames <- simruntime.VideoFrame{SessionID: "session-1", JPEG: []byte("one"), Width: 2, Height: 3, Time: time.Unix(10, 250e6)}
-	want := &simulatorv1.VideoFrame{SessionId: "session-1", Jpeg: []byte("one"), Width: 2, Height: 3, TimestampUnixMs: 10250}
-	if got, err := stream.Recv(); err != nil || !proto.Equal(got, want) {
-		t.Errorf("frame = %v, %v, want %v", got, err, want)
+	for _, jpeg := range []string{"one", "two"} {
+		manager.frames <- simruntime.VideoFrame{SessionID: "session-1", JPEG: []byte(jpeg), Width: 2, Height: 3, Time: time.Unix(10, 250e6)}
+		want := &simulatorv1.VideoFrame{SessionId: "session-1", Jpeg: []byte(jpeg), Width: 2, Height: 3, TimestampUnixMs: 10250}
+		if got, err := stream.Recv(); err != nil || !proto.Equal(got, want) {
+			t.Errorf("frame = %v, %v, want %v", got, err, want)
+		}
 	}
 
 	close(manager.frames)
@@ -166,17 +170,29 @@ func TestHTTPStreamAnswersBeforeSomethingHappens(t *testing.T) {
 	for _, resource := range []string{"events", "video"} {
 		t.Run(resource, func(t *testing.T) {
 			t.Parallel()
-			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-			defer cancel()
-			req, err := http.NewRequestWithContext(ctx, "GET", serveHTTP(t, newFakeManager())+"/v1/sessions/session-1/"+resource, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if resp := do(t, req); resp.StatusCode != http.StatusOK {
+			resp := openStream(t, serveHTTP(t, newFakeManager())+"/v1/sessions/session-1/"+resource)
+			defer func() { _ = resp.Body.Close() }()
+			if resp.StatusCode != http.StatusOK {
 				t.Errorf("status = %d", resp.StatusCode)
 			}
 		})
 	}
+}
+
+// openStream gives up if the stream does not go on for too long.
+func openStream(t *testing.T, url string) *http.Response {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	t.Cleanup(cancel)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req) //nolint:gosec // the URL is that of a test server
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp
 }
 
 func TestStreamEndsWhenTheClientGoesAway(t *testing.T) {
@@ -230,6 +246,7 @@ func request(ctx context.Context, t *testing.T, method, url, body string) {
 		t.Fatal(err)
 	}
 	go func() {
+		//nolint:gosec // the URL is that of a test server
 		if resp, err := http.DefaultClient.Do(req); err == nil {
 			<-ctx.Done()
 			_ = resp.Body.Close()
@@ -255,7 +272,7 @@ func TestErrorsOfStreams(t *testing.T) {
 			url, client := serveHTTP(t, manager), dialGRPC(t, manager)
 
 			for _, resource := range []string{"events", "video"} {
-				if got := send(t, url, "GET", "/v1/sessions/session-1/"+resource, "").StatusCode; got != tt.wantHTTP {
+				if got := send(t, url, "GET", "/v1/sessions/session-1/"+resource, "").status; got != tt.wantHTTP {
 					t.Errorf("HTTP %s: status = %d, want %d", resource, got, tt.wantHTTP)
 				}
 			}

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -83,12 +84,18 @@ func writeFile(t *testing.T, path string, data []byte) {
 func inspect(t *testing.T, lldb *fakeLLDB) *inspector {
 	t.Helper()
 	t.Setenv("TMPDIR", t.TempDir())
+	var running sync.WaitGroup
+	t.Cleanup(running.Wait)
 	return &inspector{
 		app:         "App",
 		device:      "UDID",
 		findProcess: func(name, device string) (int, error) { return 42, nil },
-		runLLDB:     func(pid int, lines []string) (string, error) { return lldb.run(t, pid, lines) },
-		demangle:    func([]string) map[string]string { return map[string]string{"_TtMangled": "App.Root"} },
+		runLLDB: func(pid int, lines []string) (string, error) {
+			running.Add(1)
+			defer running.Done()
+			return lldb.run(t, pid, lines)
+		},
+		demangle: func([]string) map[string]string { return map[string]string{"_TtMangled": "App.Root"} },
 	}
 }
 

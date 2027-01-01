@@ -219,11 +219,11 @@ func TestOperations(t *testing.T) {
 			t.Parallel()
 			manager := newFakeManager()
 			resp := send(t, serveHTTP(t, manager), op.method, op.path, op.body)
-			if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "application/json" {
-				t.Fatalf("status = %d, content type = %q", resp.StatusCode, resp.Header.Get("Content-Type"))
+			if resp.status != http.StatusOK || resp.header.Get("Content-Type") != "application/json" {
+				t.Fatalf("status = %d, content type = %q", resp.status, resp.header.Get("Content-Type"))
 			}
 			got := op.want.ProtoReflect().New().Interface()
-			if err := protojson.Unmarshal(readBody(t, resp), got); err != nil {
+			if err := protojson.Unmarshal(resp.body, got); err != nil {
 				t.Fatal(err)
 			}
 			check(t, manager, got)
@@ -259,11 +259,11 @@ func TestErrorsOfTheManagerReachTheClient(t *testing.T) {
 
 				resp := send(t, serveHTTP(t, manager), op.method, op.path, op.body)
 				body := struct{ Error string }{}
-				if err := json.Unmarshal(readBody(t, resp), &body); err != nil {
+				if err := json.Unmarshal(resp.body, &body); err != nil {
 					t.Error(err)
 				}
-				if resp.StatusCode != tt.wantHTTP || body.Error != tt.err.Error() {
-					t.Errorf("HTTP status = %d, error = %q", resp.StatusCode, body.Error)
+				if resp.status != tt.wantHTTP || body.Error != tt.err.Error() {
+					t.Errorf("HTTP status = %d, error = %q", resp.status, body.Error)
 				}
 				_, err := op.call(t.Context(), dialGRPC(t, manager))
 				if got := status.Convert(err); got.Code() != tt.wantGRPC || got.Message() != tt.err.Error() {
@@ -294,8 +294,8 @@ func TestLaunchRejectsVariablesForSimctl(t *testing.T) {
 	manager := newFakeManager()
 	resp := send(t, serveHTTP(t, manager), "POST", "/v1/sessions/session-1/launch",
 		`{"bundleId":"com.example.App","env":{"SIMCTL_CHILD_FOO":"bar","DEVELOPER_DIR":"/tmp/evil"}}`)
-	if resp.StatusCode != http.StatusBadRequest {
-		t.Errorf("HTTP status = %d", resp.StatusCode)
+	if resp.status != http.StatusBadRequest {
+		t.Errorf("HTTP status = %d", resp.status)
 	}
 	_, err := dialGRPC(t, manager).LaunchApp(t.Context(), &simulatorv1.LaunchAppRequest{
 		SessionId: "session-1", BundleId: "com.example.App", Env: map[string]string{"DEVELOPER_DIR": "/tmp/evil"},
@@ -313,7 +313,7 @@ func TestHealth(t *testing.T) {
 	want := &simulatorv1.HealthResponse{Status: "ok", Version: "test-version"}
 
 	got := &simulatorv1.HealthResponse{}
-	if err := protojson.Unmarshal(readBody(t, send(t, serveHTTP(t, newFakeManager()), "GET", "/v1/health", "")), got); err != nil {
+	if err := protojson.Unmarshal(send(t, serveHTTP(t, newFakeManager()), "GET", "/v1/health", "").body, got); err != nil {
 		t.Fatal(err)
 	}
 	if !proto.Equal(got, want) {
@@ -349,7 +349,13 @@ func serveHTTP(t *testing.T, manager *fakeManager) string {
 	return server.URL
 }
 
-func send(t *testing.T, url, method, path, body string) *http.Response {
+type response struct {
+	status int
+	header http.Header
+	body   []byte
+}
+
+func send(t *testing.T, url, method, path, body string) response {
 	t.Helper()
 	req, err := http.NewRequestWithContext(t.Context(), method, url+path, strings.NewReader(body))
 	if err != nil {
@@ -358,23 +364,18 @@ func send(t *testing.T, url, method, path, body string) *http.Response {
 	return do(t, req)
 }
 
-func do(t *testing.T, req *http.Request) *http.Response {
+func do(t *testing.T, req *http.Request) response {
 	t.Helper()
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := http.DefaultClient.Do(req) //nolint:gosec // the URL is that of a test server
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = resp.Body.Close() })
-	return resp
-}
-
-func readBody(t *testing.T, resp *http.Response) []byte {
-	t.Helper()
-	data, err := io.ReadAll(resp.Body)
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return data
+	return response{resp.StatusCode, resp.Header, body}
 }
 
 func dialGRPC(t *testing.T, manager *fakeManager) simulatorv1.SimulatorServiceClient {
