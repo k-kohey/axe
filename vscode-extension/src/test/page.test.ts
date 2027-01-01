@@ -1,0 +1,642 @@
+// The page that shows the previews: in VS Code with the extension behind it, and in a browser with
+// bridge.js and axe itself.
+import * as assert from "node:assert";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { type DOMWindow, JSDOM, VirtualConsole } from "jsdom";
+import type { Event } from "../protocol";
+import { parseMessage } from "../simulatorWebview";
+import { waitFor } from "./waitFor";
+
+const extension = path.resolve(__dirname, "..", "..");
+const html = fs.readFileSync(
+	path.join(extension, "media", "simulator.html"),
+	"utf-8",
+);
+const bridge = fs.readFileSync(
+	path.join(extension, "../cmd/internal/preview/web/bridge.js"),
+	"utf-8",
+);
+
+/** Runs the page. Errors of its scripts fail the test. */
+function load(source: string, prepare: (window: DOMWindow) => void): Page {
+	const virtualConsole = new VirtualConsole();
+	virtualConsole.on("jsdomError", (err) => {
+		throw err;
+	});
+	const { window } = new JSDOM(source, {
+		runScripts: "dangerously",
+		pretendToBeVisual: true,
+		url: "http://127.0.0.1:8123/",
+		virtualConsole,
+		beforeParse: prepare,
+	});
+	return new Page(window);
+}
+
+/** What the user sees and does. */
+class Page {
+	constructor(readonly window: DOMWindow) {}
+
+	get document(): Document {
+		return this.window.document;
+	}
+
+	find<T extends HTMLElement = HTMLElement>(selector: string): T {
+		const element = this.document.querySelector<T>(selector);
+		assert.ok(element, `there is no ${selector}`);
+		return element;
+	}
+
+	isVisible(selector: string): boolean {
+		const element = this.find(selector);
+		return !element.hidden && element.style.display !== "none";
+	}
+
+	/** The label under the preview. */
+	get label(): string {
+		return this.find(".status-mini").textContent ?? "";
+	}
+
+	mouse(type: string, x: number, y: number): void {
+		const image = this.find(".preview-image");
+		image.getBoundingClientRect = () =>
+			({ left: 10, top: 20, width: 100, height: 200 }) as DOMRect;
+		const { MouseEvent } = this.window;
+		image.dispatchEvent(
+			new MouseEvent(type, { clientX: x, clientY: y, cancelable: true }),
+		);
+	}
+
+	touch(): void {
+		this.mouse("mousedown", 10, 20);
+		this.mouse("mouseup", 10, 20);
+	}
+
+	/** Presses a key as the browser does: a character goes into the field with the focus. */
+	press(key: string, init: KeyboardEventInit = {}): void {
+		const { KeyboardEvent } = this.window;
+		const event = new KeyboardEvent("keydown", {
+			key,
+			bubbles: true,
+			cancelable: true,
+			...init,
+		});
+		(this.document.activeElement ?? this.document.body).dispatchEvent(event);
+		if (!event.defaultPrevented && key.length === 1 && !init.metaKey) {
+			this.insert(key);
+		}
+	}
+
+	/** Puts text into the field with the focus, as the browser does for a key or the clipboard. */
+	insert(text: string, isComposing = false): void {
+		const field = this.document.activeElement;
+		if (!(field instanceof this.window.HTMLTextAreaElement)) return;
+		field.value = isComposing ? text : field.value + text;
+		const { InputEvent } = this.window;
+		field.dispatchEvent(
+			new InputEvent("input", { bubbles: true, isComposing }),
+		);
+	}
+
+	compose(type: "compositionstart" | "compositionend"): void {
+		const { CompositionEvent } = this.window;
+		this.document.activeElement?.dispatchEvent(
+			new CompositionEvent(type, { bubbles: true }),
+		);
+	}
+
+	click(selector: string): void {
+		const { MouseEvent } = this.window;
+		const button = this.find(selector);
+		button.focus();
+		button.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+	}
+
+	choose(title: RegExp, label: string): void {
+		const menu = this.menu(title);
+		const option = [...menu.options].find((o) => o.text === label);
+		assert.ok(
+			option,
+			`${label} is not in ${[...menu.options].map((o) => o.text)}`,
+		);
+		menu.focus();
+		menu.value = option.value;
+		menu.dispatchEvent(new this.window.Event("change", { bubbles: true }));
+	}
+
+	menu(title: RegExp): HTMLSelectElement {
+		const menus = [...this.document.querySelectorAll("select")];
+		const menu = menus.find((m) => title.test(m.title));
+		assert.ok(menu, `no menu ${title}`);
+		return menu;
+	}
+}
+
+const running = (diagnostic = "") => ({
+	streamStatus: { phase: "running", diagnostic },
+});
+const status = (phase: string, diagnostic = "") => ({
+	streamStatus: { phase, diagnostic },
+});
+const frame = (data = "AAAA") => ({ frame: { device: "", file: "", data } });
+
+suite("simulator.html", () => {
+	/** Opens the page in VS Code with one card. */
+	function openCard() {
+		const sent: unknown[] = [];
+		const page = load(html, (window) => {
+			window.acquireVsCodeApi = () => ({
+				postMessage: (message: unknown) =>
+					sent.push(JSON.parse(JSON.stringify(message))),
+			});
+		});
+		const post = (message: object) =>
+			page.window.dispatchEvent(
+				new page.window.MessageEvent("message", { data: message }),
+			);
+		const add = (streamId: string) =>
+			post({ type: "addCard", streamId, fileName: "HogeView.swift" });
+		const show = (event: Omit<Event, "streamId">, streamId = "a") =>
+			post({ type: "event", event: { streamId, ...event } });
+		add("a");
+		return { page, sent, post, add, show };
+	}
+
+	test("a failed build keeps the previous preview on screen, and tells why", () => {
+		const { page, show } = openCard();
+		show(running());
+		show(frame());
+		assert.strictEqual(page.label, "LIVE");
+		assert.ok(!page.isVisible(".diagnostic"));
+
+		show(status("building"));
+		assert.ok(!page.isVisible(".device-frame"));
+		show(frame());
+
+		const error = "HogeView.swift:5: error: <b>no such</b> module";
+		show(status("build_failed", error));
+		show(frame());
+		assert.ok(page.isVisible(".device-frame"));
+		assert.match(page.label, /Build failed. Showing the previous preview/);
+		assert.strictEqual(page.find(".diagnostic").textContent, error);
+		assert.ok(page.isVisible(".diagnostic"));
+		assert.ok(!page.find(".status-mini").classList.contains("loading"));
+
+		show(running());
+		show(frame());
+		assert.strictEqual(page.label, "LIVE");
+		assert.ok(!page.isVisible(".diagnostic"));
+		assert.ok(!page.find(".status-mini").classList.contains("failed"));
+	});
+
+	test("a failed build at launch waits for the first frame", () => {
+		const { page, show } = openCard();
+		show(status("build_failed"));
+		assert.ok(!page.isVisible(".device-frame"));
+		assert.ok(page.isVisible(".status-overlay"));
+		show(frame());
+		assert.ok(page.isVisible(".device-frame"));
+		assert.ok(!page.isVisible(".status-overlay"));
+	});
+
+	test("an app that cannot show the preview stays on screen with the reason", () => {
+		const { page, show } = openCard();
+		show(running());
+		show(frame());
+		show(running("HogeModel is missing"));
+		assert.ok(page.isVisible(".device-frame"));
+		show(frame());
+		assert.strictEqual(page.label, "The preview has a problem.");
+		assert.match(page.find(".diagnostic").textContent ?? "", /HogeModel/);
+	});
+
+	test("the end of a stream replaces the preview for good", () => {
+		const { page, show } = openCard();
+		const stopped = (diagnostic: string) => ({
+			streamStopped: {
+				reason: "build_error",
+				message: "Build failed",
+				diagnostic,
+			},
+		});
+		show(status("building"));
+		show(frame());
+		show(stopped("error: no such module"));
+		show(frame()); // was already on its way
+		show(running());
+		assert.strictEqual(page.label, "Error: Build failed");
+		assert.match(page.find(".diagnostic").textContent ?? "", /no such module/);
+		assert.ok(!page.isVisible(".device-frame"));
+		assert.ok(page.isVisible(".status-overlay"));
+		const overlay = page.find(".status-overlay");
+		assert.ok(overlay.classList.contains("failed"), "hides the spinner");
+
+		const other = openCard();
+		other.show(stopped(""));
+		assert.ok(!other.page.isVisible(".diagnostic"), "nothing to add");
+	});
+
+	test("the same picture is not decoded again", () => {
+		const { page, show } = openCard();
+		let changes = 0;
+		const image = page.find<HTMLImageElement>(".preview-image");
+		let src = "";
+		Object.defineProperty(image, "src", {
+			get: () => src,
+			set: (value) => {
+				src = value;
+				changes++;
+			},
+		});
+		for (const data of ["AAAA", "AAAA", "BBBB"]) show(frame(data));
+		assert.strictEqual(changes, 2);
+	});
+
+	test("a card goes on to another file", () => {
+		const { page, post, show } = openCard();
+		assert.ok(!page.isVisible(".btn-next"));
+		show({ streamStarted: { previewCount: 2 } });
+		assert.ok(page.isVisible(".btn-next"));
+		post({ type: "setFile", streamId: "a", fileName: "FugaView.swift" });
+		show({ streamStarted: { previewCount: 1 } });
+		assert.strictEqual(page.find(".file-name").textContent, "FugaView.swift");
+		assert.ok(!page.isVisible(".btn-next"));
+	});
+
+	test("says when input does not reach the app", () => {
+		const { page, show } = openCard();
+		show({ inputStatus: { error: "no text field has the focus" } });
+		assert.ok(page.isVisible(".input-error"));
+		assert.match(page.find(".input-error").textContent ?? "", /no text field/);
+		show({ inputStatus: { error: "" } });
+		assert.ok(!page.isVisible(".input-error"));
+
+		show({ inputStatus: { error: "no text field has the focus" } });
+		show(running());
+		assert.ok(!page.isVisible(".input-error"), "is about another screen");
+	});
+
+	test("the extension understands what the page sends", async () => {
+		const { page, sent } = openCard();
+		const streamId = "a";
+		for (const name of ["remove", "device", "rebuild", "next"]) {
+			page.click(`.btn-${name}`);
+		}
+		page.mouse("mousemove", 10, 20); // no button pressed
+		page.mouse("mousedown", 60, 70);
+		page.mouse("mousemove", 35, 120);
+		page.mouse("mousemove", 36, 121); // same frame
+		await waitFor("the move", () => sent.length === 6);
+		page.mouse("mouseup", 110, 20);
+		page.mouse("mouseleave", 500, 20); // already up
+		page.mouse("mousedown", 10, 20);
+		page.mouse("mouseleave", 500, -5);
+		page.press("a");
+
+		assert.deepStrictEqual(sent.map(parseMessage), [
+			{ type: "removeStream", streamId },
+			{ type: "changeDevice", streamId },
+			{ type: "forceRebuild", streamId },
+			{ type: "nextPreview", streamId },
+			{ type: "touchDown", streamId, x: 0.5, y: 0.25 },
+			{ type: "touchMove", streamId, x: 0.25, y: 0.5 },
+			{ type: "touchUp", streamId, x: 1, y: 0 },
+			{ type: "touchDown", streamId, x: 0, y: 0 },
+			{ type: "touchUp", streamId, x: 1, y: 0 },
+			{ type: "text", streamId, value: "a" },
+		]);
+	});
+
+	suite("typing", () => {
+		const typed = (sent: unknown[]) =>
+			sent
+				.map(parseMessage)
+				.flatMap((m) => (m?.type === "text" ? [[m.streamId, m.value]] : []));
+
+		test("sends keys and pasted text", () => {
+			const { page, sent } = openCard();
+			page.press("b"); // before any click
+			page.touch();
+			page.press("Enter");
+			page.press("Backspace");
+			page.insert("日本 a");
+			for (const key of ["Shift", "Tab", "Escape", "ArrowLeft"])
+				page.press(key);
+			page.press("c", { metaKey: true });
+			assert.deepStrictEqual(typed(sent), [
+				["a", "b"],
+				["a", "\n"],
+				["a", "\b"],
+				["a", "日本 a"],
+			]);
+		});
+
+		// Chrome ends with an input event before compositionend, Safari can send one after it.
+		for (const [browser, isLate] of [
+			["Chrome", false],
+			["Safari", true],
+		] as const) {
+			test(`waits for the input method in ${browser}`, () => {
+				const { page, sent } = openCard();
+				page.touch();
+				const field = page.find("#typing");
+				page.press("k", { keyCode: 229 } as KeyboardEventInit);
+				page.find<HTMLTextAreaElement>("#typing").value = "";
+				sent.length = 0;
+				page.compose("compositionstart");
+				page.insert("か", true);
+				page.press("Backspace", { isComposing: true });
+				page.insert("漢字", true);
+				assert.ok(field.classList.contains("composing"), "shows the text");
+				assert.deepStrictEqual(typed(sent), []);
+				page.press("Enter", { isComposing: true });
+				page.compose("compositionend");
+				if (isLate) {
+					page.insert("");
+					page.press("Enter", { keyCode: 229 } as KeyboardEventInit);
+				}
+				assert.deepStrictEqual(typed(sent), [["a", "漢字"]]);
+				assert.ok(!field.classList.contains("composing"));
+			});
+		}
+
+		test("goes to the card that the user touched last", () => {
+			const { page, sent, post, add } = openCard();
+			add("b");
+			page.press("1");
+			const [, second] = page.document.querySelectorAll(".preview-image");
+			second.dispatchEvent(new page.window.MouseEvent("mousedown"));
+			page.press("2");
+			post({ type: "removeCard", streamId: "b" });
+			page.press("3");
+			assert.deepStrictEqual(typed(sent), [
+				["a", "1"],
+				["b", "2"],
+				["a", "3"],
+			]);
+		});
+
+		test("goes on after a click on a button, which keeps its keys", () => {
+			const { page, sent } = openCard();
+			page.click(".btn-rebuild");
+			page.press("a");
+			page.find(".btn-rebuild").focus();
+			page.press("Enter");
+			page.press(" ");
+			assert.deepStrictEqual(typed(sent), [["a", "a"]]);
+		});
+	});
+});
+
+suite("bridge.js", () => {
+	const files = [
+		{ path: "/app/HogeView.swift", name: "HogeView.swift" },
+		{ path: "/app/Piyo/PiyoView.swift", name: "Piyo/PiyoView.swift" },
+	];
+	const runtime = (version: string) => ({
+		identifier: `iOS-${version}`,
+		name: `iOS ${version}`,
+	});
+	const devices = [
+		{
+			identifier: "iPhone-17",
+			name: "iPhone 17",
+			runtimes: [runtime("9.3"), runtime("26.0")],
+		},
+		{ identifier: "iPad", name: "iPad", runtimes: [runtime("26.0")] },
+	];
+	const noCard = {
+		streamId: "",
+		file: "",
+		deviceType: "iPhone-17",
+		runtime: "iOS-26.0",
+		deviceName: "iPhone 17",
+	};
+	const hoge = { ...noCard, streamId: "a", file: files[0].path };
+
+	/** Opens the page in a browser. The test plays axe. */
+	async function open(
+		different: Record<string, { status?: number; body: unknown }> = {},
+	) {
+		const answers: typeof different = {
+			files: { body: files },
+			devices: { body: devices },
+			commands: { status: 204, body: "" },
+			...different,
+		};
+		const requests: string[] = [];
+		const commands: unknown[] = [];
+		const problems: unknown[][] = [];
+		let source: EventTarget & Record<string, unknown>;
+		const page = load(
+			html.replace("<head>", () => `<head><script>${bridge}</script>`),
+			(window) => {
+				window.console.error = (...args: unknown[]) => problems.push(args);
+				window.EventSource = class extends window.EventTarget {
+					constructor(url: string) {
+						super();
+						requests.push(url);
+						source = this as unknown as typeof source;
+					}
+				};
+				const fetch = async (url: string, init?: { body: string }) => {
+					requests.push(url);
+					const { status = 200, body } = answers[url];
+					if (status === 0) throw new Error("connection refused");
+					if (init && status === 204) {
+						commands.push(...init.body.split("\n").map((l) => JSON.parse(l)));
+					}
+					const text = typeof body === "string" ? body : JSON.stringify(body);
+					return { ok: status < 400, status, text: async () => text };
+				};
+				Object.assign(window, { fetch });
+			},
+		);
+		await waitFor("the page to connect", () => requests.length);
+		const message = (type: string, data: unknown) =>
+			new page.window.MessageEvent(type, { data: JSON.stringify(data) });
+		const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
+		return {
+			page,
+			answers,
+			requests,
+			commands,
+			problems,
+			settle,
+			showCard: (card: object) => source.dispatchEvent(message("card", card)),
+			show: (event: object) =>
+				(source.onmessage as (e: unknown) => void)(message("message", event)),
+			disconnect: () => (source.onerror as () => void)(),
+			chosen: (title: RegExp) => page.menu(title).selectedOptions[0]?.text,
+			notice: () => page.find(".notice").textContent,
+		};
+	}
+
+	async function openHoge() {
+		const browser = await open();
+		browser.showCard(hoge);
+		await browser.settle();
+		return browser;
+	}
+
+	test("shows the preview without waiting for the menus", async () => {
+		const { page, requests, showCard, show, settle, chosen } = await open();
+		assert.strictEqual(requests[0], "events");
+		showCard(hoge);
+		show({ streamId: "a", ...running() });
+		show({ streamId: "a", ...frame() });
+		assert.strictEqual(page.label, "LIVE");
+		assert.strictEqual(page.find(".device-name").textContent, "iPhone 17");
+		assert.strictEqual(chosen(/File/), "HogeView.swift");
+
+		await settle();
+		assert.strictEqual(chosen(/File/), "HogeView.swift");
+		assert.strictEqual(chosen(/Device/), "iPhone 17 (iOS 26.0)");
+		const groups = [...page.menu(/Device/).children].map((group) => [
+			(group as HTMLOptGroupElement).label,
+			group.children.length,
+		]);
+		assert.deepStrictEqual(groups, [
+			["iOS 26.0", 2],
+			["iOS 9.3", 1],
+		]);
+	});
+
+	test("starts with the choice of a file", async () => {
+		const { page, commands, showCard, settle, chosen } = await open();
+		showCard(noCard);
+		await settle();
+		assert.strictEqual(page.document.querySelector(".card"), null);
+		assert.strictEqual(chosen(/File/), "Choose a file…");
+
+		page.choose(/Device/, "iPad (iOS 26.0)"); // for the file to come
+		page.choose(/File/, "Piyo/PiyoView.swift");
+		await settle();
+		assert.deepStrictEqual(commands, [
+			{
+				addStream: {
+					file: files[1].path,
+					deviceType: "iPad",
+					runtime: "iOS-26.0",
+				},
+			},
+		]);
+	});
+
+	test("another file goes on in the same stream, another device needs a new one", async () => {
+		const { page, commands, showCard, settle } = await openHoge();
+		page.choose(/File/, "Piyo/PiyoView.swift");
+		showCard({ ...hoge, file: files[1].path });
+		assert.strictEqual(page.find(".file-name").textContent, "PiyoView.swift");
+		page.choose(/Device/, "iPhone 17 (iOS 9.3)");
+		await settle();
+		const file = files[1].path;
+		assert.deepStrictEqual(commands, [
+			{ streamId: "a", switchFile: { file } },
+			{ addStream: { file, deviceType: "iPhone-17", runtime: "iOS-9.3" } },
+		]);
+
+		showCard({ ...hoge, streamId: "b", file, deviceName: "iPad" });
+		const cards = [...page.document.querySelectorAll<HTMLElement>(".card")];
+		assert.deepStrictEqual(
+			cards.map((c) => c.dataset.streamId),
+			["b"],
+		);
+		page.press("a");
+		await settle();
+		assert.deepStrictEqual(commands.slice(2), [
+			{ streamId: "b", input: { text: { value: "a" } } },
+		]);
+	});
+
+	test("touches and buttons reach axe in order", async () => {
+		const { page, commands, settle } = await openHoge();
+		page.touch();
+		page.click(".btn-next");
+		page.click(".btn-rebuild");
+		await settle();
+		const streamId = "a";
+		assert.deepStrictEqual(commands, [
+			{ streamId, input: { touchDown: { x: 0, y: 0 } } },
+			{ streamId, input: { touchUp: { x: 0, y: 0 } } },
+			{ streamId, nextPreview: {} },
+			{ streamId, forceRebuild: {} },
+		]);
+	});
+
+	test("a choice that axe does not accept is undone", async () => {
+		const { page, answers, settle, chosen, notice } = await openHoge();
+		answers.commands = { status: 503, body: "the preview is busy, try again" };
+		page.choose(/File/, "Piyo/PiyoView.swift");
+		await settle();
+		assert.strictEqual(chosen(/File/), "HogeView.swift");
+		assert.match(notice() ?? "", /busy/);
+
+		answers.commands = { status: 204, body: "" };
+		page.touch();
+		await settle();
+		assert.strictEqual(notice(), "");
+
+		answers.commands = { status: 404, body: "replaced" };
+		page.touch();
+		await settle();
+		assert.strictEqual(notice(), "", "nothing that the user can do about");
+
+		answers.commands = { status: 0, body: "" };
+		page.choose(/Device/, "iPad (iOS 26.0)");
+		await settle();
+		assert.strictEqual(chosen(/Device/), "iPhone 17 (iOS 26.0)");
+	});
+
+	test("says when axe is gone, and goes on when it is back", async () => {
+		const { page, showCard, show, disconnect, notice } = await openHoge();
+		show({ streamId: "a", ...frame() });
+		disconnect();
+		assert.match(notice() ?? "", /does not answer/);
+		assert.ok(page.isVisible(".device-frame"));
+		showCard(hoge);
+		assert.strictEqual(notice(), "");
+		assert.strictEqual(page.document.querySelectorAll(".card").length, 1);
+	});
+
+	test("new files appear when the user comes back", async () => {
+		const { page, answers, requests, settle, chosen } = await openHoge();
+		const comeBack = async () => {
+			page.window.dispatchEvent(new page.window.Event("focus"));
+			await settle();
+		};
+		const [first] = page.menu(/File/).options;
+		await comeBack();
+		assert.strictEqual(page.menu(/File/).options[0], first, "nothing is new");
+
+		const fuga = { path: "/app/FugaView.swift", name: "FugaView.swift" };
+		answers.files.body = [fuga];
+		await comeBack();
+		const names = [...page.menu(/File/).options].map((o) => o.text);
+		assert.deepStrictEqual(names, [
+			"Choose a file…",
+			"FugaView.swift",
+			"HogeView.swift",
+		]);
+		assert.strictEqual(chosen(/File/), "HogeView.swift");
+		assert.strictEqual(requests.filter((r) => r === "devices").length, 1);
+	});
+
+	test("asks for the devices again if that failed", async () => {
+		const { page, answers, showCard, settle, chosen, problems } = await open({
+			devices: { status: 500, body: "simctl is not there" },
+			files: { body: [] },
+		});
+		showCard(noCard);
+		await settle();
+		assert.match(String(problems), /simctl is not there/);
+		assert.strictEqual(chosen(/Device/), "iPhone 17");
+		assert.strictEqual(chosen(/File/), "No file with #Preview found");
+
+		answers.devices = { body: devices };
+		page.window.dispatchEvent(new page.window.Event("focus"));
+		await settle();
+		assert.strictEqual(chosen(/Device/), "iPhone 17 (iOS 26.0)");
+	});
+});

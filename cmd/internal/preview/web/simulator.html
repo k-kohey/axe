@@ -109,7 +109,7 @@
       animation: spin 0.8s linear infinite;
     }
     .card .status-overlay.failed .spinner { display: none; }
-    .card .status-overlay.failed .status-text { white-space: pre-wrap; }
+    .card .status-text { padding: 0 12px; overflow-wrap: anywhere; }
     @keyframes spin { to { transform: rotate(360deg); } }
     .card .card-info {
       padding: 8px 12px; display: flex; flex-direction: column; gap: 2px;
@@ -126,6 +126,22 @@
       animation: statusPulse 1.1s ease-in-out infinite;
     }
     .card .status-mini.failed { color: #e88; }
+    .card .diagnostic {
+      flex: 0 1 auto;
+      max-height: 30%;
+      min-height: 3em;
+      margin: 0; padding: 8px 12px;
+      overflow: auto;
+      background: #1a1a1a; color: #e8b0b0;
+      font: 11px/1.4 ui-monospace, Menlo, monospace;
+      white-space: pre-wrap; overflow-wrap: anywhere;
+    }
+    .card .input-error {
+      color: #e88; font-size: 11px;
+      display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+      overflow: hidden; overflow-wrap: anywhere;
+    }
+    [hidden] { display: none !important; }
     @keyframes statusPulse {
       0% { opacity: 0.45; }
       50% { opacity: 1; }
@@ -140,10 +156,22 @@
     }
     .card .card-actions button:hover { background: #4c4c4c; }
     .card .card-actions .btn-remove { margin-left: auto; color: #e88; }
+
+    /* Takes what the user types. An input method shows its text here before it is complete. */
+    #typing {
+      position: fixed; left: 50%; bottom: 12px; transform: translateX(-50%);
+      width: min(90%, 320px); height: 2.2em; padding: 4px 8px;
+      background: #3c3c3c; color: #eee; border: 1px solid #666; border-radius: 4px;
+      font: 14px -apple-system, BlinkMacSystemFont, sans-serif;
+      resize: none; overflow: hidden;
+      opacity: 0; pointer-events: none;
+    }
+    #typing.composing { opacity: 1; }
   </style>
 </head>
 <body>
   <div class="grid" id="grid"></div>
+  <textarea id="typing" tabindex="-1" aria-label="Text for the app" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
 
   <template id="card-template">
     <div class="card">
@@ -155,15 +183,17 @@
           </div>
         </div>
       </div>
+      <pre class="diagnostic" hidden></pre>
       <div class="card-info">
         <span class="device-name"></span>
         <span class="file-name"></span>
         <span class="status-mini loading">INITIALIZING...</span>
+        <span class="input-error" hidden></span>
       </div>
       <div class="card-actions">
         <button class="btn-device">Device</button>
         <button class="btn-rebuild">Rebuild</button>
-        <!-- Hidden by default; shown via showNextButton message when previewCount > 1. -->
+        <!-- Shown if the file has several previews. -->
         <button class="btn-next" style="display:none">Next</button>
         <button class="btn-remove">&times;</button>
       </div>
@@ -174,6 +204,7 @@
     const vscode = acquireVsCodeApi();
     const grid = document.getElementById('grid');
     const cardTemplate = document.getElementById('card-template');
+    const typing = document.getElementById('typing');
 
     // Track per-card drag state.
     const dragStates = {};
@@ -223,7 +254,8 @@
       if (device) device.style.display = '';
     }
 
-    function showStatus(streamId, label, failed) {
+    /** Shows what goes on, or with failed, what is wrong. The details of that come from a compiler, say. */
+    function showStatus(streamId, label, failed, details) {
       const text = queryCard(streamId, '.status-text');
       if (text) text.textContent = label;
       const overlay = queryCard(streamId, '.status-overlay');
@@ -234,6 +266,11 @@
         mini.classList.toggle('loading', !failed);
         mini.classList.toggle('failed', failed);
       }
+      const diagnostic = queryCard(streamId, '.diagnostic');
+      if (diagnostic) {
+        diagnostic.textContent = details || '';
+        diagnostic.hidden = !details;
+      }
       ensureStableButtons(streamId);
     }
 
@@ -242,6 +279,60 @@
       if (frame) frame.style.display = 'none';
       const overlay = queryCard(streamId, '.status-overlay');
       if (overlay) overlay.style.display = '';
+    }
+
+    function showFrame(streamId, data) {
+      const img = queryCard(streamId, '.preview-image');
+      if (!img) return;
+      // Most frames are equal to the one before. To decode them again would keep the browser busy.
+      const src = 'data:image/jpeg;base64,' + data;
+      if (img.src !== src) img.src = src;
+      const frame = queryCard(streamId, '.device-frame');
+      if (frame) frame.style.display = '';
+      const overlay = queryCard(streamId, '.status-overlay');
+      if (overlay) overlay.style.display = 'none';
+      const mini = queryCard(streamId, '.status-mini');
+      if (mini && mini.textContent === 'Launching app...') {
+        mini.textContent = 'LIVE';
+        mini.classList.remove('loading');
+      }
+      ensureStableButtons(streamId);
+    }
+
+    /** Shows an event of axe, as preview.proto describes them. */
+    function handleEvent({ streamId, frame, streamStarted, streamStatus, streamStopped, inputStatus }) {
+      const card = queryCard(streamId);
+      // A frame can still follow the end of its stream. It would hide why the stream has ended.
+      if (!card || card.dataset.stopped) return;
+      if (frame) {
+        showFrame(streamId, frame.data);
+      } else if (streamStarted) {
+        card.querySelector('.btn-next').style.display = streamStarted.previewCount > 1 ? '' : 'none';
+      } else if (streamStatus) {
+        const { phase, diagnostic } = streamStatus;
+        showInputError(streamId, ''); // was about what the app has shown before
+        // Then nothing is in progress, and the app keeps running with what it could show last.
+        const failed = phase === 'build_failed' || Boolean(diagnostic);
+        const label = failed && phase === 'running' ? 'The preview has a problem.' : phaseLabel(phase);
+        showStatus(streamId, label, failed, diagnostic);
+        if (!failed) hideFrame(streamId);
+      } else if (streamStopped) {
+        card.dataset.stopped = 'true';
+        const { reason, message, diagnostic } = streamStopped;
+        const text = [message || reason, diagnostic].filter(Boolean).join('\n');
+        const [summary] = text.split('\n', 1);
+        showStatus(streamId, 'Error: ' + summary, true, summary === text ? '' : text);
+        hideFrame(streamId);
+      } else if (inputStatus) {
+        showInputError(streamId, inputStatus.error);
+      }
+    }
+
+    function showInputError(streamId, error) {
+      const line = queryCard(streamId, '.input-error');
+      line.textContent = error ? 'Input does not reach the app: ' + error : '';
+      line.title = error; // the line can be too short for it
+      line.hidden = !error;
     }
 
     window.addEventListener('message', (e) => {
@@ -269,40 +360,9 @@
           delete dragStates[msg.streamId];
           break;
         }
-        case 'frame': {
-          const img = queryCard(msg.streamId, '.preview-image');
-          if (img) {
-            img.src = 'data:image/jpeg;base64,' + msg.data;
-            const frame = queryCard(msg.streamId, '.device-frame');
-            if (frame) frame.style.display = '';
-            const overlay = queryCard(msg.streamId, '.status-overlay');
-            if (overlay) overlay.style.display = 'none';
-            const mini = queryCard(msg.streamId, '.status-mini');
-            if (mini && mini.textContent === 'Launching app...') {
-              mini.textContent = 'LIVE';
-              mini.classList.remove('loading');
-            }
-            ensureStableButtons(msg.streamId);
-          }
+        case 'event':
+          handleEvent(msg.event);
           break;
-        }
-        case 'status': {
-          // After a failed build nothing is in progress, and the previous preview keeps running.
-          const failed = msg.phase === 'build_failed';
-          showStatus(msg.streamId, phaseLabel(msg.phase), failed);
-          if (!failed) hideFrame(msg.streamId);
-          break;
-        }
-        case 'error': {
-          showStatus(msg.streamId, msg.text, true);
-          hideFrame(msg.streamId);
-          break;
-        }
-        case 'showNextButton': {
-          const btn = queryCard(msg.streamId, '.btn-next');
-          if (btn) btn.style.display = msg.visible ? '' : 'none';
-          break;
-        }
       }
     });
 
@@ -312,6 +372,8 @@
       // Touch events with streamId.
       img.addEventListener('mousedown', (e) => {
         e.preventDefault();
+        typingStreamId = streamId;
+        focusTyping();
         dragStates[streamId] = { moveScheduled: false };
         const { x, y } = normalizedCoords(e, img);
         vscode.postMessage({ type: 'touchDown', streamId, x, y });
@@ -354,16 +416,50 @@
       });
     }
 
-    // Global keypress → send to all cards.
-    // Future improvement: track which card has focus and send input only to that card.
-    // Currently broadcasts to all streams because per-card focus management is out of scope.
-    document.addEventListener('keypress', (e) => {
-      if (e.key.length === 1) {
-        const cards = document.querySelectorAll('.card');
-        cards.forEach(card => {
-          vscode.postMessage({ type: 'text', streamId: card.dataset.streamId, value: e.key });
-        });
+    /** The card that the user touched last. What they type is for a text field in it. */
+    let typingStreamId;
+
+    function focusTyping() {
+      typing.focus({ preventScroll: true });
+    }
+
+    function sendText(value) {
+      const card = queryCard(typingStreamId) || document.querySelector('.card');
+      if (card && value) vscode.postMessage({ type: 'text', streamId: card.dataset.streamId, value });
+    }
+
+    // Browsers differ in whether the last input event comes before or after compositionend. Whatever
+    // comes first sends the text, and the other one finds nothing.
+    function sendTyped() {
+      const { value } = typing;
+      typing.value = '';
+      sendText(value);
+    }
+    typing.addEventListener('input', (e) => {
+      if (!e.isComposing) sendTyped();
+    });
+    typing.addEventListener('compositionstart', () => typing.classList.add('composing'));
+    typing.addEventListener('compositionend', () => {
+      typing.classList.remove('composing');
+      sendTyped();
+    });
+
+    document.addEventListener('keydown', (e) => {
+      // 229: the key is for the input method. Safari sends it after compositionend, not composing anymore.
+      if (e.isComposing || e.keyCode === 229 || e.metaKey || e.ctrlKey) return;
+      // Buttons and menus have keys of their own.
+      if (document.activeElement !== typing && document.activeElement !== document.body) return;
+      const value = { Enter: '\n', Backspace: '\b' }[e.key];
+      if (value) {
+        e.preventDefault();
+        sendText(value);
+      } else if (e.key.length === 1) {
+        focusTyping();
       }
+    });
+    document.addEventListener('click', (e) => {
+      // Who works with the keyboard (0 clicks) stays on the button.
+      if (e.detail > 0 && e.target.closest('button')) focusTyping();
     });
   </script>
 </body>
