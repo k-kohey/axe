@@ -128,7 +128,7 @@ func (m *RuntimeManager) CreateSession(ctx context.Context, req CreateSessionReq
 		return nil, err
 	}
 	sessionCtx, cancel := context.WithCancel(context.Background())
-	s := newSession(id, req.DeviceType, req.Runtime, cancel)
+	s := newSession(sessionCtx, id, req.DeviceType, req.Runtime, cancel)
 
 	m.mu.Lock()
 	m.sessions[id] = s

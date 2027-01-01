@@ -123,9 +123,11 @@ esac`,
 	}
 
 	for _, input := range []InputEvent{{TouchDown: &Point{}}, {TouchMove: &Point{}}, {TouchUp: &Point{}}} {
-		if err := m.SendInput(t.Context(), id, input); err != nil {
+		ctx, cancel := context.WithCancel(t.Context()) // as for the requests to a server
+		if err := m.SendInput(ctx, id, input); err != nil {
 			t.Error(err)
 		}
+		cancel()
 	}
 	companion.mu.Lock()
 	if want := []string{"DOWN", "DOWN", "UP"}; !slices.Equal(companion.touches, want) {

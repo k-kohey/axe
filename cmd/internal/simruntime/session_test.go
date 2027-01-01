@@ -1,6 +1,7 @@
 package simruntime
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"testing"
@@ -43,14 +44,17 @@ func TestSendInput_Touch(t *testing.T) {
 	move := InputEvent{TouchMove: &Point{X: 0.25, Y: 0.25}}
 	up := InputEvent{TouchUp: &Point{X: 0.1, Y: 0.75}}
 
-	// run sends the events of one session and returns what arrives at the simulator.
+	// run sends the events of one session and returns what arrives at the simulator. Every event
+	// has a context of its own, as in a server with one request for each.
 	run := func(t *testing.T, test func(mac *fakeMac, send func(InputEvent) error)) (arrived []string) {
 		withFakeMac(t, func(t *testing.T, mac *fakeMac) {
 			m := mac.manager(false)
 			defer m.Shutdown(t.Context())
 			id := mac.create(m)
 			test(mac, func(input InputEvent) error {
-				return m.SendInput(t.Context(), id, input)
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				return m.SendInput(ctx, id, input)
 			})
 			arrived = mac.client().inputs
 			for _, stream := range mac.client().streams {

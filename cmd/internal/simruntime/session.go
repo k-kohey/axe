@@ -19,6 +19,7 @@ type Session struct {
 	bundleID     string
 	screenWidth  int
 	screenHeight int
+	ctx          context.Context // ends with the session
 	cancel       context.CancelFunc
 
 	// What the session took over from an earlier one and has not proven to work yet.
@@ -35,12 +36,13 @@ type Session struct {
 	lastMoveTime    time.Time
 }
 
-func newSession(id, deviceType, runtime string, cancel context.CancelFunc) *Session {
+func newSession(ctx context.Context, id, deviceType, runtime string, cancel context.CancelFunc) *Session {
 	return &Session{
 		id:          id,
 		deviceType:  deviceType,
 		runtime:     runtime,
 		state:       SessionStarting,
+		ctx:         ctx,
 		cancel:      cancel,
 		subscribers: make(map[chan Event]struct{}),
 	}
@@ -216,7 +218,7 @@ func (s *Session) sendInput(ctx context.Context, input InputEvent) error {
 			input.Swipe.DurationSeconds,
 		)
 	case input.TouchDown != nil:
-		return s.touchDown(ctx, client, input.TouchDown)
+		return s.touchDown(client, input.TouchDown)
 	case input.TouchMove != nil:
 		return s.touchMove(client, input.TouchMove)
 	case input.TouchUp != nil:
@@ -226,7 +228,7 @@ func (s *Session) sendInput(ctx context.Context, input InputEvent) error {
 	}
 }
 
-func (s *Session) touchDown(ctx context.Context, client idb.IDBClient, p *Point) error {
+func (s *Session) touchDown(client idb.IDBClient, p *Point) error {
 	s.mu.Lock()
 	old := s.activeHIDStream
 	s.activeHIDStream = nil
@@ -234,7 +236,9 @@ func (s *Session) touchDown(ctx context.Context, client idb.IDBClient, p *Point)
 	if old != nil {
 		_, _ = old.CloseAndRecv()
 	}
-	stream, err := client.OpenHIDStream(ctx)
+	// The next events of the touch use the stream too. In a server, each comes with a context of its
+	// own, which ends with the request.
+	stream, err := client.OpenHIDStream(s.ctx)
 	if err != nil {
 		return err
 	}
