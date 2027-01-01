@@ -73,11 +73,7 @@ func ListManaged(simctl SimctlRunner, store *ConfigStore) ([]ManagedSimulator, e
 // "com.apple.CoreSimulator.SimRuntime.iOS-18-2" to "iOS 18.2".
 func humanReadableRuntime(runtime string) string {
 	// Pattern: com.apple.CoreSimulator.SimRuntime.<Platform>-<Major>-<Minor>
-	parts := strings.Split(runtime, ".")
-	if len(parts) == 0 {
-		return runtime
-	}
-	last := parts[len(parts)-1]
+	last := runtime[strings.LastIndex(runtime, ".")+1:]
 	// "iOS-18-2" → "iOS 18.2"
 	segments := strings.SplitN(last, "-", 2)
 	if len(segments) < 2 {
@@ -167,13 +163,13 @@ func Add(simctl SimctlRunner, deviceType, runtime string, setDefault bool, store
 	// Look up the human-readable name for this device type.
 	baseName := deviceTypeBaseName(simctl, deviceType)
 
-	// Determine the next sequence number.
-	existing, err := ListManaged(simctl, store)
+	listCtx, listCancel := simctlContext()
+	defer listCancel()
+	existing, err := simctl.ListDevices(listCtx, deviceSetPath)
 	if err != nil {
-		return ManagedSimulator{}, err
+		return ManagedSimulator{}, fmt.Errorf("listing simulators: %w", err)
 	}
-	seq := nextSequenceNumber(existing, baseName)
-	name := fmt.Sprintf("axe %s (%d)", baseName, seq)
+	name := nextDeviceName(existing, baseName)
 
 	createCtx, createCancel := simctlContext()
 	defer createCancel()
@@ -241,38 +237,21 @@ func Remove(simctl SimctlRunner, udid string, store *ConfigStore) error {
 // sequenceRe matches the "(N)" suffix in device names like "axe iPhone 16 Pro (2)".
 var sequenceRe = regexp.MustCompile(`\((\d+)\)\s*$`)
 
-// nextSequenceFromNames finds the highest (N) among names that start with
-// "axe <baseName> (" and returns max+1. Returns 1 if none match.
-func nextSequenceFromNames(names []string, baseName string) int {
+// nextDeviceName generates a name like "axe iPhone 16 Pro (2)", with a number above those of
+// the existing devices of that kind.
+func nextDeviceName(devices []simDevice, baseName string) string {
 	prefix := "axe " + baseName + " ("
 	maxN := 0
-	for _, name := range names {
-		if !strings.HasPrefix(name, prefix) {
+	for _, d := range devices {
+		m := sequenceRe.FindStringSubmatch(d.Name)
+		if m == nil || !strings.HasPrefix(d.Name, prefix) {
 			continue
 		}
-		m := sequenceRe.FindStringSubmatch(name)
-		if m == nil {
-			continue
-		}
-		n, err := strconv.Atoi(m[1])
-		if err != nil {
-			continue
-		}
-		if n > maxN {
-			maxN = n
+		if n, err := strconv.Atoi(m[1]); err == nil {
+			maxN = max(maxN, n)
 		}
 	}
-	return maxN + 1
-}
-
-// nextSequenceNumber finds the highest (N) among managed devices whose name
-// starts with "axe <baseName>" and returns max+1. Returns 1 if none exist.
-func nextSequenceNumber(devices []ManagedSimulator, baseName string) int {
-	names := make([]string, len(devices))
-	for i, d := range devices {
-		names[i] = d.Name
-	}
-	return nextSequenceFromNames(names, baseName)
+	return fmt.Sprintf("%s%d)", prefix, maxN+1)
 }
 
 // deviceTypeBaseName extracts the human-readable device name from a device type
@@ -300,9 +279,5 @@ func deviceTypeBaseName(simctl SimctlRunner, identifier string) string {
 		}
 	}
 
-	// Fallback: parse the identifier suffix.
-	// "com.apple.CoreSimulator.SimDeviceType.iPhone-16-Pro" → "iPhone 16 Pro"
-	parts := strings.Split(identifier, ".")
-	last := parts[len(parts)-1]
-	return strings.ReplaceAll(last, "-", " ")
+	return deviceTypeBaseNameFromID(identifier)
 }

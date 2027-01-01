@@ -129,13 +129,17 @@ func TestResolveAxeSimulator_ListFails(t *testing.T) {
 func TestResolveAxeSimulator_CreatesTheLatestIPhone(t *testing.T) {
 	simctl := newFakeSimctlInHome(t)
 	simctl.xcodeDevices = []simDevice{iPhone("iPhone 16 Pro", "XCODE-1", "iOS-18-2")}
-	if _, _, _, err := ResolveAxeSimulator(t.Context(), simctl, ""); err != nil {
-		t.Fatal(err)
-	}
-	want := iPhone("axe iPhone 16 Pro (1)", "NEW-0", "iOS-18-2")
-	want.DeviceTypeIdentifier = "type of iPhone 16 Pro"
-	if len(simctl.devices) != 1 || simctl.devices[0] != want {
-		t.Errorf("created %+v, want %+v", simctl.devices, want)
+	for i, name := range []string{"axe iPhone 16 Pro (1)", "axe iPhone 16 Pro (2)"} {
+		udid, _, _, err := ResolveAxeSimulator(t.Context(), simctl, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := iPhone(name, udid, "iOS-18-2")
+		want.DeviceTypeIdentifier = "type of iPhone 16 Pro"
+		if got := simctl.devices[i]; got != want {
+			t.Errorf("created %+v, want %+v", got, want)
+		}
+		lockElsewhere(t, simctl.setPath, udid) // so that the next one needs another
 	}
 }
 
@@ -159,6 +163,7 @@ func TestFindDefaultDeviceSpec(t *testing.T) {
 	}{
 		{"latest major version", []simDevice{iPhone("iPhone 9", "OLD", "iOS-9-3"), iPhone("iPhone 17", "NEW", "iOS-26-0")}, "NEW"},
 		{"latest minor version", []simDevice{iPhone("iPhone 17", "OLD", "iOS-26-2"), iPhone("iPhone 16", "NEW", "iOS-26-10")}, "NEW"},
+		{"latest patch version", []simDevice{iPhone("iPhone 17", "OLD", "iOS-26-2"), iPhone("iPhone 16", "NEW", "iOS-26-2-1")}, "NEW"},
 		{"major before minor", []simDevice{iPhone("iPhone 17", "OLD", "iOS-18-6"), iPhone("iPhone 16", "NEW", "iOS-26-0")}, "NEW"},
 		{"the better of two", []simDevice{iPhone("iPhone 16", "PLAIN", "iOS-18-2"), iPhone("iPhone 16 Pro", "PRO", "iOS-18-2")}, "PRO"},
 		{"in any order", []simDevice{iPhone("iPhone 16 Pro", "PRO", "iOS-18-2"), iPhone("iPhone 16", "PLAIN", "iOS-18-2")}, "PRO"},
@@ -219,6 +224,17 @@ func TestParseDevicesJSON(t *testing.T) {
 	for i := range want {
 		if got[i] != want[i] {
 			t.Errorf("device %d = %+v, want %+v", i, got[i], want[i])
+		}
+	}
+
+	// The first simulator of the list is the default of axe preview, so that it must not change.
+	for range 20 {
+		got, err := parseDevicesJSON([]byte(`{"devices": {
+			"runtime-2": [{"name": "axe Hoge (1)", "udid": "C"}],
+			"runtime-1": [{"name": "axe Hoge (1)", "udid": "B"}, {"name": "axe Hoge (1)", "udid": "A"}]
+		}}`))
+		if err != nil || len(got) != 3 || got[0].UDID != "A" || got[1].UDID != "B" || got[2].UDID != "C" {
+			t.Fatalf("with equal names: %+v, %v, want A, B, C", got, err)
 		}
 	}
 

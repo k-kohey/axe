@@ -96,7 +96,7 @@ func (p *DevicePool) Acquire(ctx context.Context, deviceType, runtime string) (A
 	}
 
 	// Priority 3: clone an existing device.
-	name := p.nextDeviceName(devices, deviceType)
+	name := nextDeviceName(devices, deviceTypeBaseNameFromID(deviceType))
 	if cloneSource != "" {
 		cloneCtx, cloneCancel := context.WithTimeout(ctx, simctlTimeout)
 		udid, err := p.simctl.Clone(cloneCtx, cloneSource, name, p.deviceSetPath)
@@ -454,24 +454,8 @@ func (p *DevicePool) readMetaFile(udid string) (deviceMeta, error) {
 	return meta, nil
 }
 
-// nextDeviceName generates a sequential name like "axe iPhone 16 Pro (2)"
-// based on existing devices.
-func (p *DevicePool) nextDeviceName(devices []simDevice, deviceType string) string {
-	baseName := deviceTypeBaseNameFromID(deviceType)
-	names := make([]string, len(devices))
-	for i, d := range devices {
-		names[i] = d.Name
-	}
-	seq := nextSequenceFromNames(names, baseName)
-	return fmt.Sprintf("axe %s (%d)", baseName, seq)
-}
-
 // deviceTypeBaseNameFromID extracts a human-readable name from a device type identifier.
 // e.g. "com.apple.CoreSimulator.SimDeviceType.iPhone-16-Pro" → "iPhone 16 Pro"
 func deviceTypeBaseNameFromID(identifier string) string {
-	last := identifier
-	if idx := strings.LastIndex(identifier, "."); idx >= 0 {
-		last = identifier[idx+1:]
-	}
-	return strings.ReplaceAll(last, "-", " ")
+	return strings.ReplaceAll(identifier[strings.LastIndex(identifier, ".")+1:], "-", " ")
 }

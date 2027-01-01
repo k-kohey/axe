@@ -1,6 +1,7 @@
 package platform
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,7 +11,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -168,7 +168,7 @@ func ResolveAxeSimulator(ctx context.Context, simctl SimctlRunner, preferredUDID
 	slog.Info("Creating simulator in axe device set", "source", source.Name, "deviceType", source.DeviceTypeIdentifier, "runtime", runtime)
 	createCtx, createCancel := context.WithTimeout(ctx, simctlTimeout)
 	defer createCancel()
-	createdUDID, err := simctl.Create(createCtx, "axe "+source.Name+" (1)", source.DeviceTypeIdentifier, runtime, deviceSetPath)
+	createdUDID, err := simctl.Create(createCtx, nextDeviceName(devices, source.Name), source.DeviceTypeIdentifier, runtime, deviceSetPath)
 	if err != nil {
 		return "", "", false, fmt.Errorf("creating simulator: %w", err)
 	}
@@ -247,22 +247,20 @@ func selectLatestIPhone(jsonData []byte) (simDevice, string, error) {
 
 	var best simDevice
 	var bestRuntime string
-	var bestVersion [2]int
+	var bestVersion []int
 	for runtime, devices := range result.Devices {
-		major, minor := parseIOSVersion(runtime)
-		if major < 0 {
+		version := parseIOSVersion(runtime)
+		if version == nil {
 			continue
 		}
 		for _, d := range devices {
 			if !strings.Contains(d.Name, "iPhone") {
 				continue
 			}
-			v := [2]int{major, minor}
-			if v[0] > bestVersion[0] || (v[0] == bestVersion[0] && v[1] > bestVersion[1]) ||
-				(v == bestVersion && d.Name > best.Name) {
+			if cmp.Or(slices.Compare(version, bestVersion), cmp.Compare(d.Name, best.Name)) > 0 {
 				best = d
 				bestRuntime = runtime
-				bestVersion = v
+				bestVersion = version
 			}
 		}
 	}
@@ -290,24 +288,27 @@ func parseDevicesJSON(data []byte) ([]simDevice, error) {
 		all = append(all, devices...)
 	}
 	// Sort by name for deterministic, user-friendly ordering (map iteration is random).
-	sort.Slice(all, func(i, j int) bool {
-		return all[i].Name < all[j].Name
+	slices.SortFunc(all, func(a, b simDevice) int {
+		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.RuntimeID, b.RuntimeID), cmp.Compare(a.UDID, b.UDID))
 	})
 	return all, nil
 }
 
-// iosVersionRe extracts major and minor version from a simctl runtime key
-// like "com.apple.CoreSimulator.SimRuntime.iOS-18-2".
-var iosVersionRe = regexp.MustCompile(`iOS-(\d+)-(\d+)`)
+// iosVersionRe matches a simctl runtime key like "com.apple.CoreSimulator.SimRuntime.iOS-18-2",
+// which may also have a patch version.
+var iosVersionRe = regexp.MustCompile(`iOS-(\d+(?:-\d+)*)`)
 
-// parseIOSVersion extracts the numeric iOS version from a simctl runtime key.
-// Returns (-1, -1) if the key does not represent an iOS runtime.
-func parseIOSVersion(runtime string) (major, minor int) {
+// parseIOSVersion returns the numbers of the iOS version in a simctl runtime key, or nil if the
+// key does not represent an iOS runtime.
+func parseIOSVersion(runtime string) []int {
 	m := iosVersionRe.FindStringSubmatch(runtime)
 	if m == nil {
-		return -1, -1
+		return nil
 	}
-	major, _ = strconv.Atoi(m[1])
-	minor, _ = strconv.Atoi(m[2])
-	return major, minor
+	var version []int
+	for number := range strings.SplitSeq(m[1], "-") {
+		n, _ := strconv.Atoi(number)
+		version = append(version, n)
+	}
+	return version
 }
