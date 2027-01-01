@@ -94,7 +94,11 @@ const (
 )
 
 func psApp(pid, udid, app string) string {
-	return pid + " /Users/hoge/Library/Developer/CoreSimulator/Devices/" + udid + "/data/Containers/Bundle/Application/CCCC-3/" + app + ".app/" + app + "\n"
+	return psAppIn("CoreSimulator/Devices", pid, udid, app)
+}
+
+func psAppIn(deviceSet, pid, udid, app string) string {
+	return pid + " /Users/hoge/Library/Developer/" + deviceSet + "/" + udid + "/data/Containers/Bundle/Application/CCCC-3/" + app + ".app/" + app + "\n"
 }
 
 // psWidget is an extension, which runs in a process of its own.
@@ -126,20 +130,29 @@ func TestListSimulatorProcesses(t *testing.T) {
 
 func TestListSimulatorProcesses_BundleID(t *testing.T) {
 	t.Parallel()
-	app := filepath.Join(t.TempDir(), "CoreSimulator/Devices/AAAA-1/data/Hoge Fuga.app")
-	if err := os.MkdirAll(app, 0o750); err != nil {
-		t.Fatal(err)
-	}
-	info, err := plist.Marshal(map[string]string{"CFBundleIdentifier": "com.example.hoge"}, plist.BinaryFormat)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(app, "Info.plist"), info, 0o600); err != nil {
-		t.Fatal(err)
+	// installed returns the path of an app on a standard Xcode simulator.
+	installed := func(bundleID string) string {
+		app := filepath.Join(t.TempDir(), "CoreSimulator/Devices/AAAA-1/data/Hoge Fuga.app")
+		if err := os.MkdirAll(app, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		info, err := plist.Marshal(map[string]string{"CFBundleIdentifier": bundleID}, plist.BinaryFormat)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(app, "Info.plist"), info, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return app
 	}
 
-	got, err := ListSimulatorProcesses(simctlWithApps(t), fakeProcessLister{output: psHeader + "1 " + app + "/Hoge Fuga --open /a/Other.app/b\n"})
-	want := []SimProcess{{PID: 1, App: "Hoge Fuga", BundleID: "com.example.hoge", DeviceUDID: "AAAA-1", DeviceName: "iPhone 17"}}
+	got, err := ListSimulatorProcesses(simctlWithApps(t), fakeProcessLister{output: psHeader +
+		"1 " + installed("axe.com.example.hoge") + "/Hoge Fuga\n" +
+		"2 " + installed("com.example.hoge") + "/Hoge Fuga --open /a/Other.app/b\n"})
+	want := []SimProcess{
+		{PID: 2, App: "Hoge Fuga", BundleID: "com.example.hoge", DeviceUDID: "AAAA-1", DeviceName: "iPhone 17"},
+		{PID: 1, App: "Hoge Fuga", BundleID: "axe.com.example.hoge", DeviceUDID: "AAAA-1", DeviceName: "iPhone 17"}, // a preview
+	}
 	if err != nil || !slices.Equal(got, want) {
 		t.Errorf("ListSimulatorProcesses() = %+v, %v, want %+v", got, err, want)
 	}
@@ -165,6 +178,47 @@ func TestFindProcess(t *testing.T) {
 		if got != tt.want || (err != nil) != (tt.want == 0) {
 			t.Errorf("FindProcess(%q, %q) = %d, %v, want %d", tt.app, tt.device, got, err, tt.want)
 		}
+	}
+}
+
+// Previews run on simulators in axe's own device set.
+func TestProcesses_OnSimulatorsOfAxe(t *testing.T) {
+	simctl := newFakeSimctlInHome(t, named(device("DDDD-4", stateBooted), "axe iPhone 17 (1)"))
+	simctl.xcodeDevices = []simDevice{{Name: "iPhone 17", UDID: "AAAA-1"}}
+	preview := psAppIn("axe/Simulator Devices", "1", "DDDD-4", "Hoge")
+	ps := fakeProcessLister{output: psHeader + preview + psApp("2", "AAAA-1", "Hoge")}
+
+	got, err := ListSimulatorProcesses(simctl, ps)
+	want := []SimProcess{
+		{PID: 2, App: "Hoge", DeviceUDID: "AAAA-1", DeviceName: "iPhone 17"},
+		{PID: 1, App: "Hoge", DeviceUDID: "DDDD-4", DeviceName: "axe iPhone 17 (1)", onAxeSet: true},
+	}
+	if err != nil || !slices.Equal(got, want) {
+		t.Errorf("ListSimulatorProcesses() = %+v, %v, want %+v", got, err, want)
+	}
+	for device, want := range map[string]int{"booted": 2, "AAAA-1": 2, "DDDD-4": 1, "axe iPhone 17 (1)": 1} {
+		if got, err := FindProcess(simctl, ps, "Hoge", device); err != nil || got != want {
+			t.Errorf("FindProcess on %s with both = %d, %v, want %d", device, got, err, want)
+		}
+	}
+	onlyPreview := fakeProcessLister{output: psHeader + preview}
+	if got, err := FindProcess(simctl, onlyPreview, "Hoge", "booted"); err != nil || got != 1 {
+		t.Errorf("FindProcess with only a preview = %d, %v, want 1", got, err)
+	}
+
+	unnamed := []SimProcess{{PID: 1, App: "Hoge", DeviceUDID: "DDDD-4", DeviceName: "unknown", onAxeSet: true}}
+	simctl.fail["ListDevices"] = true
+	if got, err := ListSimulatorProcesses(simctl, onlyPreview); err != nil || !slices.Equal(got, unnamed) {
+		t.Errorf("simulators of axe cannot be listed: %+v, %v, want %+v", got, err, unnamed)
+	}
+	if got, err := FindProcess(simctl, ps, "Hoge", "AAAA-1"); err != nil || got != 2 {
+		t.Errorf("FindProcess does not need the simulators of axe, but = %d, %v", got, err)
+	}
+
+	// The preview of another user of this Mac, for example.
+	t.Setenv("HOME", t.TempDir())
+	if got, err := ListSimulatorProcesses(simctl, onlyPreview); err != nil || !slices.Equal(got, unnamed) {
+		t.Errorf("without a device set of axe: %+v, %v, want %+v", got, err, unnamed)
 	}
 }
 

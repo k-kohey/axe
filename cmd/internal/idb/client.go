@@ -202,13 +202,16 @@ func (c *Client) Swipe(ctx context.Context, startX, startY, endX, endY float64, 
 	return err
 }
 
+// ErrNoKey is what Text returns, before it types anything, if the text has other characters.
+var ErrNoKey = errors.New("only the characters of a US keyboard are supported")
+
 // Text types the given text on the simulator, as on a US keyboard.
 func (c *Client) Text(ctx context.Context, text string) error {
 	var events []*pb.HIDEvent
 	for _, ch := range text {
 		key, shift, ok := keyFor(ch)
 		if !ok {
-			return fmt.Errorf("cannot type %q: only the characters of a US keyboard are supported", ch)
+			return fmt.Errorf("cannot type %q: %w", ch, ErrNoKey)
 		}
 		if shift {
 			events = append(events, keyEvent(keyLeftShift, pb.HIDEvent_DOWN))

@@ -3,13 +3,13 @@ package platform
 import (
 	"bufio"
 	"cmp"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -116,47 +116,66 @@ type SimProcess struct {
 	BundleID   string `json:"bundle_id"`
 	DeviceUDID string `json:"device_udid"`
 	DeviceName string `json:"device_name"`
+
+	onAxeSet bool // the simulator belongs to axe's own device set
+}
+
+// isPreview also recognizes previews on a standard Xcode simulator, where --device puts them:
+// axe puts a prefix in front of the bundle ID of an app that it previews (see build.Settings).
+func (p SimProcess) isPreview() bool {
+	return p.onAxeSet || strings.HasPrefix(p.BundleID, "axe.")
 }
 
 // appProcessRe matches a line of ps for an executable in an app on a simulator: the process id,
-// the path of the app, the UDID of the simulator, the name of the app and what follows.
-var appProcessRe = regexp.MustCompile(`^(\d+) +(.*?/CoreSimulator/Devices/([0-9A-Fa-f-]+)/.*?/([^/]+)\.app)/(.*)`)
+// the path of the app, the device set, the UDID of the simulator, the name of the app and what
+// follows.
+var appProcessRe = regexp.MustCompile(`^(\d+) +(.*?/(CoreSimulator/Devices|` + axeDeviceSet + `)/([0-9A-Fa-f-]+)/.*?/([^/]+)\.app)/(.*)`)
 
-// ListSimulatorProcesses returns all app processes running on iOS simulators.
+// ListSimulatorProcesses returns all app processes running on iOS simulators. Previews come last,
+// whatever their PIDs are, so that FindProcess prefers an app to a preview of it.
 func ListSimulatorProcesses(simctl SimctlRunner, pl ProcessLister) ([]SimProcess, error) {
-	deviceMap, err := buildDeviceMap(simctl)
-	if err != nil {
-		return nil, err
-	}
-
 	psOut, err := pl.ListProcesses()
 	if err != nil {
 		return nil, err
 	}
-
-	return parseSimulatorProcesses(psOut, deviceMap), nil
+	procs := parseSimulatorProcesses(psOut)
+	names, err := deviceNames(simctl, slices.ContainsFunc(procs, func(p SimProcess) bool { return p.onAxeSet }))
+	if err != nil {
+		return nil, err
+	}
+	var apps, previews []SimProcess
+	for _, p := range procs {
+		p.DeviceName = cmp.Or(names[p.DeviceUDID], "unknown")
+		if p.isPreview() {
+			previews = append(previews, p)
+		} else {
+			apps = append(apps, p)
+		}
+	}
+	return append(apps, previews...), nil
 }
 
-// parseSimulatorProcesses parses ps output and returns simulator app processes.
-func parseSimulatorProcesses(psOutput string, deviceMap map[string]string) []SimProcess {
+// parseSimulatorProcesses parses ps output and returns simulator app processes, without the names
+// of their simulators.
+func parseSimulatorProcesses(psOutput string) []SimProcess {
 	var procs []SimProcess
 	for line := range strings.Lines(psOutput) {
 		match := appProcessRe.FindStringSubmatch(strings.TrimSpace(line))
 		// The widgets and other extensions of an app are processes of their own.
-		if match == nil || strings.Contains(match[5], ".appex/") {
+		if match == nil || strings.Contains(match[6], ".appex/") {
 			continue
 		}
 		pid, err := strconv.Atoi(match[1])
 		if err != nil {
 			continue
 		}
-		appPath, udid, app := match[2], match[3], match[4]
+		appPath, deviceSet, udid, app := match[2], match[3], match[4], match[5]
 		procs = append(procs, SimProcess{
 			PID:        pid,
 			App:        app,
 			BundleID:   readBundleID(appPath),
 			DeviceUDID: udid,
-			DeviceName: cmp.Or(deviceMap[udid], "unknown"),
+			onAxeSet:   deviceSet == axeDeviceSet,
 		})
 	}
 	return procs
@@ -197,7 +216,7 @@ func FindProcess(simctl SimctlRunner, pl ProcessLister, name string, device stri
 		for i, p := range matched {
 			pids[i] = fmt.Sprintf("%d(%s)", p.PID, p.DeviceName)
 		}
-		slog.Warn("Multiple processes found", "name", name, "pids", pids, "selected", matched[0].PID)
+		slog.Warn("Multiple processes found. Choose one with --simulator", "name", name, "pids", pids, "selected", matched[0].PID)
 	}
 
 	return matched[0].PID, nil
@@ -221,7 +240,10 @@ func matchProcesses(procs []SimProcess, name string, device string) []SimProcess
 	return matched
 }
 
-func buildDeviceMap(simctl SimctlRunner) (map[string]string, error) {
+// deviceNames returns the names of the simulators by UDID, including those of axe's own set if they
+// are needed. It does without them if they cannot be listed, because an app on a standard Xcode
+// simulator has nothing to do with them.
+func deviceNames(simctl SimctlRunner, withAxeSet bool) (map[string]string, error) {
 	ctx, cancel := simctlContext()
 	defer cancel()
 
@@ -229,22 +251,21 @@ func buildDeviceMap(simctl SimctlRunner) (map[string]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to list devices: %w", err)
 	}
-
-	var result struct {
-		Devices map[string][]struct {
-			Name string `json:"name"`
-			UDID string `json:"udid"`
-		} `json:"devices"`
+	devices, err := parseDevicesJSON(out)
+	if err != nil {
+		return nil, err
 	}
-	if err := json.Unmarshal(out, &result); err != nil {
-		return nil, fmt.Errorf("failed to parse simctl JSON: %w", err)
-	}
-
-	m := make(map[string]string)
-	for _, devices := range result.Devices {
-		for _, d := range devices {
-			m[d.UDID] = d.Name
+	if withAxeSet {
+		axeDevices, err := listAxeDevices(ctx, simctl)
+		if err != nil {
+			slog.Warn("Cannot tell the names of axe's simulators", "err", err)
 		}
+		devices = append(devices, axeDevices...)
 	}
-	return m, nil
+
+	names := make(map[string]string)
+	for _, d := range devices {
+		names[d.UDID] = d.Name
+	}
+	return names, nil
 }

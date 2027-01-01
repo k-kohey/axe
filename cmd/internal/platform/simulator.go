@@ -52,13 +52,16 @@ func ResolveSimulator(flagValue string) string {
 	return "booted"
 }
 
+// axeDeviceSet is the last part of AxeDeviceSetPath.
+const axeDeviceSet = "axe/Simulator Devices"
+
 // AxeDeviceSetPath returns the path to axe's dedicated simulator device set.
 func AxeDeviceSetPath() (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", fmt.Errorf("resolving home directory: %w", err)
 	}
-	return filepath.Join(home, "Library", "Developer", "axe", "Simulator Devices"), nil
+	return filepath.Join(home, "Library", "Developer", axeDeviceSet), nil
 }
 
 // ensureAxeDeviceSet returns AxeDeviceSetPath and creates the directory on first use, because

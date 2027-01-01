@@ -1,6 +1,7 @@
 package platform
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -36,19 +37,10 @@ type AvailableRuntime struct {
 
 // ListManaged returns all simulators in the axe device set.
 func ListManaged(simctl SimctlRunner, store *ConfigStore) ([]ManagedSimulator, error) {
-	deviceSetPath, err := AxeDeviceSetPath()
-	if err != nil {
-		return nil, err
-	}
-
-	if _, err := os.Stat(deviceSetPath); os.IsNotExist(err) {
-		return nil, nil // axe has not created a simulator yet
-	}
-
 	ctx, cancel := simctlContext()
 	defer cancel()
 
-	devices, err := simctl.ListDevices(ctx, deviceSetPath)
+	devices, err := listAxeDevices(ctx, simctl)
 	if err != nil {
 		return nil, fmt.Errorf("listing simulators: %w", err)
 	}
@@ -67,6 +59,17 @@ func ListManaged(simctl SimctlRunner, store *ConfigStore) ([]ManagedSimulator, e
 		})
 	}
 	return managed, nil
+}
+
+func listAxeDevices(ctx context.Context, simctl SimctlRunner) ([]simDevice, error) {
+	deviceSetPath, err := AxeDeviceSetPath()
+	if err != nil {
+		return nil, err
+	}
+	if _, err := os.Stat(deviceSetPath); os.IsNotExist(err) {
+		return nil, nil // axe has not created a simulator yet
+	}
+	return simctl.ListDevices(ctx, deviceSetPath)
 }
 
 // humanReadableRuntime converts a runtime identifier like

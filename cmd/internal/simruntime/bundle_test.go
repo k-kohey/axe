@@ -1,6 +1,7 @@
 package simruntime
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -22,8 +23,12 @@ func TestBundleIDFromApp(t *testing.T) {
 		if tt.plist != "" {
 			writeFile(t, filepath.Join(app, "Info.plist"), tt.plist)
 		}
-		if got, err := bundleIDFromApp(app); got != tt.want || (err == nil) != (tt.want != "") {
-			t.Errorf("%s: bundleIDFromApp() = %q, %v, want %q", name, got, err, tt.want)
+		var wantErr error
+		if tt.want == "" {
+			wantErr = ErrInvalidArgument
+		}
+		if got, err := bundleIDFromApp(app); got != tt.want || !errors.Is(err, wantErr) {
+			t.Errorf("%s: bundleIDFromApp() = %q, %v, want %q, %v", name, got, err, tt.want, wantErr)
 		}
 	}
 }

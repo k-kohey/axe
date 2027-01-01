@@ -11,20 +11,21 @@ import (
 	"howett.net/plist"
 )
 
+// bundleIDFromApp fails with ErrInvalidArgument if path is not that of an app.
 func bundleIDFromApp(path string) (string, error) {
 	infoPlist := filepath.Join(path, "Info.plist")
 	data, err := os.ReadFile(infoPlist)
 	if err != nil {
-		return "", fmt.Errorf("reading app Info.plist: %w", err)
+		return "", fmt.Errorf("%w: reading app Info.plist: %w", ErrInvalidArgument, err)
 	}
 	var info struct {
 		BundleID string `plist:"CFBundleIdentifier"`
 	}
 	if _, err := plist.Unmarshal(data, &info); err != nil {
-		return "", fmt.Errorf("parsing app Info.plist: %w", err)
+		return "", fmt.Errorf("%w: parsing app Info.plist: %w", ErrInvalidArgument, err)
 	}
 	if info.BundleID == "" {
-		return "", fmt.Errorf("CFBundleIdentifier not found in %s", infoPlist)
+		return "", fmt.Errorf("%w: CFBundleIdentifier not found in %s", ErrInvalidArgument, infoPlist)
 	}
 	return info.BundleID, nil
 }
