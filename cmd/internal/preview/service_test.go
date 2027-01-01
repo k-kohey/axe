@@ -227,6 +227,20 @@ func TestRun_WatchUntilStopped(t *testing.T) {
 	}
 }
 
+// Without the simulator, every later edit would fail.
+func TestRun_WatchEndsWithTheSimulator(t *testing.T) {
+	t.Parallel()
+	f := newRunFixture(t)
+	f.opts.Watch = true
+	f.runtime.events <- simruntime.Event{Error: &simruntime.ErrorEvent{Message: "companion ended"}}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	err := runWithDeps(ctx, f.opts, f.deps)
+	if err == nil || !strings.Contains(err.Error(), "companion ended") {
+		t.Errorf("error = %v, want that the simulator ended", err)
+	}
+}
+
 func TestRun_OneshotGivesTheScreenshot(t *testing.T) {
 	t.Parallel()
 	f := newRunFixture(t)

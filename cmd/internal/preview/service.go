@@ -192,6 +192,11 @@ func runWatch(ctx context.Context, opts RunOptions, deps serviceDeps) error {
 
 	ws := newWatchState(thunk, previewErr, opts.PreviewSelector, indexCache, builds, opts.MaxThunkFiles, opts.PreThunkDepth)
 
+	watchCtx, stopWatching := context.WithCancel(ctx)
+	defer stopWatching()
+	runtimeErrCh := make(chan error, 1)
+	go relaySimRuntimeEvents(watchCtx, runtime, session.ID, runtimeErrCh)
+
 	wctx := watchContext{
 		device:        device,
 		deviceSetPath: deviceSetPath,
@@ -208,7 +213,7 @@ func runWatch(ctx context.Context, opts RunOptions, deps serviceDeps) error {
 	if !thunk.appStale && previewErr == nil {
 		fmt.Fprintln(os.Stderr, "Preview launched with hot-reload support.")
 	}
-	return runWatcher(ctx, opts.SourceFile, opts.PC, bs, dirs, wctx, ws, deps.in, deps.newWatcher, nil)
+	return runWatcher(ctx, opts.SourceFile, opts.PC, bs, dirs, wctx, ws, deps.in, deps.newWatcher, runtimeErrCh)
 }
 
 // runOneshot handles the oneshot preview mode (no watch, no serve) using
