@@ -32,16 +32,18 @@ Read the SwiftUI source file to understand the current implementation.
 ### 4. Capture the current preview
 
 ```bash
-axe preview report "$0" --output <output.png>
+axe preview "$0" > <output.png>
 ```
 
-`axe preview report` is preferred because it waits for rendering to complete and retries on failure.
+This keeps the simulator running between the iterations, and captures as soon as the screen stops changing, after 3 seconds at the latest. Do not use `axe preview report` in this loop: it boots the simulator each time and always waits 10 seconds. Use it only if the View needs longer than 3 seconds, for example because it loads data:
 
-If the file has multiple `#Preview` blocks, `--output file.png` will fail (it requires exactly one preview). In that case:
-- Use a directory as `--output` to capture all, then pick the relevant one
-- Or fall back to `axe preview "$0" --preview <title|index>` (oneshot, waits at most 3 seconds for the view to settle)
+```bash
+axe preview report "$0" --fresh=false --wait <duration> --output <output.png>
+```
 
-If the file has no `#Preview`, `axe preview report` fails. Pass a Swift expression that creates the View to oneshot `axe preview` instead of adding a `#Preview`:
+If the file has multiple `#Preview` blocks, select the relevant one with `--preview <title|index>`.
+
+If the file has no `#Preview`, pass a Swift expression that creates the View instead of adding a `#Preview`:
 
 ```bash
 axe preview "$0" --expr 'HogeView(title: "a", isOn: .constant(true))' > <output.png>
@@ -68,13 +70,7 @@ Make targeted edits to the SwiftUI source file to address the identified differe
 
 ### 7. Re-capture and verify
 
-Capture a new preview after the edits:
-
-```bash
-axe preview report "$0" --output <output.png>
-```
-
-If step 4 needed `--preview` or `--expr`, use the same command again. Change the expression only if the edits changed the View's initializer.
+Capture a new preview after the edits, with the same command as in step 4. If it contains `--expr`, change the expression only if the edits changed the View's initializer.
 
 Do not use `--reuse-build` here. It shows the app as it was last built, without the edits.
 
