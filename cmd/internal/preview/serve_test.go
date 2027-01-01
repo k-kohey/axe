@@ -365,6 +365,7 @@ func TestServe_Commands(t *testing.T) {
 		"next preview after an edit has added one": func(_ *testing.T, f *serveFixture) {
 			f.edit("HogeView() }", "HogeView().opacity(0.5) }\n#Preview { HogeView().blur(3) }")
 			f.shows(".opacity(0.5)")
+			f.wait("the number of previews", func(e parsedEvent) bool { return e.StreamStarted["previewCount"] == 3.0 })
 			f.send("a", `"nextPreview":{}`)
 			f.shows(".blur(3)")
 		},

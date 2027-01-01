@@ -847,10 +847,11 @@ func (x *Frame) GetData() string {
 	return ""
 }
 
-// StreamStarted is sent when an AddStream completes successfully.
+// StreamStarted is sent when an AddStream completes successfully. It comes again after a SwitchFile,
+// and when an edit changes the number of #Preview blocks.
 type StreamStarted struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	PreviewCount  int32                  `protobuf:"varint,1,opt,name=preview_count,json=previewCount,proto3" json:"preview_count,omitempty"` // number of #Preview blocks in the file; comes again after a SwitchFile
+	PreviewCount  int32                  `protobuf:"varint,1,opt,name=preview_count,json=previewCount,proto3" json:"preview_count,omitempty"` // number of #Preview blocks in the file
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }

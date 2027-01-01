@@ -89,9 +89,10 @@ message Frame {
   string data = 3;    // base64-encoded JPEG
 }
 
-// StreamStarted is sent when an AddStream completes successfully.
+// StreamStarted is sent when an AddStream completes successfully. It comes again after a SwitchFile,
+// and when an edit changes the number of #Preview blocks.
 message StreamStarted {
-  int32 preview_count = 1;  // number of #Preview blocks in the file; comes again after a SwitchFile
+  int32 preview_count = 1;  // number of #Preview blocks in the file
 }
 
 // StreamStopped is sent when a stream ends (error or user action).

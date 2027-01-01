@@ -27,6 +27,7 @@ type livePreview struct {
 
 	device string // UDID of the simulator, for other axe commands
 	streamClient
+	sentCount int // the number of #Preview blocks that the client knows
 }
 
 // startError is why a preview did not start.
@@ -147,15 +148,16 @@ func limitDiagnostic(text string) string {
 }
 
 // sendStarted tells how many #Preview blocks the file of the stream has.
-func (c streamClient) sendStarted(previewCount int) {
-	if c.ew == nil {
+func (p *livePreview) sendStarted() {
+	p.sentCount = p.ws.previewCount
+	if p.ew == nil {
 		return
 	}
-	if err := c.ew.Send(&pb.Event{
-		StreamId: c.streamID,
-		Payload:  &pb.Event_StreamStarted{StreamStarted: &pb.StreamStarted{PreviewCount: int32(previewCount)}},
+	if err := p.ew.Send(&pb.Event{
+		StreamId: p.streamID,
+		Payload:  &pb.Event_StreamStarted{StreamStarted: &pb.StreamStarted{PreviewCount: int32(p.sentCount)}},
 	}); err != nil {
-		slog.Warn("Failed to send StreamStarted", "streamId", c.streamID, "err", err)
+		slog.Warn("Failed to send StreamStarted", "streamId", p.streamID, "err", err)
 	}
 }
 
@@ -170,6 +172,13 @@ func resultPhase(buildErr error) string {
 
 // sendResult ends the progress that the client shows. buildErr is as for resultPhase.
 func (p *livePreview) sendResult(buildErr error) {
-	p.ws.reportedFailure = buildErr != nil
+	p.ws.reportedFailure, p.ws.failedUnedited = buildErr != nil, false
 	p.sendProblem(resultPhase(buildErr), cmp.Or(buildErr, p.ws.previewErr))
+}
+
+// sendNeedsRebuild is sendResult for a preview that lacks a change which axe cannot build. The change
+// counts as built from then on, so there is no failure that could end.
+func (p *livePreview) sendNeedsRebuild() {
+	p.ws.reportedFailure = false
+	p.sendProblem(resultPhase(nil), errNeedsRebuild)
 }

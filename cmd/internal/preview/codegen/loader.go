@@ -13,7 +13,6 @@ import (
 	"strings"
 	"syscall"
 	"time"
-	"unicode/utf8"
 
 	"github.com/k-kohey/axe/internal/simdylib"
 )
@@ -174,33 +173,19 @@ func HideLaunchFrame(ctx context.Context, socketPath string) error {
 // ErrNoFocus is what InsertText returns if no view takes text at the moment.
 var ErrNoFocus = errors.New("no text field has the focus")
 
-const (
-	// insertTimeout is short, because the touches that follow the text have to wait for it.
-	insertTimeout = 5 * time.Second
-	// maxInsertBytes keeps the command, in Base64, below the size of the buffer in the loader.
-	maxInsertBytes = 3000
-)
+// insertTimeout is short, because the touches that follow the text have to wait for it.
+const insertTimeout = 5 * time.Second
 
 // InsertText types text into the view that has the keyboard focus.
 func InsertText(ctx context.Context, socketPath, text string) error {
-	for text != "" {
-		end := len(text)
-		if end > maxInsertBytes {
-			end = maxInsertBytes
-			for !utf8.RuneStart(text[end]) {
-				end--
-			}
-		}
-		resp, err := ask(ctx, socketPath, "TYPE "+base64.StdEncoding.EncodeToString([]byte(text[:end])), insertTimeout)
-		switch {
-		case err != nil:
-			return err
-		case resp == "NO_FOCUS":
-			return ErrNoFocus
-		case resp != "OK":
-			return fmt.Errorf("unexpected loader response to text: %s", resp)
-		}
-		text = text[end:]
+	resp, err := ask(ctx, socketPath, "TYPE "+base64.StdEncoding.EncodeToString([]byte(text)), insertTimeout)
+	switch {
+	case err != nil:
+		return err
+	case resp == "NO_FOCUS":
+		return ErrNoFocus
+	case resp != "OK":
+		return fmt.Errorf("unexpected loader response to text: %s", resp)
 	}
 	return nil
 }

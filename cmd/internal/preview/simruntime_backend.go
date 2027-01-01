@@ -107,7 +107,7 @@ func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream
 		return
 	}
 
-	p.sendStarted(p.ws.previewCount)
+	p.sendStarted()
 
 	runtimeErrCh := make(chan error, 1)
 	go relaySimRuntimeVideo(ctx, sm.runtime, info.ID, s.ew, s.streamID, info.DeviceUDID, s.file, runtimeErrCh)

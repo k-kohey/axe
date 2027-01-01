@@ -103,9 +103,12 @@ export interface Frame {
   data: string;
 }
 
-/** StreamStarted is sent when an AddStream completes successfully. */
+/**
+ * StreamStarted is sent when an AddStream completes successfully. It comes again after a SwitchFile,
+ * and when an edit changes the number of #Preview blocks.
+ */
 export interface StreamStarted {
-  /** number of #Preview blocks in the file; comes again after a SwitchFile */
+  /** number of #Preview blocks in the file */
   previewCount: number;
 }
 

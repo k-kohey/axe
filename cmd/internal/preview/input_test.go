@@ -15,22 +15,65 @@ func moveInput(x float64) *pb.Input {
 	return &pb.Input{Event: &pb.Input_TouchMove{TouchMove: &pb.TouchEvent{X: x}}}
 }
 
-func TestQueueInput_KeepsRoomForTouchUp(t *testing.T) {
-	t.Parallel()
-	queue := make(chan *pb.Input, inputQueueSize)
-	queueInput(queue, &pb.Input{Event: &pb.Input_TouchDown{TouchDown: &pb.TouchEvent{}}})
-	for range 10 * inputQueueSize {
-		queueInput(queue, moveInput(0.5))
-	}
-	queueInput(queue, &pb.Input{Event: &pb.Input_TouchUp{TouchUp: &pb.TouchEvent{}}})
+var (
+	downInput = &pb.Input{Event: &pb.Input_TouchDown{TouchDown: &pb.TouchEvent{}}}
+	upInput   = &pb.Input{Event: &pb.Input_TouchUp{TouchUp: &pb.TouchEvent{}}}
+	textInput = &pb.Input{Event: &pb.Input_Text{Text: &pb.TextEvent{Value: "a"}}}
+)
 
-	var last *pb.Input
-	for len(queue) > 0 {
-		last = <-queue
+func TestInputQueue_KeepsRoomForTouchUp(t *testing.T) {
+	t.Parallel()
+	for name, tt := range map[string]struct {
+		input  *pb.Input
+		isLost bool
+	}{
+		"moves": {moveInput(0.5), false}, // the next one replaces it
+		"text":  {textInput, true},
+		"taps":  {downInput, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			queue := newInputQueue()
+			queue.put(downInput)
+			for range 10 * inputQueueSize {
+				queue.put(tt.input)
+			}
+			queue.put(upInput)
+
+			var last *pb.Input
+			for len(queue.events) > 0 {
+				last = <-queue.events
+			}
+			if last.GetTouchUp() == nil {
+				t.Errorf("last queued event = %v, want the touch up", last)
+			}
+			if got := queue.lost.Load(); got != tt.isLost {
+				t.Errorf("lost = %t, want %t", got, tt.isLost)
+			}
+		})
 	}
-	if last.GetTouchUp() == nil {
-		t.Errorf("last queued event = %v, want the touch up", last)
-	}
+}
+
+// What was typed before the loss still arrives, which must not hide that the rest is missing.
+func TestForwardInput_ReportsLostInput(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		queue := newInputQueue()
+		for range inputQueueSize + 1 {
+			queue.put(textInput)
+		}
+		var reported []error
+		go forwardInput(t.Context(), queue, &scriptedInputHandler{make([]error, inputQueueSize)}, func(err error) { reported = append(reported, err) })
+		synctest.Wait()
+		if want := []error{errInputLost}; !slices.Equal(reported, want) {
+			t.Errorf("reported %v, want %v", reported, want)
+		}
+		queue.put(textInput)
+		synctest.Wait()
+		if want := []error{errInputLost, nil}; !slices.Equal(reported, want) {
+			t.Errorf("after more text, reported %v, want %v", reported, want)
+		}
+	})
 }
 
 // recordingInputHandler reports each input it is given.
@@ -46,7 +89,7 @@ func (h *recordingInputHandler) HandleInput(_ context.Context, input *pb.Input) 
 func TestForwardInput_KeepsOrderAndStops(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
-	queue := make(chan *pb.Input, 3)
+	queue := newInputQueue()
 	hid := &recordingInputHandler{inputs: make(chan *pb.Input, 3)}
 	done := make(chan struct{})
 	go func() {
@@ -55,7 +98,7 @@ func TestForwardInput_KeepsOrderAndStops(t *testing.T) {
 	}()
 
 	for _, x := range []float64{1, 2, 3} {
-		queue <- moveInput(x)
+		queue.put(moveInput(x))
 	}
 	for _, want := range []float64{1, 2, 3} {
 		select {
@@ -115,7 +158,7 @@ func TestStreamLoop_ForwardsInputDuringRebuild(t *testing.T) {
 
 	s.forceRebuildCh <- struct{}{}
 	<-rebuild.started
-	queueInput(s.inputCh, moveInput(1))
+	s.inputs.put(moveInput(1))
 	select {
 	case <-hid.inputs:
 	case <-time.After(time.Minute):
@@ -135,10 +178,7 @@ func (h *scriptedInputHandler) HandleInput(context.Context, *pb.Input) error {
 // The client shows an error until input works again.
 func TestForwardInput_ReportsWhetherInputArrives(t *testing.T) {
 	t.Parallel()
-	down := &pb.Input{Event: &pb.Input_TouchDown{TouchDown: &pb.TouchEvent{}}}
-	move := moveInput(0.5)
-	up := &pb.Input{Event: &pb.Input_TouchUp{TouchUp: &pb.TouchEvent{}}}
-	text := &pb.Input{Event: &pb.Input_Text{Text: &pb.TextEvent{Value: "a"}}}
+	down, move, up, text := downInput, moveInput(0.5), upInput, textInput
 	refused, other := errors.New("refused"), errors.New("refused as well")
 	for name, tt := range map[string]struct {
 		inputs []*pb.Input
@@ -155,9 +195,9 @@ func TestForwardInput_ReportsWhetherInputArrives(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
-				queue := make(chan *pb.Input, len(tt.inputs))
+				queue := newInputQueue()
 				for _, input := range tt.inputs {
-					queue <- input
+					queue.put(input)
 				}
 				var reported []error
 				go forwardInput(t.Context(), queue, &scriptedInputHandler{tt.errs}, func(err error) { reported = append(reported, err) })

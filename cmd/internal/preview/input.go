@@ -2,7 +2,9 @@ package preview
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"sync/atomic"
 
 	pb "github.com/k-kohey/axe/internal/preview/previewproto"
 )
@@ -11,23 +13,37 @@ import (
 // a session takes over a second, because idb_companion connects to the simulator for it.
 const inputQueueSize = 64
 
-// queueInput hands an event to forwardInput without blocking. When the simulator does not
-// keep up, moves are dropped first: a lost touch up would leave the finger pressed.
-func queueInput(queue chan<- *pb.Input, input *pb.Input) {
-	if input.GetTouchMove() != nil && len(queue) >= cap(queue)/2 {
+var errInputLost = errors.New("some of it was lost, because the simulator does not keep up")
+
+// inputQueue holds the input events that forwardInput has yet to send.
+type inputQueue struct {
+	events chan *pb.Input
+	lost   atomic.Bool // whether events were dropped that the user has to know about
+}
+
+func newInputQueue() *inputQueue {
+	return &inputQueue{events: make(chan *pb.Input, inputQueueSize)}
+}
+
+// put adds an event without blocking. Only one goroutine may call it. When the simulator does not keep
+// up, moves are dropped first. A touch up always has room: without it, the finger would stay pressed.
+func (q *inputQueue) put(input *pb.Input) {
+	room := cap(q.events) - len(q.events)
+	switch {
+	case input.GetTouchMove() != nil && room <= cap(q.events)/2:
+		return // the next one tells where the finger is
+	case room == 0, room == 1 && input.GetTouchUp() == nil:
+		slog.Warn("Input dropped because the simulator does not keep up")
+		q.lost.Store(true)
 		return
 	}
-	select {
-	case queue <- input:
-	default:
-		slog.Warn("Input dropped because the simulator does not keep up")
-	}
+	q.events <- input
 }
 
 // forwardInput sends queued events to the simulator in order, until ctx is done. It runs
 // beside the event loop, which is busy for many seconds during a rebuild. It calls report once for
 // every touch or text that fails, and with nil when one arrives after that.
-func forwardInput(ctx context.Context, queue <-chan *pb.Input, hid inputHandler, report func(error)) {
+func forwardInput(ctx context.Context, queue *inputQueue, hid inputHandler, report func(error)) {
 	var failing, touching bool
 	var reported bool // for the current touch or text
 	for {
@@ -35,10 +51,7 @@ func forwardInput(ctx context.Context, queue <-chan *pb.Input, hid inputHandler,
 		select {
 		case <-ctx.Done():
 			return
-		case input = <-queue:
-		}
-		if hid == nil {
-			continue
+		case input = <-queue.events:
 		}
 		if input.GetTouchDown() != nil || input.GetText() != nil {
 			reported = false
@@ -63,6 +76,11 @@ func forwardInput(ctx context.Context, queue <-chan *pb.Input, hid inputHandler,
 		case arrived && failing:
 			report(nil)
 			failing = false
+		}
+		// What was still in the queue came before the loss, so it does not end the error.
+		if len(queue.events) == 0 && queue.lost.Swap(false) {
+			report(errInputLost)
+			failing = true
 		}
 	}
 }

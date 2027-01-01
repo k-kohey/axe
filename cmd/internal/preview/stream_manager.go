@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -29,7 +31,7 @@ type stream struct {
 	switchFileCh   chan string
 	nextPreviewCh  chan struct{}
 	forceRebuildCh chan struct{}
-	inputCh        chan *pb.Input
+	inputs         *inputQueue
 	fileChangeCh   chan watch.Change // from shared watcher
 
 	// Runtime state (set during stream initialization in the launcher).
@@ -45,6 +47,9 @@ type stream struct {
 // Safe to call multiple times (from launcher error and from RemoveStream).
 func (s *stream) sendStopped(reason, message, diagnostic string) {
 	s.stoppedOnce.Do(func() {
+		if message != "" { // in full, because the client gets a shortened text
+			fmt.Fprintf(os.Stderr, "\nThe preview of %s has ended: %s\n", s.file, strings.TrimSpace(message+"\n"+diagnostic))
+		}
 		if err := s.ew.Send(&pb.Event{
 			StreamId: s.streamID,
 			Payload: &pb.Event_StreamStopped{StreamStopped: &pb.StreamStopped{
@@ -156,7 +161,7 @@ func (sm *StreamManager) handleAddStream(ctx context.Context, streamID string, a
 		switchFileCh:   make(chan string, 1),
 		nextPreviewCh:  make(chan struct{}, 1),
 		forceRebuildCh: make(chan struct{}, 1),
-		inputCh:        make(chan *pb.Input, inputQueueSize),
+		inputs:         newInputQueue(),
 		fileChangeCh:   make(chan watch.Change, fileChangeBuffer),
 	}
 	sm.streams[streamID] = s
@@ -244,7 +249,7 @@ func (sm *StreamManager) handleInput(streamID string, input *pb.Input) {
 		slog.Warn("Input for unknown streamId", "streamId", streamID)
 		return
 	}
-	queueInput(s.inputCh, input)
+	s.inputs.put(input)
 }
 
 // runStream executes the stream lifecycle in a goroutine with panic recovery

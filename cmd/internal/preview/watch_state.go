@@ -51,6 +51,9 @@ type watchState struct {
 	seen *baseline
 	// reportedFailure is true when serve clients were told last that the code does not compile.
 	reportedFailure bool
+	// failedUnedited is true when that was a build that the user has asked for while the app showed the
+	// current code. Undoing an edit does not end such a failure.
+	failedUnedited bool
 
 	builds *buildLog
 
@@ -78,6 +81,7 @@ func newWatchState(thunk *launchThunk, previewErr error, selector string, indexC
 	ws.runs(thunk.dylibPath, previewErr)
 	if thunk.buildErr != nil {
 		ws.replaceApp(&baseline{})
+		ws.buildErr = thunk.buildErr // the app is from the build before
 		ws.seen = thunk.code
 	} else {
 		ws.replaceApp(thunk.code)

@@ -65,7 +65,7 @@ func (p *livePreview) showCurrentCode(ctx context.Context, postpone func() bool)
 		slog.Warn("Rebuild error", "err", errNeedsRebuild)
 		ws.acceptUnbuiltCode(plan.rejected, ws.seen, p.bs.SwiftFlagsModule)
 		if ws.upToDate() {
-			p.sendProblem(resultPhase(nil), errNeedsRebuild)
+			p.sendNeedsRebuild()
 			return
 		}
 		plan = ws.plan(job, ws.target, ws.seen, true)
@@ -217,6 +217,8 @@ func (p *livePreview) switchFile(ctx context.Context, newSourceFile string) erro
 	case plan.missing != nil && p.pc.UsesBuildInfo():
 		slog.Warn("Rebuild error", "err", errNeedsRebuild)
 		ws.acceptUnbuiltCode(plan.rejected, code, p.bs.SwiftFlagsModule)
+		p.sendNeedsRebuild()
+		return nil
 	case buildErr != nil:
 		reportLastBuildShown(buildErr)
 	}
@@ -380,7 +382,21 @@ func (p *livePreview) handleSwitchFileCmd(ctx context.Context, newFile string) {
 		}
 		return
 	}
-	p.sendStarted(p.ws.previewCount)
+	p.sendStarted()
+}
+
+// handleForceRebuildCmd rebuilds the app, although the preview may show the current code.
+func (p *livePreview) handleForceRebuildCmd(ctx context.Context) {
+	if p.pc.UsesBuildInfo() {
+		slog.Warn("Rebuild error", "err", build.ErrRebuildUnsupported)
+		if !p.ws.reportedFailure { // the client shows something more important
+			p.sendProblem(resultPhase(nil), build.ErrRebuildUnsupported)
+		}
+		return
+	}
+	unedited := p.ws.upToDate()
+	p.rebuildAndRelaunch(ctx)
+	p.ws.failedUnedited = unedited && p.ws.reportedFailure
 }
 
 // handleNextPreviewCmd cycles to the next preview index and hot-reloads.

@@ -1470,6 +1470,70 @@ func TestWatch_TellsClientsWhenNextPreviewShowsOldCode(t *testing.T) {
 	f.expectPhase("build_failed")
 }
 
+// The user asks for a build, and something that the preview does not depend on is broken. The preview is
+// as current as before, but that does not answer the user.
+func TestWatch_FailedRebuildOfUneditedCode(t *testing.T) {
+	t.Parallel()
+	f := newWatchFixture(t)
+	edit, _ := f.watch(true)
+	f.set(errBuild, nil)
+	rebuild := func() { f.rebuilds <- struct{}{} }
+
+	f.expect(rebuild, "build")
+	f.expectProblem("build_failed", errBuild.Error())
+	edit(f.hogePath, change(t, hogeSource, `"a"`, `"b"`), "reload") // the next result counts
+	f.expectProblem("running", "")
+
+	// Undoing an edit does end its failure, even if the user has asked for the build.
+	edit(f.hogePath, addProperty(t, hogeSource, "n"), "build")
+	f.expect(rebuild, "build")
+	f.expectProblem("build_failed", errBuild.Error())
+	edit(f.hogePath, change(t, hogeSource, `"a"`, `"b"`))
+	f.expectProblem("running", "")
+
+	f.expect(rebuild, "build")
+	f.set(nil, nil)
+	f.expect(rebuild, "build", "launch")
+	f.expectProblem("running", "")
+}
+
+// The preview comes from the last successful build. The cause of that stays the thing to fix.
+func TestWatch_NextPreviewKeepsTheErrorOfTheFirstBuild(t *testing.T) {
+	t.Parallel()
+	f := newWatchFixture(t)
+	f.source = f.fugaPath
+	f.appBuiltNow()
+	writeFixtureFile(t, f.dirs.Root, filepath.Base(f.fugaPath), addProperty(t, fugaSource, "n"))
+	f.set(errBuild, nil)
+	f.watch(false)
+	f.expect(func() { f.nexts <- struct{}{} }, "reload")
+	f.expectProblem("build_failed", errBuild.Error())
+}
+
+// With --build-info, the preview can lack a change for good. The user has to know why.
+func TestWatch_BuildInfoTellsThatAChangeIsMissing(t *testing.T) {
+	t.Parallel()
+	f := newWatchFixture(t)
+	f.pc.BuildInfoPath = "build-info.json"
+	edit, _ := f.watch(true)
+
+	f.set(nil, func(string) string { return errorAt(f.hogePath, 6) })
+	edit(f.hogePath, change(t, hogeSource, `"a"`, `"b"`))
+	f.expectProblem("build_failed", "something is wrong")
+	f.set(nil, nil)
+	edit(f.hogePath, addProperty(t, hogeSource, "n"))
+	f.expectProblem("running", errNeedsRebuild.Error())
+
+	writeFixtureFile(t, f.dirs.Root, filepath.Base(f.fugaPath), addProperty(t, fugaSource, "n")) // without an event
+	f.switchTo(f.fugaPath, "reload")
+	f.expectProblem("running", errNeedsRebuild.Error())
+
+	edit(f.fugaPath, change(t, addProperty(t, fugaSource, "n"), `"fuga"`, `"b"`), "reload")
+	f.expectProblem("running", "")
+	f.expect(func() { f.rebuilds <- struct{}{} })
+	f.expectProblem("running", build.ErrRebuildUnsupported.Error())
+}
+
 // A member that only the thunk cannot express is not a mistake of the user.
 func TestWatch_ExcludedMemberIsNoFailedBuild(t *testing.T) {
 	t.Parallel()

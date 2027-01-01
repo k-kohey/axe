@@ -9,14 +9,13 @@ import (
 	"slices"
 
 	"github.com/k-kohey/axe/internal/nethook"
-	pb "github.com/k-kohey/axe/internal/preview/previewproto"
 	"github.com/k-kohey/axe/internal/preview/watch"
 )
 
 // eventLoopConfig says what livePreview.runEventLoop reacts to. Watch (runWatcher) and serve
 // (runStreamLoop) differ in that.
 type eventLoopConfig struct {
-	hid inputHandler // of inputCh
+	hid inputHandler // of inputs
 
 	// Event sources (receive-only channels).
 	// A nil channel blocks forever in select, effectively disabling that case.
@@ -24,7 +23,7 @@ type eventLoopConfig struct {
 	switchFileCh   <-chan string
 	nextPreviewCh  <-chan struct{}
 	forceRebuildCh <-chan struct{}
-	inputCh        <-chan *pb.Input
+	inputs         *inputQueue // nil if nobody sends any
 	rulesCh        <-chan *nethook.Rules
 	runtimeErrCh   <-chan error
 
@@ -62,7 +61,9 @@ func receiveAll(first watch.Change, ch <-chan watch.Change) []watch.Change {
 func (p *livePreview) runEventLoop(ctx context.Context, cfg *eventLoopConfig) error {
 	inputCtx, stopInput := context.WithCancel(ctx)
 	defer stopInput()
-	go forwardInput(inputCtx, cfg.inputCh, cfg.hid, p.sendInputStatus)
+	if cfg.inputs != nil {
+		go forwardInput(inputCtx, cfg.inputs, cfg.hid, p.sendInputStatus)
+	}
 
 	control := p.serveRemote()
 	defer p.closeRemote(control)
@@ -72,7 +73,7 @@ func (p *livePreview) runEventLoop(ctx context.Context, cfg *eventLoopConfig) er
 
 	// Undoing an edit that does not compile needs no reload, but the client has to know.
 	reportRecovery := func() {
-		if p.ws.reportedFailure && p.ws.upToDate() {
+		if p.ws.reportedFailure && !p.ws.failedUnedited && p.ws.upToDate() {
 			p.sendResult(nil)
 		}
 	}
@@ -82,6 +83,9 @@ func (p *livePreview) runEventLoop(ctx context.Context, cfg *eventLoopConfig) er
 			db.HandleFileChange(path, p.ws.trackedSet())
 		}
 		reportRecovery()
+		if p.ws.previewCount != p.sentCount {
+			p.sendStarted()
+		}
 	}
 	update := func() {
 		if !p.ws.upToDate() {
@@ -126,7 +130,7 @@ func (p *livePreview) runEventLoop(ctx context.Context, cfg *eventLoopConfig) er
 			catchUp()
 
 		case <-cfg.forceRebuildCh:
-			p.rebuildAndRelaunch(ctx)
+			p.handleForceRebuildCmd(ctx)
 			catchUp()
 
 		case rules := <-cfg.rulesCh:
@@ -191,7 +195,7 @@ func runStreamLoop(ctx context.Context, s *stream, p *livePreview, runtimeErrCh 
 		switchFileCh:   s.switchFileCh,
 		nextPreviewCh:  s.nextPreviewCh,
 		forceRebuildCh: s.forceRebuildCh,
-		inputCh:        s.inputCh,
+		inputs:         s.inputs,
 		rulesCh:        watchRules(ctx, p.networkRules),
 		runtimeErrCh:   runtimeErrCh,
 		onFatal: func(reason, message string) {
