@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/k-kohey/axe/internal/preview/analysis"
 	"github.com/k-kohey/axe/internal/preview/build"
@@ -43,11 +44,12 @@ type launchThunk struct {
 // compileLaunchThunk compiles the thunk to launch the app with. When an app from an earlier
 // run does not match the source anymore, it is rebuilt first.
 func compileLaunchThunk(ctx context.Context, cfg launchThunkConfig) (*launchThunk, error) {
-	code := cfg.appCode()
+	written := appBuildTime(cfg.bs, cfg.dirs)
+	code := cfg.appCode(written)
 	loadIndexCache(ctx, cfg.pc, cfg.bs, cfg.dirs, cfg.indexCache)
 
 	if !cfg.justBuilt {
-		thunk, err := cfg.compileForReusedApp(ctx, code)
+		thunk, err := cfg.compileForReusedApp(ctx, code, written)
 		if err == nil {
 			return thunk, nil
 		}
@@ -80,9 +82,9 @@ func compileLaunchThunk(ctx context.Context, cfg launchThunkConfig) (*launchThun
 	return &launchThunk{dylibPath: dylibPath, target: target, code: code}, nil
 }
 
-// appCode returns the code that the app in the build directory was built from.
-func (cfg launchThunkConfig) appCode() *baseline {
-	written := appBuildTime(cfg.bs, cfg.dirs)
+// appCode returns the code that the app in the build directory was built from, which was last
+// changed at written.
+func (cfg launchThunkConfig) appCode(written time.Time) *baseline {
 	if !cfg.pc.UsesBuildInfo() {
 		return cfg.builds.appCode(written)
 	}
@@ -91,9 +93,10 @@ func (cfg launchThunkConfig) appCode() *baseline {
 	return code
 }
 
-// compileForReusedApp returns an error if the app, which was built from code, may be outdated. It
-// compiles without excluding members, because errors most likely mean the same.
-func (cfg launchThunkConfig) compileForReusedApp(ctx context.Context, code *baseline) (*launchThunk, error) {
+// compileForReusedApp returns an error if the app, which was built from code and last changed at
+// written, may be outdated. It compiles without excluding members, because errors most likely mean
+// the same.
+func (cfg launchThunkConfig) compileForReusedApp(ctx context.Context, code *baseline, written time.Time) (*launchThunk, error) {
 	cfg.onStatus("compiling_thunk")
 	job := cfg.job()
 	if job.cache == nil || job.cache.FileData(cfg.sourceFile) == nil {
@@ -106,8 +109,13 @@ func (cfg launchThunkConfig) compileForReusedApp(ctx context.Context, code *base
 	// A thunk only contains bodies, so it also compiles when the app lacks other changes. An app
 	// described by build info cannot be rebuilt.
 	if !cfg.pc.UsesBuildInfo() {
+		cfg.builds.preview(cfg.sourceFile, target.sources()) // so that a rebuild reads them when it starts
 		for _, path := range target.sources() {
-			if code.changed(path) && !cfg.builds.generated(path) {
+			saved := modTime(path)
+			// The code can be the same as before the build again, while the app has what was saved
+			// in between.
+			undone := !saved.Before(code.start) && !saved.Before(written)
+			if (code.changed(path) || undone) && !cfg.builds.generated(path) {
 				return nil, fmt.Errorf("%s was modified after the build had started", path)
 			}
 		}

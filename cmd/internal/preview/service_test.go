@@ -91,11 +91,15 @@ type editingBuildRunner struct {
 
 func (r *editingBuildRunner) Build(context.Context, []string) ([]byte, error) {
 	r.once.Do(r.edit)
-	return nil, os.MkdirAll(r.path, 0o755)
+	if err := os.MkdirAll(r.path, 0o755); err != nil {
+		return nil, err
+	}
+	return nil, os.WriteFile(filepath.Join(r.path, "TestModule"), nil, 0o755)
 }
 
-// The app is newer than an edit during the build, which has started too early to contain it.
-func TestServe_ShowsEditDuringFirstBuild(t *testing.T) {
+// Serve has to record its first build. Otherwise an edit during that build passes for the code of
+// the app, which is newer than the edit, and is not reloaded.
+func TestServe_RecordsFirstBuild(t *testing.T) {
 	dir := t.TempDir()
 	pc, _, copier := setupSimRuntimeStreamTestProject(t, dir)
 	removeProjectCache(t, pc)

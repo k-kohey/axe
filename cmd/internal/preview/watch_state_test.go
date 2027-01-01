@@ -601,8 +601,17 @@ func TestBuildLog_AppCode(t *testing.T) {
 
 	succeeded := log.begin(&baseline{})
 	log.finish(succeeded, nil)
-	if log.appCode(later) != succeeded {
+	if log.appCode(log.end) != succeeded || log.appCode(earlier) != succeeded {
 		t.Error("streams have to share the code of the build, or its modules seem to be from another one")
+	}
+	later = log.end.Add(time.Second)
+	check("changed by another process", later, later)
+	failed = log.begin(&baseline{})
+	check("changed by the build after a successful one", later, succeeded.start)
+	log.finish(failed, errBuild)
+	check("changed by the failed build after a successful one", later, succeeded.start)
+	if log.appCode(succeeded.start) != succeeded {
+		t.Error("the failed build has not changed the app")
 	}
 	check("app was deleted", time.Time{}, time.Time{})
 }
@@ -870,9 +879,14 @@ func TestWatch_ReusedAppLacksEditOfOtherPreview(t *testing.T) {
 // Another stream builds the app that this one starts with. An edit during that build may have come
 // too late for the compiler, no matter whether this stream was already waiting for the app.
 func TestCompileLaunchThunk_EditDuringBuildOfOtherStream(t *testing.T) {
-	edited := func(f *watchFixture) {
-		writeFixtureFile(f.t, f.dirs.Root, "FugaView.swift", addProperty(f.t, fugaSource, "n"))
+	save := func(f *watchFixture, source string) {
+		writeFixtureFile(f.t, f.dirs.Root, "FugaView.swift", source)
+		time.Sleep(time.Millisecond)
 	}
+	edited := func(f *watchFixture) { save(f, addProperty(f.t, fugaSource, "n")) }
+	undone := func(f *watchFixture) { save(f, fugaSource) }
+	// known makes the log read the file when a build starts, as if another stream depended on it.
+	known := func(f *watchFixture) { f.log.preview(f.hogePath, []string{f.hogePath, f.fugaPath}) }
 	tests := []struct {
 		name  string
 		build func(f *watchFixture)
@@ -882,8 +896,44 @@ func TestCompileLaunchThunk_EditDuringBuildOfOtherStream(t *testing.T) {
 		{"edit before the build", func(f *watchFixture) { edited(f); f.buildApp(func() {}) }, nil},
 		{"edit during the build", func(f *watchFixture) { f.buildApp(func() { edited(f) }) }, []string{"build"}},
 		{"generated code is the same again", func(f *watchFixture) {
-			f.log.preview(f.hogePath, []string{f.hogePath, f.fugaPath})
-			f.buildApp(func() { writeFixtureFile(f.t, f.dirs.Root, "FugaView.swift", fugaSource) })
+			known(f)
+			f.buildApp(func() { undone(f) })
+		}, nil},
+		{"edit during the build that was undone later", func(f *watchFixture) {
+			known(f)
+			f.buildApp(func() { edited(f) })
+			undone(f)
+		}, []string{"build"}},
+		{"edit that was undone after a build of it had failed", func(f *watchFixture) {
+			known(f)
+			f.buildApp(func() {})
+			edited(f)
+			f.fail(errBuild)
+			f.buildApp(func() {})
+			f.fail(nil)
+			undone(f)
+		}, []string{"build"}},
+		{"edit that was undone while a build of it was failing", func(f *watchFixture) {
+			known(f)
+			f.buildApp(func() {})
+			edited(f)
+			f.fail(errBuild)
+			f.buildApp(func() { undone(f) })
+			f.fail(nil)
+		}, []string{"build"}},
+		{"edit that was undone after another process had built it", func(f *watchFixture) {
+			known(f)
+			f.buildApp(func() {})
+			edited(f)
+			f.appBuiltNow()
+			time.Sleep(time.Millisecond)
+			undone(f)
+		}, []string{"build"}},
+		{"edit that another process has built", func(f *watchFixture) {
+			known(f)
+			f.buildApp(func() {})
+			edited(f)
+			f.appBuiltNow()
 		}, nil},
 		{"edit during a build that failed after it had changed the app", func(f *watchFixture) {
 			f.appBuiltNow()
@@ -917,6 +967,23 @@ func TestWatch_EditDuringFirstBuild(t *testing.T) {
 	if !f.shows(`"b"`) {
 		t.Error("the edit is not shown")
 	}
+}
+
+// A file that builds write looks like one that was edited during the first build. After one more, it
+// is known to have the same code each time.
+func TestWatch_GeneratedDependencyOfOtherStream(t *testing.T) {
+	t.Parallel()
+	f := newWatchFixture(t)
+	f.refer(f.hogePath, "FugaView")
+	generate := func() { writeFixtureFile(t, f.dirs.Root, "FugaView.swift", fugaSource) }
+	f.buildApp(generate)
+	f.duringBuild = func(int) { generate() }
+	f.expect(func() {
+		f.watch(false)
+		if f.launchBuilds != 1 {
+			t.Errorf("%d builds before the launch, want 1", f.launchBuilds)
+		}
+	})
 }
 
 // The preview starts to use a file that it did not depend on when another stream built the app.

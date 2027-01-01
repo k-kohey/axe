@@ -185,7 +185,8 @@ const generatedAfter = 3
 // still running goes unnoticed.
 //
 // It also knows which code the app and the modules in the build directory were built from, so all
-// builds have to be recorded in it.
+// builds of this process have to be recorded in it. Those of others only show in the time at which
+// the app was written.
 type buildLog struct {
 	mu       sync.Mutex
 	previews map[string][]string // dependencies of the files that streams have previewed, by clean path
@@ -195,8 +196,9 @@ type buildLog struct {
 	end     time.Time              // of the last one
 	changes map[string]buildChange // by clean path
 
-	succeeded *baseline   // code of the last successful build
-	failed    []*baseline // code of the builds since then
+	succeeded   *baseline   // code of the last successful build
+	succeededAt time.Time   // end of that build
+	failed      []*baseline // code of the builds since then
 }
 
 // buildChange records that a file changed during consecutive builds.
@@ -228,21 +230,24 @@ func (b *loggedBuild) Build(ctx context.Context, args []string) ([]byte, error) 
 func (l *buildLog) preview(path string, dependencies []string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.previews == nil {
-		l.previews = make(map[string][]string)
-	}
-	l.previews[filepath.Clean(path)] = dependencies
+	l.depend(path, dependencies)
 }
 
 // expect records that a stream is going to preview the file at path, before its dependencies are
 // known. An edit of the file during the next build can then be hot-reloaded.
 func (l *buildLog) expect(path string) {
 	l.mu.Lock()
-	_, known := l.previews[filepath.Clean(path)]
-	l.mu.Unlock()
-	if !known {
-		l.preview(path, []string{path})
+	defer l.mu.Unlock()
+	if _, known := l.previews[filepath.Clean(path)]; !known {
+		l.depend(path, []string{path})
 	}
+}
+
+func (l *buildLog) depend(path string, dependencies []string) {
+	if l.previews == nil {
+		l.previews = make(map[string][]string)
+	}
+	l.previews[filepath.Clean(path)] = dependencies
 }
 
 // begin returns the current code of the files in code, of those that builds have changed and of
@@ -272,7 +277,7 @@ func (l *buildLog) finish(code *baseline, err error) {
 	l.count++
 	l.end = time.Now()
 	if err == nil {
-		l.succeeded, l.failed = code, nil
+		l.succeeded, l.succeededAt, l.failed = code, l.end, nil
 	} else {
 		l.failed = append(l.failed, code)
 	}
@@ -296,18 +301,24 @@ func (l *buildLog) finish(code *baseline, err error) {
 func (l *buildLog) appCode(written time.Time) *baseline {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.succeeded != nil && !written.IsZero() {
+	if l.succeeded != nil && !written.IsZero() && !written.After(l.succeededAt) {
 		return l.succeeded
 	}
-	// The app is from an earlier session, but builds without success can have changed it since.
+	// An earlier session or another process has built the app, unless a build without success has
+	// changed it. Nothing tells which files that build has compiled, so only the code from before the
+	// last successful one is certain.
+	start := written
 	first := l.running
 	if len(l.failed) > 0 {
 		first = l.failed[0]
 	}
 	if first != nil && first.start.Before(written) {
-		written = first.start
+		start = first.start
+		if l.succeeded != nil {
+			start = l.succeeded.start
+		}
 	}
-	return &baseline{start: written, appBuilt: written}
+	return &baseline{start: start, appBuilt: start}
 }
 
 // compiled returns the code that a module was compiled from. A successful build brings all modules up
@@ -348,10 +359,10 @@ func (l *buildLog) savedSinceBuild(path string) bool {
 // time if there is none.
 //
 // Code that was saved while that build was running may have come too late for the compiler. For
-// builds of this session, buildLog knows when they started. For earlier ones nothing does, so such
-// an edit passes for the code of the app until the file is saved again. Recording the start next to
-// the app would not be enough: what the build itself generates is saved in the same time, and every
-// session would have to build the app once more.
+// builds of this session, buildLog knows when they started. For those of earlier sessions and other
+// processes nothing does, so such an edit passes for the code of the app until the file is saved
+// again. Recording the start next to the app would not be enough: what the build itself generates
+// is saved in the same time, and every session would have to build the app once more.
 func appBuildTime(bs *build.Settings, dirs previewDirs) time.Time {
 	app := build.FindAppBundle(bs, dirs.ProjectDirs)
 	if app == "" {

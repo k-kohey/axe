@@ -88,14 +88,15 @@ type watchFixture struct {
 	mu sync.Mutex
 	// buildErr and rejectThunk decide the outcome of builds and of thunk compilations. The
 	// latter gets the sources of the thunk and returns swiftc's output ("" = success).
-	buildErr    error
-	rejectThunk func(thunks string) string
-	duringBuild func(build int) // called while a build is running, with its number
-	builds      int
-	thunk       string   // sources of the last thunk that compiled
-	mountReply  string   // of the loader when it has to show a preview ("" = the app crashes)
-	mounting    bool     // the app was launched, and has not been told to show its preview yet
-	actions     []string // "build", "launch" and "reload", in order
+	buildErr     error
+	rejectThunk  func(thunks string) string
+	duringBuild  func(build int) // called while a build is running, with its number
+	builds       int
+	launchBuilds int      // builds that compileLaunchThunk needed for the last loop
+	thunk        string   // sources of the last thunk that compiled
+	mountReply   string   // of the loader when it has to show a preview ("" = the app crashes)
+	mounting     bool     // the app was launched, and has not been told to show its preview yet
+	actions      []string // "build", "launch" and "reload", in order
 }
 
 func newWatchFixture(t *testing.T) *watchFixture {
@@ -276,14 +277,17 @@ func (f *watchFixture) launchConfig(justBuilt bool) launchThunkConfig {
 // buildApp builds the app like the first stream of a session does. Meanwhile, duringBuild is called.
 func (f *watchFixture) buildApp(duringBuild func()) {
 	f.t.Helper()
-	f.duringBuild = func(int) { duringBuild() }
+	f.duringBuild = func(int) {
+		duringBuild()
+		time.Sleep(time.Millisecond)
+		f.appBuiltNow()
+	}
 	err := build.Run(f.t.Context(), f.pc, f.dirs.ProjectDirs, f.log.runner(f))
 	f.duringBuild = nil
-	time.Sleep(time.Millisecond)
-	f.appBuiltNow()
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.actions = nil
+	f.builds = 0
 	if err != nil && f.buildErr == nil {
 		f.t.Fatal(err)
 	}
@@ -299,7 +303,7 @@ func (f *watchFixture) watch(justBuilt bool) (edit func(path, source string, wan
 	}
 	f.mu.Lock()
 	f.actions = nil
-	f.builds = 0
+	f.launchBuilds, f.builds = f.builds, 0
 	f.mu.Unlock()
 
 	ws = newWatchState(thunk, nil, "0", f.cache, f.log, f.maxThunkFiles, 0)
