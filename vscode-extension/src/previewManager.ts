@@ -171,7 +171,7 @@ export class PreviewManager {
 		const killTimer = setTimeout(() => proc.kill("SIGKILL"), KILL_TIMEOUT_MS);
 		proc.once("exit", () => clearTimeout(killTimer));
 		proc.kill("SIGTERM");
-		// axe waits for the next command, also after SIGTERM. It only ends when there can be none.
+		// axe up to 0.0.17 ends only after it has read another command or the end of stdin.
 		proc.stdin?.end();
 	}
 
