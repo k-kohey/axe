@@ -501,6 +501,36 @@ func TestReport_OneSimulatorDoesNotStart(t *testing.T) {
 	}
 }
 
+// A simulator that dies during the report fails every preview at once, so it takes the files away
+// from the others, which need the time of --wait for each preview. Right would be that only the
+// preview it was busy with is at risk: another simulator captures the rest, or the worker starts a
+// new one. What to do needs a decision, because a preview that always crashes looks the same.
+// Turn this test around when it is fixed.
+func TestKnownBug_DeadSimulatorFailsTheFilesThatAreLeft(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		sims := &fakeSimulators{t: t}
+		sims.show = func(_ context.Context, sim int, _ string) error {
+			if sim == 1 {
+				return errCrash
+			}
+			return nil
+		}
+		var blocks []fileBlocks
+		for _, name := range []string{"A.swift", "B.swift", "C.swift", "D.swift"} {
+			blocks = append(blocks, swiftFile(name, ""))
+		}
+		opts := ReportOptions{Format: "md", Output: dir, Concurrency: 2, RenderDelay: 10 * time.Second}
+		if err := sims.write(t.Context(), opts, blocks); err == nil {
+			t.Error("the report hides the failures from its caller")
+		}
+		if doc := readDocument(t, dir); len(doc.captured) != 1 || len(doc.failed) != 3 {
+			t.Errorf("captured %q, failed %q: if the other simulator takes over now, turn this test around", doc.captured, doc.failedPreviews())
+		}
+	})
+}
+
 func TestReport_Interrupted(t *testing.T) {
 	blocks := []fileBlocks{swiftFile("A.swift", "", "", ""), swiftFile("B.swift", "", ""), swiftFile("C.swift", "")}
 	wait := func(ctx context.Context) error {
