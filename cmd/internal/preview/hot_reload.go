@@ -330,7 +330,8 @@ func launchRebuilt(ctx context.Context, rebuilt *rebuiltPreview, code *baseline,
 	if _, err := installApp(ctx, bs, dirs, wctx.device, wctx.deviceSetPath, wctx.app, wctx.copier); err != nil {
 		return fmt.Errorf("install: %w", err)
 	}
-	ws.thunkDylib = rebuilt.dylibPath // the only one that matches the installed app, even if the launch fails
+	// The only thunk that matches the installed app, even if the launch fails.
+	ws.thunkDylib, ws.previewMissing = rebuilt.dylibPath, false
 	if err := launchPreview(ctx, rebuilt.dylibPath, "Preview rebuilt and relaunched.", dirs, bs, wctx, ws); err != nil {
 		return err
 	}
