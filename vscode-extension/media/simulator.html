@@ -108,6 +108,8 @@
       border-radius: 50%;
       animation: spin 0.8s linear infinite;
     }
+    .card .status-overlay.failed .spinner { display: none; }
+    .card .status-overlay.failed .status-text { white-space: pre-wrap; }
     @keyframes spin { to { transform: rotate(360deg); } }
     .card .card-info {
       padding: 8px 12px; display: flex; flex-direction: column; gap: 2px;
@@ -221,6 +223,27 @@
       if (device) device.style.display = '';
     }
 
+    function showStatus(streamId, label, failed) {
+      const text = queryCard(streamId, '.status-text');
+      if (text) text.textContent = label;
+      const overlay = queryCard(streamId, '.status-overlay');
+      if (overlay) overlay.classList.toggle('failed', failed);
+      const mini = queryCard(streamId, '.status-mini');
+      if (mini) {
+        mini.textContent = label;
+        mini.classList.toggle('loading', !failed);
+        mini.classList.toggle('failed', failed);
+      }
+      ensureStableButtons(streamId);
+    }
+
+    function hideFrame(streamId) {
+      const frame = queryCard(streamId, '.device-frame');
+      if (frame) frame.style.display = 'none';
+      const overlay = queryCard(streamId, '.status-overlay');
+      if (overlay) overlay.style.display = '';
+    }
+
     window.addEventListener('message', (e) => {
       const msg = e.data;
       switch (msg.type) {
@@ -259,24 +282,15 @@
           break;
         }
         case 'status': {
-          const label = phaseLabel(msg.phase);
-          // Nothing is in progress then, and the previous preview keeps running.
+          // After a failed build nothing is in progress, and the previous preview keeps running.
           const failed = msg.phase === 'build_failed';
-          const text = queryCard(msg.streamId, '.status-text');
-          if (text) text.textContent = label;
-          if (!failed) {
-            const frame = queryCard(msg.streamId, '.device-frame');
-            if (frame) frame.style.display = 'none';
-            const overlay = queryCard(msg.streamId, '.status-overlay');
-            if (overlay) overlay.style.display = '';
-          }
-          const mini = queryCard(msg.streamId, '.status-mini');
-          if (mini) {
-            mini.textContent = label;
-            mini.classList.toggle('loading', !failed);
-            mini.classList.toggle('failed', failed);
-          }
-          ensureStableButtons(msg.streamId);
+          showStatus(msg.streamId, phaseLabel(msg.phase), failed);
+          if (!failed) hideFrame(msg.streamId);
+          break;
+        }
+        case 'error': {
+          showStatus(msg.streamId, msg.text, true);
+          hideFrame(msg.streamId);
           break;
         }
         case 'showNextButton': {

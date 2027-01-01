@@ -5,339 +5,161 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
-	"sync"
+	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
-func TestBuildLock_LockUnlock(t *testing.T) {
-	dir := t.TempDir()
-	lock := New(dir)
+var (
+	exclusive = (*BuildLock).Lock
+	shared    = (*BuildLock).RLock
+)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	if err := lock.Lock(ctx); err != nil {
-		t.Fatalf("Lock failed: %v", err)
+// lockFiles counts how often this process has the lock file in dir open.
+func lockFiles(t *testing.T, dir string) int {
+	t.Helper()
+	path, err := filepath.Glob(filepath.Join(dir, ".*"))
+	if err != nil || len(path) != 1 {
+		t.Fatalf("files in the build directory = %v, %v, want only the lock", path, err)
 	}
-	lock.Unlock()
-}
-
-func TestBuildLock_ExclusiveAccess(t *testing.T) {
-	dir := t.TempDir()
-
-	lock1 := New(dir)
-	lock2 := New(dir)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	if err := lock1.Lock(ctx); err != nil {
-		t.Fatalf("Lock1 failed: %v", err)
-	}
-
-	// lock2 should block until lock1 is released.
-	var mu sync.Mutex
-	acquired := false
-
-	go func() {
-		ctx2, cancel2 := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel2()
-		if err := lock2.Lock(ctx2); err != nil {
-			t.Errorf("Lock2 failed: %v", err)
-			return
-		}
-		mu.Lock()
-		acquired = true
-		mu.Unlock()
-		lock2.Unlock()
-	}()
-
-	// Give the goroutine time to attempt the lock.
-	time.Sleep(500 * time.Millisecond)
-
-	mu.Lock()
-	if acquired {
-		mu.Unlock()
-		t.Fatal("Lock2 should not have been acquired while Lock1 is held")
-	}
-	mu.Unlock()
-
-	// Release lock1; lock2 should acquire.
-	lock1.Unlock()
-
-	time.Sleep(500 * time.Millisecond)
-
-	mu.Lock()
-	if !acquired {
-		mu.Unlock()
-		t.Fatal("Lock2 should have been acquired after Lock1 was released")
-	}
-	mu.Unlock()
-}
-
-func TestBuildLock_ContextCancellation(t *testing.T) {
-	dir := t.TempDir()
-
-	lock1 := New(dir)
-	lock2 := New(dir)
-
-	ctx1, cancel1 := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel1()
-
-	if err := lock1.Lock(ctx1); err != nil {
-		t.Fatalf("Lock1 failed: %v", err)
-	}
-	defer lock1.Unlock()
-
-	// Cancel lock2's context quickly.
-	ctx2, cancel2 := context.WithTimeout(context.Background(), 300*time.Millisecond)
-	defer cancel2()
-
-	err := lock2.Lock(ctx2)
-	if err == nil {
-		lock2.Unlock()
-		t.Fatal("Lock2 should have failed due to context cancellation")
-	}
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Errorf("expected context.DeadlineExceeded, got %v", err)
-	}
-}
-
-func TestBuildLock_InvalidDirectory(t *testing.T) {
-	// Lock file under a non-existent, non-creatable path should fail.
-	lock := New("/dev/null/impossible")
-
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-
-	err := lock.Lock(ctx)
-	if err == nil {
-		lock.Unlock()
-		t.Fatal("Lock should have failed for invalid directory")
-	}
-	if !strings.Contains(err.Error(), "creating lock directory") {
-		t.Errorf("expected 'creating lock directory' error, got: %v", err)
-	}
-}
-
-func TestBuildLock_ReadOnlyLockFile(t *testing.T) {
-	dir := t.TempDir()
-	lockPath := filepath.Join(dir, ".axe-build.lock")
-
-	// Create a directory where the lock file would be, making OpenFile fail.
-	if err := os.Mkdir(lockPath, 0o755); err != nil {
+	var want syscall.Stat_t
+	if err := syscall.Stat(path[0], &want); err != nil {
 		t.Fatal(err)
 	}
-
-	lock := New(dir)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-
-	err := lock.Lock(ctx)
-	if err == nil {
-		lock.Unlock()
-		t.Fatal("Lock should have failed when lock path is a directory")
-	}
-	if !strings.Contains(err.Error(), "opening lock file") {
-		t.Errorf("expected 'opening lock file' error, got: %v", err)
-	}
-}
-
-func TestBuildLock_DoubleUnlockIsSafe(t *testing.T) {
-	dir := t.TempDir()
-	lock := New(dir)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	if err := lock.Lock(ctx); err != nil {
-		t.Fatalf("Lock failed: %v", err)
-	}
-
-	lock.Unlock()
-	lock.Unlock() // should not panic
-}
-
-func TestBuildLock_RLockRUnlock(t *testing.T) {
-	dir := t.TempDir()
-	lock := New(dir)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	if err := lock.RLock(ctx); err != nil {
-		t.Fatalf("RLock failed: %v", err)
-	}
-	lock.RUnlock()
-}
-
-func TestBuildLock_SharedReaders(t *testing.T) {
-	dir := t.TempDir()
-
-	lock1 := New(dir)
-	lock2 := New(dir)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	// Both shared locks should be acquired simultaneously.
-	if err := lock1.RLock(ctx); err != nil {
-		t.Fatalf("RLock1 failed: %v", err)
-	}
-	defer lock1.RUnlock()
-
-	if err := lock2.RLock(ctx); err != nil {
-		t.Fatalf("RLock2 failed: %v", err)
-	}
-	defer lock2.RUnlock()
-}
-
-func TestBuildLock_ExclusiveBlocksShared(t *testing.T) {
-	dir := t.TempDir()
-
-	exLock := New(dir)
-	shLock := New(dir)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	if err := exLock.Lock(ctx); err != nil {
-		t.Fatalf("Lock (exclusive) failed: %v", err)
-	}
-
-	// Shared lock should block while exclusive is held.
-	var mu sync.Mutex
-	acquired := false
-
-	go func() {
-		ctx2, cancel2 := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel2()
-		if err := shLock.RLock(ctx2); err != nil {
-			t.Errorf("RLock failed: %v", err)
-			return
+	open := 0
+	for fd := range 1024 {
+		var got syscall.Stat_t
+		if syscall.Fstat(fd, &got) == nil && got.Ino == want.Ino && got.Dev == want.Dev {
+			open++
 		}
-		mu.Lock()
-		acquired = true
-		mu.Unlock()
-		shLock.RUnlock()
-	}()
-
-	time.Sleep(500 * time.Millisecond)
-
-	mu.Lock()
-	if acquired {
-		mu.Unlock()
-		t.Fatal("RLock should not have been acquired while exclusive lock is held")
 	}
-	mu.Unlock()
-
-	// Release exclusive; shared should acquire.
-	exLock.Unlock()
-
-	time.Sleep(500 * time.Millisecond)
-
-	mu.Lock()
-	if !acquired {
-		mu.Unlock()
-		t.Fatal("RLock should have been acquired after exclusive lock was released")
-	}
-	mu.Unlock()
+	return open
 }
 
-func TestBuildLock_SharedBlocksExclusive(t *testing.T) {
-	dir := t.TempDir()
-
-	shLock := New(dir)
-	exLock := New(dir)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	if err := shLock.RLock(ctx); err != nil {
-		t.Fatalf("RLock failed: %v", err)
+func TestBuildLock_WaitsForConflictingHolder(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name          string
+		first, second func(*BuildLock, context.Context) error
+	}{
+		{"build during a build", exclusive, exclusive},
+		{"read during a build", exclusive, shared},
+		{"build during a read", shared, exclusive},
 	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				dir := t.TempDir()
+				holder, waiter := New(dir), New(dir)
+				if err := tt.first(holder, t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				acquired := make(chan error, 1)
+				go func() { acquired <- tt.second(waiter, t.Context()) }()
 
-	// Exclusive lock should block while shared is held.
-	var mu sync.Mutex
-	acquired := false
+				select {
+				case err := <-acquired:
+					t.Fatalf("got the lock (err = %v) while it was taken", err)
+				case <-time.After(10 * time.Minute): // a build can take long
+				}
+				holder.Unlock()
+				select {
+				case err := <-acquired:
+					if err != nil {
+						t.Fatal(err)
+					}
+				case <-time.After(time.Second):
+					t.Fatal("did not get the lock after it was released")
+				}
+				waiter.Unlock()
+			})
+		})
+	}
+}
 
-	go func() {
-		ctx2, cancel2 := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel2()
-		if err := exLock.Lock(ctx2); err != nil {
-			t.Errorf("Lock (exclusive) failed: %v", err)
-			return
+func TestBuildLock_ReadersShare(t *testing.T) {
+	t.Parallel()
+	// In a build directory that does not exist yet.
+	dir := filepath.Join(t.TempDir(), "preview", "build")
+	a, b := New(dir), New(dir)
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel() // so that neither can wait
+	for _, lock := range []*BuildLock{a, b} {
+		if err := lock.RLock(canceled); err != nil {
+			t.Fatal(err)
 		}
-		mu.Lock()
-		acquired = true
-		mu.Unlock()
-		exLock.Unlock()
-	}()
-
-	time.Sleep(500 * time.Millisecond)
-
-	mu.Lock()
-	if acquired {
-		mu.Unlock()
-		t.Fatal("Exclusive lock should not have been acquired while shared lock is held")
 	}
-	mu.Unlock()
 
-	// Release shared; exclusive should acquire.
-	shLock.RUnlock()
-
-	time.Sleep(500 * time.Millisecond)
-
-	mu.Lock()
-	if !acquired {
-		mu.Unlock()
-		t.Fatal("Exclusive lock should have been acquired after shared lock was released")
+	a.RUnlock()
+	writer := New(dir)
+	if err := writer.Lock(canceled); err == nil {
+		t.Error("a build got the lock although one reader is left")
 	}
-	mu.Unlock()
-}
-
-func TestBuildLock_RLockContextCancellation(t *testing.T) {
-	dir := t.TempDir()
-
-	exLock := New(dir)
-	shLock := New(dir)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	if err := exLock.Lock(ctx); err != nil {
-		t.Fatalf("Lock failed: %v", err)
+	b.RUnlock()
+	if err := writer.Lock(canceled); err != nil {
+		t.Errorf("a build did not get the lock without readers: %v", err)
 	}
-	defer exLock.Unlock()
-
-	// RLock should fail when context is cancelled while waiting.
-	ctx2, cancel2 := context.WithTimeout(context.Background(), 300*time.Millisecond)
-	defer cancel2()
-
-	err := shLock.RLock(ctx2)
-	if err == nil {
-		shLock.RUnlock()
-		t.Fatal("RLock should have failed due to context cancellation")
-	}
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Errorf("expected context.DeadlineExceeded, got %v", err)
+	writer.Unlock()
+	writer.Unlock() // harmless
+	if got := lockFiles(t, dir); got != 0 {
+		t.Errorf("the lock file is open %d times after everything is unlocked", got)
 	}
 }
 
-func TestBuildLock_DoubleRUnlockIsSafe(t *testing.T) {
-	dir := t.TempDir()
-	lock := New(dir)
+// A failed attempt must leave nothing behind: watch and serve run for days.
+func TestBuildLock_GivesUpWhenCanceled(t *testing.T) {
+	t.Parallel()
+	for name, lock := range map[string]func(*BuildLock, context.Context) error{"exclusive": exclusive, "shared": shared} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				dir := t.TempDir()
+				holder, waiter := New(dir), New(dir)
+				if err := holder.Lock(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+				defer cancel()
+				start := time.Now()
+				if err := lock(waiter, ctx); !errors.Is(err, context.DeadlineExceeded) {
+					t.Errorf("error = %v, want that of the context", err)
+				}
+				if waited := time.Since(start); waited != 300*time.Millisecond {
+					t.Errorf("gave up after %v, want 300ms", waited)
+				}
+				if got := lockFiles(t, dir); got != 1 {
+					t.Errorf("the lock file is open %d times, want only by its holder", got)
+				}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	if err := lock.RLock(ctx); err != nil {
-		t.Fatalf("RLock failed: %v", err)
+				waiter.Unlock() // harmless, and does not release the lock of the holder
+				if err := lock(waiter, ctx); err == nil {
+					t.Error("got the lock while it was taken")
+				}
+				holder.Unlock()
+				if err := lock(waiter, t.Context()); err != nil {
+					t.Errorf("another attempt failed: %v", err)
+				}
+				waiter.Unlock()
+			})
+		})
 	}
+}
 
-	lock.RUnlock()
-	lock.RUnlock() // should not panic
+func TestBuildLock_UnusableDirectory(t *testing.T) {
+	t.Parallel()
+	file := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	readOnly := t.TempDir()
+	if err := os.Chmod(readOnly, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{filepath.Join(file, "build"), readOnly} {
+		if err := New(dir).Lock(t.Context()); err == nil {
+			t.Errorf("Lock() in %s succeeded, want an error", dir)
+		}
+	}
 }

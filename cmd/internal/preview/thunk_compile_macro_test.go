@@ -7,8 +7,6 @@ package preview
 // These tests verify that thunk generation handles them correctly.
 
 import (
-	"os"
-	"strings"
 	"testing"
 )
 
@@ -44,15 +42,6 @@ struct FocusView: View {
 }
 `
 
-func TestMacro_FocusState(t *testing.T) {
-	sdk := simulatorSDKPath(t)
-
-	runThunkCompileTest(t, sdk,
-		map[string]string{"FocusView.swift": fixtureFocusState},
-		"FocusView.swift",
-	)
-}
-
 // ============================================================
 // Macro 2: @Observable (Swift 5.9 macro)
 //
@@ -83,50 +72,6 @@ struct ObservableView: View {
 }
 `
 
-func TestMacro_Observable(t *testing.T) {
-	sdk := simulatorSDKPath(t)
-
-	runThunkCompileTest(t, sdk,
-		map[string]string{"ObservableView.swift": fixtureObservable},
-		"ObservableView.swift",
-	)
-}
-
-// ============================================================
-// Macro 3: @Observable with computed property — thunk content check
-//
-// Verify that the computed property inside @Observable class
-// actually gets a @_dynamicReplacement thunk.
-// ============================================================
-
-func TestMacro_Observable_PropertyInThunk(t *testing.T) {
-	sdk := simulatorSDKPath(t)
-
-	thunkPaths, _ := runThunkCompileTestWithPaths(t, sdk,
-		map[string]string{"ObservableView.swift": fixtureObservable},
-		"ObservableView.swift",
-	)
-
-	foundGreeting := false
-	for _, p := range thunkPaths {
-		if !isPerFileThunk(p) {
-			continue
-		}
-		data, err := os.ReadFile(p)
-		if err != nil {
-			t.Fatal(err)
-		}
-		content := string(data)
-		if strings.Contains(content, "__preview__greeting") {
-			foundGreeting = true
-		}
-	}
-	if !foundGreeting {
-		t.Error("computed property 'greeting' inside @Observable class is not in thunk — " +
-			"@Observable macro may change how Index Store reports members")
-	}
-}
-
 // ============================================================
 // Macro 4: @Previewable @FocusState, declared over several lines
 // ============================================================
@@ -153,15 +98,6 @@ struct FocusFormView: View {
     FocusFormView(focused: $focused)
 }
 `
-
-func TestMacro_PreviewableFocusState(t *testing.T) {
-	sdk := simulatorSDKPath(t)
-
-	runThunkCompileTest(t, sdk,
-		map[string]string{"FocusFormView.swift": fixturePreviewableFocusState},
-		"FocusFormView.swift",
-	)
-}
 
 // ============================================================
 // Macro 5: @Environment with custom key
@@ -191,15 +127,6 @@ struct ThemeView: View {
 }
 `
 
-func TestMacro_EnvironmentProperties(t *testing.T) {
-	sdk := simulatorSDKPath(t)
-
-	runThunkCompileTest(t, sdk,
-		map[string]string{"ThemeView.swift": fixtureEnvironmentView},
-		"ThemeView.swift",
-	)
-}
-
 // ============================================================
 // Macro 6: @Previewable @State with complex type
 //
@@ -222,15 +149,6 @@ struct ListContentView: View {
     ListContentView(items: items)
 }
 `
-
-func TestMacro_PreviewableComplexState(t *testing.T) {
-	sdk := simulatorSDKPath(t)
-
-	runThunkCompileTest(t, sdk,
-		map[string]string{"ListContentView.swift": fixturePreviewableComplexState},
-		"ListContentView.swift",
-	)
-}
 
 // ============================================================
 // Macro 7: several @Previewable @State in one preview
@@ -258,15 +176,6 @@ struct EditorView: View {
 }
 `
 
-func TestMacro_PreviewableMultipleWrappers(t *testing.T) {
-	sdk := simulatorSDKPath(t)
-
-	runThunkCompileTest(t, sdk,
-		map[string]string{"EditorView.swift": fixturePreviewableMultipleWrappers},
-		"EditorView.swift",
-	)
-}
-
 // ============================================================
 // Macro 8: @Observable class as @Previewable @State
 //
@@ -293,15 +202,6 @@ struct CounterContentView: View {
 }
 `
 
-func TestMacro_PreviewableObservable(t *testing.T) {
-	sdk := simulatorSDKPath(t)
-
-	runThunkCompileTest(t, sdk,
-		map[string]string{"CounterContentView.swift": fixturePreviewableObservable},
-		"CounterContentView.swift",
-	)
-}
-
 // ============================================================
 // Macro 9: @AppStorage in View
 //
@@ -327,15 +227,6 @@ struct SettingsContentView: View {
 }
 `
 
-func TestMacro_AppStorage(t *testing.T) {
-	sdk := simulatorSDKPath(t)
-
-	runThunkCompileTest(t, sdk,
-		map[string]string{"SettingsContentView.swift": fixtureAppStorage},
-		"SettingsContentView.swift",
-	)
-}
-
 // ============================================================
 // Macro 10: @SceneStorage in View
 // ============================================================
@@ -358,15 +249,6 @@ struct RestorationView: View {
     RestorationView()
 }
 `
-
-func TestMacro_SceneStorage(t *testing.T) {
-	sdk := simulatorSDKPath(t)
-
-	runThunkCompileTest(t, sdk,
-		map[string]string{"RestorationView.swift": fixtureSceneStorage},
-		"RestorationView.swift",
-	)
-}
 
 // ============================================================
 // Macro 11: @MainActor annotated View
@@ -392,15 +274,6 @@ struct MainActorView: View {
 }
 `
 
-func TestMacro_MainActor(t *testing.T) {
-	sdk := simulatorSDKPath(t)
-
-	runThunkCompileTest(t, sdk,
-		map[string]string{"MainActorView.swift": fixtureMainActor},
-		"MainActorView.swift",
-	)
-}
-
 // ============================================================
 // Macro 12: @MainActor annotated computed property
 // ============================================================
@@ -422,15 +295,6 @@ struct ActorPropertyView: View {
     ActorPropertyView()
 }
 `
-
-func TestMacro_MainActorProperty(t *testing.T) {
-	sdk := simulatorSDKPath(t)
-
-	runThunkCompileTest(t, sdk,
-		map[string]string{"ActorPropertyView.swift": fixtureMainActorProperty},
-		"ActorPropertyView.swift",
-	)
-}
 
 // ============================================================
 // Macro 13: #Preview with no @Previewable but complex body
@@ -457,11 +321,79 @@ struct SimpleItemView: View {
 }
 `
 
-func TestMacro_PreviewComplexBody(t *testing.T) {
-	sdk := simulatorSDKPath(t)
-
-	runThunkCompileTest(t, sdk,
-		map[string]string{"SimpleItemView.swift": fixturePreviewComplexBody},
-		"SimpleItemView.swift",
-	)
+func TestThunks_Macros(t *testing.T) {
+	testThunks(t, []thunkCase{
+		{
+			name:     "FocusState",
+			sources:  map[string]string{"FocusView.swift": fixtureFocusState},
+			target:   "FocusView.swift",
+			replaced: "FocusView.body",
+		},
+		{
+			name:     "Observable",
+			sources:  map[string]string{"ObservableView.swift": fixtureObservable},
+			target:   "ObservableView.swift",
+			replaced: "ObservableView.body UserModel.greeting",
+		},
+		{
+			name:     "PreviewableFocusState",
+			sources:  map[string]string{"FocusFormView.swift": fixturePreviewableFocusState},
+			target:   "FocusFormView.swift",
+			replaced: "FocusFormView.body",
+		},
+		{
+			name:     "EnvironmentProperties",
+			sources:  map[string]string{"ThemeView.swift": fixtureEnvironmentView},
+			target:   "ThemeView.swift",
+			replaced: "ThemeView.body ThemeView.themeDescription",
+		},
+		{
+			name:     "PreviewableComplexState",
+			sources:  map[string]string{"ListContentView.swift": fixturePreviewableComplexState},
+			target:   "ListContentView.swift",
+			replaced: "ListContentView.body",
+		},
+		{
+			name:     "PreviewableMultipleWrappers",
+			sources:  map[string]string{"EditorView.swift": fixturePreviewableMultipleWrappers},
+			target:   "EditorView.swift",
+			replaced: "EditorView.body",
+		},
+		{
+			name:     "PreviewableObservable",
+			sources:  map[string]string{"CounterContentView.swift": fixturePreviewableObservable},
+			target:   "CounterContentView.swift",
+			replaced: "CounterContentView.body",
+		},
+		{
+			name:     "AppStorage",
+			sources:  map[string]string{"SettingsContentView.swift": fixtureAppStorage},
+			target:   "SettingsContentView.swift",
+			replaced: "SettingsContentView.body SettingsContentView.displayName",
+		},
+		{
+			name:     "SceneStorage",
+			sources:  map[string]string{"RestorationView.swift": fixtureSceneStorage},
+			target:   "RestorationView.swift",
+			replaced: "RestorationView.body RestorationView.tabLabel",
+		},
+		{
+			name:     "MainActor",
+			sources:  map[string]string{"MainActorView.swift": fixtureMainActor},
+			target:   "MainActorView.swift",
+			replaced: "MainActorView.body MainActorView.label",
+		},
+		{
+			name:     "MainActorProperty",
+			sources:  map[string]string{"ActorPropertyView.swift": fixtureMainActorProperty},
+			target:   "ActorPropertyView.swift",
+			replaced: "ActorPropertyView.body ActorPropertyView.configuredLabel",
+		},
+		{
+			name:     "PreviewComplexBody",
+			sources:  map[string]string{"SimpleItemView.swift": fixturePreviewComplexBody},
+			target:   "SimpleItemView.swift",
+			replaced: "SimpleItemView.body",
+		},
+	})
 }

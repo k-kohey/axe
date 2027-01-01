@@ -313,9 +313,9 @@ func (f *watchFixture) watch(justBuilt bool) (edit func(path, source string, wan
 	f.idle = append(f.idle, idle)
 	cfg := &eventLoopConfig{
 		sourceFile: f.source, pc: f.pc, bs: f.bs.Clone(), dirs: f.dirs, ws: ws,
-		fileChangeCh: changes, switchFileCh: f.switches, nextPreviewCh: f.nexts, forceRebuildCh: f.rebuilds, rulesCh: f.rules, idbErrCh: idle,
+		fileChangeCh: changes, switchFileCh: f.switches, nextPreviewCh: f.nexts, forceRebuildCh: f.rebuilds, rulesCh: f.rules, runtimeErrCh: idle,
 		wctx: watchContext{
-			serve: true, streamID: "s", ew: protocol.NewEventWriter(&f.events),
+			streamID: "s", ew: protocol.NewEventWriter(&f.events),
 			build: f, toolchain: f, copier: f.copier,
 			app: f.app, sources: &errSourceLister{err: errors.New("not a git repository")},
 		},
@@ -449,6 +449,7 @@ var ambiguousTitle = strings.NewReplacer(
 ).Replace(hogeSource)
 
 func TestCompileLaunchThunk(t *testing.T) {
+	t.Parallel()
 	errBuild := errors.New("broken project")
 	errThunk := func(string) string { return "error: something is wrong\n" }
 	tests := []struct {
@@ -591,6 +592,7 @@ func TestCompileLaunchThunk(t *testing.T) {
 
 // The app shows a dependency as it was built, until an edit brings it into a thunk.
 func TestCompileLaunchThunk_ReusedAppLacksEditOfDependency(t *testing.T) {
+	t.Parallel()
 	f := newWatchFixture(t)
 	f.refer(f.hogePath, "FugaView")
 	f.appBuiltNow()
@@ -605,6 +607,7 @@ func TestCompileLaunchThunk_ReusedAppLacksEditOfDependency(t *testing.T) {
 }
 
 // Members that are left out have to be named, or the user cannot know why editing them rebuilds.
+// Not parallel, because it replaces os.Stderr.
 func TestCompileLaunchThunk_ReportsAmbiguousMembers(t *testing.T) {
 	f := newWatchFixture(t)
 	writeFixtureFile(t, f.dirs.Root, "HogeView.swift", ambiguousTitle)
@@ -749,6 +752,7 @@ func TestSwitchFile_RebuildsForNewFile(t *testing.T) {
 // The rebuild that follows a failed hot reload does not report a phase with --build-info, so
 // the reload itself must not leave clients in the compiling phase.
 func TestReload_FailureEndsCompilingPhase(t *testing.T) {
+	t.Parallel()
 	f := newWatchFixture(t)
 	thunk, err := compileLaunchThunk(t.Context(), f.launchConfig(true))
 	if err != nil {
@@ -756,7 +760,7 @@ func TestReload_FailureEndsCompilingPhase(t *testing.T) {
 	}
 	ws := newWatchState(thunk, nil, "0", f.cache, f.log, 32, 0)
 	f.set(nil, func(string) string { return errorAt(f.hogePath, 5) })
-	wctx := watchContext{toolchain: f, serve: true, streamID: "s", ew: protocol.NewEventWriter(&f.events)}
+	wctx := watchContext{toolchain: f, streamID: "s", ew: protocol.NewEventWriter(&f.events)}
 	job := newWatchJob(f.hogePath, f.bs, f.dirs, wctx, ws)
 
 	if err := reload(t.Context(), job, ws.plan(job, ws.target, ws.seen, false), wctx, ws); err == nil {

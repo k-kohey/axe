@@ -45,9 +45,6 @@ type stream struct {
 
 	// Prevents duplicate StreamStopped events.
 	stoppedOnce sync.Once
-
-	// Prevents duplicate resource cleanup when multiple callers race to cleanup.
-	cleanupOnce sync.Once
 }
 
 // sendStopped sends a StreamStopped event exactly once per stream.
@@ -65,6 +62,14 @@ func (s *stream) sendStopped(ew *protocol.EventWriter, reason, message, diagnost
 			slog.Warn("Failed to send StreamStopped", "streamId", s.id, "err", err)
 		}
 	})
+}
+
+// sendFailed reports why the stream ends by itself. Once ctx is canceled, whatever the stream does
+// fails as well, but that is not why it ends. Whoever canceled it reports the end, if needed.
+func (s *stream) sendFailed(ctx context.Context, ew *protocol.EventWriter, reason, message, diagnostic string) {
+	if ctx.Err() == nil {
+		s.sendStopped(ew, reason, message, diagnostic)
+	}
 }
 
 // StreamManager manages multiple preview streams.
@@ -112,28 +117,15 @@ type StreamManager struct {
 	// Injected runners for testability.
 	build     BuildRunner
 	toolchain ToolchainRunner
-	app       AppRunner
 	copier    FileCopier
 	sources   SourceLister
-
-	// StreamLauncher is called per-stream in a goroutine.
-	// It should block until the stream ends (context cancelled or error).
-	// The default implementation performs the full preview lifecycle through
-	// simruntime (boot, build, install, launch, watch). Tests override this with a fake.
-	StreamLauncher func(ctx context.Context, sm *StreamManager, s *stream)
 }
 
-// NewRuntimeStreamManager creates a StreamManager backed by simruntime.Manager.
-func NewRuntimeStreamManager(runtime simruntime.Manager, ew *protocol.EventWriter, pc ProjectConfig, deviceSetPath string,
-	preparer *build.Preparer, builds *buildLog, br BuildRunner, tc ToolchainRunner, ar AppRunner, fc FileCopier, sl SourceLister,
-	strict bool, maxThunkFiles, preThunkDepth int) *StreamManager {
-	return newStreamManager(runtime, ew, pc, deviceSetPath, preparer, builds, br, tc, ar, fc, sl, strict, maxThunkFiles, preThunkDepth)
-}
-
+// newStreamManager creates a StreamManager backed by simruntime.Manager.
 func newStreamManager(runtime simruntime.Manager, ew *protocol.EventWriter, pc ProjectConfig, deviceSetPath string,
-	preparer *build.Preparer, builds *buildLog, br BuildRunner, tc ToolchainRunner, ar AppRunner, fc FileCopier, sl SourceLister,
+	preparer *build.Preparer, builds *buildLog, br BuildRunner, tc ToolchainRunner, fc FileCopier, sl SourceLister,
 	strict bool, maxThunkFiles, preThunkDepth int) *StreamManager {
-	sm := &StreamManager{
+	return &StreamManager{
 		streams:       make(map[string]*stream),
 		runtime:       runtime,
 		ew:            ew,
@@ -147,12 +139,9 @@ func newStreamManager(runtime simruntime.Manager, ew *protocol.EventWriter, pc P
 		preThunkDepth: preThunkDepth,
 		build:         br,
 		toolchain:     tc,
-		app:           ar,
 		copier:        fc,
 		sources:       sl,
 	}
-	sm.StreamLauncher = sm.defaultStreamLauncher
-	return sm
 }
 
 // HandleCommand dispatches a Command to the appropriate stream.
@@ -236,11 +225,12 @@ func (sm *StreamManager) handleSwitchFile(streamID string, sf *pb.SwitchFile) {
 		slog.Warn("SwitchFile for unknown streamId", "streamId", streamID)
 		return
 	}
+	// Only the last file counts. Nothing else sends to the channel, so there is room afterwards.
 	select {
-	case s.switchFileCh <- sf.GetFile():
+	case <-s.switchFileCh:
 	default:
-		slog.Warn("SwitchFile command dropped (stream busy)", "streamId", streamID)
 	}
+	s.switchFileCh <- sf.GetFile()
 }
 
 func (sm *StreamManager) handleNextPreview(streamID string) {
@@ -304,55 +294,29 @@ func (sm *StreamManager) runStream(ctx context.Context, s *stream) {
 		}
 	}()
 
-	sm.StreamLauncher(ctx, sm, s)
+	sm.simruntimeStreamLauncher(ctx, s)
 }
 
-// cleanupStreamResources releases all per-stream resources. Each nil check
-// makes this function idempotent and safe when called from partial initialization.
+// cleanupStreamResources releases what the stream has acquired before it ended.
 func (sm *StreamManager) cleanupStreamResources(s *stream) {
-	s.cleanupOnce.Do(func() {
-		// Unregister from shared watcher.
-		if sm.watcher != nil {
-			sm.watcher.RemoveListener(s.id)
-		}
-
-		// Terminate the app on the device.
-		if s.deviceUDID != "" {
-			if p := sm.preparer.Cached(); p != nil {
-				cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 30*time.Second)
-				appRunner := sm.app
-				if s.appRunner != nil {
-					appRunner = s.appRunner
-				}
-				terminateApp(cleanupCtx, p.Settings, s.deviceUDID, sm.deviceSetPath, appRunner)
-				cleanupCancel()
-			}
-		}
-
-		// Remove loader socket.
-		if s.dirs.Socket != "" {
-			removeSocket(s.dirs.Socket)
-		}
-
-		if s.runtimeSessionID != "" && sm.runtime != nil {
-			stopCtx, stopCancel := context.WithTimeout(context.Background(), 30*time.Second)
-			if err := sm.runtime.StopSession(stopCtx, s.runtimeSessionID); err != nil {
-				slog.Warn("Failed to stop simruntime session", "streamId", s.id, "sessionId", s.runtimeSessionID, "err", err)
-			}
-			stopCancel()
-			return
-		}
-
-	})
-}
-
-// defaultStreamLauncher is the production stream lifecycle.
-func (sm *StreamManager) defaultStreamLauncher(ctx context.Context, _ *StreamManager, s *stream) {
-	if sm.runtime != nil {
-		sm.simruntimeStreamLauncher(ctx, s)
+	sm.watcher.RemoveListener(s.id)
+	if s.runtimeSessionID == "" {
 		return
 	}
-	s.sendStopped(sm.ew, "internal_error", "simruntime manager is required for serve streams", "")
+	if p := sm.preparer.Cached(); p != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		terminateApp(ctx, p.Settings, s.deviceUDID, sm.deviceSetPath, s.appRunner)
+		cancel()
+	}
+	if s.dirs.Socket != "" {
+		removeSocket(s.dirs.Socket)
+	}
+	// An app that does not end must not use up the time for this.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := sm.runtime.StopSession(ctx, s.runtimeSessionID); err != nil {
+		slog.Warn("Failed to stop simruntime session", "streamId", s.id, "sessionId", s.runtimeSessionID, "err", err)
+	}
 }
 
 // StopAll stops all active streams and shuts down the runtime manager.
@@ -379,8 +343,6 @@ func (sm *StreamManager) StopAll() {
 	}
 
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 30*time.Second)
-	if sm.runtime != nil {
-		sm.runtime.Shutdown(shutdownCtx)
-	}
+	sm.runtime.Shutdown(shutdownCtx)
 	shutdownCancel()
 }

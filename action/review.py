@@ -2,7 +2,6 @@
 import base64
 from contextlib import contextmanager
 import hashlib
-import html
 import json
 import os
 from pathlib import Path
@@ -87,7 +86,7 @@ def capture(pr, directory, compare):
 def anchor_line(patch, preview):
     added = []
     line = None
-    for row in patch.splitlines():
+    for row in patch.split("\n"):  # splitlines() would also split at characters inside a line.
         match = re.match(r"^@@ -[\d,]+ \+(\d+)", row)
         if match:
             line = int(match[1])
@@ -142,6 +141,11 @@ def publish(images, number, sha):
     return commit["sha"]
 
 
+def plain(text):
+    """Escape text so that neither Markdown nor GitHub finds a link, a mention or a tag in it."""
+    return "".join(c if c.isalnum() or c == "/" else f"&#{ord(c)};" for c in text)
+
+
 def comment(pr, files, directory, compare):
     number, sha = pr["number"], pr["head"]["sha"]
     current = subprocess.check_output(
@@ -155,8 +159,11 @@ def comment(pr, files, directory, compare):
     existing = {c["body"].split("\n")[0] for c in api(endpoint)
                 if c["user"]["login"] == "github-actions[bot]"}
     revision = None
-    for (name, anchor), entries in groups.items():
-        key = hashlib.sha256(json.dumps([name, anchor]).encode()).hexdigest()
+    # GitHub rejects a comment of more than 65536 characters. A preview takes about 500.
+    chunks = [(name, anchor, start, entries[start:start + 50])
+              for (name, anchor), entries in groups.items() for start in range(0, len(entries), 50)]
+    for name, anchor, start, entries in chunks:
+        key = hashlib.sha256(json.dumps([name, anchor, start]).encode()).hexdigest()
         marker = f"<!-- axe:{sha}:{key} -->"
         if marker in existing:
             continue
@@ -165,8 +172,7 @@ def comment(pr, files, directory, compare):
         base = f"https://github.com/{env['GITHUB_REPOSITORY']}/blob/{revision}"
         body = [marker, "**Axe · SwiftUI**"]
         for source, line, pair in entries:
-            label = html.escape(source).replace(chr(96), "&#96;").replace("\n", " ")
-            body.append(f"\n<code>{label}#L{line}</code>\n")
+            body.append(f"\n<code>{plain(source)}#L{line}</code>\n")
             cells = [f'<img src="{base}/{index}.png?raw=true" width="320" />' for index in pair]
             if not compare:
                 body += cells

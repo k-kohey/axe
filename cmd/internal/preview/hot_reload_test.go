@@ -2,11 +2,11 @@ package preview
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"github.com/k-kohey/axe/internal/preview/build"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/k-kohey/axe/internal/preview/analysis"
@@ -15,11 +15,11 @@ import (
 )
 
 func TestSendWatchStatus_StreamScoped(t *testing.T) {
+	t.Parallel()
 	var buf syncBuffer
 	ew := protocol.NewEventWriter(&buf)
 
 	wctx := watchContext{
-		serve:    true,
 		streamID: "stream-a",
 		ew:       ew,
 	}
@@ -40,27 +40,10 @@ func TestSendWatchStatus_StreamScoped(t *testing.T) {
 	}
 }
 
-func TestSendWatchStatus_NoServeNoEvent(t *testing.T) {
-	var buf syncBuffer
-	ew := protocol.NewEventWriter(&buf)
-
-	wctx := watchContext{
-		serve:    false,
-		streamID: "stream-a",
-		ew:       ew,
-	}
-	sendWatchStatus(wctx, "building")
-
-	events := collectEvents(t, &buf)
-	if len(events) != 0 {
-		t.Fatalf("expected no events, got %d", len(events))
-	}
-}
-
 func TestReload_SendsCompilingStatusInServeMode(t *testing.T) {
+	t.Parallel()
 	var buf syncBuffer
 	wctx := watchContext{
-		serve:    true,
 		streamID: "stream-a",
 		ew:       protocol.NewEventWriter(&buf),
 	}
@@ -88,6 +71,7 @@ func newTestWatchState(indexCache *sharedIndexCache) *watchState {
 }
 
 func TestSwitchFile_NonexistentPath(t *testing.T) {
+	t.Parallel()
 	ws := newTestWatchState(nil)
 	pc, _ := NewProjectConfig("dummy.xcodeproj", "", "Scheme", "")
 	bs := &build.Settings{}
@@ -149,6 +133,7 @@ func (e *errToolchainRunner) Codesign(ctx context.Context, _ string) error {
 }
 
 func TestSwitchFile_CancelledContext(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 
 	// Create a valid source file so os.Stat passes.
@@ -190,236 +175,29 @@ struct V: View {
 	}
 }
 
-func TestReadStdinCommands_JSONServeMode(t *testing.T) {
-	// Create a pipe to simulate stdin.
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	ch := make(chan stdinCommand, 10)
-
-	// Save and restore os.Stdin.
-	origStdin := os.Stdin
-	os.Stdin = r
-	defer func() { os.Stdin = origStdin }()
-
-	go readStdinCommands(ch, true)
-
-	// Write a JSON switchFile command.
-	data, _ := json.Marshal(stdinCommand{Type: "switchFile", Path: "/path/to/File.swift"})
-	_, _ = w.Write(data)
-	_, _ = w.WriteString("\n")
-	cmd := <-ch
-	if cmd.Type != "switchFile" || cmd.Path != "/path/to/File.swift" {
-		t.Errorf("expected switchFile command, got %+v", cmd)
-	}
-
-	// Write a JSON tap command.
-	data, _ = json.Marshal(stdinCommand{Type: "tap", X: 0.5, Y: 0.3})
-	_, _ = w.Write(data)
-	_, _ = w.WriteString("\n")
-	cmd = <-ch
-	if cmd.Type != "tap" || cmd.X != 0.5 || cmd.Y != 0.3 {
-		t.Errorf("expected tap command, got %+v", cmd)
-	}
-
-	// Write a JSON swipe command.
-	data, _ = json.Marshal(stdinCommand{Type: "swipe", StartX: 0.1, StartY: 0.2, EndX: 0.8, EndY: 0.9, Duration: 0.5})
-	_, _ = w.Write(data)
-	_, _ = w.WriteString("\n")
-	cmd = <-ch
-	if cmd.Type != "swipe" || cmd.StartX != 0.1 || cmd.EndX != 0.8 || cmd.Duration != 0.5 {
-		t.Errorf("expected swipe command, got %+v", cmd)
-	}
-
-	// Write a JSON text command.
-	data, _ = json.Marshal(stdinCommand{Type: "text", Value: "hello"})
-	_, _ = w.Write(data)
-	_, _ = w.WriteString("\n")
-	cmd = <-ch
-	if cmd.Type != "text" || cmd.Value != "hello" {
-		t.Errorf("expected text command, got %+v", cmd)
-	}
-
-	// Write a JSON nextPreview command.
-	data, _ = json.Marshal(stdinCommand{Type: "nextPreview"})
-	_, _ = w.Write(data)
-	_, _ = w.WriteString("\n")
-	cmd = <-ch
-	if cmd.Type != "nextPreview" {
-		t.Errorf("expected nextPreview command, got %+v", cmd)
-	}
-
-	// Empty line → nextPreview.
-	_, _ = w.WriteString("\n")
-	cmd = <-ch
-	if cmd.Type != "nextPreview" {
-		t.Errorf("expected nextPreview for empty line, got %+v", cmd)
-	}
-
-	_ = w.Close()
-}
-
-func TestReadStdinCommands_LegacyServeMode(t *testing.T) {
-	// Test that non-JSON lines in serve mode fallback to switchFile.
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	ch := make(chan stdinCommand, 10)
-
-	origStdin := os.Stdin
-	os.Stdin = r
-	defer func() { os.Stdin = origStdin }()
-
-	go readStdinCommands(ch, true)
-
-	// Non-JSON line in serve mode → legacy file path switchFile.
-	_, _ = w.WriteString("/path/to/File.swift\n")
-	cmd := <-ch
-	if cmd.Type != "switchFile" || cmd.Path != "/path/to/File.swift" {
-		t.Errorf("expected legacy switchFile, got %+v", cmd)
-	}
-
-	_ = w.Close()
-}
-
-func TestReadStdinCommands_NonServeMode(t *testing.T) {
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	ch := make(chan stdinCommand, 10)
-
-	origStdin := os.Stdin
-	os.Stdin = r
-	defer func() { os.Stdin = origStdin }()
-
-	go readStdinCommands(ch, false)
-
-	// In non-serve mode, any input → nextPreview.
-	_, _ = w.WriteString("/path/to/File.swift\n")
-	cmd := <-ch
-	if cmd.Type != "nextPreview" {
-		t.Errorf("expected nextPreview in non-serve mode, got %+v", cmd)
-	}
-
-	_ = w.Close()
-}
-
 func TestEvictLRU(t *testing.T) {
-	t.Run("no eviction needed", func(t *testing.T) {
-		tracked := []string{"/src/Target.swift", "/src/A.swift", "/src/B.swift"}
-		lastUsed := map[string]int64{"/src/Target.swift": 3, "/src/A.swift": 1, "/src/B.swift": 2}
-		result := evictLRU(tracked, "/src/Target.swift", 0, lastUsed)
-		if len(result) != 3 {
-			t.Errorf("expected 3 files, got %d: %v", len(result), result)
-		}
-	})
-
-	t.Run("evict least recently used", func(t *testing.T) {
-		tracked := []string{"/src/Target.swift", "/src/A.swift", "/src/B.swift", "/src/C.swift"}
-		// A has lowest tick → should be evicted first.
-		lastUsed := map[string]int64{"/src/Target.swift": 4, "/src/A.swift": 1, "/src/B.swift": 3, "/src/C.swift": 2}
-		result := evictLRU(tracked, "/src/Target.swift", 1, lastUsed)
-		if len(result) != 3 {
-			t.Fatalf("expected 3 files after evicting 1, got %d: %v", len(result), result)
-		}
-		// Target should always be kept.
-		if result[0] != "/src/Target.swift" {
-			t.Errorf("source file should be at index 0, got %q", result[0])
-		}
-		// A.swift (least recently used) should be evicted.
-		for _, f := range result {
-			if f == "/src/A.swift" {
-				t.Error("A.swift should have been evicted (LRU)")
+	t.Parallel()
+	// From the most to the least recently used, except for the source file. D was never used.
+	tracked := []string{"/src/A.swift", "/src/B.swift", "/src/Target.swift", "/src/C.swift", "/src/D.swift"}
+	lastUsed := map[string]int64{"/src/A.swift": 4, "/src/B.swift": 3, "/src/C.swift": 2, "/src/Target.swift": 1}
+	for name, tt := range map[string]struct {
+		source string
+		evict  int
+		want   []string
+	}{
+		"nothing":                         {source: "/src/Target.swift", evict: 0, want: tracked},
+		"negative":                        {source: "/src/Target.swift", evict: -1, want: tracked},
+		"the one that was never used":     {source: "/src/Target.swift", evict: 1, want: tracked[:4]},
+		"the two that are longest unused": {source: "/src/Target.swift", evict: 2, want: tracked[:3]},
+		"never the source":                {source: "/src/Target.swift", evict: 9, want: tracked[2:3]},
+		"source with another spelling":    {source: "/src/./Target.swift", evict: 9, want: tracked[2:3]},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if got := evictLRU(slices.Clone(tracked), tt.source, tt.evict, lastUsed); !slices.Equal(got, tt.want) {
+				t.Errorf("kept %q, want %q", got, tt.want)
 			}
-		}
-	})
-
-	t.Run("evict multiple by LRU order", func(t *testing.T) {
-		tracked := []string{"/src/Target.swift", "/src/A.swift", "/src/B.swift", "/src/C.swift"}
-		// C has highest tick (most recently used), A and B have lowest.
-		lastUsed := map[string]int64{"/src/Target.swift": 4, "/src/A.swift": 1, "/src/B.swift": 2, "/src/C.swift": 3}
-		result := evictLRU(tracked, "/src/Target.swift", 2, lastUsed)
-		if len(result) != 2 {
-			t.Fatalf("expected 2 files after evicting 2, got %d: %v", len(result), result)
-		}
-		if result[0] != "/src/Target.swift" {
-			t.Errorf("source file should remain, got %q", result[0])
-		}
-		if result[1] != "/src/C.swift" {
-			t.Errorf("only C.swift should remain as dep (most recently used), got %q", result[1])
-		}
-	})
-
-	t.Run("source file protected", func(t *testing.T) {
-		tracked := []string{"/src/Target.swift", "/src/A.swift"}
-		lastUsed := map[string]int64{"/src/Target.swift": 1, "/src/A.swift": 2}
-		result := evictLRU(tracked, "/src/Target.swift", 5, lastUsed) // try to evict more than available
-		if len(result) != 1 {
-			t.Fatalf("expected 1 file (source only), got %d: %v", len(result), result)
-		}
-		if result[0] != "/src/Target.swift" {
-			t.Errorf("source file should always be kept, got %q", result[0])
-		}
-	})
-
-	t.Run("source file matched with unclean path", func(t *testing.T) {
-		tracked := []string{"/src/Target.swift", "/src/A.swift"}
-		lastUsed := map[string]int64{"/src/Target.swift": 1, "/src/A.swift": 2}
-		// sourceFile has extra path components that filepath.Clean normalizes.
-		result := evictLRU(tracked, "/src/./Target.swift", 5, lastUsed)
-		if len(result) != 1 {
-			t.Fatalf("expected 1 file (source only), got %d: %v", len(result), result)
-		}
-		if result[0] != "/src/Target.swift" {
-			t.Errorf("source file should always be kept, got %q", result[0])
-		}
-	})
-
-	t.Run("missing lastUsed entries treated as zero tick", func(t *testing.T) {
-		tracked := []string{"/src/Target.swift", "/src/A.swift", "/src/B.swift"}
-		// A has no lastUsed entry (tick=0), B has tick=1 → A evicted first.
-		lastUsed := map[string]int64{"/src/Target.swift": 2, "/src/B.swift": 1}
-		result := evictLRU(tracked, "/src/Target.swift", 1, lastUsed)
-		if len(result) != 2 {
-			t.Fatalf("expected 2 files after evicting 1, got %d: %v", len(result), result)
-		}
-		for _, f := range result {
-			if f == "/src/A.swift" {
-				t.Error("A.swift should have been evicted (zero tick = oldest)")
-			}
-		}
-	})
-}
-
-func TestStdinCommand_JSONRoundtrip(t *testing.T) {
-	tests := []stdinCommand{
-		{Type: "switchFile", Path: "/path/to/file.swift"},
-		{Type: "nextPreview"},
-		{Type: "tap", X: 0.5, Y: 0.3},
-		{Type: "swipe", StartX: 0.1, StartY: 0.2, EndX: 0.9, EndY: 0.8, Duration: 0.5},
-		{Type: "text", Value: "hello world"},
-	}
-
-	for _, tc := range tests {
-		data, err := json.Marshal(tc)
-		if err != nil {
-			t.Fatalf("marshal %+v: %v", tc, err)
-		}
-
-		var got stdinCommand
-		if err := json.Unmarshal(data, &got); err != nil {
-			t.Fatalf("unmarshal %s: %v", data, err)
-		}
-
-		if got.Type != tc.Type {
-			t.Errorf("type mismatch: got %q, want %q", got.Type, tc.Type)
-		}
+		})
 	}
 }
 
@@ -440,6 +218,7 @@ struct V: View {
 // With --build-info, a thunk compile failure must surface as-is: xcodebuild cannot rebuild
 // the app, so the build Runner is never called and the original compile error is returned.
 func TestSwitchFile_BuildInfoCompileFailureKeepsOriginalError(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	sourcePath := writeFixtureFile(t, dir, "V.swift", buildInfoFixtureV)
 	analysis.ResetCache()
@@ -478,9 +257,10 @@ func TestSwitchFile_BuildInfoCompileFailureKeepsOriginalError(t *testing.T) {
 // With --build-info, a dependency change cannot be rebuilt; the error must come back before
 // any "building" status is sent, or serve clients would stay stuck in that phase.
 func TestRebuildPreview_BuildInfoFailsBeforeBuildingStatus(t *testing.T) {
+	t.Parallel()
 	var buf syncBuffer
 	br := &fakeBuildRunner{}
-	wctx := watchContext{serve: true, streamID: "s", ew: protocol.NewEventWriter(&buf), build: br}
+	wctx := watchContext{streamID: "s", ew: protocol.NewEventWriter(&buf), build: br}
 	pc := ProjectConfig{BuildInfoPath: "/tmp/build-info.json"}
 	ws := newTestWatchState(nil)
 

@@ -45,6 +45,16 @@ go run ./simulator-server \
   --grpc 127.0.0.1:3978
 ```
 
+There is no authentication: whoever can connect can install and launch apps, send input, and
+watch the screen. So do not listen on an address that others can reach, such as `:3977`.
+
+Websites that you visit cannot use the API through your browser. For that, the HTTP server
+rejects requests that another website makes, and connections from this Mac that do not use
+`localhost` or an IP address as the host name.
+
+This protection is complete only on a loopback address such as the default. On other addresses the
+server accepts every host name, so a website can still get through with DNS rebinding.
+
 Use a custom CoreSimulator device set:
 
 ```sh
@@ -138,6 +148,9 @@ curl -X POST http://127.0.0.1:3977/v1/sessions/<session_id>/terminate \
   -d '{"bundleId":"com.example.MyApp"}'
 ```
 
+The app sees the variables of `env` without the prefix `SIMCTL_CHILD_`. Variables that do not
+start with it are rejected.
+
 Send input. Coordinates are normalized from `0.0` to `1.0`:
 
 ```sh
@@ -172,16 +185,16 @@ curl -X DELETE http://127.0.0.1:3977/v1/sessions/<session_id>
 
 The gRPC service is defined in `proto/simulator/v1/simulator.proto`.
 
-Go clients can use `pkg/simulatorclient`:
+Go clients can use the generated client in `pkg/simulatorapi/v1`:
 
 ```go
-client, err := simulatorclient.Dial(ctx, "127.0.0.1:3978")
+conn, err := grpc.NewClient("127.0.0.1:3978", grpc.WithTransportCredentials(insecure.NewCredentials()))
 if err != nil {
     return err
 }
-defer client.Close()
+defer conn.Close()
 
-health, err := client.Health(ctx)
+health, err := simulatorv1.NewSimulatorServiceClient(conn).Health(ctx, &simulatorv1.HealthRequest{})
 ```
 
 ## API schema

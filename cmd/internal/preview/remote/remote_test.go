@@ -1,8 +1,11 @@
 package remote_test
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -92,6 +95,85 @@ func leaveStaleSocket(t *testing.T, path string) {
 	_ = listener.Close()
 }
 
+// Something else can answer, such as a preview of a later version of axe.
+func TestListSkipsOtherServers(t *testing.T) {
+	t.Parallel()
+	dir := socketDir(t)
+	s := listen(t, dir, "z", remote.Preview{File: "z.swift"})
+	defer s.Close()
+	closed := make(chan struct{}, 3)
+	for name, answer := range map[string]string{"a": "", "b": "HTTP/1.1 400\n", "c": `{"error":"unknown command"}` + "\n"} {
+		listener, err := net.Listen("unix", remote.SocketPath(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = listener.Close() }()
+		go func() {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			defer func() { _ = conn.Close() }()
+			requests := bufio.NewReader(conn)
+			_, _ = requests.ReadString('\n')
+			if answer != "" {
+				_, _ = io.WriteString(conn, answer)
+				_, _ = io.Copy(io.Discard, requests) // ends when the client closes the connection
+			}
+			closed <- struct{}{}
+		}()
+	}
+
+	if got := files(list(t, dir)); !slices.Equal(got, []string{"z.swift"}) {
+		t.Errorf("previews = %v, want only z.swift", got)
+	}
+	for range 3 {
+		select {
+		case <-closed:
+		case <-time.After(time.Minute):
+			t.Fatal("a connection stays open")
+		}
+	}
+}
+
+func TestListenFails(t *testing.T) {
+	t.Parallel()
+	dir := socketDir(t)
+	if err := os.MkdirAll(filepath.Join(remote.SocketPath(dir, "a"), "not empty"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, socket := range []string{remote.SocketPath(dir, "a"), remote.SocketPath(filepath.Join(dir, "gone"), "b")} {
+		if s, err := remote.Listen(socket, remote.Preview{}); err == nil {
+			s.Close()
+			t.Errorf("Listen(%s) succeeded, want an error", socket)
+		}
+	}
+}
+
+// The command can come from a later version of axe. Its user has to learn why nothing happens.
+func TestServerRefusesUnknownCommands(t *testing.T) {
+	t.Parallel()
+	dir := socketDir(t)
+	s := listen(t, dir, "a", remote.Preview{})
+	defer s.Close()
+	conn, err := net.Dial("unix", remote.SocketPath(dir, "a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	_ = conn.SetDeadline(time.Now().Add(time.Minute))
+	if _, err := io.WriteString(conn, `{"command":"rotate"}`+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	var answer map[string]any
+	if err := json.NewDecoder(conn).Decode(&answer); err != nil {
+		t.Fatal(err)
+	}
+	if message, _ := answer["error"].(string); len(answer) != 1 || !strings.Contains(message, `"rotate"`) {
+		t.Errorf("answer = %v, want only an error that names the command", answer)
+	}
+}
+
 func TestListenReplacesAStaleSocket(t *testing.T) {
 	t.Parallel()
 	dir := socketDir(t)
@@ -159,11 +241,17 @@ func TestRelaunchEndsWithThePreview(t *testing.T) {
 	}
 }
 
+// Also one that connects and then says nothing.
 func TestServerIgnoresOtherClients(t *testing.T) {
 	t.Parallel()
 	dir := socketDir(t)
 	s := listen(t, dir, "a", remote.Preview{File: "a.swift"})
 	defer s.Close()
+	silent, err := net.Dial("unix", remote.SocketPath(dir, "a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = silent.Close() }()
 	for _, message := range []string{"", "GET / HTTP/1.1\n", "{}\n"} {
 		conn, err := net.Dial("unix", remote.SocketPath(dir, "a"))
 		if err != nil {

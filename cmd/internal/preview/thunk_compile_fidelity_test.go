@@ -44,7 +44,7 @@ func buildEditableFixture(t *testing.T, source string, moduleFlags ...string) (t
 	writeFixtureFile(t, dir, "FixtureView.swift", source)
 	analysis.ResetCache()
 
-	_, toolchain, _, _, _ := defaultRunners()
+	_, toolchain, _, _ := defaultRunners()
 	return thunkJob{
 		sourceFile: path,
 		selector:   "0",
@@ -148,6 +148,7 @@ nonisolated struct Plain {
 `
 
 func TestThunkRepeatsDeclarations(t *testing.T) {
+	t.Parallel()
 	want := []string{
 		"row", "region", "zoom", "load", "`default`", "`repeat`", "zoomInExtension", "newTitle",
 		"increment", "boldContent", "plainContent", "total", "same", "title", "deviceName",
@@ -192,6 +193,7 @@ func memberNames(file analysis.FileThunkData) []string {
 
 // Bodies only parse the same way in the thunk when it is compiled with the module's flags.
 func TestThunkUsesParsingFlagsOfModule(t *testing.T) {
+	t.Parallel()
 	flags := []string{"-D", "HOGE", "-enable-bare-slash-regex"}
 	job, _ := buildEditableFixture(t, `import SwiftUI
 struct S: View {
@@ -221,6 +223,7 @@ struct S: View {
 
 // A file whose only previewable content is #Preview has nothing to replace, but is previewable.
 func TestThunkForFileWithOnlyPreview(t *testing.T) {
+	t.Parallel()
 	job, _ := buildEditableFixture(t, "import SwiftUI\nstruct Unrelated { let a = 1 }\n"+fixturePreview)
 	target, err := job.resolveTarget(context.Background(), 0)
 	if err != nil {
@@ -233,6 +236,7 @@ func TestThunkForFileWithOnlyPreview(t *testing.T) {
 
 // Runs the real compiler, because the exclusion depends on how it reports errors.
 func TestCompileExcludingFailures(t *testing.T) {
+	t.Parallel()
 	const module = `import SwiftUI
 struct S: View {
     var body: some View {
@@ -296,6 +300,7 @@ struct S: View {
 // Some features are part of the type of a symbol. A replacement for a property of another type
 // compiles, but swiftc drops it without a word.
 func TestThunkUsesLanguageFeaturesOfModule(t *testing.T) {
+	t.Parallel()
 	// What Xcode passes for the settings, by Swift version.
 	moduleFlags := []string{
 		"-default-isolation=MainActor",

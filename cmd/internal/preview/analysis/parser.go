@@ -21,8 +21,8 @@ func ExpressionPreview(expr string) PreviewBlock {
 	}
 }
 
-// SelectPreview selects a preview block by name or 0-based index string.
-// If selector is empty, returns the first block.
+// SelectPreview selects a preview block by name or 0-based index string. A number that is no
+// index can be a name, as in #Preview("2024"). If selector is empty, returns the first block.
 func SelectPreview(blocks []PreviewBlock, selector string) (PreviewBlock, error) {
 	if len(blocks) == 0 {
 		return PreviewBlock{}, fmt.Errorf("no #Preview blocks found (PreviewProvider is not supported)")
@@ -43,19 +43,18 @@ func SelectPreview(blocks []PreviewBlock, selector string) (PreviewBlock, error)
 		return blocks[0], nil
 	}
 
-	// Try as index first
-	if idx, err := strconv.Atoi(selector); err == nil {
-		if idx < 0 || idx >= len(blocks) {
-			return PreviewBlock{}, fmt.Errorf("preview index %d out of range (0-%d)", idx, len(blocks)-1)
-		}
+	idx, notNumber := strconv.Atoi(selector)
+	if notNumber == nil && idx >= 0 && idx < len(blocks) {
 		return blocks[idx], nil
 	}
 
-	// Try as title
 	for _, b := range blocks {
 		if b.Title == selector {
 			return b, nil
 		}
+	}
+	if notNumber == nil {
+		return PreviewBlock{}, fmt.Errorf("preview index %d out of range (0-%d)", idx, len(blocks)-1)
 	}
 	return PreviewBlock{}, fmt.Errorf("no preview with title %q found", selector)
 }

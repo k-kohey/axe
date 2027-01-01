@@ -44,7 +44,6 @@ type SourceLister interface {
 // Compile-time interface compliance checks.
 var (
 	_ ToolchainRunner = (*runner.Toolchain)(nil)
-	_ AppRunner       = (*runner.App)(nil)
 	_ FileCopier      = (*runner.FileCopy)(nil)
 	_ SourceLister    = (*runner.SourceList)(nil)
 )

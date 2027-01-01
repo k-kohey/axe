@@ -20,6 +20,7 @@ import (
 )
 
 func TestPreviewForms(t *testing.T) {
+	t.Parallel()
 	sdk := simulatorSDKPath(t)
 
 	forms := map[string]string{
@@ -61,6 +62,7 @@ func TestPreviewForms(t *testing.T) {
 
 // A thunk keeps the deployment target of the app, because the app's code may depend on it.
 func TestPreviewForms_LowDeploymentTarget(t *testing.T) {
+	t.Parallel()
 	sdk := simulatorSDKPath(t)
 	// The app compiles this view only while its deployment target is below iOS 17.
 	const module = `import SwiftUI
@@ -95,6 +97,7 @@ struct HogeBackportView: View {
 // Thunks are compiled with the language features of the project. New projects of Xcode 26 use all
 // of these.
 func TestPreviewForms_LanguageFeatures(t *testing.T) {
+	t.Parallel()
 	sdk := simulatorSDKPath(t)
 	src := writeFixtureFile(t, t.TempDir(), "HogeView.swift", `import SwiftUI
 import UIKit
@@ -151,6 +154,7 @@ func compilePreviewForm(t *testing.T, src, moduleSrc, dir, sdk, target, swiftVer
 // TestExpressionPreview compiles expressions the way the CLI does, against a source file
 // that has no #Preview. Its private types and its imports must be in reach.
 func TestExpressionPreview(t *testing.T) {
+	t.Parallel()
 	sdk := simulatorSDKPath(t)
 	src := writeFixtureFile(t, t.TempDir(), "HogeView.swift", `import SwiftUI
 import MapKit

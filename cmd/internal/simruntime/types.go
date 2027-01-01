@@ -2,8 +2,12 @@ package simruntime
 
 import (
 	"context"
+	"errors"
 	"time"
 )
+
+// ErrSessionNotFound is what the methods of Manager return for an unknown session id.
+var ErrSessionNotFound = errors.New("session not found")
 
 type DeviceType struct {
 	Identifier string

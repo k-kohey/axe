@@ -1,11 +1,12 @@
 package procgroup_test
 
 import (
+	"bufio"
 	"context"
+	"io"
 	"os"
 	"os/exec"
 	"os/signal"
-	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -14,156 +15,114 @@ import (
 	"github.com/k-kohey/axe/internal/procgroup"
 )
 
-// TestKillProcessGroup verifies that killing a process group terminates both
-// the parent process and any children it spawned.
-func TestKillProcessGroup(t *testing.T) {
-	// Launch a shell that spawns a long-running child (sleep).
-	// "exec" is deliberately NOT used so that "sleep" is a child of "sh".
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	cmd := procgroup.Command(ctx, "sh", "-c", "sleep 300 & wait")
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("Start: %v", err)
-	}
-
-	pid := cmd.Process.Pid
-
-	// Poll until the child sleep process appears.
-	childPID := waitForChildSleep(t, pid, 5*time.Second)
-	if childPID == 0 {
-		t.Fatal("could not find child sleep process")
-	}
-
-	// Kill the entire process group.
-	if err := procgroup.KillProcess(cmd.Process); err != nil {
-		t.Fatalf("KillProcess: %v", err)
-	}
-
-	// Wait for the command to finish (expected to fail with signal).
-	_ = cmd.Wait()
-
-	// Verify both parent and child are gone.
-	waitForProcessDead(t, pid, "parent sh", 5*time.Second)
-	waitForProcessDead(t, childPID, "child sleep", 5*time.Second)
-}
-
-// TestSetup verifies that Setup sets Setpgid on an existing Cmd.
-func TestSetup(t *testing.T) {
-	cmd := exec.Command("echo", "hello")
-	procgroup.Setup(cmd)
-
-	if cmd.SysProcAttr == nil || !cmd.SysProcAttr.Setpgid {
-		t.Fatal("Setup did not set Setpgid")
-	}
-}
-
-// TestSignalProcess verifies that SignalProcess sends a signal to the process group.
-func TestSignalProcess(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	cmd := procgroup.Command(ctx, "sleep", "300")
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("Start: %v", err)
-	}
-
-	pid := cmd.Process.Pid
-
-	if err := procgroup.SignalProcess(cmd.Process, syscall.SIGTERM); err != nil {
-		t.Fatalf("SignalProcess: %v", err)
-	}
-
-	_ = cmd.Wait()
-
-	waitForProcessDead(t, pid, "sleep", 5*time.Second)
-}
-
-// TestContextCancelKillsGroup verifies that cancelling the context kills the
-// entire process group, not just the leader.
-func TestContextCancelKillsGroup(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-
-	cmd := procgroup.Command(ctx, "sh", "-c", "sleep 300 & wait")
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("Start: %v", err)
-	}
-
-	pid := cmd.Process.Pid
-
-	childPID := waitForChildSleep(t, pid, 5*time.Second)
-	if childPID == 0 {
-		t.Fatal("could not find child sleep process")
-	}
-
-	// Cancel the context — this should trigger the Cancel func that kills the group.
-	cancel()
-
-	_ = cmd.Wait()
-
-	waitForProcessDead(t, pid, "parent sh", 5*time.Second)
-	waitForProcessDead(t, childPID, "child sleep", 5*time.Second)
-}
-
-// waitForChildSleep polls until a "sleep" child process appears in the same
-// process group as parentPID, or until the deadline expires.
-func waitForChildSleep(t *testing.T, parentPID int, timeout time.Duration) int {
+// start runs cmd until it prints "ready". The returned function waits until every process
+// that cmd started has ended and returns what they printed in the meantime: they all hold
+// the write end of the pipe.
+func start(t *testing.T, cmd *exec.Cmd) (waitForAll func() string) {
 	t.Helper()
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		if pid := findChildSleep(t, parentPID); pid != 0 {
-			return pid
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	return 0
-}
-
-// findChildSleep finds a "sleep" child process whose PGID matches the given parent PID.
-func findChildSleep(t *testing.T, parentPID int) int {
-	t.Helper()
-	out, err := exec.Command("ps", "-eo", "pid,pgid,comm").Output()
+	pr, pw, err := os.Pipe()
 	if err != nil {
-		t.Fatalf("ps: %v", err)
+		t.Fatal(err)
 	}
-
-	parentPGID, err := syscall.Getpgid(parentPID)
+	cmd.Stdout = pw
+	err = cmd.Start()
+	_ = pw.Close()
 	if err != nil {
-		t.Fatalf("Getpgid: %v", err)
+		t.Fatal(err)
 	}
-
-	for line := range strings.SplitSeq(string(out), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) < 3 {
-			continue
-		}
-		pid, _ := strconv.Atoi(fields[0])
-		pgid, _ := strconv.Atoi(fields[1])
-		comm := fields[2]
-
-		if pgid == parentPGID && pid != parentPID && strings.Contains(comm, "sleep") {
-			return pid
-		}
+	t.Cleanup(func() {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		_ = cmd.Wait()
+		_ = pr.Close()
+	})
+	if err := pr.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
 	}
-	return 0
-}
-
-// waitForProcessDead polls until the process with the given PID is no longer running.
-func waitForProcessDead(t *testing.T, pid int, label string, timeout time.Duration) {
-	t.Helper()
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		proc, err := os.FindProcess(pid)
+	out := bufio.NewReader(pr)
+	if line, err := out.ReadString('\n'); line != "ready\n" {
+		t.Fatalf("the command printed %q, %v", line, err)
+	}
+	return func() string {
+		t.Helper()
+		rest, err := io.ReadAll(out)
 		if err != nil {
-			return // cannot find → dead
+			t.Errorf("a process is still running: %v", err)
 		}
-		// Signal 0 checks if process exists without actually sending a signal.
-		if err := proc.Signal(syscall.Signal(0)); err != nil {
-			return // dead
-		}
-		time.Sleep(50 * time.Millisecond)
+		return string(rest)
 	}
-	t.Errorf("%s (pid %d) is still alive after group kill", label, pid)
+}
+
+func TestEndsTheWholeGroup(t *testing.T) {
+	t.Parallel()
+	// The child says "ready", so that it has dropped the trap of its parent by then.
+	const withChild = "(echo ready; exec sleep 300) & wait"
+
+	tests := []struct {
+		name, script string
+		end          func(cmd *exec.Cmd, cancel context.CancelFunc) error
+		want         string
+	}{
+		{"kill", "trap 'echo ignored' TERM; " + withChild, func(cmd *exec.Cmd, _ context.CancelFunc) error {
+			return procgroup.KillProcess(cmd.Process)
+		}, ""},
+		{"signal", "trap 'echo terminated; exit' TERM; " + withChild, func(cmd *exec.Cmd, _ context.CancelFunc) error {
+			return procgroup.SignalProcess(cmd.Process, syscall.SIGTERM)
+		}, "terminated\n"},
+		{"cancel", withChild, func(_ *exec.Cmd, cancel context.CancelFunc) error {
+			cancel()
+			return nil
+		}, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			cmd := procgroup.Command(ctx, "sh", "-c", tt.script)
+			waitForAll := start(t, cmd)
+
+			if err := tt.end(cmd, cancel); err != nil {
+				t.Fatal(err)
+			}
+			if got := waitForAll(); got != tt.want {
+				t.Errorf("output = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestKillProcess_LeaderHasEnded(t *testing.T) {
+	t.Parallel()
+	cmd := procgroup.Command(t.Context(), "sh", "-c", "(echo ready; exec sleep 300) &")
+	waitForAll := start(t, cmd)
+	if err := cmd.Wait(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := procgroup.KillProcess(cmd.Process); err != nil {
+		t.Fatal(err)
+	}
+	waitForAll()
+}
+
+func TestSignalProcess_ReportsThatItHasEnded(t *testing.T) {
+	t.Parallel()
+	cmd := procgroup.Command(t.Context(), "true")
+	if err := cmd.Run(); err != nil {
+		t.Fatal(err)
+	}
+	if err := procgroup.SignalProcess(cmd.Process, syscall.SIGTERM); err == nil {
+		t.Error("no error for a process that has ended")
+	}
+}
+
+func TestCommand_DoesNotWaitForeverForOutput(t *testing.T) {
+	t.Parallel()
+	// A process that left the group keeps the pipe of the output open. Seeing Wait give up
+	// would take as long as the limit.
+	if got := procgroup.Command(t.Context(), "true").WaitDelay; got <= 0 {
+		t.Errorf("WaitDelay = %v, want a limit", got)
+	}
 }
 
 func TestNotifyContext_Hangup(t *testing.T) {
@@ -175,16 +134,25 @@ func TestNotifyContext_Hangup(t *testing.T) {
 			signal.Ignore(syscall.SIGHUP) // as nohup does
 		}
 		ctx, stop := procgroup.NotifyContext(t.Context())
+		defer stop()
+		// Go hands on the signals by number, so SIGHUP ends the context unless it is ignored.
+		want := syscall.SIGHUP
 		if err := syscall.Kill(os.Getpid(), syscall.SIGHUP); err != nil {
 			t.Fatal(err)
 		}
+		if ignored {
+			want = syscall.SIGTERM
+			if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+				t.Fatal(err)
+			}
+		}
 		select {
 		case <-ctx.Done():
-		case <-time.After(200 * time.Millisecond):
+		case <-time.After(10 * time.Second):
+			t.Fatalf("SIGHUP ignored: %v, the context did not end", ignored)
 		}
-		if ended := ctx.Err() != nil; ended == ignored {
-			t.Errorf("SIGHUP ignored: %v, context ended: %v", ignored, ended)
+		if cause := context.Cause(ctx).Error(); !strings.Contains(cause, want.String()) {
+			t.Errorf("SIGHUP ignored: %v, the context ended by %q, want %q", ignored, cause, want)
 		}
-		stop()
 	}
 }

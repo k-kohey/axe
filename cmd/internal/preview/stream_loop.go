@@ -34,19 +34,13 @@ type eventLoopConfig struct {
 	forceRebuildCh <-chan struct{}
 	inputCh        <-chan *pb.Input
 	rulesCh        <-chan *nethook.Rules
-	idbErrCh       <-chan error
-	bootDiedCh     <-chan struct{}
+	runtimeErrCh   <-chan error
 
 	// onCancel is called when the context is cancelled (e.g. Ctrl+C).
 	// May be nil if no cleanup message is needed.
 	onCancel func()
 
-	// bootErr returns the error from the boot companion process, if available.
-	// Used to enrich the boot crash error message. May be nil.
-	bootErr func() error
-
-	// onFatal is called when a fatal event occurs (boot crash, idb error)
-	// before returning the error. Multi-stream uses this to send StreamStopped.
+	// onFatal is called when the simulator is gone, before returning the error. Multi-stream uses this to send StreamStopped.
 	// May be nil for single-stream mode (no protocol events to send).
 	onFatal func(reason, message string)
 }
@@ -70,7 +64,7 @@ func receiveAll(first string, ch <-chan string) []string {
 }
 
 // runEventLoop is the unified event loop shared by single-stream and multi-stream modes.
-// It blocks until the context is cancelled or a fatal event occurs (boot crash, idb error).
+// It blocks until the context is cancelled or the simulator is gone.
 func runEventLoop(ctx context.Context, cfg *eventLoopConfig) error {
 	sourceFile := cfg.sourceFile
 
@@ -151,26 +145,14 @@ func runEventLoop(ctx context.Context, cfg *eventLoopConfig) error {
 			request.Finish(relaunchOnRequest(ctx, cfg.bs, cfg.dirs, cfg.wctx, cfg.ws))
 			catchUp()
 
-		case <-cfg.bootDiedCh:
-			msg := "simulator crashed unexpectedly"
-			if cfg.bootErr != nil {
-				if err := cfg.bootErr(); err != nil {
-					msg = fmt.Sprintf("simulator crashed: %v", err)
-				}
+		case err := <-cfg.runtimeErrCh:
+			if err == nil {
+				continue
 			}
 			if cfg.onFatal != nil {
-				cfg.onFatal("runtime_error", msg)
+				cfg.onFatal("runtime_error", fmt.Sprintf("idb_companion error: %v", err))
 			}
-			return fmt.Errorf("boot companion died")
-
-		case err, ok := <-cfg.idbErrCh:
-			if ok && err != nil {
-				msg := fmt.Sprintf("idb_companion error: %v", err)
-				if cfg.onFatal != nil {
-					cfg.onFatal("runtime_error", msg)
-				}
-				return fmt.Errorf("idb error: %w", err)
-			}
+			return fmt.Errorf("the simulator stopped: %w", err)
 		}
 	}
 }
@@ -194,11 +176,14 @@ func applyRules(ctx context.Context, rules *nethook.Rules, bs *build.Settings, d
 // tried once more. The old app is gone by then, and asking for the same change again
 // would have no effect.
 func relaunchCurrent(ctx context.Context, bs *build.Settings, dirs previewDirs, wctx watchContext, ws *watchState) error {
-	thunk := ws.thunkDylib
+	thunk, missing := ws.thunkDylib, ws.previewMissing
 	err := relaunch(ctx, thunk, dirs, bs, wctx, ws)
 	if err != nil && ctx.Err() == nil {
 		slog.Warn("Relaunch failed, trying once more", "err", err)
 		err = relaunch(ctx, thunk, dirs, bs, wctx, ws)
+	}
+	if missing {
+		ws.previewFailed, ws.previewMissing = true, true // the thunk is still that of another preview
 	}
 	return err
 }
@@ -206,7 +191,7 @@ func relaunchCurrent(ctx context.Context, bs *build.Settings, dirs previewDirs, 
 // runStreamLoop is the per-stream event loop for multi-stream mode.
 // It assembles an eventLoopConfig from the stream and delegates to runEventLoop.
 func runStreamLoop(ctx context.Context, s *stream, sm *StreamManager,
-	bs *build.Settings, idbErrCh <-chan error) error {
+	bs *build.Settings, runtimeErrCh <-chan error) error {
 
 	cfg := &eventLoopConfig{
 		sourceFile:     s.file,
@@ -222,20 +207,13 @@ func runStreamLoop(ctx context.Context, s *stream, sm *StreamManager,
 		forceRebuildCh: s.forceRebuildCh,
 		inputCh:        s.inputCh,
 		rulesCh:        watchRules(ctx, s.networkRules),
-		idbErrCh:       idbErrCh,
+		runtimeErrCh:   runtimeErrCh,
 		onFatal: func(reason, message string) {
-			s.sendStopped(sm.ew, reason, message, "")
+			s.sendFailed(ctx, sm.ew, reason, message, "")
 		},
 	}
 
 	return runEventLoop(ctx, cfg)
-}
-
-func streamAppRunner(s *stream, fallback AppRunner) AppRunner {
-	if s.appRunner != nil {
-		return s.appRunner
-	}
-	return fallback
 }
 
 func newStreamWatchContext(s *stream, sm *StreamManager) watchContext {
@@ -245,12 +223,11 @@ func newStreamWatchContext(s *stream, sm *StreamManager) watchContext {
 		injection:     s.injection,
 		networkRules:  s.networkRules,
 		streamID:      s.id,
-		serve:         true,
 		strict:        sm.strict,
 		ew:            sm.ew,
 		build:         sm.build,
 		toolchain:     sm.toolchain,
-		app:           streamAppRunner(s, sm.app),
+		app:           s.appRunner,
 		copier:        sm.copier,
 		sources:       sm.sources,
 	}

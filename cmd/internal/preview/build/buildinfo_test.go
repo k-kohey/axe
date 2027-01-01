@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -26,7 +27,7 @@ func TestPrepareFromBuildInfo(t *testing.T) {
 	                      "-Xcc", "-fmodule-map-file=out/Clib.modulemap",
 	                      "-Xcc", "-fmodule-map-file=/abs/Other.modulemap"],
 	  "sourceFiles": ["Sources/rel.swift", "/abs/abs.swift"],
-	  "moduleSearchPaths": ["out/mod", "/abs/mod", "out/app"],
+	  "moduleSearchPaths": ["out/mod", "/abs/mod", "out/app", "out/mod"],
 	  "frameworkSearchPaths": ["out/fw", "out/app"],
 	  "indexStorePath": "out/index",
 	  "transitiveDependencies": [],
@@ -71,19 +72,37 @@ func TestPrepareFromBuildInfo(t *testing.T) {
 	}
 }
 
-func TestLoadBuildInfoRejectsInvalidInput(t *testing.T) {
+// Each of these lacks one thing and is valid otherwise.
+func TestPrepareFromBuildInfoRejectsInvalidInput(t *testing.T) {
+	t.Parallel()
+	valid := minimalBuildInfo + "}"
+	replace := func(old, new string) string {
+		if !strings.Contains(valid, old) {
+			t.Fatalf("the build info does not contain %s", old)
+		}
+		return strings.Replace(valid, old, new, 1)
+	}
+	dirs := func() ProjectDirs {
+		root := t.TempDir()
+		return ProjectDirs{Root: root, Build: filepath.Join(root, "build")}
+	}
+	if _, err := PrepareFromBuildInfo(writeBuildInfo(t, valid), "/src", dirs()); err != nil {
+		t.Fatal(err)
+	}
 	for name, body := range map[string]string{
-		"version":  `{"schemaVersion": 2}`,
-		"no app":   `{"schemaVersion": 1, "module": "M"}`,
-		"not json": `{`,
+		"other version":     replace(`"schemaVersion": 1`, `"schemaVersion": 2`),
+		"no app":            replace("/out/app/MyApp.app", ""),
+		"no bundle ID":      replace("com.example.app", ""),
+		"no target":         replace(`"-target", "arm64-apple-ios17.0-simulator"`, `"-O"`),
+		"target of devices": replace("-simulator", ""),
+		"not JSON":          minimalBuildInfo,
 	} {
-		if _, err := LoadBuildInfo(writeBuildInfo(t, body)); err == nil {
+		if _, err := PrepareFromBuildInfo(writeBuildInfo(t, body), "/src", dirs()); err == nil {
 			t.Errorf("%s: expected an error", name)
 		}
 	}
-	info := &BuildInfo{SchemaVersion: 1, AppBundlePath: "/a/A.app", AppBundleID: "a"}
-	if _, err := info.Settings(); err == nil {
-		t.Error("missing -target must be an error")
+	if _, err := PrepareFromBuildInfo(filepath.Join(t.TempDir(), "gone.json"), "/src", dirs()); err == nil {
+		t.Error("missing file: expected an error")
 	}
 }
 
@@ -112,21 +131,62 @@ func TestPrepareWithBuildInfoNeverCallsXcodebuild(t *testing.T) {
 	}
 }
 
-// A build info without an index store must not leave a link from an earlier run behind.
-func TestPrepareFromBuildInfoRemovesStaleIndexStoreLink(t *testing.T) {
+// Each build info decides which index store is read. The stores belong to the other build system,
+// so they have to survive that.
+func TestPrepareFromBuildInfoLinksTheIndexStore(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	dirs := ProjectDirs{Root: root, Build: filepath.Join(root, "build")}
-	withStore := writeBuildInfo(t, minimalBuildInfo+`, "indexStorePath": "/out/index"}`)
-	if _, err := PrepareFromBuildInfo(withStore, root, dirs); err != nil {
+	a, b := filepath.Join(root, "a"), filepath.Join(root, "b")
+	for _, store := range []string{a, b, dirs.IndexStorePath()} { // the last one is from xcodebuild
+		writeFile(t, filepath.Join(store, "unit"), store)
+	}
+	for _, store := range []string{a, b, b, "", a} {
+		body := minimalBuildInfo + `, "indexStorePath": "` + store + `"}`
+		if _, err := PrepareFromBuildInfo(writeBuildInfo(t, body), root, dirs); err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := os.ReadFile(filepath.Join(dirs.IndexStorePath(), "unit")); string(got) != store {
+			t.Errorf("index store = %q, want %q", got, store)
+		}
+	}
+	for _, store := range []string{a, b} {
+		if _, err := os.Stat(filepath.Join(store, "unit")); err != nil {
+			t.Errorf("the index store of the other build system is damaged: %v", err)
+		}
+	}
+}
+
+// The project can be opened through a symlink, while the build info has the real paths, and the
+// other way around.
+func TestModuleForSourceThroughSymlink(t *testing.T) {
+	t.Parallel()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Lstat(dirs.IndexStorePath()); err != nil {
-		t.Fatalf("expected index store link after first Prepare: %v", err)
-	}
-	if _, err := PrepareFromBuildInfo(staticBuildInfoConfig(t).BuildInfoPath, root, dirs); err != nil {
+	real, link := filepath.Join(dir, "real"), filepath.Join(dir, "link")
+	writeFile(t, filepath.Join(real, "Hoge.swift"), "")
+	if err := os.Symlink(real, link); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Lstat(dirs.IndexStorePath()); !os.IsNotExist(err) {
-		t.Errorf("stale index store link must be removed, Lstat err = %v", err)
+	for _, root := range []string{real, link} {
+		info := &BuildInfo{
+			Module: "FeatureUI", AppBundlePath: "/out/MyApp.app", SourceFiles: []string{filepath.Join(root, "Hoge.swift")},
+			SwiftcArguments: []string{"-target", "arm64-apple-ios17.0-simulator"},
+		}
+		s, err := info.Settings()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, opened := range []string{real, link} {
+			if got := s.ModuleForSource(filepath.Join(opened, "Hoge.swift")); got != "FeatureUI" {
+				t.Errorf("built in %s and opened in %s: module = %q, want FeatureUI", root, opened, got)
+			}
+		}
+	}
+	var none *Settings
+	if got := none.ModuleForSource("/Hoge.swift"); got != "" {
+		t.Errorf("module without settings = %q", got)
 	}
 }

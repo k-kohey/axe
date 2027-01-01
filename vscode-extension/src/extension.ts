@@ -4,7 +4,7 @@ import * as path from "node:path";
 import * as vscode from "vscode";
 import { BinaryResolver, UserActionPendingError } from "./binaryResolver";
 import { containsPreview } from "./previewDetector";
-import { PreviewManager } from "./previewManager";
+import { PreviewManager, type SpawnFn } from "./previewManager";
 import {
 	isFrame,
 	isHello,
@@ -24,17 +24,25 @@ let statusBar: StatusBar;
 let webviewPanel: SimulatorWebviewPanel;
 let resolver: BinaryResolver;
 
-// Track active streams: file → streamId.
-const activeStreams = new Map<string, string>();
-let lastDevice: DeviceSelection | null = null;
-let dialogShowing = false;
-let pendingFile: string | null = null;
-
-function generateStreamId(): string {
-	return crypto.randomUUID();
+interface Card {
+	file: string;
+	device: DeviceSelection;
+	/** The stream has ended with an error, which the card still shows. */
+	failed: boolean;
 }
 
-export function activate(context: vscode.ExtensionContext): void {
+/** The cards in the panel by the ID of their stream. A file has at most one. */
+const cards = new Map<string, Card>();
+let lastDevice: DeviceSelection | null = null;
+/** The file that the user is being asked about. */
+let askedFile: string | null = null;
+let pendingFile: string | null = null;
+
+/** VS Code passes only the context. Tests replace the process of axe. */
+export function activate(
+	context: vscode.ExtensionContext,
+	spawn?: SpawnFn,
+): void {
 	const outputChannel = vscode.window.createOutputChannel(
 		"SwiftUI Preview with axe",
 	);
@@ -42,15 +50,15 @@ export function activate(context: vscode.ExtensionContext): void {
 
 	resolver = new BinaryResolver();
 
-	webviewPanel = new SimulatorWebviewPanel({
-		getWebviewHtml: () =>
-			fs.readFileSync(
-				path.join(context.extensionPath, "media", "simulator.html"),
-				"utf-8",
-			),
-	});
+	webviewPanel = new SimulatorWebviewPanel(() =>
+		fs.readFileSync(
+			path.join(context.extensionPath, "media", "simulator.html"),
+			"utf-8",
+		),
+	);
 
 	previewManager = new PreviewManager(outputChannel, statusBar, {
+		spawn,
 		resolveExecutablePath: () => resolver.resolve(),
 		onStdoutLine: (line) => {
 			const event = parseEvent(line);
@@ -87,44 +95,49 @@ export function activate(context: vscode.ExtensionContext): void {
 					outputChannel.appendLine(event.streamStopped.diagnostic);
 				}
 
-				// "removed" is user-initiated — card already removed by untrackStream.
-				if (event.streamStopped.reason !== "removed") {
-					// CLI-side error — show error status on the card and remove from activeStreams.
+				// Without a card, the user has removed the stream.
+				const card = cards.get(event.streamId);
+				if (card) {
 					const msg = event.streamStopped.diagnostic
 						? `${event.streamStopped.message}\n${event.streamStopped.diagnostic}`
 						: event.streamStopped.message || event.streamStopped.reason;
-					webviewPanel.postStatus(event.streamId, `Error: ${msg}`);
-
-					deleteStreamFromMap(event.streamId);
+					webviewPanel.postError(event.streamId, `Error: ${msg}`);
+					card.failed = true;
 				}
 			} else if (isStreamStatus(event)) {
 				webviewPanel.postStatus(event.streamId, event.streamStatus.phase);
 			}
 		},
-		onPreviewStop: () => {
-			// Process exited — clear all tracking and remove cards.
-			for (const [, streamId] of activeStreams) {
-				webviewPanel.removeCard(streamId);
+		onPreviewStop: (failure) => {
+			if (failure) {
+				void vscode.window.showErrorMessage(
+					`axe stopped: ${failure}. See the output "SwiftUI Preview with axe".`,
+				);
 			}
-			activeStreams.clear();
+			removeCards(cards.keys());
 		},
 	});
 
-	// Connect WebView input events (touch/text) to the preview process.
-	webviewPanel.setInputHandler((msg) => {
-		previewManager.sendInput(msg);
-	});
-
-	// Connect WebView control messages (removeStream, changeDevice, nextPreview, forceRebuild).
-	webviewPanel.setWebViewMessageHandler((msg) => {
-		if (msg.type === "removeStream" && msg.streamId) {
-			void untrackStream(msg.streamId);
-		} else if (msg.type === "changeDevice" && msg.streamId) {
-			void handleChangeDevice(msg.streamId);
-		} else if (msg.type === "nextPreview" && msg.streamId) {
-			previewManager.nextPreview(msg.streamId);
-		} else if (msg.type === "forceRebuild" && msg.streamId) {
-			previewManager.forceRebuild(msg.streamId);
+	webviewPanel.setMessageHandler((msg) => {
+		switch (msg.type) {
+			case "removeStream":
+				previewManager.removeStream(msg.streamId);
+				removeCards([msg.streamId]);
+				if (cards.size === 0) {
+					webviewPanel.dispose();
+				}
+				break;
+			case "changeDevice":
+				void handleChangeDevice(msg.streamId);
+				break;
+			case "nextPreview":
+				previewManager.nextPreview(msg.streamId);
+				break;
+			case "forceRebuild":
+				rebuild(msg.streamId);
+				break;
+			default:
+				previewManager.sendInput(msg);
 		}
 	});
 
@@ -140,7 +153,6 @@ export function activate(context: vscode.ExtensionContext): void {
 	const showPreviewCmd = vscode.commands.registerCommand(
 		"axe.showPreview",
 		() => {
-			webviewPanel.resetDismissed();
 			const editor = vscode.window.activeTextEditor;
 			if (!editor) {
 				return;
@@ -154,7 +166,7 @@ export function activate(context: vscode.ExtensionContext): void {
 	const nextPreviewCmd = vscode.commands.registerCommand(
 		"axe.nextPreview",
 		() => {
-			for (const [, streamId] of activeStreams) {
+			for (const streamId of cards.keys()) {
 				previewManager.nextPreview(streamId);
 			}
 		},
@@ -164,8 +176,8 @@ export function activate(context: vscode.ExtensionContext): void {
 	const rebuildPreviewCmd = vscode.commands.registerCommand(
 		"axe.rebuildPreview",
 		() => {
-			for (const [, streamId] of activeStreams) {
-				previewManager.forceRebuild(streamId);
+			for (const streamId of [...cards.keys()]) {
+				rebuild(streamId);
 			}
 		},
 	);
@@ -199,24 +211,15 @@ export function activate(context: vscode.ExtensionContext): void {
 	}
 }
 
-/** Find the file path associated with a streamId. */
-function findFileForStream(streamId: string): string | undefined {
-	for (const [file, sid] of activeStreams) {
-		if (sid === streamId) {
-			return file;
-		}
+function removeCards(streamIds: Iterable<string>): void {
+	for (const streamId of streamIds) {
+		cards.delete(streamId);
+		webviewPanel.removeCard(streamId);
 	}
-	return undefined;
 }
 
-/** Remove a streamId from the activeStreams map (reverse lookup by streamId). */
-function deleteStreamFromMap(streamId: string): void {
-	for (const [file, sid] of activeStreams) {
-		if (sid === streamId) {
-			activeStreams.delete(file);
-			break;
-		}
-	}
+function isPreviewed(file: string): boolean {
+	return [...cards.values()].some((card) => card.file === file && !card.failed);
 }
 
 /** Show device picker using the resolved binary. */
@@ -234,20 +237,19 @@ async function pickDevice(): Promise<DeviceSelection | undefined> {
 	return selectDevice(execPath, cwd);
 }
 
-/** Remove a stream from PreviewManager, WebView, and activeStreams tracking. */
-async function untrackStream(streamId: string): Promise<void> {
-	await previewManager.removeStream(streamId);
-	webviewPanel.removeCard(streamId);
-	deleteStreamFromMap(streamId);
-	if (activeStreams.size === 0) {
-		webviewPanel.dispose();
+/** Build the app again. A failed stream is gone in axe, so it needs a new one. */
+function rebuild(streamId: string): void {
+	const card = cards.get(streamId);
+	if (card?.failed) {
+		void startStream(card.file, card.device, [streamId]);
+	} else {
+		previewManager.forceRebuild(streamId);
 	}
 }
 
 /**
  * Auto-detect #Preview files and manage streams.
- * Uses the last device selection for auto-start. If no device has been
- * selected yet, this is a no-op (user must run "axe: Show Preview" first).
+ * Uses the last device selection for auto-start, and asks for one if there is none yet.
  *
  * When other streams are active, prompts the user to choose between
  * replacing all streams ("Clear & Add") or adding alongside ("Add").
@@ -264,34 +266,25 @@ async function handleEditor(editor: vscode.TextEditor): Promise<void> {
 	const file = doc.uri.fsPath;
 
 	// Already previewing this file → no-op.
-	if (activeStreams.has(file)) {
+	if (isPreviewed(file)) {
 		return;
 	}
 
-	// If a dialog is already showing, queue this file so the loop picks it up.
-	if (dialogShowing) {
-		pendingFile = file;
+	// Only one dialog at a time: the file that the user opened last is next.
+	if (askedFile) {
+		pendingFile = file === askedFile ? null : file;
 		return;
 	}
 
-	dialogShowing = true;
 	try {
-		let currentFile = file;
-		while (true) {
+		askedFile = file;
+		while (askedFile && !isPreviewed(askedFile)) {
 			pendingFile = null;
-			await processFile(currentFile);
-
-			if (pendingFile === null) {
-				break;
-			}
-			// A newer file arrived while the dialog was showing — process it instead.
-			currentFile = pendingFile;
-			if (activeStreams.has(currentFile)) {
-				break;
-			}
+			await processFile(askedFile);
+			askedFile = pendingFile;
 		}
 	} finally {
-		dialogShowing = false;
+		askedFile = null;
 	}
 }
 
@@ -318,9 +311,9 @@ async function processFile(file: string): Promise<void> {
 		return;
 	}
 
-	if (activeStreams.size === 0) {
+	if ([...cards.values()].every((card) => card.failed)) {
 		// No active streams — start fresh.
-		await replaceWithNewStream(file, lastDevice);
+		await startStream(file, lastDevice, cards.keys());
 	} else {
 		// Other streams are active — ask the user.
 		const fileName = path.basename(file);
@@ -333,9 +326,9 @@ async function processFile(file: string): Promise<void> {
 			return;
 		}
 		if (choice === "Clear & Add") {
-			await replaceWithNewStream(file, lastDevice);
+			await startStream(file, lastDevice, cards.keys());
 		} else if (choice === "Add") {
-			await addStreamForFile(file, lastDevice);
+			await startStream(file, lastDevice);
 		}
 		// Cancel → no-op.
 	}
@@ -349,101 +342,54 @@ async function showDevicePickerAndAddStream(file: string): Promise<void> {
 	}
 	lastDevice = device;
 
-	// If this file already has a stream, remove it first (replace with new device).
-	const existing = activeStreams.get(file);
-	if (existing) {
-		await untrackStream(existing);
-	}
-
-	await addStreamForFile(file, device);
+	await startStream(file, device);
 }
 
 /** Handle "Change Device" button from WebView card. */
-async function handleChangeDevice(oldStreamId: string): Promise<void> {
-	const file = findFileForStream(oldStreamId);
-	if (!file) {
-		return;
-	}
-
+async function handleChangeDevice(streamId: string): Promise<void> {
 	const device = await pickDevice();
-	if (!device) {
+	// The card can be gone by the time the user has chosen.
+	const card = cards.get(streamId);
+	if (!device || !card) {
 		return;
 	}
 	lastDevice = device;
-
-	await untrackStream(oldStreamId);
-	await addStreamForFile(file, device);
+	await startStream(card.file, device, [streamId]);
 }
 
-/**
- * Replace all existing streams with a single new stream.
- * Uses replaceAllStreams to avoid unnecessary process restart during auto-switch.
- */
-async function replaceWithNewStream(
+/** Show a new card for the file, in place of the cards in replaced and of an older one for the file. */
+async function startStream(
 	file: string,
 	device: DeviceSelection,
+	replaced: Iterable<string> = [],
 ): Promise<void> {
-	const streamId = generateStreamId();
-	const fileName = path.basename(file);
-
-	// Remove old cards from WebView.
-	for (const [, sid] of activeStreams) {
-		webviewPanel.removeCard(sid);
-	}
-	activeStreams.clear();
-
-	webviewPanel.resetDismissed();
-	webviewPanel.show(() => {
-		previewManager.stopPreview();
-		activeStreams.clear();
-	});
-	webviewPanel.addCard(streamId, device.name, fileName);
-	activeStreams.set(file, streamId);
-
-	try {
-		await previewManager.replaceAllStreams(
-			streamId,
-			file,
-			device.deviceType,
-			device.runtime,
-		);
-	} catch (err) {
-		webviewPanel.removeCard(streamId);
-		activeStreams.delete(file);
-		if (!(err instanceof UserActionPendingError)) {
-			vscode.window.showErrorMessage(`Failed to start preview: ${err}`);
+	const streamId = crypto.randomUUID();
+	const old = new Set(replaced);
+	for (const [id, card] of cards) {
+		if (card.file === file) {
+			old.add(id);
 		}
 	}
-}
+	removeCards(old);
 
-/** Add a stream for a file with the given device, updating WebView and tracking. */
-async function addStreamForFile(
-	file: string,
-	device: DeviceSelection,
-): Promise<void> {
-	const streamId = generateStreamId();
-	const fileName = path.basename(file);
-
-	webviewPanel.resetDismissed();
 	webviewPanel.show(() => {
 		// WebView panel closed by user — stop all streams.
 		previewManager.stopPreview();
-		activeStreams.clear();
+		cards.clear();
 	});
-	webviewPanel.addCard(streamId, device.name, fileName);
-	activeStreams.set(file, streamId);
+	webviewPanel.addCard(streamId, device.name, path.basename(file));
+	cards.set(streamId, { file, device, failed: false });
 
 	try {
+		const { deviceType, runtime } = device;
 		await previewManager.addStream(
 			streamId,
-			file,
-			device.deviceType,
-			device.runtime,
+			{ file, deviceType, runtime },
+			old,
 		);
 	} catch (err) {
 		// Process spawn failed — clean up the ghost card.
-		webviewPanel.removeCard(streamId);
-		activeStreams.delete(file);
+		removeCards([streamId]);
 		if (!(err instanceof UserActionPendingError)) {
 			vscode.window.showErrorMessage(`Failed to start preview: ${err}`);
 		}
@@ -453,8 +399,8 @@ async function addStreamForFile(
 export function deactivate(): void {
 	// Resource disposal (previewManager, webviewPanel, statusBar, outputChannel)
 	// is handled by context.subscriptions. Only reset module-level state here.
-	activeStreams.clear();
+	cards.clear();
 	lastDevice = null;
-	dialogShowing = false;
+	askedFile = null;
 	pendingFile = null;
 }

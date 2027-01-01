@@ -1,89 +1,82 @@
 import * as vscode from "vscode";
-import { InputMessage } from "./previewManager";
 
-export { InputMessage };
+/** A touch or a key that the user sends to the app in the simulator. */
+export type InputMessage =
+	| {
+			type: "touchDown" | "touchMove" | "touchUp";
+			streamId: string;
+			x: number;
+			y: number;
+	  }
+	| { type: "text"; streamId: string; value: string };
 
-/** Messages sent from WebView to Extension. */
-export interface WebViewMessage {
-	type: string;
-	streamId?: string;
-	[key: string]: unknown;
+/** A button of a card. */
+export interface ActionMessage {
+	type: "removeStream" | "changeDevice" | "nextPreview" | "forceRebuild";
+	streamId: string;
 }
 
-export interface SimulatorWebviewDeps {
-	createWebviewPanel?: (
-		viewType: string,
-		title: string,
-		showOptions:
-			| vscode.ViewColumn
-			| { viewColumn: vscode.ViewColumn; preserveFocus?: boolean },
-		options?: vscode.WebviewPanelOptions & vscode.WebviewOptions,
-	) => vscode.WebviewPanel;
-	getWebviewHtml?: () => string;
+export type WebViewMessage = InputMessage | ActionMessage;
+
+/** Returns undefined for anything that the page of the extension would not send. */
+export function parseMessage(data: unknown): WebViewMessage | undefined {
+	const { type, streamId, x, y, value } = (data ?? {}) as Record<
+		string,
+		unknown
+	>;
+	if (typeof streamId !== "string") {
+		return undefined;
+	}
+	switch (type) {
+		case "touchDown":
+		case "touchMove":
+		case "touchUp":
+			return Number.isFinite(x) && Number.isFinite(y)
+				? { type, streamId, x: x as number, y: y as number }
+				: undefined;
+		case "text":
+			return typeof value === "string" ? { type, streamId, value } : undefined;
+		case "removeStream":
+		case "changeDevice":
+		case "nextPreview":
+		case "forceRebuild":
+			return { type, streamId };
+		default:
+			return undefined;
+	}
 }
 
 export class SimulatorWebviewPanel {
 	private panel: vscode.WebviewPanel | null = null;
-	private createPanel: NonNullable<SimulatorWebviewDeps["createWebviewPanel"]>;
-	private getHtml: NonNullable<SimulatorWebviewDeps["getWebviewHtml"]>;
-	private dismissed = false;
-	private onInput?: (msg: InputMessage) => void;
-	private onWebViewMessage?: (msg: WebViewMessage) => void;
+	private onMessage?: (msg: WebViewMessage) => void;
 
-	constructor(deps?: SimulatorWebviewDeps) {
-		this.createPanel =
-			deps?.createWebviewPanel ??
-			((viewType, title, showOptions, options) =>
-				vscode.window.createWebviewPanel(
-					viewType,
-					title,
-					showOptions,
-					options,
-				));
-		this.getHtml = deps?.getWebviewHtml ?? (() => "");
-	}
+	constructor(private readonly getHtml: () => string) {}
 
-	setInputHandler(handler: (msg: InputMessage) => void): void {
-		this.onInput = handler;
-	}
-
-	setWebViewMessageHandler(handler: (msg: WebViewMessage) => void): void {
-		this.onWebViewMessage = handler;
+	setMessageHandler(handler: (msg: WebViewMessage) => void): void {
+		this.onMessage = handler;
 	}
 
 	show(onDispose?: () => void): void {
-		if (this.dismissed || this.panel) {
+		if (this.panel) {
 			return;
 		}
-		this.panel = this.createPanel(
+		this.panel = vscode.window.createWebviewPanel(
 			"axe.simulatorPreview",
 			"axe Preview",
 			{ viewColumn: vscode.ViewColumn.Beside, preserveFocus: true },
 			{ enableScripts: true, retainContextWhenHidden: true },
 		);
 		this.panel.webview.html = this.getHtml();
-		this.panel.webview.onDidReceiveMessage((msg: WebViewMessage) => {
-			// Route touch/text input events to the input handler.
-			if (
-				msg.type === "touchDown" ||
-				msg.type === "touchMove" ||
-				msg.type === "touchUp" ||
-				msg.type === "text"
-			) {
-				this.onInput?.(msg as InputMessage);
+		this.panel.webview.onDidReceiveMessage((data: unknown) => {
+			const message = parseMessage(data);
+			if (message) {
+				this.onMessage?.(message);
 			}
-			// Route all messages to the generic handler (for removeStream, changeDevice, nextPreview, forceRebuild).
-			this.onWebViewMessage?.(msg);
 		});
 		this.panel.onDidDispose(() => {
 			this.panel = null;
-			this.dismissed = true;
 			onDispose?.();
 		});
-	}
-
-	resetDismissed(): void {
-		this.dismissed = false;
 	}
 
 	/** Add a new card to the grid. */
@@ -109,6 +102,11 @@ export class SimulatorWebviewPanel {
 	/** Update a card's status overlay. */
 	postStatus(streamId: string, phase: string): void {
 		this.panel?.webview.postMessage({ type: "status", streamId, phase });
+	}
+
+	/** Show on a card why its stream has ended. */
+	postError(streamId: string, text: string): void {
+		this.panel?.webview.postMessage({ type: "error", streamId, text });
 	}
 
 	/** Show the Next button on a card (when previewCount > 1). */

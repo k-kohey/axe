@@ -25,6 +25,7 @@ func remotePreview(t *testing.T, f *watchFixture) remote.Preview {
 }
 
 func TestRemoteRelaunchKeepsTheThunk(t *testing.T) {
+	t.Parallel()
 	f := newWatchFixture(t)
 	edit, ws := f.watch(true)
 	edit(f.hogePath, strings.Replace(hogeSource, `"a"`, `"b"`, 1), "reload")
@@ -42,6 +43,7 @@ func TestRemoteRelaunchKeepsTheThunk(t *testing.T) {
 }
 
 func TestRemoteRelaunchReportsWhatWentWrong(t *testing.T) {
+	t.Parallel()
 	t.Run("the preview is not shown", func(t *testing.T) {
 		f := newWatchFixture(t)
 		f.watch(true)
@@ -65,6 +67,7 @@ func TestRemoteRelaunchReportsWhatWentWrong(t *testing.T) {
 }
 
 func TestRemoteKnowsTheCurrentFile(t *testing.T) {
+	t.Parallel()
 	f := newWatchFixture(t)
 	f.watch(true)
 	if got := remotePreview(t, f); got.File != f.hogePath || got.Storage != f.dirs.Storage {
@@ -77,6 +80,7 @@ func TestRemoteKnowsTheCurrentFile(t *testing.T) {
 }
 
 func TestRemoteEndsWithThePreview(t *testing.T) {
+	t.Parallel()
 	f := newWatchFixture(t)
 	f.watch(true)
 	f.waitUntilIdle()
@@ -92,6 +96,7 @@ func TestRemoteEndsWithThePreview(t *testing.T) {
 }
 
 func TestPreviewsWithTheSameDeviceOrProjectHaveTheirOwnSockets(t *testing.T) {
+	t.Parallel()
 	seen := make(map[string]bool)
 	for _, project := range []string{"/a/Hoge.xcodeproj", "/b/Hoge.xcodeproj"} {
 		for _, device := range []string{"A", "B"} {

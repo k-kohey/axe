@@ -12,6 +12,7 @@ import (
 )
 
 func TestDeploy(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		// firstResponse answers the hot reload; a relaunched app always answers OK.

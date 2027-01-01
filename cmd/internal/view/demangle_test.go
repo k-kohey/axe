@@ -1,114 +1,74 @@
 package view
 
 import (
+	"os"
 	"os/exec"
-	"sort"
+	"path/filepath"
+	"reflect"
+	"slices"
 	"testing"
 )
 
 func TestDemangleNames(t *testing.T) {
-	// Skip if swift is not available
 	if _, err := exec.LookPath("swift"); err != nil {
 		t.Skip("swift not found in PATH")
 	}
+	names := []string{"UIView", "_TtGC7SwiftUI14_UIHostingViewGSaSi__", "CALayer", "_TtC3App4Root"}
+	want := map[string]string{
+		"_TtGC7SwiftUI14_UIHostingViewGSaSi__": "SwiftUI._UIHostingView<[Swift.Int]>",
+		"_TtC3App4Root":                        "App.Root",
+	}
+	if got := demangleNames(names); !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
 
-	t.Run("mangles Swift names", func(t *testing.T) {
-		names := []string{
-			"_TtGC7SwiftUI14_UIHostingViewGVS_15ModifiedContentVS_7AnyViewVS_12RootModifier__",
-		}
-		result := demangleNames(names)
-		if result == nil {
-			t.Fatal("expected non-nil result")
-		}
-		mangled := "_TtGC7SwiftUI14_UIHostingViewGVS_15ModifiedContentVS_7AnyViewVS_12RootModifier__"
-		demangled, ok := result[mangled]
-		if !ok {
-			t.Fatalf("expected demangled entry for %s", mangled)
-		}
-		want := "SwiftUI._UIHostingView<SwiftUI.ModifiedContent<SwiftUI.AnyView, SwiftUI.RootModifier>>"
-		if demangled != want {
-			t.Errorf("expected %q, got %q", want, demangled)
-		}
-	})
-
-	t.Run("non-mangled names are not included", func(t *testing.T) {
-		names := []string{"UIView", "UILabel", "CALayer"}
-		result := demangleNames(names)
-		if result != nil {
-			t.Errorf("expected nil map for non-mangled names, got %v", result)
-		}
-	})
-
-	t.Run("mixed names", func(t *testing.T) {
-		mangled := "_TtGC7SwiftUI14_UIHostingViewGVS_15ModifiedContentVS_7AnyViewVS_12RootModifier__"
-		names := []string{
-			"UIView",
-			mangled,
-			"UILabel",
-		}
-		result := demangleNames(names)
-		if result == nil {
-			t.Fatal("expected non-nil result")
-		}
-		if _, ok := result["UIView"]; ok {
-			t.Error("UIView should not appear in demangled map")
-		}
-		if _, ok := result["UILabel"]; ok {
-			t.Error("UILabel should not appear in demangled map")
-		}
-		if _, ok := result[mangled]; !ok {
-			t.Errorf("expected demangled entry for %s", mangled)
-		}
-	})
-
-	t.Run("empty input", func(t *testing.T) {
-		result := demangleNames(nil)
-		if result != nil {
-			t.Errorf("expected nil for empty input, got %v", result)
-		}
-	})
+// The mangled names are still better than no view hierarchy.
+func TestDemangleNamesWithoutAWorkingSwift(t *testing.T) {
+	nonsense := filepath.Join(t.TempDir(), "nonsense")
+	//nolint:gosec // it has to be executable
+	if err := os.WriteFile(nonsense, []byte("#!/bin/sh\necho nonsense; exit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		name, swift string // the program that runs as swift
+		want        map[string]string
+	}{
+		{"swift is missing", "/does/not/exist", nil},
+		{"swift fails", nonsense, nil},
+		{"swift prints nothing", "/usr/bin/true", nil},
+		{"swift prints one line for two names", "/bin/echo", map[string]string{"_TtA": "demangle"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			// macOS checks each new script when it first runs, so most of these are no scripts.
+			bin := t.TempDir()
+			if err := os.Symlink(tt.swift, filepath.Join(bin, "swift")); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin)
+			if got := demangleNames([]string{"_TtA", "_TtB"}); !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("got %v, want %v", got, tt.want)
+			}
+		})
+	}
 }
 
 func TestCollectClassNames(t *testing.T) {
-	data := &rawBplistData{
-		Views: []rawViewNode{
-			{
-				Class:   "UIWindow",
-				Address: "0x100",
-				Layer:   map[string]string{"class": "UIWindowLayer", "address": "0x600"},
-				Subviews: []rawViewNode{
-					{
-						Class:   "_TtSomeSwiftClass",
-						Address: "0x200",
-						Layer:   map[string]string{"class": "CALayer"},
-					},
-				},
+	got := collectClassNames(&rawBplistData{
+		Views: []rawViewNode{{
+			Class: "Window",
+			Layer: map[string]string{"class": "WindowLayer", "address": "0x600"},
+			Subviews: []rawViewNode{
+				{Class: "Child", Layer: map[string]string{"class": "Layer"}},
+				{Class: "Child", Layer: map[string]string{}},
+				{},
 			},
-		},
-		Classmap: map[string]string{
-			"UIWindow":          "UIWindow/UIView/UIResponder",
-			"_TtSomeSwiftClass": "_TtSomeSwiftClass/UIView",
-		},
-	}
-
-	names := collectClassNames(data)
-	sort.Strings(names)
-
-	expected := []string{
-		"CALayer",
-		"UIResponder",
-		"UIView",
-		"UIWindow",
-		"UIWindowLayer",
-		"_TtSomeSwiftClass",
-	}
-
-	if len(names) != len(expected) {
-		t.Fatalf("expected %d names, got %d: %v", len(expected), len(names), names)
-	}
-	for i, name := range expected {
-		if names[i] != name {
-			t.Errorf("names[%d] = %q, want %q", i, names[i], name)
-		}
+		}},
+		Classmap: map[string]string{"Key": "Parent/Grandparent", "Other": ""},
+	})
+	slices.Sort(got)
+	want := []string{"Child", "Grandparent", "Key", "Layer", "Other", "Parent", "Window", "WindowLayer"}
+	if !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
 	}
 }

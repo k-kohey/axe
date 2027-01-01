@@ -93,7 +93,9 @@
     "compile": "tsc -p ./",
     "watch": "tsc -watch -p ./",
     "package": "vsce package",
-    "test": "node ./out/test/runTest.js",
+    "test": "pnpm run test:unit && pnpm run test:integration",
+    "test:unit": "mocha --ui tdd --timeout 10s --require ./out/test/useFakeVscode.js \"out/test/*.test.js\"",
+    "test:integration": "node ./out/test/integration/runTest.js",
     "check": "biome check --write src"
   },
   "devDependencies": {
@@ -103,7 +105,6 @@
     "@types/vscode": "1.85.0",
     "@vscode/test-electron": "4.0.0",
     "@vscode/vsce": "4.1.1",
-    "glob": "15.0.17",
     "mocha": "12.0.3",
     "ts-proto": "2.25.14",
     "typescript": "5.9.3"

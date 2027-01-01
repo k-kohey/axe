@@ -245,7 +245,7 @@ These flags are shared by all `preview` subcommands:
 | `--project` | Path to `.xcodeproj` |
 | `--workspace` | Path to `.xcworkspace` (mutually exclusive with `--project`) |
 | `--scheme` | Xcode scheme to build (required) |
-| `--device` | Simulator UDID to use (searches axe set first, then standard Xcode set) |
+| `--device` | Simulator UDID to use (searches axe set first, then standard Xcode set). `serve` ignores it: each `AddStream` command names a device type and a runtime |
 | `--configuration` | Build configuration (e.g. `Debug`) |
 | `--build-info` | BuildInfo JSON of an app built by another build system; skips `xcodebuild` (see [Other Build Systems](#other-build-systems-buildinfo)) |
 | `--network-rules` | JSON file with rules that stub, fail or proxy the app's requests (see [Network Rules](#network-rules)) |

@@ -7,26 +7,24 @@ import (
 )
 
 func TestBundleIDFromApp(t *testing.T) {
-	dir := t.TempDir()
-	app := filepath.Join(dir, "Example.app")
-	if err := os.Mkdir(app, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	plist := `<?xml version="1.0" encoding="UTF-8"?>
+	t.Parallel()
+	for name, tt := range map[string]struct{ plist, want string }{
+		"an app": {`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>CFBundleIdentifier</key><string>com.example.App</string>
-</dict></plist>`
-	if err := os.WriteFile(filepath.Join(app, "Info.plist"), []byte(plist), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	got, err := bundleIDFromApp(app)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got != "com.example.App" {
-		t.Fatalf("bundle id = %q", got)
+</dict></plist>`, "com.example.App"},
+		"no identifier": {`<plist version="1.0"><dict/></plist>`, ""},
+		"not a plist":   {`<plist`, ""},
+		"no such file":  {"", ""},
+	} {
+		app := filepath.Join(t.TempDir(), "Example.app")
+		if tt.plist != "" {
+			writeFile(t, filepath.Join(app, "Info.plist"), tt.plist)
+		}
+		if got, err := bundleIDFromApp(app); got != tt.want || (err == nil) != (tt.want != "") {
+			t.Errorf("%s: bundleIDFromApp() = %q, %v, want %q", name, got, err, tt.want)
+		}
 	}
 }
 
@@ -56,6 +54,7 @@ func writeBundle(t *testing.T) string {
 }
 
 func TestSameBundle(t *testing.T) {
+	t.Parallel()
 	must := func(err error) {
 		t.Helper()
 		if err != nil {
@@ -100,6 +99,7 @@ func TestSameBundle(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			a, b := writeBundle(t), writeBundle(t)
 			tt.change(b)
 			got, err := sameBundle(a, b)

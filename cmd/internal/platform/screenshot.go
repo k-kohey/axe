@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-
-	"github.com/k-kohey/axe/internal/procgroup"
 )
 
 // Screenshot captures a PNG screenshot from the given simulator device.
@@ -21,15 +19,14 @@ func Screenshot(ctx context.Context, udid, deviceSetPath string) ([]byte, error)
 
 	tmpFile := filepath.Join(tmpDir, "screenshot.png")
 
-	args := []string{"simctl"}
+	var args []string
 	if deviceSetPath != "" {
 		args = append(args, "--set", deviceSetPath)
 	}
 	args = append(args, "io", udid, "screenshot", "--type=png", tmpFile)
 
-	out, err := procgroup.Command(ctx, "xcrun", args...).CombinedOutput()
-	if err != nil {
-		return nil, fmt.Errorf("simctl screenshot: %w\n%s", err, out)
+	if _, err := runSimctl(ctx, args...); err != nil {
+		return nil, fmt.Errorf("simctl screenshot: %w", err)
 	}
 
 	data, err := os.ReadFile(tmpFile)

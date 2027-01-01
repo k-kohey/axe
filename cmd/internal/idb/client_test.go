@@ -1,6 +1,7 @@
 package idb
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"net"
@@ -12,230 +13,282 @@ import (
 	pb "github.com/k-kohey/axe/internal/idb/idbproto"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 )
 
-// mockCompanionServer implements the CompanionService for testing.
-type mockCompanionServer struct {
+// fakeCompanion answers like idb_companion.
+type fakeCompanion struct {
 	pb.UnimplementedCompanionServiceServer
 
-	describeResp    *pb.TargetDescriptionResponse
-	screenshotResp  *pb.ScreenshotResponse
-	hidEvents       []*pb.HIDEvent
-	hidErr          error // returned after the first event
-	videoStartCalls int
+	target     *pb.TargetDescription
+	screenshot []byte
+	refusal    error         // of a gesture, after its first event
+	gestures   chan []string // the events of each gesture that was completed
+
+	frames      [][]byte
+	endless     bool // repeats the last frame until the client ends the stream
+	ignoresStop bool
+	video       chan *pb.VideoStreamRequest_Start
+	videoEnded  chan string // tells how the client ended it
 }
 
-func (s *mockCompanionServer) Describe(_ context.Context, _ *pb.TargetDescriptionRequest) (*pb.TargetDescriptionResponse, error) {
-	return s.describeResp, nil
+func newFakeCompanion() *fakeCompanion {
+	return &fakeCompanion{
+		gestures:   make(chan []string, 10),
+		video:      make(chan *pb.VideoStreamRequest_Start, 1),
+		videoEnded: make(chan string, 1),
+	}
 }
 
-func (s *mockCompanionServer) Screenshot(_ context.Context, _ *pb.ScreenshotRequest) (*pb.ScreenshotResponse, error) {
-	return s.screenshotResp, nil
+// connect starts the server and returns a client for it.
+func (s *fakeCompanion) connect(t *testing.T) *Client {
+	t.Helper()
+	listener, err := net.Listen("tcp", "localhost:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := grpc.NewServer()
+	pb.RegisterCompanionServiceServer(server, s)
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(server.Stop)
+	return newTestClient(t, listener.Addr().String())
 }
 
-func (s *mockCompanionServer) Hid(stream grpc.ClientStreamingServer[pb.HIDEvent, pb.HIDResponse]) error {
+func newTestClient(t *testing.T, address string) *Client {
+	t.Helper()
+	client, err := NewClient(address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	return client
+}
+
+func (s *fakeCompanion) Describe(context.Context, *pb.TargetDescriptionRequest) (*pb.TargetDescriptionResponse, error) {
+	return &pb.TargetDescriptionResponse{TargetDescription: s.target}, nil
+}
+
+func (s *fakeCompanion) Screenshot(context.Context, *pb.ScreenshotRequest) (*pb.ScreenshotResponse, error) {
+	return &pb.ScreenshotResponse{ImageData: s.screenshot}, nil
+}
+
+func (s *fakeCompanion) Hid(stream grpc.ClientStreamingServer[pb.HIDEvent, pb.HIDResponse]) error {
+	var events []string
 	for {
-		evt, err := stream.Recv()
+		event, err := stream.Recv()
 		if err != nil {
 			break
 		}
-		s.hidEvents = append(s.hidEvents, evt)
-		if s.hidErr != nil {
-			return s.hidErr
+		if s.refusal != nil {
+			return s.refusal
 		}
+		events = append(events, describe(event))
+	}
+	if stream.Context().Err() == nil {
+		s.gestures <- events
 	}
 	return stream.SendAndClose(&pb.HIDResponse{})
 }
 
-func (s *mockCompanionServer) VideoStream(stream grpc.BidiStreamingServer[pb.VideoStreamRequest, pb.VideoStreamResponse]) error {
-	// Read start request.
-	_, err := stream.Recv()
+func describe(event *pb.HIDEvent) string {
+	point := func(p *pb.Point) string { return fmt.Sprintf("%v,%v", p.GetX(), p.GetY()) }
+	if swipe := event.GetSwipe(); swipe != nil {
+		return fmt.Sprintf("swipe %s to %s in %vs", point(swipe.GetStart()), point(swipe.GetEnd()), swipe.GetDuration())
+	}
+	press := event.GetPress()
+	if touch := press.GetAction().GetTouch(); touch != nil {
+		return fmt.Sprintf("touch %s %v", point(touch.GetPoint()), press.GetDirection())
+	}
+	return fmt.Sprintf("key %d %v", press.GetAction().GetKey().GetKeycode(), press.GetDirection())
+}
+
+func (s *fakeCompanion) VideoStream(stream grpc.BidiStreamingServer[pb.VideoStreamRequest, pb.VideoStreamResponse]) error {
+	request, err := stream.Recv()
 	if err != nil {
 		return err
 	}
-	s.videoStartCalls++
-
-	// Send one frame then close.
-	_ = stream.Send(&pb.VideoStreamResponse{
-		Output: &pb.VideoStreamResponse_Payload{
-			Payload: &pb.Payload{
-				Source: &pb.Payload_Data{
-					Data: []byte("fake-jpeg-frame"),
-				},
-			},
-		},
-	})
-	return nil
-}
-
-func startMockServer(t *testing.T, srv *mockCompanionServer) string {
-	t.Helper()
-	lis, err := net.Listen("tcp", "localhost:0")
-	if err != nil {
-		t.Fatal(err)
+	s.video <- request.GetStart()
+	send := func(data []byte) error {
+		return stream.Send(&pb.VideoStreamResponse{Output: &pb.VideoStreamResponse_Payload{
+			Payload: &pb.Payload{Source: &pb.Payload_Data{Data: data}},
+		}})
 	}
-	s := grpc.NewServer()
-	pb.RegisterCompanionServiceServer(s, srv)
-	go func() { _ = s.Serve(lis) }()
-	t.Cleanup(s.Stop)
-	return lis.Addr().String()
-}
-
-func TestClient_ScreenSize(t *testing.T) {
-	srv := &mockCompanionServer{
-		describeResp: &pb.TargetDescriptionResponse{
-			TargetDescription: &pb.TargetDescription{
-				ScreenDimensions: &pb.ScreenDimensions{
-					WidthPoints:  390,
-					HeightPoints: 844,
-				},
-			},
-		},
+	for _, frame := range s.frames {
+		if err := send(frame); err != nil {
+			return err
+		}
 	}
-	addr := startMockServer(t, srv)
-
-	client, err := NewClient(addr)
-	if err != nil {
-		t.Fatal(err)
+	if !s.endless {
+		return nil
 	}
-	defer func() { _ = client.Close() }()
-
-	w, h, err := client.ScreenSize(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if w != 390 || h != 844 {
-		t.Errorf("expected 390x844, got %dx%d", w, h)
+	end := make(chan string, 1)
+	go func() {
+		request, err := stream.Recv()
+		if request.GetStop() != nil {
+			if s.ignoresStop {
+				return
+			}
+			end <- "stop"
+		} else {
+			end <- fmt.Sprint(err)
+		}
+	}()
+	for {
+		select {
+		case how := <-end:
+			s.videoEnded <- how
+			return nil
+		default:
+		}
+		if err := send(s.frames[len(s.frames)-1]); err != nil {
+			s.videoEnded <- "canceled"
+			return err
+		}
 	}
 }
 
-func TestClient_Tap(t *testing.T) {
-	srv := &mockCompanionServer{}
-	addr := startMockServer(t, srv)
-
-	client, err := NewClient(addr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = client.Close() }()
-
-	err = client.Tap(context.Background(), 100, 200)
-	if err != nil {
-		t.Fatal(err)
+func TestScreenSize(t *testing.T) {
+	t.Parallel()
+	companion := newFakeCompanion()
+	companion.target = &pb.TargetDescription{ScreenDimensions: &pb.ScreenDimensions{
+		Width: 1170, Height: 2532, WidthPoints: 390, HeightPoints: 844,
+	}}
+	if w, h, err := companion.connect(t).ScreenSize(t.Context()); w != 390 || h != 844 || err != nil {
+		t.Errorf("ScreenSize() = %d, %d, %v, want 390, 844", w, h, err)
 	}
 
-	if len(srv.hidEvents) != 2 {
-		t.Fatalf("expected 2 HID events (down+up), got %d", len(srv.hidEvents))
-	}
-
-	down := srv.hidEvents[0].GetPress()
-	if down == nil || down.Direction != pb.HIDEvent_DOWN {
-		t.Error("first event should be press DOWN")
-	}
-	touch := down.GetAction().GetTouch()
-	if touch == nil || touch.Point.X != 100 || touch.Point.Y != 200 {
-		t.Errorf("unexpected touch point: %v", touch)
-	}
-
-	up := srv.hidEvents[1].GetPress()
-	if up == nil || up.Direction != pb.HIDEvent_UP {
-		t.Error("second event should be press UP")
+	// Zero would put every touch into the corner.
+	for _, target := range []*pb.TargetDescription{nil, {}} {
+		companion := newFakeCompanion()
+		companion.target = target
+		if w, h, err := companion.connect(t).ScreenSize(t.Context()); err == nil {
+			t.Errorf("ScreenSize() = %d, %d for %v, want an error", w, h, target)
+		}
 	}
 }
 
-func TestClient_Swipe(t *testing.T) {
-	srv := &mockCompanionServer{}
-	addr := startMockServer(t, srv)
-
-	client, err := NewClient(addr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = client.Close() }()
-
-	err = client.Swipe(context.Background(), 100, 200, 100, 600, 0.5)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if len(srv.hidEvents) != 1 {
-		t.Fatalf("expected 1 HID event (swipe), got %d", len(srv.hidEvents))
-	}
-
-	swipe := srv.hidEvents[0].GetSwipe()
-	if swipe == nil {
-		t.Fatal("expected swipe event")
-	}
-	if swipe.Start.X != 100 || swipe.Start.Y != 200 {
-		t.Errorf("unexpected start: %v", swipe.Start)
-	}
-	if swipe.End.X != 100 || swipe.End.Y != 600 {
-		t.Errorf("unexpected end: %v", swipe.End)
-	}
-	if swipe.Duration != 0.5 {
-		t.Errorf("expected duration 0.5, got %f", swipe.Duration)
+func TestScreenshot(t *testing.T) {
+	t.Parallel()
+	companion := newFakeCompanion()
+	companion.screenshot = []byte("picture")
+	if got, err := companion.connect(t).Screenshot(t.Context()); string(got) != "picture" || err != nil {
+		t.Errorf("Screenshot() = %q, %v", got, err)
 	}
 }
 
-func TestClient_Text(t *testing.T) {
-	srv := &mockCompanionServer{}
-	addr := startMockServer(t, srv)
-
-	client, err := NewClient(addr)
+func drag(ctx context.Context, c *Client) error {
+	stream, err := c.OpenHIDStream(ctx)
 	if err != nil {
-		t.Fatal(err)
+		return err
 	}
-	defer func() { _ = client.Close() }()
-
-	err = client.Text(context.Background(), "hi")
-	if err != nil {
-		t.Fatal(err)
+	if err := c.TouchDown(stream, 1, 2); err != nil {
+		return err
 	}
+	if err := c.TouchMove(stream, 3, 4); err != nil {
+		return err
+	}
+	return c.TouchUp(stream, 5, 6)
+}
 
-	// "hi" = 2 chars × 2 events (down+up) = 4 events
-	if len(srv.hidEvents) != 4 {
-		t.Fatalf("expected 4 HID events for 'hi', got %d", len(srv.hidEvents))
+var gestures = []struct {
+	name string
+	do   func(context.Context, *Client) error
+	want []string
+}{
+	{"tap", func(ctx context.Context, c *Client) error { return c.Tap(ctx, 1.5, 2) },
+		[]string{"touch 1.5,2 DOWN", "touch 1.5,2 UP"}},
+	{"swipe", func(ctx context.Context, c *Client) error { return c.Swipe(ctx, 1, 2, 3, 4, 0.5) },
+		[]string{"swipe 1,2 to 3,4 in 0.5s"}},
+	// idb_companion takes another DOWN for a move.
+	{"drag", drag, []string{"touch 1,2 DOWN", "touch 3,4 DOWN", "touch 5,6 UP"}},
+	{"text", func(ctx context.Context, c *Client) error { return c.Text(ctx, "a B?") }, []string{
+		"key 4 DOWN", "key 4 UP",
+		"key 44 DOWN", "key 44 UP",
+		"key 225 DOWN", "key 5 DOWN", "key 5 UP", "key 225 UP",
+		"key 225 DOWN", "key 56 DOWN", "key 56 UP", "key 225 UP",
+	}},
+}
+
+func TestGestures(t *testing.T) {
+	t.Parallel()
+	for _, tt := range gestures {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			companion := newFakeCompanion()
+			if err := tt.do(t.Context(), companion.connect(t)); err != nil {
+				t.Fatal(err)
+			}
+			if got := <-companion.gestures; !slices.Equal(got, tt.want) {
+				t.Errorf("events = %q, want %q", got, tt.want)
+			}
+		})
 	}
 }
 
-func TestClient_TextSendsKeycodes(t *testing.T) {
-	srv := &mockCompanionServer{}
-	client, err := NewClient(startMockServer(t, srv))
-	if err != nil {
-		t.Fatal(err)
+func TestGestures_Refused(t *testing.T) {
+	t.Parallel()
+	const reason = "SimulatorKit is required for HID interactions"
+	for _, tt := range gestures {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			companion := newFakeCompanion()
+			companion.refusal = status.Error(codes.Internal, reason)
+			client := companion.connect(t)
+			// Whether an event or the end of the gesture meets the refusal depends on the timing.
+			for range 20 {
+				if err := tt.do(t.Context(), client); err == nil || !strings.Contains(err.Error(), reason) {
+					t.Fatalf("error = %v, want the reason %q", err, reason)
+				}
+			}
+		})
 	}
-	defer func() { _ = client.Close() }()
+}
 
-	if err := client.Text(context.Background(), "a B?"); err != nil {
-		t.Fatal(err)
+func TestTouch_RefusedInTheMeantime(t *testing.T) {
+	t.Parallel()
+	const reason = "SimulatorKit is required for HID interactions"
+	for name, touch := range map[string]func(*Client, HIDStream) error{
+		"down": func(c *Client, s HIDStream) error { return c.TouchDown(s, 1, 2) },
+		"move": func(c *Client, s HIDStream) error { return c.TouchMove(s, 1, 2) },
+		"up":   func(c *Client, s HIDStream) error { return c.TouchUp(s, 1, 2) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			companion := newFakeCompanion()
+			companion.refusal = status.Error(codes.Internal, reason)
+			client := companion.connect(t)
+			stream, err := client.OpenHIDStream(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Events are sent without waiting for an answer, so the refusal shows up in a later one.
+			for deadline := time.Now().Add(10 * time.Second); err == nil && time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+				err = touch(client, stream)
+			}
+			if err == nil || !strings.Contains(err.Error(), reason) {
+				t.Errorf("error = %v, want the reason %q", err, reason)
+			}
+		})
 	}
-	var got []string
-	for _, e := range srv.hidEvents {
-		press := e.GetPress()
-		got = append(got, fmt.Sprint(press.GetAction().GetKey().GetKeycode(), press.GetDirection()))
-	}
-	want := []string{
-		"4 DOWN", "4 UP",
-		"44 DOWN", "44 UP",
-		"225 DOWN", "5 DOWN", "5 UP", "225 UP",
-		"225 DOWN", "56 DOWN", "56 UP", "225 UP",
-	}
-	if !slices.Equal(got, want) {
-		t.Errorf("keys = %v, want %v", got, want)
-	}
+}
 
-	srv.hidEvents = nil
-	if err := client.Text(context.Background(), "aあ"); err == nil || !strings.Contains(err.Error(), "あ") {
+func TestText_UnknownCharacter(t *testing.T) {
+	t.Parallel()
+	companion := newFakeCompanion()
+	client := companion.connect(t)
+	if err := client.Text(t.Context(), "aあ"); err == nil || !strings.Contains(err.Error(), "あ") {
 		t.Errorf("error = %v, want one that names the character", err)
 	}
-	if len(srv.hidEvents) != 0 {
-		t.Errorf("typed %d events of a text that cannot be typed", len(srv.hidEvents))
+	if err := client.Text(t.Context(), "b"); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-companion.gestures; !slices.Equal(got, []string{"key 5 DOWN", "key 5 UP"}) {
+		t.Errorf("typed %q before the text that can be typed", got)
 	}
 }
 
 func TestKeyForCoversASCII(t *testing.T) {
+	t.Parallel()
 	type stroke struct {
 		key   uint64
 		shift bool
@@ -254,149 +307,102 @@ func TestKeyForCoversASCII(t *testing.T) {
 	}
 }
 
-func TestClient_VideoStream(t *testing.T) {
-	srv := &mockCompanionServer{}
-	addr := startMockServer(t, srv)
+func TestVideoStream(t *testing.T) {
+	t.Parallel()
+	large := bytes.Repeat([]byte{7}, 6<<20) // as of an iPad
+	companion := newFakeCompanion()
+	companion.frames = [][]byte{[]byte("first"), {}, large, []byte("last")}
 
-	client, err := NewClient(addr)
+	frames, err := companion.connect(t).VideoStream(t.Context(), 15)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = client.Close() }()
-
-	ctx := t.Context()
-
-	frames, err := client.VideoStream(ctx, 15)
-	if err != nil {
-		t.Fatal(err)
+	for _, want := range [][]byte{[]byte("first"), large, []byte("last")} {
+		if got := <-frames; !bytes.Equal(got, want) {
+			t.Errorf("frame of %d bytes, want %d", len(got), len(want))
+		}
 	}
-
-	frame := <-frames
-	if string(frame) != "fake-jpeg-frame" {
-		t.Errorf("unexpected frame: %q", frame)
+	if frame, ok := <-frames; ok {
+		t.Errorf("frame of %d bytes after the end of the stream", len(frame))
 	}
-
-	if srv.videoStartCalls != 1 {
-		t.Errorf("expected 1 video start call, got %d", srv.videoStartCalls)
+	start := <-companion.video
+	if start.GetFps() != 15 || start.GetFormat() != pb.VideoStreamRequest_RBGA || start.GetScaleFactor() != 0.5 {
+		t.Errorf("requested %v, want 15 frames per second of raw pixels at half the size", start)
 	}
 }
 
-func TestClient_Screenshot(t *testing.T) {
-	srv := &mockCompanionServer{
-		screenshotResp: &pb.ScreenshotResponse{
-			ImageData:   []byte("fake-png"),
-			ImageFormat: "PNG",
-		},
-	}
-	addr := startMockServer(t, srv)
+func TestVideoStream_Canceled(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name        string
+		read        int // frames before it is canceled
+		ignoresStop bool
+		want        string
+	}{
+		{"while reading", 10, false, "stop"},
+		{"without reading", 0, false, "stop"},
+		{"idb_companion does not react", 0, true, "canceled"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			companion := newFakeCompanion()
+			companion.frames, companion.endless, companion.ignoresStop = [][]byte{[]byte("frame")}, true, tt.ignoresStop
+			client := companion.connect(t)
+			if tt.ignoresStop {
+				client.videoStopTimeout = 10 * time.Millisecond
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			frames, err := client.VideoStream(ctx, 15)
+			if err != nil {
+				t.Fatal(err)
+			}
+			<-companion.video
+			for range tt.read {
+				<-frames
+			}
 
-	client, err := NewClient(addr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = client.Close() }()
+			cancel()
 
-	data, err := client.Screenshot(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(data) != "fake-png" {
-		t.Errorf("unexpected screenshot data: %q", data)
+			limit := time.After(10 * time.Second)
+			for open := true; open; {
+				select {
+				case _, open = <-frames:
+				case <-limit:
+					t.Fatal("the channel is still open")
+				}
+			}
+			select {
+			case got := <-companion.videoEnded:
+				if got != tt.want {
+					t.Errorf("the stream was ended by %q, want %q", got, tt.want)
+				}
+			case <-limit:
+				t.Fatal("idb_companion still sends frames")
+			}
+		})
 	}
 }
 
-func TestClient_TouchDownMoveUp(t *testing.T) {
-	srv := &mockCompanionServer{}
-	addr := startMockServer(t, srv)
-
-	client, err := NewClient(addr)
-	if err != nil {
+func TestClient_NoCompanion(t *testing.T) {
+	t.Parallel()
+	closed := newFakeCompanion().connect(t)
+	if err := closed.Close(); err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = client.Close() }()
-
-	stream, err := client.OpenHIDStream(context.Background())
-	if err != nil {
-		t.Fatal(err)
+	for name, client := range map[string]*Client{"not running": newTestClient(t, "localhost:0"), "closed": closed} {
+		calls := map[string]func() error{
+			"ScreenSize":  func() error { _, _, err := client.ScreenSize(t.Context()); return err },
+			"Screenshot":  func() error { _, err := client.Screenshot(t.Context()); return err },
+			"VideoStream": func() error { _, err := client.VideoStream(t.Context(), 15); return err },
+		}
+		for _, gesture := range gestures {
+			calls[gesture.name] = func() error { return gesture.do(t.Context(), client) }
+		}
+		for call, do := range calls {
+			if err := do(); err == nil {
+				t.Errorf("%s: no error from %s", name, call)
+			}
+		}
 	}
-
-	if err := client.TouchDown(stream, 100, 200); err != nil {
-		t.Fatalf("TouchDown: %v", err)
-	}
-	if err := client.TouchMove(stream, 100, 300); err != nil {
-		t.Fatalf("TouchMove: %v", err)
-	}
-	if err := client.TouchMove(stream, 100, 400); err != nil {
-		t.Fatalf("TouchMove: %v", err)
-	}
-	if err := client.TouchUp(stream, 100, 500); err != nil {
-		t.Fatalf("TouchUp: %v", err)
-	}
-
-	// DOWN (touchDown) + DOWN (move1) + DOWN (move2) + UP (touchUp) = 4 events
-	if len(srv.hidEvents) != 4 {
-		t.Fatalf("expected 4 HID events, got %d", len(srv.hidEvents))
-	}
-
-	// Verify first event is DOWN at (100, 200)
-	first := srv.hidEvents[0].GetPress()
-	if first == nil || first.Direction != pb.HIDEvent_DOWN {
-		t.Error("first event should be DOWN")
-	}
-	if p := first.GetAction().GetTouch().GetPoint(); p.X != 100 || p.Y != 200 {
-		t.Errorf("unexpected first point: %v", p)
-	}
-
-	// Verify last event is UP at (100, 500)
-	last := srv.hidEvents[3].GetPress()
-	if last == nil || last.Direction != pb.HIDEvent_UP {
-		t.Error("last event should be UP")
-	}
-	if p := last.GetAction().GetTouch().GetPoint(); p.X != 100 || p.Y != 500 {
-		t.Errorf("unexpected last point: %v", p)
-	}
-}
-
-func TestClient_TouchReportsWhyItWasRefused(t *testing.T) {
-	const reason = "SimulatorKit is required for HID interactions"
-	addr := startMockServer(t, &mockCompanionServer{hidErr: status.Error(codes.Internal, reason)})
-	client, err := NewClient(addr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = client.Close() }()
-
-	stream, err := client.OpenHIDStream(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Events are sent without waiting for the server, so its refusal shows up in a later one.
-	for deadline := time.Now().Add(5 * time.Second); err == nil && time.Now().Before(deadline); time.Sleep(time.Millisecond) {
-		err = client.TouchMove(stream, 100, 200)
-	}
-	if err == nil || !strings.Contains(err.Error(), reason) {
-		t.Errorf("error = %v, want the reason %q", err, reason)
-	}
-}
-
-func TestNewClient_InvalidAddress(t *testing.T) {
-	// NewClient should succeed (lazy connection) but operations should fail.
-	client, err := NewClient("localhost:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = client.Close() }()
-
-	_, _, err = client.ScreenSize(context.Background())
-	if err == nil {
-		t.Error("expected error for invalid address")
-	}
-}
-
-// TestClientImplementsIDBClient verifies the Client satisfies the IDBClient interface.
-func TestClientImplementsIDBClient(t *testing.T) {
-	// Compile-time check via package-level var _ IDBClient = (*Client)(nil).
-	// This test exists for documentation.
-	conn, _ := grpc.NewClient("localhost:0", grpc.WithTransportCredentials(insecure.NewCredentials()))
-	var _ IDBClient = &Client{conn: conn}
 }

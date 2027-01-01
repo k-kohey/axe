@@ -2,121 +2,172 @@ package view
 
 import (
 	"bytes"
+	"io"
 	"testing"
-
-	"gopkg.in/yaml.v3"
 )
 
-func TestPresentTreeYAML(t *testing.T) {
-	tree := TreeOutput{
-		Views: []UIKitView{
-			{
-				Class:   "UIWindow",
-				Address: "0x100",
-				Frame:   &Rect{X: 0, Y: 0, Width: 402, Height: 874},
-				Subviews: []UIKitView{
-					{
-						Class:         "UIView",
-						Address:       "0x200",
-						Frame:         &Rect{X: 0, Y: 0, Width: 402, Height: 874},
-						IsHostingView: true,
-					},
-				},
-			},
+func TestTreeYAML(t *testing.T) {
+	lldb := &fakeLLDB{hierarchy: makeBplistMap([]map[string]any{{
+		"class": "UIWindow", "address": "0x1", "frame": []any{0.0, 1.5, 402.0, 874.0}, "hidden": true,
+		"subviews": []any{
+			map[string]any{"class": "_UIHostingView<Root>", "address": "0x2", "frame": []any{1.0}},
 		},
-	}
-
-	var buf bytes.Buffer
-	err := PresentTreeYAML(&buf, tree)
+	}}, nil)}
+	tree, err := inspect(t, lldb).tree(0, false)
 	if err != nil {
-		t.Fatalf("PresentTreeYAML failed: %v", err)
+		t.Fatal(err)
 	}
+	var out bytes.Buffer
+	if err := PresentTreeYAML(&out, tree); err != nil {
+		t.Fatal(err)
+	}
+	expectText(t, out.String(), `views:
+    - class: UIWindow
+      address: "0x1"
+      frame:
+        x: 0
+        "y": 1.5
+        width: 402
+        height: 874
+      subviews:
+        - class: _UIHostingView<Root>
+          address: "0x2"
+          isHostingView: true
+`)
+}
 
-	// Verify it round-trips
-	var result TreeOutput
-	if err := yaml.Unmarshal(buf.Bytes(), &result); err != nil {
-		t.Fatalf("yaml.Unmarshal failed: %v", err)
+func TestDetailYAML(t *testing.T) {
+	lldb := &fakeLLDB{
+		hierarchy: makeBplistMap([]map[string]any{{
+			"class": "_TtMangled", "address": "0x2",
+			"frame": []any{1.0, 2.0, 3.0, 4.0}, "bounds": []any{5.0, 6.0, 7.0, 8.0}, "position": []any{9.0, 10.0},
+			"hidden": false, "hasAmbiguousLayout": true, "layoutMargins": []any{11.0, 12.0, 13.0, 14.0},
+			"layer": map[string]any{"class": "_TtMangled", "address": "0x3"},
+			"constraints": []any{
+				map[string]any{
+					"class": "NSContentSizeLayoutConstraint", "address": "0x4",
+					"firstItem": "0x2", "firstAttribute": 7, "relation": 1, "secondItem": "0x5", "secondAttribute": 8,
+					"multiplier": 2.0, "constant": -15.5, "priority": 250.0,
+				},
+				map[string]any{}, // everything that UIKit has not reported
+			},
+			"subviews": []any{map[string]any{}, map[string]any{}},
+		}}, map[string]string{"_TtMangled": "_TtMangled/_UIHostingView/UIView"}),
+		swiftUI: `[{"type":"App.Root","size":"(16, 17)","position":"(18, 19)","transform":"scale","value":"hi","children":[{"type":"Text"}]}]`,
 	}
-	if len(result.Views) != 1 {
-		t.Fatalf("expected 1 view, got %d", len(result.Views))
+	detail, err := inspect(t, lldb).detail("0x2", "full")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if result.Views[0].Class != "UIWindow" {
-		t.Errorf("expected UIWindow, got %s", result.Views[0].Class)
+	var out bytes.Buffer
+	if err := PresentDetailYAML(&out, detail); err != nil {
+		t.Fatal(err)
 	}
-	if len(result.Views[0].Subviews) != 1 {
-		t.Fatalf("expected 1 subview, got %d", len(result.Views[0].Subviews))
+	expectText(t, out.String(), `uikit:
+    class: App.Root
+    address: "0x2"
+    inheritance: App.Root/_UIHostingView/UIView
+    frame:
+        x: 1
+        "y": 2
+        width: 3
+        height: 4
+    bounds:
+        x: 5
+        "y": 6
+        width: 7
+        height: 8
+    position:
+        x: 9
+        "y": 10
+    hidden: false
+    layoutMargins:
+        top: 11
+        left: 12
+        bottom: 13
+        right: 14
+    hasAmbiguousLayout: true
+    layer:
+        class: App.Root
+        address: "0x3"
+    constraints:
+        - class: NSContentSizeLayoutConstraint
+          address: "0x4"
+          firstItem: "0x2"
+          firstAttribute: width
+          relation: '>='
+          secondItem: "0x5"
+          secondAttribute: height
+          multiplier: 2
+          constant: -15.5
+          priority: 250
+        - class: NSLayoutConstraint
+          address: '?'
+          firstItem: '?'
+          firstAttribute: notAnAttribute
+          relation: ==
+          secondItem: '?'
+          secondAttribute: notAnAttribute
+          multiplier: 0
+          constant: 0
+          priority: 0
+    subviewCount: 2
+    isHostingView: true
+swiftui:
+    tree:
+        - name: Root
+          type: App.Root
+          position:
+            x: 18
+            "y": 19
+          size:
+            width: 16
+            height: 17
+          value: hi
+          transform: scale
+          children:
+            - name: Text
+`)
+}
+
+// What UIKit does not report is left out, except for the number of subviews.
+func TestDetailYAMLOfAnEmptyView(t *testing.T) {
+	lldb := &fakeLLDB{hierarchy: makeBplistMap([]map[string]any{{
+		"class": "UIView", "address": "0x1", "layer": map[string]any{},
+		"frame": []any{1.0, 2.0, 3.0}, "bounds": []any{}, "position": []any{1.0}, "layoutMargins": []any{1.0, 2.0, 3.0},
+	}}, map[string]string{"UIView": ""})}
+	detail, err := inspect(t, lldb).detail("0x1", "full")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !result.Views[0].Subviews[0].IsHostingView {
-		t.Error("expected isHostingView=true")
+	var out bytes.Buffer
+	if err := PresentDetailYAML(&out, detail); err != nil {
+		t.Fatal(err)
+	}
+	expectText(t, out.String(), `uikit:
+    class: UIView
+    address: "0x1"
+    layer:
+        class: CALayer
+        address: '?'
+    subviewCount: 0
+`)
+}
+
+func TestYAMLReportsFailedWrites(t *testing.T) {
+	_, closed := io.Pipe()
+	_ = closed.Close()
+	if err := PresentTreeYAML(closed, TreeOutput{}); err == nil {
+		t.Error("no error for the tree")
+	}
+	if err := PresentDetailYAML(closed, DetailOutput{}); err == nil {
+		t.Error("no error for the detail")
 	}
 }
 
-func TestPresentDetailYAML(t *testing.T) {
-	hidden := false
-	subviewCount := 1
-
-	detail := DetailOutput{
-		UIKit: UIKitView{
-			Class:         "_UIHostingView<MainContentView>",
-			Address:       "0x101518a00",
-			Inheritance:   "_UIHostingView/UIView/UIResponder",
-			Frame:         &Rect{X: 0, Y: 0, Width: 402, Height: 874},
-			SubviewCount:  &subviewCount,
-			Hidden:        &hidden,
-			IsHostingView: true,
-		},
-		SwiftUI: &SwiftUIOutput{
-			Tree: []SwiftUINode{
-				{
-					Name: "MainContentView",
-					Size: &Size{Width: 402, Height: 874},
-				},
-			},
-		},
-	}
-
-	var buf bytes.Buffer
-	err := PresentDetailYAML(&buf, detail)
-	if err != nil {
-		t.Fatalf("PresentDetailYAML failed: %v", err)
-	}
-
-	// Verify round-trip
-	var result DetailOutput
-	if err := yaml.Unmarshal(buf.Bytes(), &result); err != nil {
-		t.Fatalf("yaml.Unmarshal failed: %v", err)
-	}
-	if result.UIKit.Class != "_UIHostingView<MainContentView>" {
-		t.Errorf("expected class, got %s", result.UIKit.Class)
-	}
-	if result.SwiftUI == nil {
-		t.Fatal("expected SwiftUI output")
-	}
-	if len(result.SwiftUI.Tree) != 1 {
-		t.Fatalf("expected 1 swiftui root, got %d", len(result.SwiftUI.Tree))
-	}
-}
-
-func TestPresentDetailYAMLWithoutSwiftUI(t *testing.T) {
-	detail := DetailOutput{
-		UIKit: UIKitView{
-			Class:   "UIView",
-			Address: "0x100",
-		},
-	}
-
-	var buf bytes.Buffer
-	err := PresentDetailYAML(&buf, detail)
-	if err != nil {
-		t.Fatalf("PresentDetailYAML failed: %v", err)
-	}
-
-	// Should not contain swiftui key
-	var raw map[string]any
-	if err := yaml.Unmarshal(buf.Bytes(), &raw); err != nil {
-		t.Fatalf("yaml.Unmarshal failed: %v", err)
-	}
-	if _, ok := raw["swiftui"]; ok {
-		t.Error("expected no swiftui key when SwiftUI is nil")
+func expectText(t *testing.T, got, want string) {
+	t.Helper()
+	if got != want {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
 	}
 }

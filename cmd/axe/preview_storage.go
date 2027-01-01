@@ -63,11 +63,11 @@ func runningPreview(ctx context.Context, dir, device string) (remote.Preview, er
 // inApp calls do with the app of the preview. It waits for an app that is just being
 // restarted, and starts one that has crashed. A new app answers before it shows the
 // preview, so that also a value that makes the preview crash can be changed again.
-func inApp(ctx context.Context, p remote.Preview, do func(context.Context, storehook.App) error) error {
+func inApp(ctx context.Context, app storehook.App, relaunch func(context.Context) error, do func(context.Context, storehook.App) error) error {
 	attempt := func() error {
 		ctx, cancel := context.WithTimeout(ctx, storageTimeout)
 		defer cancel()
-		return do(ctx, storehook.App{Socket: p.Storage})
+		return do(ctx, app)
 	}
 
 	err := attempt()
@@ -81,7 +81,7 @@ func inApp(ctx context.Context, p remote.Preview, do func(context.Context, store
 
 	fmt.Fprintln(os.Stderr, "The app is not running, starting it again...")
 	relaunched := make(chan error, 1)
-	go func() { relaunched <- relaunchApp(ctx, p) }()
+	go func() { relaunched <- relaunch(ctx) }()
 	for {
 		select {
 		case relaunchErr := <-relaunched:
@@ -97,6 +97,12 @@ func inApp(ctx context.Context, p remote.Preview, do func(context.Context, store
 	}
 }
 
+// inPreview is inApp for the app of a running preview.
+func inPreview(ctx context.Context, p remote.Preview, do func(context.Context, storehook.App) error) error {
+	relaunch := func(ctx context.Context) error { return relaunchApp(ctx, p) }
+	return inApp(ctx, storehook.App{Socket: p.Storage}, relaunch, do)
+}
+
 func relaunchApp(ctx context.Context, p remote.Preview) error {
 	ctx, cancel := context.WithTimeout(ctx, storageRelaunchTimeout)
 	defer cancel()
@@ -110,11 +116,11 @@ func relaunchApp(ctx context.Context, p remote.Preview) error {
 // changeApp changes something in the app of the running preview, says what it has done, and
 // restarts the app afterwards if relaunch is set.
 func changeApp(cmd *cobra.Command, relaunch bool, done string, change func(context.Context, storehook.App) error) error {
-	p, err := runningPreview(cmd.Context(), preview.RunningDir(), previewDevice)
+	p, err := runningPreview(cmd.Context(), preview.RunningDir(), previewProject.device)
 	if err != nil {
 		return err
 	}
-	if err := inApp(cmd.Context(), p, change); err != nil {
+	if err := inPreview(cmd.Context(), p, change); err != nil {
 		return err
 	}
 	// The running preview does not have to be one of the project in the current directory.
@@ -132,11 +138,11 @@ func changeApp(cmd *cobra.Command, relaunch bool, done string, change func(conte
 
 // readApp reads something from the app of the running preview.
 func readApp(cmd *cobra.Command, read func(context.Context, storehook.App) error) error {
-	p, err := runningPreview(cmd.Context(), preview.RunningDir(), previewDevice)
+	p, err := runningPreview(cmd.Context(), preview.RunningDir(), previewProject.device)
 	if err != nil {
 		return err
 	}
-	return inApp(cmd.Context(), p, read)
+	return inPreview(cmd.Context(), p, read)
 }
 
 // explainDash adds the reason to the error for a value that starts with -.

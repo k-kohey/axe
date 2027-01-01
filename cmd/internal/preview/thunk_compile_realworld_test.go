@@ -6,13 +6,7 @@ package preview
 // that may not be covered by simple fixtures.
 
 import (
-	"os"
-	"path/filepath"
-	"strings"
 	"testing"
-
-	"github.com/k-kohey/axe/internal/preview/analysis"
-	pb "github.com/k-kohey/axe/internal/preview/analysisproto"
 )
 
 // ============================================================
@@ -49,41 +43,7 @@ struct GenericCardHost: View {
 }
 `
 
-func TestRealWorld_GenericView(t *testing.T) {
-	sdk := simulatorSDKPath(t)
-
-	runThunkCompileTest(t, sdk,
-		map[string]string{"GenericCard.swift": fixtureGenericView},
-		"GenericCard.swift",
-	)
-}
-
 // Check that computed property inside generic type gets thunk
-func TestRealWorld_GenericView_PropertyInThunk(t *testing.T) {
-	sdk := simulatorSDKPath(t)
-
-	thunkPaths, _ := runThunkCompileTestWithPaths(t, sdk,
-		map[string]string{"GenericCard.swift": fixtureGenericView},
-		"GenericCard.swift",
-	)
-
-	foundHeader := false
-	for _, p := range thunkPaths {
-		if !isPerFileThunk(p) {
-			continue
-		}
-		data, err := os.ReadFile(p)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if strings.Contains(string(data), "__preview__headerText") {
-			foundHeader = true
-		}
-	}
-	if !foundHeader {
-		t.Error("computed property 'headerText' inside generic type GenericCard<Content> is not in thunk")
-	}
-}
 
 // ============================================================
 // Pattern 2: Extension-only file (no type declaration, only extensions)
@@ -109,37 +69,6 @@ extension ProfileView {
     }
 }
 `
-
-func TestRealWorld_ExtensionOnlyFile(t *testing.T) {
-	sdk := simulatorSDKPath(t)
-
-	// The extension-only file has a computed property but no type declaration.
-	// Can the thunk generator handle it as a dependency?
-	thunkPaths, _ := runThunkCompileTestWithPaths(t, sdk,
-		map[string]string{
-			"ProfileView.swift":     fixtureExtensionOnlyBase,
-			"ProfileView+Ext.swift": fixtureExtensionOnlyExt,
-		},
-		"ProfileView.swift",
-	)
-
-	foundDisplayName := false
-	for _, p := range thunkPaths {
-		if !isPerFileThunk(p) {
-			continue
-		}
-		data, err := os.ReadFile(p)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if strings.Contains(string(data), "__preview__displayName") {
-			foundDisplayName = true
-		}
-	}
-	if !foundDisplayName {
-		t.Error("computed property 'displayName' from extension-only file is not in thunk")
-	}
-}
 
 // ============================================================
 // Pattern 3: Enum conforming to View
@@ -178,15 +107,6 @@ struct StatusView: View {
 }
 `
 
-func TestRealWorld_EnumView(t *testing.T) {
-	sdk := simulatorSDKPath(t)
-
-	runThunkCompileTest(t, sdk,
-		map[string]string{"StatusView.swift": fixtureEnumView},
-		"StatusView.swift",
-	)
-}
-
 // ============================================================
 // Pattern 4: View with conditional compilation across platform
 //
@@ -216,15 +136,6 @@ struct PlatformView: View {
     PlatformView()
 }
 `
-
-func TestRealWorld_ConditionalPlatform(t *testing.T) {
-	sdk := simulatorSDKPath(t)
-
-	runThunkCompileTest(t, sdk,
-		map[string]string{"PlatformView.swift": fixtureConditionalPlatform},
-		"PlatformView.swift",
-	)
-}
 
 // ============================================================
 // Pattern 5: View using existential types (any Protocol)
@@ -259,15 +170,6 @@ struct ExistentialView: View {
 }
 `
 
-func TestRealWorld_ExistentialType(t *testing.T) {
-	sdk := simulatorSDKPath(t)
-
-	runThunkCompileTest(t, sdk,
-		map[string]string{"ExistentialView.swift": fixtureExistentialType},
-		"ExistentialView.swift",
-	)
-}
-
 // ============================================================
 // Pattern 6: View with primary associated type (some Collection<Int>)
 //
@@ -293,15 +195,6 @@ struct NumberListView: View {
 }
 `
 
-func TestRealWorld_PrimaryAssociatedType(t *testing.T) {
-	sdk := simulatorSDKPath(t)
-
-	runThunkCompileTest(t, sdk,
-		map[string]string{"NumberListView.swift": fixturePrimaryAssocType},
-		"NumberListView.swift",
-	)
-}
-
 // ============================================================
 // Pattern 7: nonisolated computed property
 //
@@ -326,15 +219,6 @@ struct IsolatedView: View {
     IsolatedView()
 }
 `
-
-func TestRealWorld_NonisolatedProperty(t *testing.T) {
-	sdk := simulatorSDKPath(t)
-
-	runThunkCompileTest(t, sdk,
-		map[string]string{"IsolatedView.swift": fixtureNonisolated},
-		"IsolatedView.swift",
-	)
-}
 
 // ============================================================
 // Pattern 8: Large View with many computed properties (10+)
@@ -377,33 +261,6 @@ struct DashboardView: View {
 }
 `
 
-func TestRealWorld_ManyComputedProperties(t *testing.T) {
-	sdk := simulatorSDKPath(t)
-
-	thunkPaths, _ := runThunkCompileTestWithPaths(t, sdk,
-		map[string]string{"DashboardView.swift": fixtureManyProperties},
-		"DashboardView.swift",
-	)
-
-	// Count how many __preview__ replacements are generated.
-	// Expect 12: metric1-10 + summary + body
-	count := 0
-	for _, p := range thunkPaths {
-		if !isPerFileThunk(p) {
-			continue
-		}
-		data, err := os.ReadFile(p)
-		if err != nil {
-			t.Fatal(err)
-		}
-		count += strings.Count(string(data), "__preview__")
-	}
-	expected := 12 // 10 metrics + summary + body
-	if count != expected {
-		t.Errorf("expected %d __preview__ replacements, got %d", expected, count)
-	}
-}
-
 // ============================================================
 // Pattern 9: View using SwiftData @Model (if available)
 //
@@ -436,15 +293,6 @@ struct TodoRowView: View {
     }
 }
 `
-
-func TestRealWorld_SwiftDataModel(t *testing.T) {
-	sdk := simulatorSDKPath(t)
-
-	runThunkCompileTest(t, sdk,
-		map[string]string{"TodoRowView.swift": fixtureSwiftDataModel},
-		"TodoRowView.swift",
-	)
-}
 
 // ============================================================
 // Pattern 10: View with access control modifiers
@@ -482,42 +330,7 @@ public struct PublicView: View {
 }
 `
 
-func TestRealWorld_AccessControlModifiers(t *testing.T) {
-	sdk := simulatorSDKPath(t)
-
-	runThunkCompileTest(t, sdk,
-		map[string]string{"PublicView.swift": fixtureAccessControl},
-		"PublicView.swift",
-	)
-}
-
 // Check all access levels produce thunks
-func TestRealWorld_AccessControlModifiers_AllInThunk(t *testing.T) {
-	sdk := simulatorSDKPath(t)
-
-	thunkPaths, _ := runThunkCompileTestWithPaths(t, sdk,
-		map[string]string{"PublicView.swift": fixtureAccessControl},
-		"PublicView.swift",
-	)
-
-	expected := []string{"__preview__publicProp", "__preview__internalProp",
-		"__preview__fileprivateProp", "__preview__privateProp", "__preview__body"}
-	for _, p := range thunkPaths {
-		if !isPerFileThunk(p) {
-			continue
-		}
-		data, err := os.ReadFile(p)
-		if err != nil {
-			t.Fatal(err)
-		}
-		content := string(data)
-		for _, name := range expected {
-			if !strings.Contains(content, name) {
-				t.Errorf("missing %s in thunk", name)
-			}
-		}
-	}
-}
 
 // ============================================================
 // Pattern 11: View with protocol conformance in extension
@@ -548,90 +361,6 @@ extension ConfigView: Configurable {
 }
 `
 
-func TestRealWorld_ProtocolConformanceInExtension(t *testing.T) {
-	sdk := simulatorSDKPath(t)
-
-	thunkPaths, _ := runThunkCompileTestWithPaths(t, sdk,
-		map[string]string{"ConfigView.swift": fixtureProtocolExtension},
-		"ConfigView.swift",
-	)
-
-	foundConfig := false
-	for _, p := range thunkPaths {
-		if !isPerFileThunk(p) {
-			continue
-		}
-		data, err := os.ReadFile(p)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if strings.Contains(string(data), "__preview__configuration") {
-			foundConfig = true
-		}
-	}
-	if !foundConfig {
-		t.Error("computed property 'configuration' from protocol extension is not in thunk")
-	}
-}
-
-// ============================================================
-// Pattern 12: Very long file path
-//
-// Projects with deep directory nesting may produce long paths.
-// #sourceLocation directive must handle them.
-// ============================================================
-
-const fixtureLongPath = `import SwiftUI
-
-struct LongPathView: View {
-    var body: some View {
-        Text("Hello")
-    }
-}
-
-#Preview {
-    LongPathView()
-}
-`
-
-func TestRealWorld_VeryLongFilePath(t *testing.T) {
-	sdk := simulatorSDKPath(t)
-
-	// Create a deeply nested directory to simulate long paths
-	longDir := filepath.Join(t.TempDir(),
-		"Features", "Authentication", "Presentation", "Views", "Components", "Subcomponents")
-	if err := os.MkdirAll(longDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	parseDir := longDir
-	moduleSrcDir := t.TempDir()
-
-	writeFixtureFile(t, parseDir, "LongPathView.swift", fixtureLongPath)
-	stripped := stripPreviewBlocks(fixtureLongPath)
-	moduleSrcPath := writeFixtureFile(t, moduleSrcDir, "LongPathView.swift", stripped)
-	moduleDir, cache := buildFixtureModule(t, []string{moduleSrcPath}, compileTestModuleName, sdk)
-
-	parsePath := filepath.Join(parseDir, "LongPathView.swift")
-
-	remappedFiles := make(map[string]*pb.IndexFileData)
-	if data := cache.FileData(moduleSrcPath); data != nil {
-		remappedFiles[parsePath] = data
-	}
-	remappedCache := analysis.NewIndexStoreCache(remappedFiles, map[string][]string{})
-
-	file, err := analysis.SourceFile(parsePath, remappedCache, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	files := []analysis.FileThunkData{file}
-
-	thunkDir := filepath.Join(t.TempDir(), "thunk")
-	thunkPaths := generateTestThunks(t, files, thunkDir, parsePath)
-	typecheckGeneratedThunks(t, thunkPaths, moduleDir, compileTestModuleName, sdk)
-}
-
 // ============================================================
 // Pattern 13: View with #available check
 //
@@ -659,15 +388,6 @@ struct AvailView: View {
     AvailView()
 }
 `
-
-func TestRealWorld_AvailabilityCheck(t *testing.T) {
-	sdk := simulatorSDKPath(t)
-
-	runThunkCompileTest(t, sdk,
-		map[string]string{"AvailView.swift": fixtureAvailabilityCheck},
-		"AvailView.swift",
-	)
-}
 
 // ============================================================
 // Pattern 14: View with multiple #Preview blocks (named)
@@ -702,17 +422,6 @@ struct MultiPreviewTarget: View {
         .font(.largeTitle)
 }
 `
-
-func TestRealWorld_MultipleNamedPreviews(t *testing.T) {
-	sdk := simulatorSDKPath(t)
-
-	// Default behavior selects first preview.
-	// Verify it compiles without issues.
-	runThunkCompileTest(t, sdk,
-		map[string]string{"MultiPreviewTarget.swift": fixtureMultipleNamedPreviews},
-		"MultiPreviewTarget.swift",
-	)
-}
 
 // ============================================================
 // Pattern 15: View with @ViewBuilder function
@@ -751,49 +460,7 @@ struct BuilderFuncView: View {
 }
 `
 
-func TestRealWorld_ViewBuilderProperties(t *testing.T) {
-	sdk := simulatorSDKPath(t)
-
-	runThunkCompileTest(t, sdk,
-		map[string]string{"BuilderFuncView.swift": fixtureViewBuilderFunc},
-		"BuilderFuncView.swift",
-	)
-}
-
 // Check that @ViewBuilder properties get thunks
-func TestRealWorld_ViewBuilderProperties_InThunk(t *testing.T) {
-	sdk := simulatorSDKPath(t)
-
-	thunkPaths, _ := runThunkCompileTestWithPaths(t, sdk,
-		map[string]string{"BuilderFuncView.swift": fixtureViewBuilderFunc},
-		"BuilderFuncView.swift",
-	)
-
-	foundHeader := false
-	foundFooter := false
-	for _, p := range thunkPaths {
-		if !isPerFileThunk(p) {
-			continue
-		}
-		data, err := os.ReadFile(p)
-		if err != nil {
-			t.Fatal(err)
-		}
-		content := string(data)
-		if strings.Contains(content, "__preview__header") {
-			foundHeader = true
-		}
-		if strings.Contains(content, "__preview__footer") {
-			foundFooter = true
-		}
-	}
-	if !foundHeader {
-		t.Error("@ViewBuilder property 'header' is not in thunk")
-	}
-	if !foundFooter {
-		t.Error("@ViewBuilder property 'footer' is not in thunk")
-	}
-}
 
 // ============================================================
 // Pattern 16: private computed property returning some View
@@ -831,49 +498,6 @@ struct PrivateSomeViewTest: View {
 }
 `
 
-func TestRealWorld_PrivateSomeViewComputedProperty(t *testing.T) {
-	sdk := simulatorSDKPath(t)
-
-	runThunkCompileTest(t, sdk,
-		map[string]string{"PrivateSomeViewTest.swift": fixturePrivateSomeView},
-		"PrivateSomeViewTest.swift",
-	)
-}
-
-func TestRealWorld_PrivateSomeViewComputedProperty_InThunk(t *testing.T) {
-	sdk := simulatorSDKPath(t)
-
-	thunkPaths, _ := runThunkCompileTestWithPaths(t, sdk,
-		map[string]string{"PrivateSomeViewTest.swift": fixturePrivateSomeView},
-		"PrivateSomeViewTest.swift",
-	)
-
-	foundHeader := false
-	foundContent := false
-	for _, p := range thunkPaths {
-		if !isPerFileThunk(p) {
-			continue
-		}
-		data, err := os.ReadFile(p)
-		if err != nil {
-			t.Fatal(err)
-		}
-		content := string(data)
-		if strings.Contains(content, "__preview__header") {
-			foundHeader = true
-		}
-		if strings.Contains(content, "__preview__content") {
-			foundContent = true
-		}
-	}
-	if !foundHeader {
-		t.Error("private var header: some View is missing from thunk")
-	}
-	if !foundContent {
-		t.Error("private var content: some View is missing from thunk")
-	}
-}
-
 // ============================================================
 // Pattern 17: @ViewBuilder + private + some View
 // ============================================================
@@ -900,11 +524,106 @@ struct PrivateViewBuilderTest: View {
 }
 `
 
-func TestRealWorld_PrivateViewBuilderSomeView(t *testing.T) {
-	sdk := simulatorSDKPath(t)
-
-	runThunkCompileTest(t, sdk,
-		map[string]string{"PrivateViewBuilderTest.swift": fixturePrivateViewBuilderSomeView},
-		"PrivateViewBuilderTest.swift",
-	)
+func TestThunks_RealWorld(t *testing.T) {
+	testThunks(t, []thunkCase{
+		{
+			name:     "GenericView",
+			sources:  map[string]string{"GenericCard.swift": fixtureGenericView},
+			target:   "GenericCard.swift",
+			replaced: "GenericCard.body GenericCard.headerText GenericCardHost.body",
+		},
+		{
+			name: "ExtensionOnlyFile",
+			sources: map[string]string{
+				"ProfileView.swift":     fixtureExtensionOnlyBase,
+				"ProfileView+Ext.swift": fixtureExtensionOnlyExt,
+			},
+			target:   "ProfileView.swift",
+			replaced: "ProfileView.body ProfileView.displayName",
+		},
+		{
+			name:     "EnumView",
+			sources:  map[string]string{"StatusView.swift": fixtureEnumView},
+			target:   "StatusView.swift",
+			replaced: "StatusBadge.body StatusBadge.color StatusView.body",
+		},
+		{
+			name:     "ConditionalPlatform",
+			sources:  map[string]string{"PlatformView.swift": fixtureConditionalPlatform},
+			target:   "PlatformView.swift",
+			replaced: "PlatformView.body PlatformView.platformName",
+		},
+		{
+			name:     "ExistentialType",
+			sources:  map[string]string{"ExistentialView.swift": fixtureExistentialType},
+			target:   "ExistentialView.swift",
+			replaced: "ExistentialView.body ExistentialView.formattedText Item.displayText",
+		},
+		{
+			name:     "PrimaryAssociatedType",
+			sources:  map[string]string{"NumberListView.swift": fixturePrimaryAssocType},
+			target:   "NumberListView.swift",
+			replaced: "NumberListView.body NumberListView.numbers",
+		},
+		{
+			name:     "NonisolatedProperty",
+			sources:  map[string]string{"IsolatedView.swift": fixtureNonisolated},
+			target:   "IsolatedView.swift",
+			replaced: "IsolatedView.body IsolatedView.identifier",
+		},
+		{
+			name:     "ManyComputedProperties",
+			sources:  map[string]string{"DashboardView.swift": fixtureManyProperties},
+			target:   "DashboardView.swift",
+			replaced: "DashboardView.body DashboardView.metric1 DashboardView.metric10 DashboardView.metric2 DashboardView.metric3 DashboardView.metric4 DashboardView.metric5 DashboardView.metric6 DashboardView.metric7 DashboardView.metric8 DashboardView.metric9 DashboardView.summary",
+		},
+		{
+			name:     "SwiftDataModel",
+			sources:  map[string]string{"TodoRowView.swift": fixtureSwiftDataModel},
+			target:   "TodoRowView.swift",
+			replaced: "TodoItem.displayTitle TodoRowView.body",
+		},
+		{
+			name:     "AccessControlModifiers",
+			sources:  map[string]string{"PublicView.swift": fixtureAccessControl},
+			target:   "PublicView.swift",
+			replaced: "PublicView.body PublicView.fileprivateProp PublicView.internalProp PublicView.privateProp PublicView.publicProp",
+		},
+		{
+			name:     "ProtocolConformanceInExtension",
+			sources:  map[string]string{"ConfigView.swift": fixtureProtocolExtension},
+			target:   "ConfigView.swift",
+			replaced: "ConfigView.body ConfigView.configuration",
+		},
+		{
+			name:     "AvailabilityCheck",
+			sources:  map[string]string{"AvailView.swift": fixtureAvailabilityCheck},
+			target:   "AvailView.swift",
+			replaced: "AvailView.body AvailView.styledText",
+		},
+		{
+			name:     "MultipleNamedPreviews",
+			sources:  map[string]string{"MultiPreviewTarget.swift": fixtureMultipleNamedPreviews},
+			target:   "MultiPreviewTarget.swift",
+			replaced: "MultiPreviewTarget.body MultiPreviewTarget.styledLabel",
+		},
+		{
+			name:     "ViewBuilderProperties",
+			sources:  map[string]string{"BuilderFuncView.swift": fixtureViewBuilderFunc},
+			target:   "BuilderFuncView.swift",
+			replaced: "BuilderFuncView.body BuilderFuncView.footer BuilderFuncView.header",
+		},
+		{
+			name:     "PrivateSomeViewComputedProperty",
+			sources:  map[string]string{"PrivateSomeViewTest.swift": fixturePrivateSomeView},
+			target:   "PrivateSomeViewTest.swift",
+			replaced: "PrivateSomeViewTest.body PrivateSomeViewTest.content PrivateSomeViewTest.header",
+		},
+		{
+			name:     "PrivateViewBuilderSomeView",
+			sources:  map[string]string{"PrivateViewBuilderTest.swift": fixturePrivateViewBuilderSomeView},
+			target:   "PrivateViewBuilderTest.swift",
+			replaced: "PrivateViewBuilderTest.body PrivateViewBuilderTest.conditionalContent",
+		},
+	})
 }

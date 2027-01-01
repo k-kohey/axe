@@ -19,28 +19,30 @@ type Session struct {
 	bundleID     string
 	screenWidth  int
 	screenHeight int
+	ctx          context.Context // ends with the session
 	cancel       context.CancelFunc
 
 	// What the session took over from an earlier one and has not proven to work yet.
 	reusedDevice bool   // the simulator was running already
 	reusedApp    string // path of the app that was not installed because it was there
 
-	idbCompanion *idb.Companion
+	idbCompanion companion
 	client       idb.IDBClient
 
 	subscribers  map[chan Event]struct{}
 	eventsClosed bool
 
-	activeHIDStream idb.HIDStream
-	lastMoveTime    time.Time
+	touch        *touch // the finger on the screen, or nil
+	lastMoveTime time.Time
 }
 
-func newSession(id, deviceType, runtime string, cancel context.CancelFunc) *Session {
+func newSession(ctx context.Context, id, deviceType, runtime string, cancel context.CancelFunc) *Session {
 	return &Session{
 		id:          id,
 		deviceType:  deviceType,
 		runtime:     runtime,
 		state:       SessionStarting,
+		ctx:         ctx,
 		cancel:      cancel,
 		subscribers: make(map[chan Event]struct{}),
 	}
@@ -73,6 +75,13 @@ func (s *Session) setBundleID(bundleID string) {
 	s.bundleID = bundleID
 }
 
+func (s *Session) setDevice(udid string, reused bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.deviceUDID = udid
+	s.reusedDevice = reused
+}
+
 func (s *Session) reusesDevice() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -97,7 +106,7 @@ func (s *Session) setReusedAppPath(path string) {
 	s.reusedApp = path
 }
 
-func (s *Session) connectIDB(companion *idb.Companion, client idb.IDBClient, width, height int) {
+func (s *Session) connectIDB(companion companion, client idb.IDBClient, width, height int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.idbCompanion = companion
@@ -119,7 +128,7 @@ func (s *Session) disconnectIDB() {
 	}
 }
 
-func (s *Session) isConnectedTo(companion *idb.Companion) bool {
+func (s *Session) isConnectedTo(companion companion) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.idbCompanion == companion
@@ -218,58 +227,97 @@ func (s *Session) sendInput(ctx context.Context, input InputEvent) error {
 	case input.TouchDown != nil:
 		return s.touchDown(ctx, client, input.TouchDown)
 	case input.TouchMove != nil:
-		return s.touchMove(client, input.TouchMove)
+		return s.touchMove(ctx, client, input.TouchMove)
 	case input.TouchUp != nil:
-		return s.touchUp(client, input.TouchUp)
+		return s.touchUp(ctx, client, input.TouchUp)
 	default:
 		return nil
 	}
 }
 
+// touch is a finger on the screen. All its events use one stream, which outlives the requests that
+// they come with.
+type touch struct {
+	stream idb.HIDStream
+	end    context.CancelFunc
+}
+
+// answerTimeout is how long an event may take after the client has stopped waiting for it.
+const answerTimeout = time.Second
+
+// endWith ends the touch if ctx ends and the returned function is not called soon after. A simulator
+// that hangs does not answer, so that an event would otherwise wait until the end of the session.
+// But a client that does not wait for answers still wants its events to arrive.
+func (t *touch) endWith(ctx context.Context) (release func()) {
+	released := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		select {
+		case <-released:
+		case <-time.After(answerTimeout):
+			t.end()
+		}
+	})
+	return func() {
+		stop()
+		close(released)
+	}
+}
+
+// setTouch replaces the finger on the screen and returns the one before, or nil.
+func (s *Session) setTouch(t *touch) (old *touch) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	old, s.touch = s.touch, t
+	return old
+}
+
 func (s *Session) touchDown(ctx context.Context, client idb.IDBClient, p *Point) error {
-	s.mu.Lock()
-	old := s.activeHIDStream
-	s.activeHIDStream = nil
-	s.mu.Unlock()
-	if old != nil {
-		_, _ = old.CloseAndRecv()
+	if old := s.setTouch(nil); old != nil {
+		defer old.end()
+		defer old.endWith(ctx)()
+		_, _ = old.stream.CloseAndRecv()
 	}
-	stream, err := client.OpenHIDStream(ctx)
+	streamCtx, end := context.WithCancel(s.ctx)
+	t := &touch{end: end}
+	defer t.endWith(ctx)()
+	stream, err := client.OpenHIDStream(streamCtx)
 	if err != nil {
+		end()
 		return err
 	}
+	t.stream = stream
 	if err := client.TouchDown(stream, p.X*float64(s.screenWidth), p.Y*float64(s.screenHeight)); err != nil {
-		_, _ = stream.CloseAndRecv()
+		end()
 		return err
 	}
-	s.mu.Lock()
-	s.activeHIDStream = stream
-	s.mu.Unlock()
+	if other := s.setTouch(t); other != nil {
+		other.end() // of a request that ran at the same time
+	}
 	return nil
 }
 
-func (s *Session) touchMove(client idb.IDBClient, p *Point) error {
+func (s *Session) touchMove(ctx context.Context, client idb.IDBClient, p *Point) error {
 	s.mu.Lock()
-	stream := s.activeHIDStream
+	t := s.touch
 	now := time.Now()
 	throttled := now.Sub(s.lastMoveTime) < 16*time.Millisecond
 	if !throttled {
 		s.lastMoveTime = now
 	}
 	s.mu.Unlock()
-	if stream == nil || throttled {
+	if t == nil || throttled {
 		return nil
 	}
-	return client.TouchMove(stream, p.X*float64(s.screenWidth), p.Y*float64(s.screenHeight))
+	defer t.endWith(ctx)()
+	return client.TouchMove(t.stream, p.X*float64(s.screenWidth), p.Y*float64(s.screenHeight))
 }
 
-func (s *Session) touchUp(client idb.IDBClient, p *Point) error {
-	s.mu.Lock()
-	stream := s.activeHIDStream
-	s.activeHIDStream = nil
-	s.mu.Unlock()
-	if stream == nil {
+func (s *Session) touchUp(ctx context.Context, client idb.IDBClient, p *Point) error {
+	t := s.setTouch(nil)
+	if t == nil {
 		return nil
 	}
-	return client.TouchUp(stream, p.X*float64(s.screenWidth), p.Y*float64(s.screenHeight))
+	defer t.end()
+	defer t.endWith(ctx)()
+	return client.TouchUp(t.stream, p.X*float64(s.screenWidth), p.Y*float64(s.screenHeight))
 }

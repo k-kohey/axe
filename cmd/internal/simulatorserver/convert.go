@@ -72,9 +72,6 @@ func stateToProto(state simruntime.SessionState) simulatorv1.SessionState {
 }
 
 func inputFromProto(input *simulatorv1.InputEvent) simruntime.InputEvent {
-	if input == nil {
-		return simruntime.InputEvent{}
-	}
 	switch {
 	case input.GetTouchDown() != nil:
 		p := input.GetTouchDown()

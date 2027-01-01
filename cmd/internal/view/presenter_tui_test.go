@@ -6,10 +6,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
-
-	"github.com/rivo/tview"
 )
 
 func TestBuildTreeNodeLabel(t *testing.T) {
@@ -78,268 +75,45 @@ func TestBuildTreeNodeLabel(t *testing.T) {
 }
 
 func TestRenderDetailText(t *testing.T) {
-	hidden := false
-	ambiguous := false
-	subviewCount := 1
-
+	yes, no, two := true, false, 2
+	constraint := Constraint{FirstItem: "0x1", FirstAttribute: "width", Relation: "==", SecondItem: "0x2", SecondAttribute: "width", Multiplier: 1, Priority: 1000}
 	detail := UIKitView{
-		Class:              "UIWindow",
-		Address:            "0x104b05bb0",
-		Inheritance:        "UIWindow/UIView/UIResponder/NSObject",
-		Frame:              &Rect{X: 0, Y: 0, Width: 440, Height: 956},
-		Bounds:             &Rect{X: 0, Y: 0, Width: 440, Height: 956},
-		Position:           &Point{X: 220, Y: 478},
-		Hidden:             &hidden,
-		LayoutMargins:      &Insets{Top: 20, Left: 16, Bottom: 34, Right: 16},
-		HasAmbiguousLayout: &ambiguous,
-		Layer:              &LayerInfo{Class: "UIWindowLayer", Address: "0x600000270580"},
-		Constraints: []Constraint{
-			{
-				FirstItem:       "0x104b05bb0",
-				FirstAttribute:  "width",
-				Relation:        "==",
-				SecondItem:      "0x104c06c60",
-				SecondAttribute: "width",
-				Multiplier:      1.0,
-				Constant:        0,
-				Priority:        1000,
-			},
-		},
-		SubviewCount: &subviewCount,
+		Class:              "MyView",
+		Address:            "0x1",
+		Inheritance:        "MyView/UIView",
+		Frame:              &Rect{X: 1, Y: 2, Width: 3, Height: 4},
+		Bounds:             &Rect{X: 5, Y: 6, Width: 7, Height: 8},
+		Position:           &Point{X: 9, Y: 10},
+		Hidden:             &no,
+		LayoutMargins:      &Insets{Top: 11, Left: 12, Bottom: 13, Right: 14},
+		HasAmbiguousLayout: &yes,
+		Layer:              &LayerInfo{Class: "CALayer", Address: "0x3"},
+		IsHostingView:      true,
+		Snapshot:           "/tmp/a.png",
+		SubviewCount:       &two,
+		Constraints:        []Constraint{constraint, constraint},
 	}
+	expectText(t, renderDetailText(detail, map[string]string{"0x1": "MyView", "0x2": "UIWindow"}), `[yellow]Class:[-]        MyView
+[yellow]Address:[-]      0x1
+[yellow]Inheritance:[-]  MyView/UIView
+[yellow]Frame:[-]        (1, 2) 3x4
+[yellow]Bounds:[-]       (5, 6) 7x8
+[yellow]Position:[-]     (9, 10)
+[yellow]Hidden:[-]       false
+[yellow]LayoutMargins:[-] top=11 left=12 bottom=13 right=14
+[yellow]AmbiguousLayout:[-] true
+[yellow]Layer:[-]        CALayer (0x3)
+[yellow]HostingView:[-]  true
+[yellow]Snapshot:[-]     /tmp/a.png
+[yellow]Subviews:[-]     2
+[yellow]Constraints:[-]  2
+  [cyan]MyView[-].width == [green]UIWindow[-].width
+  [cyan]MyView[-].width == [green]UIWindow[-].width
+`)
 
-	addrMap := map[string]string{
-		"0x104b05bb0": "UIWindow",
-		"0x104c06c60": "UIView",
-	}
-	text := renderDetailText(detail, addrMap)
-
-	mustContain := []string{
-		"[yellow]Class:[-]        UIWindow",
-		"[yellow]Address:[-]      0x104b05bb0",
-		"[yellow]Inheritance:[-]  UIWindow/UIView/UIResponder/NSObject",
-		"[yellow]Frame:[-]        (0, 0) 440x956",
-		"[yellow]Bounds:[-]       (0, 0) 440x956",
-		"[yellow]Position:[-]     (220, 478)",
-		"[yellow]Hidden:[-]       false",
-		"[yellow]LayoutMargins:[-]",
-		"[yellow]AmbiguousLayout:[-] false",
-		"[yellow]Layer:[-]        UIWindowLayer",
-		"[yellow]Subviews:[-]     1",
-		"[yellow]Constraints:[-]  1",
-		"[cyan]UIWindow[-].width == [green]UIView[-].width",
-	}
-
-	for _, s := range mustContain {
-		if !strings.Contains(text, s) {
-			t.Errorf("renderDetailText() output missing %q\n\nGot:\n%s", s, text)
-		}
-	}
-}
-
-func TestRenderSwiftUIText(t *testing.T) {
-	tests := []struct {
-		name   string
-		nodes  []SwiftUINode
-		prefix string
-		want   string
-	}{
-		{
-			name: "single node with size",
-			nodes: []SwiftUINode{
-				{Name: "Text", Size: &Size{Width: 100, Height: 20}},
-			},
-			prefix: "",
-			want:   "└── Text  100x20\n",
-		},
-		{
-			name: "node with value",
-			nodes: []SwiftUINode{
-				{Name: "Text", Value: "Hello", Size: &Size{Width: 100, Height: 20}},
-			},
-			prefix: "",
-			want:   "└── Text \"Hello\"  100x20\n",
-		},
-		{
-			name: "nested nodes",
-			nodes: []SwiftUINode{
-				{
-					Name: "VStack",
-					Size: &Size{Width: 402, Height: 800},
-					Children: []SwiftUINode{
-						{Name: "Text", Value: "Hello", Size: &Size{Width: 100, Height: 20}},
-						{Name: "Button", Size: &Size{Width: 200, Height: 44}},
-					},
-				},
-			},
-			prefix: "",
-			want: "└── VStack  402x800\n" +
-				"    ├── Text \"Hello\"  100x20\n" +
-				"    └── Button  200x44\n",
-		},
-		{
-			name: "siblings",
-			nodes: []SwiftUINode{
-				{Name: "Text", Size: &Size{Width: 100, Height: 20}},
-				{Name: "Button", Size: &Size{Width: 200, Height: 44}},
-			},
-			prefix: "  ",
-			want: "  ├── Text  100x20\n" +
-				"  └── Button  200x44\n",
-		},
-		{
-			name: "deep nesting with siblings",
-			nodes: []SwiftUINode{
-				{
-					Name: "VStack",
-					Children: []SwiftUINode{
-						{
-							Name: "HStack",
-							Children: []SwiftUINode{
-								{Name: "Image"},
-							},
-						},
-						{Name: "Spacer"},
-					},
-				},
-			},
-			prefix: "",
-			want: "└── VStack\n" +
-				"    ├── HStack\n" +
-				"    │   └── Image\n" +
-				"    └── Spacer\n",
-		},
-		{
-			name:   "empty nodes",
-			nodes:  []SwiftUINode{},
-			prefix: "",
-			want:   "",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := renderSwiftUIText(tt.nodes, tt.prefix)
-			if got != tt.want {
-				t.Errorf("renderSwiftUIText() =\n%s\nwant:\n%s", got, tt.want)
-			}
-		})
-	}
-}
-
-func TestRenderDetailTextMinimal(t *testing.T) {
-	detail := UIKitView{
-		Class:   "UIView",
-		Address: "0x123",
-	}
-
-	text := renderDetailText(detail, nil)
-
-	if !strings.Contains(text, "[yellow]Class:[-]        UIView") {
-		t.Errorf("expected Class line, got:\n%s", text)
-	}
-	if !strings.Contains(text, "[yellow]Address:[-]      0x123") {
-		t.Errorf("expected Address line, got:\n%s", text)
-	}
-
-	mustNotContain := []string{
-		"Inheritance:",
-		"Frame:",
-		"Bounds:",
-		"Position:",
-		"Hidden:",
-		"LayoutMargins:",
-		"AmbiguousLayout:",
-		"Layer:",
-		"Snapshot:",
-		"HostingView:",
-	}
-
-	for _, s := range mustNotContain {
-		if strings.Contains(text, s) {
-			t.Errorf("renderDetailText() output should not contain %q for minimal node\n\nGot:\n%s", s, text)
-		}
-	}
-}
-
-func TestFlattenTreeNodes(t *testing.T) {
-	// Build a small tree: Root -> UIWindow (440x956) -> UIView (320x480)
-	windowNode := rawViewNode{
-		Class:   "UIWindow",
-		Address: "0x1001",
-		Frame:   []float64{0, 0, 440, 956},
-	}
-	viewNode := rawViewNode{
-		Class:   "UIView",
-		Address: "0x1002",
-		Frame:   []float64{0, 0, 320, 480},
-	}
-
-	childTN := tview.NewTreeNode("UIView [gray]320x480[-]").
-		SetReference(&viewNode)
-	rootTN := tview.NewTreeNode("Root").SetSelectable(false)
-	windowTN := tview.NewTreeNode("UIWindow [gray]440x956[-]").
-		SetReference(&windowNode)
-	windowTN.AddChild(childTN)
-	rootTN.AddChild(windowTN)
-
-	lines := flattenTreeNodes(rootTN, 0)
-
-	if len(lines) != 2 {
-		t.Fatalf("expected 2 lines, got %d: %v", len(lines), lines)
-	}
-
-	// First line: window at depth 0
-	if !strings.HasPrefix(lines[0], "0x1001\t") {
-		t.Errorf("line[0] should start with address, got %q", lines[0])
-	}
-	if !strings.Contains(lines[0], "UIWindow") {
-		t.Errorf("line[0] should contain UIWindow, got %q", lines[0])
-	}
-
-	// Second line: view at depth 1 with indent
-	if !strings.HasPrefix(lines[1], "0x1002\t") {
-		t.Errorf("line[1] should start with address, got %q", lines[1])
-	}
-	if !strings.Contains(lines[1], "  UIView") {
-		t.Errorf("line[1] should have indented UIView, got %q", lines[1])
-	}
-}
-
-func TestFindTreeNodeByAddress(t *testing.T) {
-	nodeA := rawViewNode{Class: "UIWindow", Address: "0xAAA"}
-	nodeB := rawViewNode{Class: "UIView", Address: "0xBBB"}
-	nodeC := rawViewNode{Class: "UILabel", Address: "0xCCC"}
-
-	tnA := tview.NewTreeNode("UIWindow").SetReference(&nodeA)
-	tnB := tview.NewTreeNode("UIView").SetReference(&nodeB)
-	tnC := tview.NewTreeNode("UILabel").SetReference(&nodeC)
-	tnB.AddChild(tnC)
-
-	root := tview.NewTreeNode("Root")
-	root.AddChild(tnA)
-	root.AddChild(tnB)
-
-	// Find existing node
-	found := findTreeNodeByAddress(root, "0xCCC")
-	if found == nil {
-		t.Fatal("expected to find node with address 0xCCC")
-	}
-	if found.GetText() != "UILabel" {
-		t.Errorf("expected UILabel, got %q", found.GetText())
-	}
-
-	// Find root-level node
-	found = findTreeNodeByAddress(root, "0xAAA")
-	if found == nil {
-		t.Fatal("expected to find node with address 0xAAA")
-	}
-
-	// Not found
-	found = findTreeNodeByAddress(root, "0xDDD")
-	if found != nil {
-		t.Errorf("expected nil for non-existent address, got %v", found)
-	}
+	expectText(t, renderDetailText(UIKitView{Class: "UIView", Address: "0x1"}, nil), `[yellow]Class:[-]        UIView
+[yellow]Address:[-]      0x1
+`)
 }
 
 func TestFormatConstraint(t *testing.T) {
@@ -439,6 +213,20 @@ func TestFormatConstraint(t *testing.T) {
 			want: "  [cyan]UIView[-].top == [green]0x…99999[-].bottom",
 		},
 		{
+			name: "fractions, and items without a class",
+			c: Constraint{
+				FirstItem:       "0x1",
+				FirstAttribute:  "top",
+				Relation:        ">=",
+				SecondItem:      "UIView:42",
+				SecondAttribute: "top",
+				Multiplier:      0.5,
+				Constant:        1.5,
+				Priority:        1000,
+			},
+			want: "  [cyan]0x1[-].top >= [green]UIView:42[-].top * 0.5 + 1.5",
+		},
+		{
 			name: "secondItem=? treated as constant constraint",
 			c: Constraint{
 				FirstItem:       "0x104b1dd50",
@@ -461,56 +249,6 @@ func TestFormatConstraint(t *testing.T) {
 				t.Errorf("formatConstraint() =\n%q\nwant:\n%q", got, tt.want)
 			}
 		})
-	}
-}
-
-func TestBuildAddressClassMap(t *testing.T) {
-	views := []rawViewNode{
-		{
-			Class:   "UIWindow",
-			Address: "0x100",
-			Subviews: []rawViewNode{
-				{
-					Class:   "UIView",
-					Address: "0x200",
-				},
-			},
-		},
-		{
-			Class:   "UILabel",
-			Address: "0x300",
-		},
-	}
-	demangled := map[string]string{
-		"UIWindow": "MyWindow",
-	}
-	m := buildAddressClassMap(views, demangled)
-	if m["0x100"] != "MyWindow" {
-		t.Errorf("expected MyWindow for 0x100, got %q", m["0x100"])
-	}
-	if m["0x200"] != "UIView" {
-		t.Errorf("expected UIView for 0x200, got %q", m["0x200"])
-	}
-	if m["0x300"] != "UILabel" {
-		t.Errorf("expected UILabel for 0x300, got %q", m["0x300"])
-	}
-}
-
-func TestHighlightYAML(t *testing.T) {
-	input := "tree:\n- name: VStack\n  size:\n    width: 402\n    height: 800\n  children:\n  - name: Text\n    value: Hello\n"
-	got := highlightYAML(input)
-
-	mustContain := []string{
-		"[yellow]tree[-]:",
-		"- [yellow]name[-]: VStack",
-		"  [yellow]size[-]:",
-		"    [yellow]width[-]: 402",
-		"  - [yellow]name[-]: Text",
-	}
-	for _, s := range mustContain {
-		if !strings.Contains(got, s) {
-			t.Errorf("highlightYAML() missing %q\n\nGot:\n%s", s, got)
-		}
 	}
 }
 
@@ -560,4 +298,8 @@ func TestLoadSnapshotImage_NotPNG(t *testing.T) {
 	if got != nil {
 		t.Error("loadSnapshotImage should return nil for non-PNG file")
 	}
+}
+
+func TestHighlightYAML(t *testing.T) {
+	expectText(t, highlightYAML("tree:\n  - name: a: b\n    size:\n"), "[yellow]tree[-]:\n  - [yellow]name[-]: a: b\n    [yellow]size[-]:\n\n")
 }

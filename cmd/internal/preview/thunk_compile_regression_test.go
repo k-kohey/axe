@@ -1,19 +1,12 @@
 package preview
 
-import (
-	"os"
-	"path/filepath"
-	"strings"
-	"testing"
+import "testing"
 
-	"github.com/k-kohey/axe/internal/preview/analysis"
-	pb "github.com/k-kohey/axe/internal/preview/analysisproto"
-	"github.com/k-kohey/axe/internal/preview/codegen"
-)
-
-func TestRegression_MethodIncluded(t *testing.T) {
-	sdk := simulatorSDKPath(t)
-	fixture := `import SwiftUI
+func TestThunks_Regressions(t *testing.T) {
+	testThunks(t, []thunkCase{
+		{
+			name: "MethodIncluded",
+			sources: map[string]string{"GreetMethodView.swift": `import SwiftUI
 
 struct GreetMethodView: View {
     var body: some View {
@@ -24,19 +17,13 @@ struct GreetMethodView: View {
         "Hello, \(name)"
     }
 }
-`
-	thunkPaths, _ := generateThunksForTest(t, sdk,
-		map[string]string{"GreetMethodView.swift": fixture},
-		"GreetMethodView.swift",
-	)
-	if !thunkContains(t, thunkPaths, "__preview__greet") {
-		t.Error("method 'greet(name:)' should be in thunk")
-	}
-}
-
-func TestRegression_MethodNoArgs(t *testing.T) {
-	sdk := simulatorSDKPath(t)
-	fixture := `import SwiftUI
+`},
+			target:   "GreetMethodView.swift",
+			replaced: "GreetMethodView.body GreetMethodView.greet(name:)",
+		},
+		{
+			name: "MethodNoArgs",
+			sources: map[string]string{"RefreshMethodView.swift": `import SwiftUI
 
 struct RefreshMethodView: View {
     var body: some View {
@@ -47,19 +34,13 @@ struct RefreshMethodView: View {
         print("refreshing")
     }
 }
-`
-	thunkPaths, _ := generateThunksForTest(t, sdk,
-		map[string]string{"RefreshMethodView.swift": fixture},
-		"RefreshMethodView.swift",
-	)
-	if !thunkContains(t, thunkPaths, "__preview__refresh") {
-		t.Error("no-args method 'refresh()' should be in thunk")
-	}
-}
-
-func TestRegression_OverloadedMethodsIncluded(t *testing.T) {
-	sdk := simulatorSDKPath(t)
-	fixture := `import SwiftUI
+`},
+			target:   "RefreshMethodView.swift",
+			replaced: "RefreshMethodView.body RefreshMethodView.refresh()",
+		},
+		{
+			name: "OverloadedMethodsIncluded",
+			sources: map[string]string{"OverloadMethodView.swift": `import SwiftUI
 
 struct OverloadMethodView: View {
     var body: some View {
@@ -78,20 +59,13 @@ struct OverloadMethodView: View {
         print("[\(level)] \(message)")
     }
 }
-`
-	thunkPaths, _ := generateThunksForTest(t, sdk,
-		map[string]string{"OverloadMethodView.swift": fixture},
-		"OverloadMethodView.swift",
-	)
-	count := thunkContainsCount(t, thunkPaths, "__preview__log")
-	if count < 3 {
-		t.Fatalf("expected 3 overloaded log replacements, got %d", count)
-	}
-}
-
-func TestRegression_ShortNameCollision_TwoParents(t *testing.T) {
-	sdk := simulatorSDKPath(t)
-	fixture := `import SwiftUI
+`},
+			target:   "OverloadMethodView.swift",
+			replaced: "OverloadMethodView.body OverloadMethodView.log() OverloadMethodView.log(message:) OverloadMethodView.log(message:level:)",
+		},
+		{
+			name: "ShortNameCollision_TwoParents",
+			sources: map[string]string{"CardsView.swift": `import SwiftUI
 
 struct FeatureX {
     struct Card: View {
@@ -117,19 +91,13 @@ struct CardsView: View {
 #Preview {
     CardsView()
 }
-`
-	thunkPaths, moduleDir := generateThunksForTest(t, sdk,
-		map[string]string{"CardsView.swift": fixture},
-		"CardsView.swift",
-	)
-	if err := typecheckThunks(t, thunkPaths, moduleDir, compileTestModuleName, sdk); err != nil {
-		t.Fatalf("expected compile success, got: %v", err)
-	}
-}
-
-func TestRegression_ShortNameCollision_ParentChild(t *testing.T) {
-	sdk := simulatorSDKPath(t)
-	fixture := `import SwiftUI
+`},
+			target:   "CardsView.swift",
+			replaced: "CardsView.body FeatureX.Card.body FeatureY.Card.body",
+		},
+		{
+			name: "ShortNameCollision_ParentChild",
+			sources: map[string]string{"WrapperView.swift": `import SwiftUI
 
 struct Container {
     struct Container: View {
@@ -148,22 +116,13 @@ struct WrapperView: View {
 #Preview {
     WrapperView()
 }
-`
-	thunkPaths, moduleDir := generateThunksForTest(t, sdk,
-		map[string]string{"WrapperView.swift": fixture},
-		"WrapperView.swift",
-	)
-	if err := typecheckThunks(t, thunkPaths, moduleDir, compileTestModuleName, sdk); err != nil {
-		t.Fatalf("expected compile success, got: %v", err)
-	}
-	if !thunkContains(t, thunkPaths, "extension Container.Container") {
-		t.Error("missing extension Container.Container in thunk")
-	}
-}
-
-func TestRegression_ShortNameCollision_Triple(t *testing.T) {
-	sdk := simulatorSDKPath(t)
-	fixture := `import SwiftUI
+`},
+			target:   "WrapperView.swift",
+			replaced: "Container.Container.body Container.Container.label Container.dummy WrapperView.body",
+		},
+		{
+			name: "ShortNameCollision_Triple",
+			sources: map[string]string{"TableView.swift": `import SwiftUI
 
 struct SectionA {
     struct Cell: View {
@@ -196,19 +155,13 @@ struct TableView: View {
 #Preview {
     TableView()
 }
-`
-	thunkPaths, moduleDir := generateThunksForTest(t, sdk,
-		map[string]string{"TableView.swift": fixture},
-		"TableView.swift",
-	)
-	if err := typecheckThunks(t, thunkPaths, moduleDir, compileTestModuleName, sdk); err != nil {
-		t.Fatalf("expected compile success, got: %v", err)
-	}
-}
-
-func TestRegression_ShortNameCollision_DifferentDepth(t *testing.T) {
-	sdk := simulatorSDKPath(t)
-	fixture := `import SwiftUI
+`},
+			target:   "TableView.swift",
+			replaced: "SectionA.Cell.body SectionB.Cell.body SectionC.Cell.body TableView.body",
+		},
+		{
+			name: "ShortNameCollision_DifferentDepth",
+			sources: map[string]string{"AppView.swift": `import SwiftUI
 
 struct Screens {
     struct Content: View {
@@ -236,19 +189,13 @@ struct AppView: View {
 #Preview {
     AppView()
 }
-`
-	thunkPaths, moduleDir := generateThunksForTest(t, sdk,
-		map[string]string{"AppView.swift": fixture},
-		"AppView.swift",
-	)
-	if err := typecheckThunks(t, thunkPaths, moduleDir, compileTestModuleName, sdk); err != nil {
-		t.Fatalf("expected compile success, got: %v", err)
-	}
-}
-
-func TestRegression_ShortNameCollision_ExtensionNested(t *testing.T) {
-	sdk := simulatorSDKPath(t)
-	fixture := `import SwiftUI
+`},
+			target:   "AppView.swift",
+			replaced: "AppView.body Screens.Content.body Settings.Advanced.Content.body",
+		},
+		{
+			name: "ShortNameCollision_ExtensionNested",
+			sources: map[string]string{"CardView.swift": `import SwiftUI
 
 struct Theme {
     struct Style {
@@ -271,58 +218,14 @@ extension CardView {
 #Preview {
     CardView()
 }
-`
-	thunkPaths, _ := generateThunksForTest(t, sdk,
-		map[string]string{"CardView.swift": fixture},
-		"CardView.swift",
-	)
-	if !thunkContains(t, thunkPaths, "extension CardView.Style") {
-		t.Fatal("expected extension CardView.Style in thunk")
-	}
-}
-
-func TestRegression_ExtensionOnlyTarget(t *testing.T) {
-	sdk := simulatorSDKPath(t)
-	fixtureBase := `import SwiftUI
-
-struct ExtOnlyTarget: View {
-    var body: some View {
-        Text(extra)
-    }
-}
-`
-	fixtureExt := `import SwiftUI
-
-extension ExtOnlyTarget {
-    var extra: String { "Extension" }
-}
-
-#Preview {
-    ExtOnlyTarget()
-}
-`
-	parseDir := t.TempDir()
-	moduleSrcDir := t.TempDir()
-	writeFixtureFile(t, parseDir, "ExtOnlyTarget.swift", fixtureBase)
-	writeFixtureFile(t, parseDir, "ExtOnlyTarget+Preview.swift", fixtureExt)
-	modBase := writeFixtureFile(t, moduleSrcDir, "ExtOnlyTarget.swift", stripPreviewBlocks(fixtureBase))
-	modExt := writeFixtureFile(t, moduleSrcDir, "ExtOnlyTarget+Preview.swift", stripPreviewBlocks(fixtureExt))
-	_, cache := buildFixtureModule(t, []string{modBase, modExt}, compileTestModuleName, sdk)
-
-	parseExt := filepath.Join(parseDir, "ExtOnlyTarget+Preview.swift")
-	remappedFiles := make(map[string]*pb.IndexFileData)
-	if d := cache.FileData(modExt); d != nil {
-		remappedFiles[parseExt] = d
-	}
-	remappedCache := analysis.NewIndexStoreCache(remappedFiles, map[string][]string{})
-	if _, err := analysis.SourceFile(parseExt, remappedCache, ""); err != nil {
-		t.Fatalf("expected extension-only target to be accepted, got: %v", err)
-	}
-}
-
-func TestRegression_DepOnlyImport(t *testing.T) {
-	sdk := simulatorSDKPath(t)
-	fixtureTarget := `import SwiftUI
+`},
+			target:   "CardView.swift",
+			replaced: "CardView.Style.font CardView.body Theme.Style.color",
+		},
+		{
+			name: "DepOnlyImport",
+			sources: map[string]string{
+				"ImportMergeHost.swift": `import SwiftUI
 
 struct ImportMergeHost: View {
     var body: some View {
@@ -336,8 +239,8 @@ struct ImportMergeHost: View {
         Map()
     }
 }
-`
-	fixtureDep := `import SwiftUI
+`,
+				"MapDepView.swift": `import SwiftUI
 import MapKit
 
 struct MapDepView: View {
@@ -345,26 +248,14 @@ struct MapDepView: View {
         Map()
     }
 }
-`
-	thunkPaths, moduleDir := generateThunksForTest(t, sdk,
-		map[string]string{
-			"ImportMergeHost.swift": fixtureTarget,
-			"MapDepView.swift":      fixtureDep,
+`,
+			},
+			target:   "ImportMergeHost.swift",
+			replaced: "ImportMergeHost.body MapDepView.body",
 		},
-		"ImportMergeHost.swift",
-	)
-	if err := typecheckThunks(t, thunkPaths, moduleDir, compileTestModuleName, sdk); err != nil {
-		t.Fatalf("expected compile success with dep-only import merge, got: %v", err)
-	}
-}
-
-// Regression: #if canImport(X) 内の import が thunk に反映される。
-// ImportCollector が条件付き import を `#if canImport(X)\nimport X\n#endif`
-// の形で保持し、thunk コンパイラが canImport を評価して解決する。
-func TestRegression_ConditionalImportInThunk(t *testing.T) {
-	sdk := simulatorSDKPath(t)
-
-	fixture := `import SwiftUI
+		{
+			name: "ConditionalImportInThunk",
+			sources: map[string]string{"ConditionalImportView.swift": `import SwiftUI
 #if canImport(MapKit)
 import MapKit
 #endif
@@ -382,113 +273,34 @@ struct ConditionalImportView: View {
 #Preview {
     ConditionalImportView()
 }
-`
-	thunkPaths, moduleDir := generateThunksForTest(t, sdk,
-		map[string]string{"ConditionalImportView.swift": fixture},
-		"ConditionalImportView.swift",
-	)
+`},
+			target:   "ConditionalImportView.swift",
+			replaced: "ConditionalImportView.body ConditionalImportView.region",
+		},
+		{
+			name: "ExtensionOnlyTarget",
+			sources: map[string]string{
+				"ExtOnlyTarget.swift": `import SwiftUI
 
-	if !thunkContains(t, thunkPaths, "#if canImport(MapKit)") {
-		t.Error("per-file thunk should contain #if canImport(MapKit)")
-	}
+struct ExtOnlyTarget: View {
+    var body: some View {
+        Text(extra)
+    }
+}
+`,
+				"ExtOnlyTarget+Preview.swift": `import SwiftUI
 
-	if err := typecheckThunks(t, thunkPaths, moduleDir, compileTestModuleName, sdk); err != nil {
-		t.Fatalf("per-file thunk should compile but failed: %v", err)
-	}
+extension ExtOnlyTarget {
+    var extra: String { "Extension" }
 }
 
-// macOS file systems are case-insensitive by default, so ItemView.swift and itemView.swift must
-// not end up in the same thunk file.
-func TestRegression_CaseInsensitiveFileCollision(t *testing.T) {
-	// Detect case sensitivity of the filesystem.
-	tmpDir := t.TempDir()
-	testUpper := filepath.Join(tmpDir, "CaseTest.txt")
-	testLower := filepath.Join(tmpDir, "casetest.txt")
-	if err := os.WriteFile(testUpper, []byte("upper"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(testLower, []byte("lower"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	upperData, _ := os.ReadFile(testUpper)
-	if string(upperData) != "lower" {
-		t.Skip("Filesystem is case-sensitive")
-	}
-
-	sdk := simulatorSDKPath(t)
-
-	fixtureUpper := `import SwiftUI
-
-struct UpperItemView: View {
-    var body: some View { Text("Upper") }
+#Preview {
+    ExtOnlyTarget()
 }
-
-#Preview { UpperItemView() }
-`
-	fixtureLower := `import SwiftUI
-
-struct LowerItemView: View {
-    var body: some View { Text("Lower") }
-}
-`
-
-	parseDir := t.TempDir()
-	moduleSrcDir := t.TempDir()
-	dirA := filepath.Join(parseDir, "upper")
-	dirB := filepath.Join(parseDir, "lower")
-	if err := os.MkdirAll(dirA, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(dirB, 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	srcPathA := filepath.Join(dirA, "ItemView.swift")
-	srcPathB := filepath.Join(dirB, "itemView.swift")
-	if err := os.WriteFile(srcPathA, []byte(fixtureUpper), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(srcPathB, []byte(fixtureLower), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	modA := filepath.Join(moduleSrcDir, "ItemView.swift")
-	modB := filepath.Join(moduleSrcDir, "itemView2.swift")
-	if err := os.WriteFile(modA, []byte(stripPreviewBlocks(fixtureUpper)), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(modB, []byte(stripPreviewBlocks(fixtureLower)), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	_, cache := buildFixtureModule(t, []string{modA, modB}, compileTestModuleName, sdk)
-
-	remappedFiles := make(map[string]*pb.IndexFileData)
-	if data := cache.FileData(modA); data != nil {
-		remappedFiles[srcPathA] = data
-	}
-	if data := cache.FileData(modB); data != nil {
-		remappedFiles[srcPathB] = data
-	}
-	remappedCache := analysis.NewIndexStoreCache(remappedFiles, map[string][]string{})
-
-	fileA, _ := analysis.DependencyFile(srcPathA, remappedCache, "")
-	fileB, _ := analysis.DependencyFile(srcPathB, remappedCache, "")
-
-	files := []analysis.FileThunkData{fileA, fileB}
-
-	thunkDir := filepath.Join(t.TempDir(), "thunk")
-	if _, err := codegen.GenerateThunks(files, compileTestModuleName, thunkDir, "", srcPathA, 0); err != nil {
-		t.Fatal(err)
-	}
-
-	perFileThunks := codegen.PerFileThunkPaths(files, thunkDir, 0)
-	for i, want := range []string{"UpperItemView", "LowerItemView"} {
-		data, err := os.ReadFile(perFileThunks[i])
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !strings.Contains(string(data), "extension "+want) {
-			t.Errorf("%s should replace %s, got:\n%s", perFileThunks[i], want, data)
-		}
-	}
+`,
+			},
+			target:   "ExtOnlyTarget+Preview.swift",
+			replaced: "ExtOnlyTarget.body ExtOnlyTarget.extra",
+		},
+	})
 }

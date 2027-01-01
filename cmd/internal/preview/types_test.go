@@ -20,6 +20,7 @@ func mustNewPreviewDirs(t *testing.T, projectPath, deviceUDID string) previewDir
 }
 
 func TestNewPreviewDirs_SessionIsolation(t *testing.T) {
+	t.Parallel()
 	a := mustNewPreviewDirs(t, "/path/to/project", "AAAA-1111")
 	b := mustNewPreviewDirs(t, "/path/to/project", "BBBB-2222")
 
@@ -50,6 +51,7 @@ func TestNewPreviewDirs_SessionIsolation(t *testing.T) {
 }
 
 func TestNewPreviewDirs_BuildSharedAcrossDevices(t *testing.T) {
+	t.Parallel()
 	d1 := mustNewPreviewDirs(t, "/workspace/MyApp.xcodeproj", "device-1")
 	d2 := mustNewPreviewDirs(t, "/workspace/MyApp.xcodeproj", "device-2")
 
@@ -59,6 +61,7 @@ func TestNewPreviewDirs_BuildSharedAcrossDevices(t *testing.T) {
 }
 
 func TestNewPreviewDirs_SameDeviceSamePaths(t *testing.T) {
+	t.Parallel()
 	a := mustNewPreviewDirs(t, "/path/to/project", "AAAA-1111")
 	b := mustNewPreviewDirs(t, "/path/to/project", "AAAA-1111")
 
@@ -68,6 +71,7 @@ func TestNewPreviewDirs_SameDeviceSamePaths(t *testing.T) {
 }
 
 func TestNewPreviewDirs_SessionUnderDevices(t *testing.T) {
+	t.Parallel()
 	dirs := mustNewPreviewDirs(t, "/some/project", "UDID-1234")
 
 	if !strings.Contains(dirs.Session, "devices/UDID-1234") {
@@ -94,6 +98,7 @@ func TestNewPreviewDirs_SessionUnderDevices(t *testing.T) {
 }
 
 func TestNewPreviewDirs_DifferentProjectsDifferentBuild(t *testing.T) {
+	t.Parallel()
 	a := mustNewPreviewDirs(t, "/project-a", "same-device")
 	b := mustNewPreviewDirs(t, "/project-b", "same-device")
 
@@ -135,6 +140,7 @@ func makeTestCache(typeName, filePath string) *analysis.IndexStoreCache {
 }
 
 func TestSharedIndexCache_NilInitial(t *testing.T) {
+	t.Parallel()
 	sc := newSharedIndexCache(nil)
 	if got := sc.Get(); got != nil {
 		t.Errorf("expected nil from fresh sharedIndexCache, got %v", got)
@@ -142,6 +148,7 @@ func TestSharedIndexCache_NilInitial(t *testing.T) {
 }
 
 func TestSharedIndexCache_GetSet(t *testing.T) {
+	t.Parallel()
 	sc := newSharedIndexCache(nil)
 
 	c := makeTestCache("FooView", "/project/Foo.swift")
@@ -157,6 +164,7 @@ func TestSharedIndexCache_GetSet(t *testing.T) {
 }
 
 func TestSharedIndexCache_SetReplacesOld(t *testing.T) {
+	t.Parallel()
 	old := makeTestCache("OldType", "/project/Old.swift")
 	sc := newSharedIndexCache(old)
 
@@ -176,6 +184,7 @@ func TestSharedIndexCache_SetReplacesOld(t *testing.T) {
 }
 
 func TestSharedIndexCache_ConcurrentAccess(t *testing.T) {
+	t.Parallel()
 	sc := newSharedIndexCache(nil)
 
 	var wg sync.WaitGroup

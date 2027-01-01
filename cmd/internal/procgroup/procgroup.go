@@ -23,7 +23,7 @@ func Command(ctx context.Context, name string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, name, args...)
 	Setup(cmd)
 	cmd.Cancel = func() error {
-		return killProcessGroup(cmd.Process)
+		return KillProcess(cmd.Process)
 	}
 	cmd.WaitDelay = 5 * time.Second
 	return cmd
@@ -52,29 +52,18 @@ func Setup(cmd *exec.Cmd) {
 
 // KillProcess sends SIGKILL to the entire process group led by p.
 func KillProcess(p *os.Process) error {
-	return killProcessGroup(p)
+	return SignalProcess(p, syscall.SIGKILL)
 }
 
-// SignalProcess sends the given signal to the entire process group led by p.
+// SignalProcess sends the given signal to the entire process group led by p, also if p
+// itself has ended already.
 func SignalProcess(p *os.Process, sig syscall.Signal) error {
 	if p == nil {
 		return nil
 	}
-	pgid, err := syscall.Getpgid(p.Pid)
-	if err != nil {
+	if err := syscall.Kill(-p.Pid, sig); err != nil {
+		// There is no such group, or nothing but a process that waits for its parent.
 		return p.Signal(sig)
 	}
-	return syscall.Kill(-pgid, sig)
-}
-
-func killProcessGroup(p *os.Process) error {
-	if p == nil {
-		return nil
-	}
-	pgid, err := syscall.Getpgid(p.Pid)
-	if err != nil {
-		// Process may have already exited; fall back to direct kill.
-		return p.Kill()
-	}
-	return syscall.Kill(-pgid, syscall.SIGKILL)
+	return nil
 }

@@ -115,7 +115,6 @@ func setupSessionTest(t *testing.T) SessionConfig {
 		DeviceSetPath:  filepath.Join(tmpDir, "device-set"),
 		BuildRunner:    br,
 		Toolchain:      &sessionToolchainRunner{sdkPathResult: "/fake/sdk"},
-		AppRunner:      &fakeAppRunner{},
 		RuntimeManager: newFakeSimRuntimeManager(),
 		Copier: &sessionFileCopier{
 			bs:  bs,
@@ -659,8 +658,13 @@ func startFakeSocketCustom(t *testing.T, socketPath string, handler func(net.Con
 func startFakeSocket(t *testing.T, sess *PreviewSession, onReload ...func(string)) {
 	t.Helper()
 
-	screen := &sess.runtime.(*fakeSimRuntimeManager).screen
-	startFakeSocketCustom(t, sess.dirs.Socket, func(conn net.Conn) {
+	startFakeScreenSocket(t, sess.dirs.Socket, &sess.runtime.(*fakeSimRuntimeManager).screen, onReload...)
+}
+
+func startFakeScreenSocket(t *testing.T, socketPath string, screen *fakeScreen, onReload ...func(string)) {
+	t.Helper()
+
+	startFakeSocketCustom(t, socketPath, func(conn net.Conn) {
 		scanner := bufio.NewScanner(conn)
 		if !scanner.Scan() || screen.handle(conn, scanner.Text()) {
 			return

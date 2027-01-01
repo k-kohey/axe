@@ -2,6 +2,7 @@ package platform
 
 import (
 	"bufio"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -117,9 +118,9 @@ type SimProcess struct {
 	DeviceName string `json:"device_name"`
 }
 
-var coreSimRe = regexp.MustCompile(`CoreSimulator/Devices/([0-9A-Fa-f-]+)/`)
-var appNameRe = regexp.MustCompile(`.*/([^/]+)\.app/`)
-var appPathRe = regexp.MustCompile(`(/\S+\.app)/`)
+// appProcessRe matches a line of ps for an executable in an app on a simulator: the process id,
+// the path of the app, the UDID of the simulator, the name of the app and what follows.
+var appProcessRe = regexp.MustCompile(`^(\d+) +(.*?/CoreSimulator/Devices/([0-9A-Fa-f-]+)/.*?/([^/]+)\.app)/(.*)`)
 
 // ListSimulatorProcesses returns all app processes running on iOS simulators.
 func ListSimulatorProcesses(simctl SimctlRunner, pl ProcessLister) ([]SimProcess, error) {
@@ -139,51 +140,23 @@ func ListSimulatorProcesses(simctl SimctlRunner, pl ProcessLister) ([]SimProcess
 // parseSimulatorProcesses parses ps output and returns simulator app processes.
 func parseSimulatorProcesses(psOutput string, deviceMap map[string]string) []SimProcess {
 	var procs []SimProcess
-	for line := range strings.SplitSeq(strings.TrimSpace(psOutput), "\n") {
-		line = strings.TrimSpace(line)
-		if !strings.Contains(line, "CoreSimulator/Devices/") {
+	for line := range strings.Lines(psOutput) {
+		match := appProcessRe.FindStringSubmatch(strings.TrimSpace(line))
+		// The widgets and other extensions of an app are processes of their own.
+		if match == nil || strings.Contains(match[5], ".appex/") {
 			continue
 		}
-		if strings.Contains(line, "launchd_sim") {
-			continue
-		}
-
-		udidMatch := coreSimRe.FindStringSubmatch(line)
-		if udidMatch == nil {
-			continue
-		}
-		udid := udidMatch[1]
-
-		appMatch := appNameRe.FindStringSubmatch(line)
-		if appMatch == nil {
-			continue
-		}
-
-		fields := strings.Fields(line)
-		if len(fields) < 2 {
-			continue
-		}
-		pid, err := strconv.Atoi(fields[0])
+		pid, err := strconv.Atoi(match[1])
 		if err != nil {
 			continue
 		}
-
-		deviceName := deviceMap[udid]
-		if deviceName == "" {
-			deviceName = "unknown"
-		}
-
-		bundleID := ""
-		if pathMatch := appPathRe.FindStringSubmatch(line); pathMatch != nil {
-			bundleID = readBundleID(pathMatch[1])
-		}
-
+		appPath, udid, app := match[2], match[3], match[4]
 		procs = append(procs, SimProcess{
 			PID:        pid,
-			App:        appMatch[1],
-			BundleID:   bundleID,
+			App:        app,
+			BundleID:   readBundleID(appPath),
 			DeviceUDID: udid,
-			DeviceName: deviceName,
+			DeviceName: cmp.Or(deviceMap[udid], "unknown"),
 		})
 	}
 	return procs
@@ -210,7 +183,7 @@ func readBundleID(appPath string) string {
 func FindProcess(simctl SimctlRunner, pl ProcessLister, name string, device string) (int, error) {
 	procs, err := ListSimulatorProcesses(simctl, pl)
 	if err != nil {
-		return 0, fmt.Errorf("process '%s' not found. Is the app running?", name)
+		return 0, fmt.Errorf("looking for process '%s': %w", name, err)
 	}
 
 	matched := matchProcesses(procs, name, device)

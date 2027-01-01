@@ -61,6 +61,7 @@ func buildTestCache(entries map[string]*pb.IndexFileData) *analysis.IndexStoreCa
 }
 
 func TestModuleNameForSourceUsesIndexStoreModule(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	sourcePath := filepath.Join(dir, "FeatureView.swift")
 	cache := buildTestCache(map[string]*pb.IndexFileData{
@@ -73,12 +74,14 @@ func TestModuleNameForSourceUsesIndexStoreModule(t *testing.T) {
 }
 
 func TestModuleNameForSourceFallsBack(t *testing.T) {
+	t.Parallel()
 	if got := moduleNameForSource("/missing.swift", "App", buildTestCache(map[string]*pb.IndexFileData{})); got != "App" {
 		t.Fatalf("moduleNameForSource fallback = %q, want App", got)
 	}
 }
 
 func TestThunkJobUsesSourceModule(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	sourcePath := filepath.Join(dir, "FeatureView.swift")
 	if err := os.WriteFile(sourcePath, []byte(`import SwiftUI
@@ -137,6 +140,7 @@ struct FeatureView: View {
 }
 
 func TestResolveTarget_SourceWithoutViewOrPreview(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 
 	sourcePath := filepath.Join(dir, "NoView.swift")
@@ -171,6 +175,7 @@ struct Model {
 }
 
 func TestUpdatePreviewCount_UpdatesState(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 
 	sourcePath := filepath.Join(dir, "V.swift")
@@ -214,6 +219,7 @@ struct V: View {
 }
 
 func TestUpdatePreviewCount_NoResetWhenInRange(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 
 	sourcePath := filepath.Join(dir, "V.swift")
@@ -254,6 +260,7 @@ struct V: View {
 }
 
 func TestUpdatePreviewCount_UnparseableFile(t *testing.T) {
+	t.Parallel()
 	ws := &watchState{
 		previewIndex:    1,
 		previewSelector: "1",
@@ -275,6 +282,7 @@ func TestUpdatePreviewCount_UnparseableFile(t *testing.T) {
 }
 
 func TestUpdatePreviewCount_FileWithNoPreviewBlocks(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 
 	// File with no #Preview blocks → len(blocks) == 0 → state unchanged.
@@ -307,6 +315,7 @@ struct V: View {
 }
 
 func TestResolveTarget_SourceAndDependency(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 
 	sourcePath := filepath.Join(dir, "MainView.swift")
@@ -376,6 +385,7 @@ struct HelperView: View {
 
 // Hot reload cannot show changes of such dependencies, so they must not count as tracked.
 func TestResolveTarget_LeavesOutDependenciesWithNothingToReplace(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	sourcePath := writeFixtureFile(t, dir, "V.swift", buildInfoFixtureV)
 	modelPath := writeFixtureFile(t, dir, "Model.swift", "struct Model {\n    var name: String\n}\n")
@@ -405,6 +415,7 @@ func TestResolveTarget_LeavesOutDependenciesWithNothingToReplace(t *testing.T) {
 }
 
 func TestCompileMainOnlyPipelineUsesBuildInfoModuleWithoutIndexStore(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	sourcePath := writeFixtureFile(t, dir, "FeatureView.swift", `import SwiftUI
 

@@ -1,15 +1,16 @@
 package platform
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -30,6 +31,9 @@ const (
 	stateShutdown     = "Shutdown"
 	stateShuttingDown = "Shutting Down"
 )
+
+// SimDevice has a name so that other packages can implement SimctlRunner.
+type SimDevice = simDevice
 
 type simDevice struct {
 	Name                 string `json:"name"`
@@ -108,10 +112,7 @@ func ResolveAxeSimulator(ctx context.Context, simctl SimctlRunner, preferredUDID
 
 	listCtx, listCancel := context.WithTimeout(ctx, simctlTimeout)
 	defer listCancel()
-	devices, err := simctl.ListDevices(listCtx, deviceSetPath)
-	if err != nil {
-		slog.Debug("Failed to list devices in axe set, will clone", "err", err)
-	}
+	devices, axeSetErr := simctl.ListDevices(listCtx, deviceSetPath)
 
 	// Priority 1: explicit preferred UDID.
 	if preferredUDID != "" {
@@ -123,26 +124,22 @@ func ResolveAxeSimulator(ctx context.Context, simctl SimctlRunner, preferredUDID
 		}
 
 		// Fallback: search the standard Xcode simulator set.
-		stdCtx, stdCancel := context.WithTimeout(ctx, simctlTimeout)
-		defer stdCancel()
-		stdJSON, listErr := simctl.ListAllDevices(stdCtx, true)
-		if listErr != nil {
-			slog.Warn("Failed to list standard Xcode simulator set", "err", listErr)
-		} else {
-			stdDevices, parseErr := parseDevicesJSON(stdJSON)
-			if parseErr != nil {
-				slog.Warn("Failed to parse standard Xcode simulator set", "err", parseErr)
-			} else {
-				for _, d := range stdDevices {
-					if d.UDID == preferredUDID {
-						slog.Info("Using simulator from standard Xcode set", "name", d.Name, "udid", d.UDID)
-						return d.UDID, "", true, nil
-					}
-				}
+		xcodeDevices, xcodeErr := listXcodeDevices(ctx, simctl)
+		for _, d := range xcodeDevices {
+			if d.UDID == preferredUDID {
+				slog.Info("Using simulator from standard Xcode set", "name", d.Name, "udid", d.UDID)
+				return d.UDID, "", true, nil
 			}
 		}
 
+		if err := errors.Join(axeSetErr, xcodeErr); err != nil {
+			return "", "", false, fmt.Errorf("looking for simulator %s: %w", preferredUDID, err)
+		}
 		return "", "", false, fmt.Errorf("simulator %s not found in axe device set or standard Xcode simulator set. Run 'axe preview simulator list' or 'xcrun simctl list devices' to see available devices", preferredUDID)
+	}
+
+	if axeSetErr != nil {
+		return "", "", false, fmt.Errorf("listing simulators: %w", axeSetErr)
 	}
 
 	// Priority 2-3: pick an unused simulator (config default preferred, then any).
@@ -171,11 +168,21 @@ func ResolveAxeSimulator(ctx context.Context, simctl SimctlRunner, preferredUDID
 	slog.Info("Creating simulator in axe device set", "source", source.Name, "deviceType", source.DeviceTypeIdentifier, "runtime", runtime)
 	createCtx, createCancel := context.WithTimeout(ctx, simctlTimeout)
 	defer createCancel()
-	createdUDID, err := simctl.Create(createCtx, "axe "+source.Name+" (1)", source.DeviceTypeIdentifier, runtime, deviceSetPath)
+	createdUDID, err := simctl.Create(createCtx, nextDeviceName(devices, source.Name), source.DeviceTypeIdentifier, runtime, deviceSetPath)
 	if err != nil {
 		return "", "", false, fmt.Errorf("creating simulator: %w", err)
 	}
 	return createdUDID, deviceSetPath, false, nil
+}
+
+func listXcodeDevices(ctx context.Context, simctl SimctlRunner) ([]simDevice, error) {
+	ctx, cancel := context.WithTimeout(ctx, simctlTimeout)
+	defer cancel()
+	out, err := simctl.ListAllDevices(ctx, true)
+	if err != nil {
+		return nil, err
+	}
+	return parseDevicesJSON(out)
 }
 
 // selectAvailableSimulator picks an unused simulator from devices.
@@ -240,22 +247,20 @@ func selectLatestIPhone(jsonData []byte) (simDevice, string, error) {
 
 	var best simDevice
 	var bestRuntime string
-	var bestVersion [2]int
+	var bestVersion []int
 	for runtime, devices := range result.Devices {
-		major, minor := parseIOSVersion(runtime)
-		if major < 0 {
+		version := parseIOSVersion(runtime)
+		if version == nil {
 			continue
 		}
 		for _, d := range devices {
 			if !strings.Contains(d.Name, "iPhone") {
 				continue
 			}
-			v := [2]int{major, minor}
-			if v[0] > bestVersion[0] || (v[0] == bestVersion[0] && v[1] > bestVersion[1]) ||
-				(v == bestVersion && d.Name > best.Name) {
+			if cmp.Or(slices.Compare(version, bestVersion), cmp.Compare(d.Name, best.Name)) > 0 {
 				best = d
 				bestRuntime = runtime
-				bestVersion = v
+				bestVersion = version
 			}
 		}
 	}
@@ -283,24 +288,27 @@ func parseDevicesJSON(data []byte) ([]simDevice, error) {
 		all = append(all, devices...)
 	}
 	// Sort by name for deterministic, user-friendly ordering (map iteration is random).
-	sort.Slice(all, func(i, j int) bool {
-		return all[i].Name < all[j].Name
+	slices.SortFunc(all, func(a, b simDevice) int {
+		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.RuntimeID, b.RuntimeID), cmp.Compare(a.UDID, b.UDID))
 	})
 	return all, nil
 }
 
-// iosVersionRe extracts major and minor version from a simctl runtime key
-// like "com.apple.CoreSimulator.SimRuntime.iOS-18-2".
-var iosVersionRe = regexp.MustCompile(`iOS-(\d+)-(\d+)`)
+// iosVersionRe matches a simctl runtime key like "com.apple.CoreSimulator.SimRuntime.iOS-18-2",
+// which may also have a patch version.
+var iosVersionRe = regexp.MustCompile(`iOS-(\d+(?:-\d+)*)`)
 
-// parseIOSVersion extracts the numeric iOS version from a simctl runtime key.
-// Returns (-1, -1) if the key does not represent an iOS runtime.
-func parseIOSVersion(runtime string) (major, minor int) {
+// parseIOSVersion returns the numbers of the iOS version in a simctl runtime key, or nil if the
+// key does not represent an iOS runtime.
+func parseIOSVersion(runtime string) []int {
 	m := iosVersionRe.FindStringSubmatch(runtime)
 	if m == nil {
-		return -1, -1
+		return nil
 	}
-	major, _ = strconv.Atoi(m[1])
-	minor, _ = strconv.Atoi(m[2])
-	return major, minor
+	var version []int
+	for number := range strings.SplitSeq(m[1], "-") {
+		n, _ := strconv.Atoi(number)
+		version = append(version, n)
+	}
+	return version
 }

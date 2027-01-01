@@ -14,6 +14,7 @@ import (
 )
 
 func TestXcodeToolchainLibPath(t *testing.T) {
+	t.Parallel()
 	libPath := xcodeToolchainLibPath()
 	if libPath == "" {
 		t.Skip("xcode-select not available; skipping")
@@ -25,6 +26,7 @@ func TestXcodeToolchainLibPath(t *testing.T) {
 }
 
 func TestIndexReaderCommandRunsInSourceRoot(t *testing.T) {
+	t.Parallel()
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -81,6 +83,7 @@ func indexFile(t *testing.T, store, path string, flags ...string) {
 // Members can only be told apart when the index has the full names of their types, and when it
 // does not take stored properties for computed ones.
 func TestLoadIndexStore_DescribesMembers(t *testing.T) {
+	t.Parallel()
 	path, store := indexSource(t, `
 @propertyWrapper struct Wrapper { var wrappedValue: Int }
 enum X {
@@ -122,7 +125,86 @@ struct Stored {
 	}
 }
 
+// The files that a preview watches follow from the types that they use.
+func TestLoadIndexStore_DescribesTypes(t *testing.T) {
+	t.Parallel()
+	fuga, store := indexSource(t, "class Fuga {}\nenum Unused {}\n")
+	dir := filepath.Dir(fuga)
+	hoge := writeTemp(t, dir, "HogeView.swift", `
+protocol View {}
+protocol Other {}
+struct Hoge: View, Other {
+    struct Row {}
+    let fuga: Fuga
+}
+`)
+	indexFile(t, store, fuga, hoge)
+	index, err := LoadIndexStore(t.Context(), store, IndexStoreScope{SourceRoot: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got, want := index.DefinedTypes(hoge), []string{"Hoge", "Row"}; !slices.Equal(got, want) {
+		t.Errorf("defined types = %q, want %q", got, want)
+	}
+	if got := index.ReferencedTypes(hoge); !slices.Contains(got, "Fuga") || slices.Contains(got, "Unused") {
+		t.Errorf("referenced types = %q, want Fuga and not Unused", got)
+	}
+	graph, _, err := ResolveTransitiveDependencies(t.Context(), hoge, index)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := graph.DepsUpTo(-1), []string{fuga}; !slices.Equal(got, want) {
+		t.Errorf("dependencies = %q, want %q", got, want)
+	}
+
+	type description struct {
+		kind      pb.TypeKind
+		inherited string
+	}
+	got := make(map[string]description)
+	for _, path := range []string{fuga, hoge} {
+		for _, typ := range index.FileData(path).GetTypes() {
+			got[typ.GetName()] = description{typ.GetKind(), strings.Join(typ.GetInheritedTypes(), " ")}
+		}
+	}
+	for name, want := range map[string]description{
+		"Hoge":     {pb.TypeKind_TYPE_KIND_STRUCT, "Other View"},
+		"Hoge.Row": {pb.TypeKind_TYPE_KIND_STRUCT, ""},
+		"Fuga":     {pb.TypeKind_TYPE_KIND_CLASS, ""},
+		"Unused":   {pb.TypeKind_TYPE_KIND_ENUM, ""},
+	} {
+		if got[name] != want {
+			t.Errorf("%s = %+v, want %+v", name, got[name], want)
+		}
+	}
+}
+
+// The reader loses a conformance that an extension declares, because the Index Store relates it to
+// the extension instead of the type. So the error for a file without a #Preview says that it has
+// no View, although it has one. Once the reader assigns such conformances to the type, SourceFile
+// has to accept the file, and only the search for the #Preview fails.
+func TestKnownBug_ConformanceInExtensionIsLost(t *testing.T) {
+	t.Parallel()
+	path, store := indexSource(t, "protocol View {}\nstruct Hoge {}\nextension Hoge: View {\n    var body: Int { 1 }\n}\n")
+	index, err := LoadIndexStore(t.Context(), store, IndexStoreScope{SourceRoot: filepath.Dir(path)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if file, err := SourceFile(path, index, ""); err == nil {
+		t.Errorf("SourceFile() = %+v, which is right: turn this test around", file)
+	}
+}
+
+func TestLoadIndexStore_NoStore(t *testing.T) {
+	t.Parallel()
+	if index, err := LoadIndexStore(t.Context(), filepath.Join(t.TempDir(), "gone"), IndexStoreScope{}); err == nil {
+		t.Errorf("index = %v, want an error for a missing store", index)
+	}
+}
+
 func TestLoadIndexStore_ProjectBehindSymlink(t *testing.T) {
+	t.Parallel()
 	path, store := indexSource(t, "struct Hoge {}\n")
 	link := filepath.Join(t.TempDir(), "link")
 	if err := os.Symlink(filepath.Dir(path), link); err != nil {
@@ -141,6 +223,7 @@ func TestLoadIndexStore_ProjectBehindSymlink(t *testing.T) {
 
 // Only the module of the app exists in the process that shows the preview.
 func TestLoadIndexStore_PrefersTheAppForSharedFiles(t *testing.T) {
+	t.Parallel()
 	path, store := indexSource(t, "struct Hoge {}\n")
 	for _, module := range []string{"AWidget", "ZWidget"} {
 		indexFile(t, store, path, "-module-name", module)
@@ -159,6 +242,7 @@ func TestLoadIndexStore_PrefersTheAppForSharedFiles(t *testing.T) {
 // A project can lie in a subdirectory of the repository and use files next to it. Its build may
 // record paths relative to that subdirectory.
 func TestLoadIndexStore_ProjectBelowSourceRoot(t *testing.T) {
+	t.Parallel()
 	shared, store := indexSource(t, "struct Hoge {}\n")
 	root := filepath.Dir(shared)
 	project := filepath.Join(root, "App")
@@ -181,6 +265,7 @@ func TestLoadIndexStore_ProjectBelowSourceRoot(t *testing.T) {
 
 // A build only updates the units of the files and the architecture that it compiles.
 func TestLoadIndexStore_IgnoresStaleUnits(t *testing.T) {
+	t.Parallel()
 	path, store := indexSource(t, "struct Hoge {\n    var title: String { \"\" }\n}\nstruct Removed {}\n")
 	deleted := writeTemp(t, filepath.Dir(path), "Deleted.swift", "struct Deleted {}\n")
 	indexFile(t, store, deleted)
@@ -218,12 +303,13 @@ func TestLoadIndexStore_IgnoresStaleUnits(t *testing.T) {
 // An app and its watch app can share a package, so that one build compiles a file for both. But
 // what is left of an architecture that is no longer built does not count.
 func TestLoadIndexStore_KeepsEveryPlatform(t *testing.T) {
+	t.Parallel()
 	const source = `
 struct Hoge {
     #if os(iOS)
-    var phone = 1
+    var phone: Hoge.Type
     #else
-    var other = 1
+    var other: Hoge.Type
     #endif
 }
 `
@@ -232,7 +318,8 @@ struct Hoge {
 	if err != nil {
 		t.Fatal(err)
 	}
-	flags := []string{"-sdk", strings.TrimSpace(string(sdk)), "-target"}
+	// Without the standard library, whose module swiftc may have to build for each platform first.
+	flags := []string{"-parse-stdlib", "-sdk", strings.TrimSpace(string(sdk)), "-target"}
 	writeTemp(t, filepath.Dir(path), "Hoge.swift", strings.Replace(source, "phone", "stale", 1))
 	indexFile(t, store, path, append(flags, "x86_64-apple-ios17.0-simulator")...)
 	writeTemp(t, filepath.Dir(path), "Hoge.swift", source)

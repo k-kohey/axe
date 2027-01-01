@@ -47,7 +47,7 @@ var previewReportCmd = &cobra.Command{
 		return cobra.NoArgs(cmd, args)
 	},
 	RunE: func(cmd *cobra.Command, args []string) error {
-		pc, err := resolveProjectConfig()
+		pc, device, err := resolveProjectConfig()
 		if err != nil {
 			return err
 		}
@@ -64,7 +64,7 @@ var previewReportCmd = &cobra.Command{
 			return err
 		}
 
-		return report.RunReport(report.ReportOptions{
+		return backend.report(report.ReportOptions{
 			Files:        args,
 			AffectedBy:   reportAffected,
 			Baseline:     reportBaseline,
@@ -72,7 +72,7 @@ var previewReportCmd = &cobra.Command{
 			RenderDelay:  reportWait,
 			Format:       reportFormat,
 			PC:           pc,
-			Device:       previewDevice,
+			Device:       device,
 			Concurrency:  reportConcurrency,
 			ReuseBuild:   reportReuseBuild,
 			NetworkRules: data.networkRules,

@@ -879,6 +879,7 @@ func TestWatch_ReusedAppLacksEditOfOtherPreview(t *testing.T) {
 // Another stream builds the app that this one starts with. An edit during that build may have come
 // too late for the compiler, no matter whether this stream was already waiting for the app.
 func TestCompileLaunchThunk_EditDuringBuildOfOtherStream(t *testing.T) {
+	t.Parallel()
 	save := func(f *watchFixture, source string) {
 		writeFixtureFile(f.t, f.dirs.Root, "FugaView.swift", source)
 		time.Sleep(time.Millisecond)
@@ -1342,4 +1343,97 @@ func TestWatch_ExcludedMemberIsNoFailedBuild(t *testing.T) {
 
 	edit(f.hogePath, addProperty(t, hogeSource, "n"), "build", "launch")
 	f.expectPhase("running")
+}
+
+// With --build-info nothing is rebuilt, so the previews of a file change with a hot reload.
+func TestWatch_BuildInfoNextPreviewFollowsTheFile(t *testing.T) {
+	t.Parallel()
+	f := newWatchFixture(t)
+	f.pc.BuildInfoPath = "build-info.json"
+	edit, _ := f.watch(false)
+	const added = "#Preview { Text(\"added\") }\n"
+
+	edit(f.hogePath, hogeSource+added) // the shown preview is still the same
+	f.expect(func() { f.nexts <- struct{}{} }, "reload")
+	if !f.shows(`"added"`) {
+		t.Error("the added preview is not shown")
+	}
+	edit(f.hogePath, hogeSource, "reload")
+	if f.shows(`"added"`) || !f.shows("HogeView()") {
+		t.Error("the first preview is not shown after the other one was removed")
+	}
+}
+
+func TestWatch_NextPreviewAfterSwitch(t *testing.T) {
+	t.Parallel()
+	f := newWatchFixture(t)
+	writeFixtureFile(t, f.dirs.Root, "FugaView.swift", strings.Replace(fugaSource, "#Preview(\"Second\") {", "#Preview(\"Second\") {\n    Text(\"second\")", 1))
+	f.watch(true)
+	f.switchTo(f.fugaPath, "reload")
+	f.expect(func() { f.nexts <- struct{}{} }, "reload") // HogeView.swift has only one
+	if !f.shows(`Text("second")`) {
+		t.Error("the second preview is not shown")
+	}
+}
+
+// A relaunch starts the code that the app had, so it does not bring a preview that did not compile.
+func TestWatch_RelaunchWithoutTheChosenPreview(t *testing.T) {
+	t.Parallel()
+	const second = "#Preview { Text(\"second\") }\n"
+	broken := strings.Replace(hogeSource, `"a"`, `"broken"`, 1)
+	rejectBroken := func(f *watchFixture) {
+		f.set(errBuild, func(thunks string) string {
+			if strings.Contains(thunks, `"broken"`) {
+				return errorAt(f.hogePath, 8)
+			}
+			return ""
+		})
+	}
+	relaunch := func(f *watchFixture) {
+		t.Helper()
+		f.expect(func() { f.rules <- nil }, "launch")
+		f.expectPhase("build_failed")
+	}
+
+	t.Run("removed with --build-info", func(t *testing.T) {
+		t.Parallel()
+		f := newWatchFixture(t)
+		f.pc.BuildInfoPath = "build-info.json"
+		edit, _ := f.watch(false)
+		rejectBroken(f)
+		edit(f.hogePath, hogeSource+second)
+		f.expect(func() { f.nexts <- struct{}{} }, "reload")
+
+		edit(f.hogePath, broken)
+		relaunch(f)
+		edit(f.hogePath, hogeSource, "reload")
+		f.expectPhase("running")
+		if f.shows(`"second"`) {
+			t.Error("the removed preview is shown")
+		}
+	})
+	t.Run("next one", func(t *testing.T) {
+		t.Parallel()
+		f := newWatchFixture(t)
+		writeFixtureFile(t, f.dirs.Root, "HogeView.swift", hogeSource+strings.Replace(second, "second", "broken", 1))
+		f.watch(true)
+		rejectBroken(f)
+		f.expect(func() { f.nexts <- struct{}{} })
+		relaunch(f)
+	})
+	t.Run("built but not launched", func(t *testing.T) {
+		t.Parallel()
+		f := newWatchFixture(t)
+		edit, ws := f.watch(true)
+		edit(f.hogePath, hogeSource+second, "build", "launch")
+		f.expect(func() { f.nexts <- struct{}{} }, "reload")
+		f.app.launchErr = errors.New("the simulator is busy")
+		edit(f.hogePath, hogeSource, "build", "launch")
+		f.stop()
+
+		f.app.launchErr = nil
+		if err := relaunchOnRequest(t.Context(), f.bs, f.dirs, watchContext{app: f.app}, ws); err != nil {
+			t.Errorf("relaunch = %v, although the app has the chosen preview now", err)
+		}
+	})
 }

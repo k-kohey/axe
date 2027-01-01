@@ -8,7 +8,6 @@ import (
 	"os/exec"
 	"regexp"
 	"strings"
-	"time"
 
 	"github.com/rivo/tview"
 )
@@ -18,7 +17,7 @@ var spinChars = []rune{'⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '
 // buildTreeNodeLabel builds the display label for a tree node.
 func buildTreeNodeLabel(node rawViewNode, classmap map[string]string, demangled map[string]string) string {
 	var b strings.Builder
-	b.WriteString(demangleClass(node.Class, demangled))
+	b.WriteString(tview.Escape(demangleClass(node.Class, demangled)))
 
 	if isHostingView(node, classmap) {
 		b.WriteString(" ★")
@@ -48,26 +47,6 @@ func buildTreeNodes(nodes []rawViewNode, classmap map[string]string, demangled m
 	return result
 }
 
-// startSpinner runs a spinner animation on the given TextView until done is closed.
-func startSpinner(app *tview.Application, tv *tview.TextView, done <-chan struct{}) {
-	go func() {
-		i := 0
-		for {
-			select {
-			case <-done:
-				return
-			default:
-			}
-			ch := spinChars[i%len(spinChars)]
-			app.QueueUpdateDraw(func() {
-				tv.SetText(fmt.Sprintf("\n   %c Fetching view hierarchy...", ch))
-			})
-			i++
-			time.Sleep(100 * time.Millisecond)
-		}
-	}()
-}
-
 // resolveAddress returns the class name for an address from addrMap,
 // or a shortened address if not found.
 func resolveAddress(addr string, addrMap map[string]string) string {
@@ -87,7 +66,7 @@ func resolveAddress(addr string, addrMap map[string]string) string {
 func formatConstraint(c Constraint, addrMap map[string]string) string {
 	var b strings.Builder
 
-	firstLabel := resolveAddress(c.FirstItem, addrMap)
+	firstLabel := tview.Escape(resolveAddress(c.FirstItem, addrMap))
 	fmt.Fprintf(&b, "  [cyan]%s[-].%s", firstLabel, c.FirstAttribute)
 
 	fmt.Fprintf(&b, " %s ", c.Relation)
@@ -98,7 +77,7 @@ func formatConstraint(c Constraint, addrMap map[string]string) string {
 	if isConstant {
 		b.WriteString(formatNumber(c.Constant))
 	} else {
-		secondLabel := resolveAddress(c.SecondItem, addrMap)
+		secondLabel := tview.Escape(resolveAddress(c.SecondItem, addrMap))
 		fmt.Fprintf(&b, "[green]%s[-].%s", secondLabel, c.SecondAttribute)
 		if c.Multiplier != 1.0 {
 			fmt.Fprintf(&b, " * %s", formatNumber(c.Multiplier))
@@ -133,11 +112,11 @@ func renderDetailText(detail UIKitView, addrMap map[string]string) string {
 	label := "[yellow]"
 	reset := "[-]"
 
-	fmt.Fprintf(&b, "%sClass:%s        %s\n", label, reset, detail.Class)
+	fmt.Fprintf(&b, "%sClass:%s        %s\n", label, reset, tview.Escape(detail.Class))
 	fmt.Fprintf(&b, "%sAddress:%s      %s\n", label, reset, detail.Address)
 
 	if detail.Inheritance != "" {
-		fmt.Fprintf(&b, "%sInheritance:%s  %s\n", label, reset, detail.Inheritance)
+		fmt.Fprintf(&b, "%sInheritance:%s  %s\n", label, reset, tview.Escape(detail.Inheritance))
 	}
 
 	if detail.Frame != nil {
@@ -170,7 +149,7 @@ func renderDetailText(detail UIKitView, addrMap map[string]string) string {
 	}
 
 	if detail.Layer != nil {
-		fmt.Fprintf(&b, "%sLayer:%s        %s (%s)\n", label, reset, detail.Layer.Class, detail.Layer.Address)
+		fmt.Fprintf(&b, "%sLayer:%s        %s (%s)\n", label, reset, tview.Escape(detail.Layer.Class), detail.Layer.Address)
 	}
 
 	if detail.IsHostingView {
@@ -196,46 +175,11 @@ func renderDetailText(detail UIKitView, addrMap map[string]string) string {
 	return b.String()
 }
 
-// renderSwiftUIText renders SwiftUINode trees as a tree with box-drawing characters.
-// prefix is the inherited line prefix from parent nodes (e.g. "  │   ").
-func renderSwiftUIText(nodes []SwiftUINode, prefix string) string {
-	var b strings.Builder
-	for i, node := range nodes {
-		isLast := i == len(nodes)-1
-
-		// Branch connector
-		connector := "├── "
-		if isLast {
-			connector = "└── "
-		}
-
-		b.WriteString(prefix)
-		b.WriteString(connector)
-		b.WriteString(node.Name)
-		if node.Value != "" {
-			fmt.Fprintf(&b, " %q", node.Value)
-		}
-		if node.Size != nil {
-			fmt.Fprintf(&b, "  %.0fx%.0f", node.Size.Width, node.Size.Height)
-		}
-		b.WriteString("\n")
-
-		if len(node.Children) > 0 {
-			childPrefix := prefix + "│   "
-			if isLast {
-				childPrefix = prefix + "    "
-			}
-			b.WriteString(renderSwiftUIText(node.Children, childPrefix))
-		}
-	}
-	return b.String()
-}
-
 var yamlKeyRe = regexp.MustCompile(`^(\s*(?:- )?)(\w+)(:)`)
 
 // highlightYAML adds tview color tags to YAML text for syntax highlighting.
 func highlightYAML(yamlText string) string {
-	lines := strings.Split(yamlText, "\n")
+	lines := strings.Split(tview.Escape(yamlText), "\n")
 	var b strings.Builder
 	for _, line := range lines {
 		highlighted := yamlKeyRe.ReplaceAllString(line, "$1[yellow]$2[-]$3")
@@ -245,13 +189,16 @@ func highlightYAML(yamlText string) string {
 	return b.String()
 }
 
+// withoutColors removes the color tags of buildTreeNodeLabel.
+var withoutColors = strings.NewReplacer("[gray]", "", "[-]", "")
+
 // flattenTreeNodes recursively flattens TreeNodes into lines for fzf.
 // Each line is "address\tindent+label" where indent uses tree-drawing characters.
 func flattenTreeNodes(node *tview.TreeNode, depth int) []string {
 	var result []string
 	if ref, ok := node.GetReference().(*rawViewNode); ok && ref != nil {
 		indent := strings.Repeat("  ", depth)
-		label := node.GetText()
+		label := tview.Unescape(withoutColors.Replace(node.GetText()))
 		line := fmt.Sprintf("%s\t%s%s", ref.Address, indent, label)
 		result = append(result, line)
 	}

@@ -3,7 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
-	"os"
+	"io"
 	"strings"
 	"text/tabwriter"
 
@@ -32,19 +32,18 @@ var simulatorListCmd = &cobra.Command{
 
 func runSimulatorList(cmd *cobra.Command, args []string) error {
 	if simulatorListAvailable {
-		return runSimulatorListAvailable()
+		return runSimulatorListAvailable(cmd.OutOrStdout())
 	}
-	return runSimulatorListManaged()
+	return runSimulatorListManaged(cmd.OutOrStdout())
 }
 
-func runSimulatorListManaged() error {
+func runSimulatorListManaged(out io.Writer) error {
 	store, err := platform.NewConfigStore()
 	if err != nil {
 		return err
 	}
 
-	simctl := &platform.RealSimctlRunner{}
-	managed, err := platform.ListManaged(simctl, store)
+	managed, err := platform.ListManaged(backend.simctl, store)
 	if err != nil {
 		return err
 	}
@@ -54,17 +53,15 @@ func runSimulatorListManaged() error {
 		if managed == nil {
 			managed = []platform.ManagedSimulator{}
 		}
-		enc := json.NewEncoder(os.Stdout)
-		enc.SetIndent("", "  ")
-		return enc.Encode(managed)
+		return printJSON(out, managed)
 	}
 
 	if len(managed) == 0 {
-		fmt.Println("No managed simulators. Use 'axe preview simulator add' to create one.")
+		_, _ = fmt.Fprintln(out, "No managed simulators. Use 'axe preview simulator add' to create one.")
 		return nil
 	}
 
-	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 	_, _ = fmt.Fprintln(w, "  \tUDID\tNAME\tRUNTIME\tSTATE")
 	for _, s := range managed {
 		marker := " "
@@ -76,9 +73,8 @@ func runSimulatorListManaged() error {
 	return w.Flush()
 }
 
-func runSimulatorListAvailable() error {
-	simctl := &platform.RealSimctlRunner{}
-	available, err := platform.ListAvailable(simctl)
+func runSimulatorListAvailable(out io.Writer) error {
+	available, err := platform.ListAvailable(backend.simctl)
 	if err != nil {
 		return err
 	}
@@ -87,17 +83,15 @@ func runSimulatorListAvailable() error {
 		if available == nil {
 			available = []platform.AvailableDeviceType{}
 		}
-		enc := json.NewEncoder(os.Stdout)
-		enc.SetIndent("", "  ")
-		return enc.Encode(available)
+		return printJSON(out, available)
 	}
 
 	if len(available) == 0 {
-		fmt.Println("No available device types found.")
+		_, _ = fmt.Fprintln(out, "No available device types found.")
 		return nil
 	}
 
-	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 	_, _ = fmt.Fprintln(w, "DEVICE TYPE\tIDENTIFIER\tRUNTIMES")
 	for _, dt := range available {
 		runtimes := make([]string, len(dt.Runtimes))
@@ -109,26 +103,18 @@ func runSimulatorListAvailable() error {
 	return w.Flush()
 }
 
-// joinShort joins up to maxN strings with ", " and appends "..." if truncated.
+func printJSON(out io.Writer, value any) error {
+	enc := json.NewEncoder(out)
+	enc.SetIndent("", "  ")
+	return enc.Encode(value)
+}
+
+// joinShort joins up to maxN strings with ", " and says how many it leaves out.
 func joinShort(ss []string, maxN int) string {
 	if len(ss) <= maxN {
-		var result strings.Builder
-		for i, s := range ss {
-			if i > 0 {
-				result.WriteString(", ")
-			}
-			result.WriteString(s)
-		}
-		return result.String()
+		return strings.Join(ss, ", ")
 	}
-	var result strings.Builder
-	for i := range maxN {
-		if i > 0 {
-			result.WriteString(", ")
-		}
-		result.WriteString(ss[i])
-	}
-	return result.String() + fmt.Sprintf(", ... (+%d)", len(ss)-maxN)
+	return fmt.Sprintf("%s, ... (+%d)", strings.Join(ss[:maxN], ", "), len(ss)-maxN)
 }
 
 // --- add ---
@@ -160,21 +146,18 @@ func runSimulatorAdd(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	simctl := &platform.RealSimctlRunner{}
-	sim, err := platform.Add(simctl, simulatorAddDeviceType, simulatorAddRuntime, simulatorAddSetDefault, store)
+	sim, err := platform.Add(backend.simctl, simulatorAddDeviceType, simulatorAddRuntime, simulatorAddSetDefault, store)
 	if err != nil {
 		return err
 	}
 
 	if simulatorAddJSON {
-		enc := json.NewEncoder(os.Stdout)
-		enc.SetIndent("", "  ")
-		return enc.Encode(sim)
+		return printJSON(cmd.OutOrStdout(), sim)
 	}
 
-	fmt.Printf("Created simulator: %s (%s)\n", sim.Name, sim.UDID)
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Created simulator: %s (%s)\n", sim.Name, sim.UDID)
 	if sim.IsDefault {
-		fmt.Println("Set as default simulator.")
+		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Set as default simulator.")
 	}
 	return nil
 }
@@ -194,13 +177,12 @@ func runSimulatorRemove(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	simctl := &platform.RealSimctlRunner{}
 	udid := args[0]
-	if err := platform.Remove(simctl, udid, store); err != nil {
+	if err := platform.Remove(backend.simctl, udid, store); err != nil {
 		return err
 	}
 
-	fmt.Printf("Removed simulator: %s\n", udid)
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Removed simulator: %s\n", udid)
 	return nil
 }
 
@@ -222,82 +204,75 @@ Use --clear to remove the default setting.`,
 }
 
 func runSimulatorDefault(cmd *cobra.Command, args []string) error {
+	out := cmd.OutOrStdout()
 	store, err := platform.NewConfigStore()
 	if err != nil {
 		return err
 	}
-	simctl := &platform.RealSimctlRunner{}
 
 	if simulatorDefaultClear {
 		if err := store.ClearDefault(); err != nil {
 			return err
 		}
-		fmt.Println("Default simulator cleared.")
+		_, _ = fmt.Fprintln(out, "Default simulator cleared.")
 		return nil
 	}
 
 	if len(args) == 1 {
-		// Set default.
-		udid := args[0]
-
-		// Verify the UDID exists in the axe device set.
-		managed, err := platform.ListManaged(simctl, store)
+		sim, err := findManaged(store, args[0])
 		if err != nil {
 			return err
 		}
-		found := false
-		var name string
-		for _, s := range managed {
-			if s.UDID == udid {
-				found = true
-				name = s.Name
-				break
-			}
+		if sim == nil {
+			return fmt.Errorf("simulator %s not found. Run 'axe preview simulator list' to see managed simulators", args[0])
 		}
-		if !found {
-			return fmt.Errorf("simulator %s not found. Run 'axe preview simulator list' to see managed simulators", udid)
-		}
-
-		if err := store.SetDefault(udid); err != nil {
+		if err := store.SetDefault(sim.UDID); err != nil {
 			return err
 		}
-		fmt.Printf("Default simulator set to: %s (%s)\n", name, udid)
+		_, _ = fmt.Fprintf(out, "Default simulator set to: %s (%s)\n", sim.Name, sim.UDID)
 		return nil
 	}
 
-	// Get current default.
-	defaultUDID, err := store.GetDefault()
+	udid, err := store.GetDefault()
 	if err != nil {
 		return err
 	}
-	if defaultUDID == "" {
-		fmt.Println("No default simulator set.")
+	if udid == "" {
+		if simulatorDefaultJSON {
+			return printJSON(out, nil)
+		}
+		_, _ = fmt.Fprintln(out, "No default simulator set.")
 		return nil
 	}
-
-	if simulatorDefaultJSON {
-		managed, _ := platform.ListManaged(simctl, store)
-		for _, s := range managed {
-			if s.UDID == defaultUDID {
-				enc := json.NewEncoder(os.Stdout)
-				enc.SetIndent("", "  ")
-				return enc.Encode(s)
-			}
-		}
-		// Default points to missing device.
-		return json.NewEncoder(os.Stdout).Encode(map[string]string{"udid": defaultUDID, "name": "(not found)"})
+	sim, err := findManaged(store, udid)
+	if err != nil {
+		return err
 	}
-
-	// Try to find the name.
-	managed, _ := platform.ListManaged(simctl, store)
-	for _, s := range managed {
-		if s.UDID == defaultUDID {
-			fmt.Printf("%s (%s)\n", s.Name, s.UDID)
-			return nil
-		}
+	switch {
+	case simulatorDefaultJSON && sim == nil:
+		return printJSON(out, map[string]string{"udid": udid, "name": "(not found)"})
+	case simulatorDefaultJSON:
+		return printJSON(out, sim)
+	case sim == nil:
+		_, _ = fmt.Fprintf(out, "%s (not found in device set)\n", udid)
+	default:
+		_, _ = fmt.Fprintf(out, "%s (%s)\n", sim.Name, sim.UDID)
 	}
-	fmt.Printf("%s (not found in device set)\n", defaultUDID)
 	return nil
+}
+
+// findManaged returns the simulator of axe's device set, or nil if there is none with the UDID.
+func findManaged(store *platform.ConfigStore, udid string) (*platform.ManagedSimulator, error) {
+	managed, err := platform.ListManaged(backend.simctl, store)
+	if err != nil {
+		return nil, err
+	}
+	for _, s := range managed {
+		if s.UDID == udid {
+			return &s, nil
+		}
+	}
+	return nil, nil
 }
 
 func init() {
@@ -312,7 +287,7 @@ func init() {
 	_ = simulatorAddCmd.MarkFlagRequired("runtime")
 
 	simulatorDefaultCmd.Flags().BoolVar(&simulatorDefaultClear, "clear", false, "clear the default simulator")
-	simulatorDefaultCmd.Flags().BoolVar(&simulatorDefaultJSON, "json", false, "output as JSON")
+	simulatorDefaultCmd.Flags().BoolVar(&simulatorDefaultJSON, "json", false, "output as JSON, which is null without a default simulator")
 
 	simulatorCmd.AddCommand(simulatorListCmd, simulatorAddCmd, simulatorRemoveCmd, simulatorDefaultCmd)
 	previewCmd.AddCommand(simulatorCmd)

@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	_ "embed"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	htmlpkg "html"
@@ -13,16 +12,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/k-kohey/axe/internal/nethook"
 	"github.com/k-kohey/axe/internal/platform"
-	"github.com/k-kohey/axe/internal/preview"
 	"github.com/k-kohey/axe/internal/preview/analysis"
 	"github.com/k-kohey/axe/internal/preview/build"
-	"github.com/k-kohey/axe/internal/preview/codegen"
 	"github.com/k-kohey/axe/internal/procgroup"
 	"github.com/k-kohey/axe/internal/storehook"
 )
@@ -36,7 +32,7 @@ type ReportOptions struct {
 	Format               string        // png, md, html, or json
 	PC                   build.ProjectConfig
 	Device               string
-	Concurrency          int               // 0 = auto, 1 = sequential (existing path)
+	Concurrency          int               // most simulators at once; 0 = auto
 	ReuseBuild           bool              // skip xcodebuild and reuse artifacts from a previous build
 	NetworkRules         *nethook.Rules    // nil leaves the app's network traffic alone
 	StoredValues         *storehook.Values // the app starts with them; nil leaves alone what is stored
@@ -54,15 +50,6 @@ const (
 	reportAssetsDirName    = "axe_swiftui_preview_report_assets"
 )
 
-type reportCapture struct {
-	file      string
-	index     int
-	title     string
-	startLine int
-	png       []byte
-	imageRef  string
-}
-
 // displayTitle returns the title or "(Untitled)" fallback.
 func displayTitle(title string) string {
 	if title == "" {
@@ -71,27 +58,8 @@ func displayTitle(title string) string {
 	return title
 }
 
-// captureFailure records a preview that failed to capture after retries.
-type captureFailure struct {
-	file      string
-	index     int
-	title     string
-	startLine int
-	err       error
-}
-
-// captureResult holds the outcome of a captureLoopPartial run.
-type captureResult struct {
-	captures []reportCapture
-	failures []captureFailure
-}
-
-// escapeMDTableCell escapes characters that would break a Markdown table cell.
-func escapeMDTableCell(s string) string {
-	s = strings.ReplaceAll(s, "|", "\\|")
-	s = strings.ReplaceAll(s, "\n", " ")
-	return s
-}
+// mdTableCell escapes what would end a Markdown table cell or would be taken for an HTML tag.
+var mdTableCell = strings.NewReplacer("|", "\\|", "\n", " ", "<", "&lt;")
 
 // pluralizeWord returns singular when count is 1, plural otherwise.
 func pluralizeWord(count int, singular, plural string) string {
@@ -103,6 +71,10 @@ func pluralizeWord(count int, singular, plural string) string {
 
 // RunReport captures previews and writes them in the requested output format.
 func RunReport(opts ReportOptions) error {
+	return run(opts, outside{simulators: prepareSimulators, show: showInBrowser})
+}
+
+func run(opts ReportOptions, out outside) error {
 	format, err := normalizeReportFormat(opts.Format)
 	if err != nil {
 		return err
@@ -142,112 +114,93 @@ func RunReport(opts ReportOptions) error {
 		if err != nil {
 			return err
 		}
-		if len(blocks) == 0 && format != reportFormatJSON {
-			slog.Info("No affected previews")
+	}
+	ctx, stop := procgroup.NotifyContext(context.Background())
+	defer stop()
+	return report{opts, blocks, causes, preparer, out}.write(ctx)
+}
+
+// report is a report whose previews are known.
+type report struct {
+	opts     ReportOptions
+	blocks   []fileBlocks
+	causes   map[string][]string // changed files by source file, nil without AffectedBy
+	preparer *build.Preparer
+	out      outside
+}
+
+func (r report) write(ctx context.Context) error {
+	if len(r.blocks) == 0 { // --affected-by found nothing
+		slog.Info("No affected previews")
+		if r.opts.Format != reportFormatJSON {
 			return nil
 		}
-	}
-	useParallel := len(blocks) > 1 && opts.Concurrency != 1
-	if useParallel && opts.Device != "" {
-		slog.Warn("--device is ignored in parallel mode")
-		opts.Device = ""
-	}
-
-	switch format {
-	case reportFormatJSON:
-		render := jsonRenderer(causes, opts.Baseline)
-		if len(blocks) == 0 {
-			path, _, err := prepareReportOutputPaths(opts.Output, manifestFile)
-			if err != nil {
-				return err
-			}
-			return os.WriteFile(path, []byte("[]\n"), 0644)
-		}
-		if useParallel {
-			return runReportDocumentParallel(opts, blocks, manifestFile, render, preparer)
-		}
-		return runReportDocument(opts, blocks, manifestFile, render, preparer)
-	case reportFormatPNG:
-		if useParallel {
-			return runReportPNGParallel(opts, blocks, preparer)
-		}
-		return runReportPNG(opts, blocks, preparer)
-	case reportFormatMD:
-		if useParallel {
-			return runReportDocumentParallel(opts, blocks, markdownReportFileName, renderMarkdownReport, preparer)
-		}
-		return runReportDocument(opts, blocks, markdownReportFileName, renderMarkdownReport, preparer)
-	case reportFormatHTML:
-		if useParallel {
-			return runReportDocumentParallel(opts, blocks, htmlReportFileName, renderHTMLReport, preparer)
-		}
-		return runReportDocument(opts, blocks, htmlReportFileName, renderHTMLReport, preparer)
-	default:
-		// defensive: normalizeReportFormat should have caught this
-		return fmt.Errorf("unsupported format: %s", format)
-	}
-}
-
-func runReportPNG(opts ReportOptions, blocks []fileBlocks, preparer *build.Preparer) error {
-	outputIsDir, err := resolveOutputMode(opts.Output, blocks)
-	if err != nil {
-		return err
-	}
-	if outputIsDir {
-		if err := os.MkdirAll(opts.Output, 0o755); err != nil {
-			return fmt.Errorf("creating output directory: %w", err)
-		}
-	} else {
-		parentDir := filepath.Dir(opts.Output)
-		if err := os.MkdirAll(parentDir, 0o755); err != nil {
-			return fmt.Errorf("creating output parent directory: %w", err)
-		}
-	}
-
-	if outputIsDir {
-		if err := checkOutputCollisions(opts.Output, blocks); err != nil {
-			return err
-		}
-	}
-
-	return captureLoop(opts, blocks, preparer, func(file string, index int, _ analysis.PreviewBlock, png []byte) error {
-		outputPath := computeOutputPath(opts.Output, file, index, outputIsDir)
-		return os.WriteFile(outputPath, png, 0o644)
-	})
-}
-
-func runReportDocument(
-	opts ReportOptions,
-	blocks []fileBlocks,
-	reportFileName string,
-	render func([]reportCapture, []captureFailure, string, string) (string, error),
-	preparer *build.Preparer,
-) error {
-	reportPath, assetsDir, err := prepareReportOutputPaths(opts.Output, reportFileName)
-	if err != nil {
-		return err
-	}
-
-	slog.Info("preview report capture begin", "format", reportFileName, "fileCount", len(blocks))
-
-	result := captureLoopPartial(opts, blocks, preparer)
-
-	slog.Info("preview report capture done",
-		"captureCount", len(result.captures), "failureCount", len(result.failures))
-
-	var capturesWithRefs []reportCapture
-	if len(result.captures) > 0 {
-		capturesWithRefs, err = writeReportAssets(assetsDir, filepath.Dir(reportPath), result.captures)
+		path, _, err := prepareReportOutputPaths(r.opts.Output, manifestFile)
 		if err != nil {
 			return err
 		}
+		return os.WriteFile(path, []byte("[]\n"), 0o644)
+	}
+	switch r.opts.Format {
+	case reportFormatJSON:
+		base, err := readBaseline(r.opts.Baseline)
+		if err != nil {
+			return err
+		}
+		return r.writeDocument(ctx, manifestFile, func(captures []reportCapture, _ []captureFailure, cwd, _ string) (string, error) {
+			return r.manifest(base, captures, cwd)
+		})
+	case reportFormatMD:
+		return r.writeDocument(ctx, markdownReportFileName, renderMarkdownReport)
+	case reportFormatHTML:
+		return r.writeDocument(ctx, htmlReportFileName, renderHTMLReport)
+	default:
+		return r.writePictures(ctx)
+	}
+}
+
+// writePictures writes each picture at once and stops at the first failure.
+func (r report) writePictures(ctx context.Context) error {
+	output := r.opts.Output
+	isDir, err := resolveOutputMode(output, r.blocks)
+	if err != nil {
+		return err
+	}
+	dir := output
+	if !isDir {
+		dir = filepath.Dir(output)
+	} else if err := checkOutputCollisions(output, r.blocks); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("creating output directory: %w", err)
+	}
+
+	return r.capture(ctx, func(file string, index int, o outcome) error {
+		if o.err != nil {
+			return fmt.Errorf("capturing %s preview %d: %w", filepath.Base(file), index, o.err)
+		}
+		return os.WriteFile(computeOutputPath(output, file, index, isDir), o.png, 0o644)
+	}).stopped
+}
+
+// writeDocument writes the pictures and a file that lists them. It goes on after a failure.
+func (r report) writeDocument(ctx context.Context, name string, render func([]reportCapture, []captureFailure, string, string) (string, error)) error {
+	reportPath, assetsDir, err := prepareReportOutputPaths(r.opts.Output, name)
+	if err != nil {
+		return err
+	}
+
+	result := r.capture(ctx, func(string, int, outcome) error { return nil })
+	captures, err := writeReportAssets(assetsDir, filepath.Dir(reportPath), result.captures)
+	if err != nil {
+		return err
 	}
 	cwd, err := os.Getwd()
 	if err != nil {
 		slog.Warn("failed to get working directory, source paths will use base names", "err", err)
 	}
-	version := resolveVersion()
-	content, err := render(capturesWithRefs, result.failures, cwd, version)
+	content, err := render(captures, result.failures, cwd, resolveVersion())
 	if err != nil {
 		return fmt.Errorf("rendering report: %w", err)
 	}
@@ -255,203 +208,19 @@ func runReportDocument(
 		return err
 	}
 	slog.Info("preview report written", "destination", reportPath, "bytes", len(content))
-
-	if opener, err := exec.LookPath("open"); err == nil && reportFileName != manifestFile {
-		if err := exec.Command(opener, reportPath).Start(); err != nil {
-			slog.Warn("failed to open report", "err", err)
-		}
+	if name != manifestFile {
+		r.out.show(reportPath)
 	}
 
-	if len(result.failures) > 0 {
-		return fmt.Errorf("%d of %d preview captures failed (report generated with partial results)",
-			len(result.failures), len(result.captures)+len(result.failures))
+	if len(result.failures) == 0 {
+		return nil
 	}
-	return nil
-}
-
-// createReportSession creates a PreviewSession for sequential report capture.
-// It resolves the simulator, then delegates to NewPreviewSession which runs
-// Build and Boot in parallel.
-func createReportSession(ctx context.Context, opts ReportOptions, preparer *build.Preparer) (*preview.PreviewSession, error) {
-	simctl := &platform.RealSimctlRunner{}
-	device, setPath, isExternal, err := platform.ResolveAxeSimulator(ctx, simctl, opts.Device)
-	if err != nil {
-		return nil, fmt.Errorf("resolving simulator: %w", err)
+	err = fmt.Errorf("%d of %d preview captures failed (report generated with partial results)",
+		len(result.failures), len(result.captures)+len(result.failures))
+	if result.stopped != nil {
+		err = fmt.Errorf("%w: %w", err, result.stopped)
 	}
-	br, tc, ar, fc := preview.DefaultSessionRunners()
-	return preview.NewPreviewSession(ctx, preview.SessionConfig{
-		PC:               opts.PC,
-		DeviceUDID:       device,
-		DeviceSetPath:    setPath,
-		IsExternalDevice: isExternal,
-		Preparer:         preparer,
-		ReuseBuild:       opts.ReuseBuild,
-		NetworkRules:     opts.NetworkRules,
-		StoredValues:     opts.StoredValues,
-		Reuse:            opts.Reuse,
-		BuildRunner:      br,
-		Toolchain:        tc,
-		AppRunner:        ar,
-		Copier:           fc,
-	})
-}
-
-// captureWithSession captures a single preview within an existing session
-// and returns the PNG data.
-func captureWithSession(ctx context.Context, sess *preview.PreviewSession,
-	file string, previewIndex int, opts ReportOptions) ([]byte, error) {
-	var png []byte
-	err := sess.CapturePreview(ctx, preview.CaptureRequest{
-		SourceFile:      file,
-		PreviewSelector: strconv.Itoa(previewIndex),
-		OnReady: func(ctx context.Context, device, setPath string) error {
-			// Keep the status clock from producing spurious visual changes on managed devices.
-			if opts.Format == reportFormatJSON && setPath != "" {
-				status := func(ctx context.Context, action ...string) error {
-					args := append([]string{"simctl", "--set", setPath, "status_bar", device}, action...)
-					return exec.CommandContext(ctx, "xcrun", args...).Run()
-				}
-				if err := status(ctx, "override", "--time", "9:41"); err == nil {
-					defer func() {
-						cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-						defer cancel()
-						if err := status(cleanup, "clear"); err != nil {
-							slog.Warn("Cannot clear simulator clock", "err", err)
-						}
-					}()
-				} else {
-					slog.Warn("Cannot freeze simulator clock", "err", err)
-				}
-			}
-			renderDelay := opts.RenderDelay
-			if renderDelay > 0 {
-				select {
-				case <-ctx.Done():
-					return ctx.Err()
-				case <-time.After(renderDelay):
-				}
-			}
-			data, err := sess.Screenshot(ctx)
-			if err != nil {
-				return err
-			}
-			png = data
-			return nil
-		},
-	})
-	if err != nil {
-		return nil, err
-	}
-	if len(png) == 0 {
-		return nil, fmt.Errorf("screenshot data was empty")
-	}
-	return png, nil
-}
-
-// captureLoop creates a single session and iterates all preview blocks,
-// capturing screenshots and calling onCapture with the resulting PNG data.
-func captureLoop(opts ReportOptions, blocks []fileBlocks, preparer *build.Preparer, onCapture func(file string, index int, pb analysis.PreviewBlock, png []byte) error) error {
-	ctx, stop := procgroup.NotifyContext(context.Background())
-	defer stop()
-
-	sess, err := createReportSession(ctx, opts, preparer)
-	if err != nil {
-		return err
-	}
-	defer sess.Close()
-
-	for _, fb := range blocks {
-		for i, pb := range fb.previews {
-			fmt.Fprintf(os.Stderr, "Capturing %s (preview %d)\n", filepath.Base(fb.file), i)
-			slog.Info("preview report capture", "file", fb.file, "previewIndex", i)
-			png, err := captureWithSession(ctx, sess, fb.file, i, opts)
-			if err != nil {
-				return fmt.Errorf("capturing %s preview %d: %w", filepath.Base(fb.file), i, err)
-			}
-			if err := onCapture(fb.file, i, pb, png); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-const captureMaxRetries = 3
-
-// isPermanent reports whether capturing the preview again cannot help.
-func isPermanent(err error) bool {
-	var previewErr *codegen.PreviewError
-	return errors.As(err, &previewErr)
-}
-
-// captureLoopPartial creates a single session and iterates all preview blocks,
-// capturing screenshots with retries and continuing past individual errors.
-// Used by runReportDocument (MD/HTML) to produce partial reports.
-func captureLoopPartial(opts ReportOptions, blocks []fileBlocks, preparer *build.Preparer) captureResult {
-	ctx, stop := procgroup.NotifyContext(context.Background())
-	defer stop()
-
-	sess, err := createReportSession(ctx, opts, preparer)
-	if err != nil {
-		return allFailures(blocks, err)
-	}
-	defer sess.Close()
-
-	var result captureResult
-	for _, fb := range blocks {
-		if ctx.Err() != nil {
-			break
-		}
-		for i, pb := range fb.previews {
-			if ctx.Err() != nil {
-				break
-			}
-			var png []byte
-			var lastErr error
-			attempts := 0
-			for attempt := range captureMaxRetries {
-				attempts++
-				fmt.Fprintf(os.Stderr, "Capturing %s (preview %d)\n", filepath.Base(fb.file), i)
-				slog.Info("preview report capture", "file", fb.file, "previewIndex", i, "attempt", attempt+1)
-				png, lastErr = captureWithSession(ctx, sess, fb.file, i, opts)
-				if lastErr == nil {
-					break
-				}
-				slog.Warn("preview capture failed",
-					"file", filepath.Base(fb.file), "previewIndex", i,
-					"attempt", attempt+1, "maxRetries", captureMaxRetries, "err", lastErr)
-				if isPermanent(lastErr) {
-					break
-				}
-				if attempt < captureMaxRetries-1 {
-					if sleepErr := sleepWithContext(ctx, time.Duration(attempt+1)*500*time.Millisecond); sleepErr != nil {
-						break
-					}
-				}
-			}
-
-			if lastErr != nil {
-				fmt.Fprintf(os.Stderr, "  Failed after %d attempt(s): %s preview %d: %v\n",
-					attempts, filepath.Base(fb.file), i, lastErr)
-				result.failures = append(result.failures, captureFailure{
-					file:      fb.file,
-					index:     i,
-					title:     pb.Title,
-					startLine: pb.StartLine,
-					err:       lastErr,
-				})
-			} else {
-				result.captures = append(result.captures, reportCapture{
-					file:      fb.file,
-					index:     i,
-					title:     pb.Title,
-					startLine: pb.StartLine,
-					png:       append([]byte(nil), png...),
-				})
-			}
-		}
-	}
-	return result
+	return err
 }
 
 // resolveVersion returns a version string for the report.
@@ -611,15 +380,6 @@ func resolveSourceDisplay(file, cwd string) string {
 	return filepath.Base(file)
 }
 
-// resolveImageSrc returns the image src string for a capture.
-// Prefers imageRef (file path) over inline base64 data URI.
-func resolveImageSrc(c reportCapture) string {
-	if c.imageRef != "" {
-		return c.imageRef
-	}
-	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(c.png)
-}
-
 func prepareReportOutputPaths(output, reportFileName string) (string, string, error) {
 	if strings.TrimSpace(output) == "" {
 		return "", "", fmt.Errorf("--output is required for document report formats")
@@ -705,7 +465,7 @@ func renderMarkdownReport(captures []reportCapture, failures []captureFailure, c
 		b.WriteString("| --- | ---: | --- |\n")
 		for _, f := range failures {
 			fmt.Fprintf(&b, "| `%s` | %d — %s | %s |\n",
-				filepath.Base(f.file), f.index, escapeMDTableCell(displayTitle(f.title)), escapeMDTableCell(f.err.Error()))
+				filepath.Base(f.file), f.index, mdTableCell.Replace(displayTitle(f.title)), mdTableCell.Replace(f.err.Error()))
 		}
 		b.WriteString("\n")
 	}
@@ -721,11 +481,10 @@ func renderMarkdownReport(captures []reportCapture, failures []captureFailure, c
 
 			title := displayTitle(c.title)
 			alt := htmlpkg.EscapeString(fmt.Sprintf("%s preview %d", base, c.index))
-			imgSrc := resolveImageSrc(c)
 			source := resolveSourceDisplay(c.file, cwd)
 
 			fmt.Fprintf(&b, "<td valign=\"top\" width=\"50%%\" align=\"center\">\n")
-			fmt.Fprintf(&b, "<img src=\"%s\" alt=\"%s\" width=\"100%%\" />\n", htmlpkg.EscapeString(imgSrc), alt)
+			fmt.Fprintf(&b, "<img src=\"%s\" alt=\"%s\" width=\"100%%\" />\n", htmlpkg.EscapeString(c.imageRef), alt)
 			fmt.Fprintf(&b, "<br/><strong>Preview %d</strong><br/>\n", c.index)
 			fmt.Fprintf(&b, "<sub>Title: <code>%s</code></sub><br/>\n", htmlpkg.EscapeString(title))
 			fmt.Fprintf(&b, "<sub>Source: <code>%s:%d</code></sub>\n", htmlpkg.EscapeString(source), c.startLine)
@@ -775,7 +534,7 @@ type htmlGroupData struct {
 type htmlCardData struct {
 	Index     int
 	Title     string
-	ImageSrc  template.URL // data: URIs and relative paths are both safe here
+	ImageSrc  string
 	Alt       string
 	Source    string
 	StartLine int
@@ -810,7 +569,7 @@ func renderHTMLReport(captures []reportCapture, failures []captureFailure, cwd, 
 			gd.Cards = append(gd.Cards, htmlCardData{
 				Index:     c.index,
 				Title:     displayTitle(c.title),
-				ImageSrc:  template.URL(resolveImageSrc(c)), //nolint:gosec // resolveImageSrc returns only our generated data URIs or asset paths
+				ImageSrc:  c.imageRef,
 				Alt:       fmt.Sprintf("%s preview %d", base, c.index),
 				Source:    resolveSourceDisplay(c.file, cwd),
 				StartLine: c.startLine,

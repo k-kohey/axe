@@ -3,493 +3,214 @@ package analysis
 import (
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	pb "github.com/k-kohey/axe/internal/preview/analysisproto"
 )
 
-// --- SourceFile / DependencyFile integration tests ---
-// These require the axe-parser binary. They are integration tests that actually
-// parse Swift files and combine with a mock IndexStoreCache.
-
-// buildMockCache creates an IndexStoreCache with the given file data.
-func buildMockCache(path string, indexData *pb.IndexFileData) *IndexStoreCache {
-	return &IndexStoreCache{
-		files: map[string]*pb.IndexFileData{
-			path: indexData,
-		},
-		typeMap: map[string][]string{},
-	}
-}
-
-func TestParseSourceFile(t *testing.T) {
-	src := `import SwiftUI
-import SomeFramework
-
-struct HogeView: View {
-    var body: some View {
-        Map()
-            .edgesIgnoringSafeArea(.all)
-    }
-}
-`
-	dir := t.TempDir()
-	path := filepath.Join(dir, "HogeView.swift")
-	if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
+// writeTemp writes a Swift file. It resets the parse cache, because the file may have been
+// written and parsed just before.
+func writeTemp(t *testing.T, dir, name, content string) string {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	ResetCache()
+	return path
+}
 
-	cache := buildMockCache(path, &pb.IndexFileData{
-		Types: []*pb.IndexTypeInfo{
-			{
-				Name:           "HogeView",
-				Kind:           pb.TypeKind_TYPE_KIND_STRUCT,
-				AccessLevel:    "internal",
-				InheritedTypes: []string{"View"},
-				Members: []*pb.IndexMemberInfo{
-					{Name: "body", Kind: pb.MemberKind_MEMBER_KIND_INSTANCE_PROPERTY, IsComputed: true, Line: 5},
+func TestDependencyFile(t *testing.T) {
+	t.Parallel()
+	const source = `import SwiftUI
+import HogeKit
+
+@available(iOS 18, *)
+struct HogeView: View {
+    var title = "stored"
+    static var all: Int { 0 }
+    static func make() -> Int { 0 }
+
+    @ViewBuilder @available(iOS 19, *) var body: some View {
+        Text(title)
+            .bold()
+    }
+
+    mutating func rename(
+        _ old: String,
+        to new: String
+    ) -> Bool {
+        true
+    }
+}
+
+extension HogeView where Self: Sendable {
+    func old() {}
+}
+`
+	path := writeTemp(t, t.TempDir(), "HogeView.swift", source)
+	index := indexOf(path,
+		indexedMember{"HogeView", "title =", 6}, indexedMember{"HogeView", "body", 10},
+		indexedMember{"HogeView", "rename(_:to:)", 15}, indexedMember{"HogeView", "old()", 24})
+	data := index.FileData(path)
+	data.Types[0].InheritedTypes = []string{"View"}
+	data.Types = append(data.Types, // how the index describes extensions
+		&pb.IndexTypeInfo{Name: "HogeView", InheritedTypes: []string{"Sendable"}},
+		&pb.IndexTypeInfo{Name: "FugaView", Kind: pb.TypeKind_TYPE_KIND_CLASS, InheritedTypes: []string{"Other"}})
+
+	got, err := DependencyFile(path, index, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	available := "@available(iOS 18, *)"
+	// The compiler takes @ViewBuilder from the property that is replaced.
+	want := FileThunkData{
+		FileName: "HogeView.swift", AbsPath: path, Imports: []string{"import HogeKit"}, ModuleName: "Hoge",
+		Types: []TypeInfo{{
+			Name: "HogeView", Kind: "struct", AccessLevel: "internal", InheritedTypes: []string{"View", "Sendable"},
+			Properties: []PropertyInfo{{
+				Name: "body", TypeExpr: "some View", BodyLine: 11, Source: "        Text(title)\n            .bold()",
+				Replacement: Replacement{Member: 0, Line: 10, Modifiers: "@available(iOS 19, *)", Context: ExtensionContext{Attributes: available}},
+			}},
+			Methods: []MethodInfo{
+				{
+					Name: "rename", Selector: "rename(_:to:)", Signature: "(\n        _ old: String,\n        to new: String\n    ) -> Bool",
+					BodyLine: 19, Source: "        true",
+					Replacement: Replacement{Member: 1, Line: 15, Modifiers: "mutating", Context: ExtensionContext{Attributes: available}},
+				},
+				{
+					Name: "old", Selector: "old()", Signature: "()", BodyLine: 24,
+					Replacement: Replacement{Member: 2, Line: 24, Context: ExtensionContext{Requirements: "Self: Sendable"}},
 				},
 			},
-		},
-	})
-
-	file, err := SourceFile(path, cache, "")
-	if err != nil {
-		t.Fatal(err)
+		}},
 	}
-	types, imports := file.Types, file.Imports
-
-	if len(types) != 1 {
-		t.Fatalf("types count = %d, want 1", len(types))
-	}
-	ti := types[0]
-	if ti.Name != "HogeView" {
-		t.Errorf("Name = %q, want HogeView", ti.Name)
-	}
-	if len(ti.Properties) != 1 {
-		t.Fatalf("Properties count = %d, want 1", len(ti.Properties))
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("DependencyFile() =\n%+v\nwant\n%+v", got, want)
 	}
 
-	body := ti.Properties[0]
-	if body.Name != "body" {
-		t.Errorf("Property name = %q, want body", body.Name)
-	}
-	if len(imports) != 1 || imports[0] != "import SomeFramework" {
-		t.Errorf("Imports = %v, want [import SomeFramework]", imports)
-	}
-}
-
-func TestParseSourceFile_NoView(t *testing.T) {
-	src := `import SwiftUI
-
-struct NotAView {
-    var name: String
-}
-`
-	dir := t.TempDir()
-	path := filepath.Join(dir, "NotAView.swift")
-	if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	// No View conformance in index data.
-	cache := buildMockCache(path, &pb.IndexFileData{
-		Types: []*pb.IndexTypeInfo{
-			{
-				Name:        "NotAView",
-				Kind:        pb.TypeKind_TYPE_KIND_STRUCT,
-				AccessLevel: "internal",
-			},
-		},
-	})
-
-	_, err := SourceFile(path, cache, "")
-	if err == nil {
-		t.Fatal("expected error for file without View struct")
-	}
-}
-
-func TestParseSourceFile_ExtensionOnlyWithPreview(t *testing.T) {
-	src := `import SwiftUI
-
-extension BaseView {
-    func helper() -> String {
-        "ok"
-    }
-}
-
-#Preview {
-    BaseView()
-}
-`
-	dir := t.TempDir()
-	path := filepath.Join(dir, "BaseView+Preview.swift")
-	if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	cache := buildMockCache(path, &pb.IndexFileData{
-		Types: []*pb.IndexTypeInfo{
-			{
-				Name:        "BaseView",
-				Kind:        pb.TypeKind_TYPE_KIND_STRUCT,
-				AccessLevel: "internal",
-				Members: []*pb.IndexMemberInfo{
-					{Name: "helper()", Kind: pb.MemberKind_MEMBER_KIND_INSTANCE_METHOD, Line: 4},
-				},
-			},
-		},
-	})
-
-	_, err := SourceFile(path, cache, "")
-	if err != nil {
-		t.Fatalf("SourceFile returned error for extension-only preview file: %v", err)
-	}
-}
-
-func TestParseSourceFile_NilCache(t *testing.T) {
-	src := `import SwiftUI
-
-struct HogeView: View {
-    var body: some View {
-        Text("Hello")
-    }
-}
-`
-	dir := t.TempDir()
-	path := filepath.Join(dir, "HogeView.swift")
-	if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	// With nil cache, SourceFile can't find types → error.
-	_, err := SourceFile(path, nil, "")
-	if err == nil {
-		t.Fatal("expected error when cache is nil")
-	}
-}
-
-func TestParseSourceFile_MultipleProperties(t *testing.T) {
-	src := `import SwiftUI
-
-struct HogeView: View {
-    var backgroundColor: Color {
-        Color.blue
-    }
-    var body: some View {
-        Text("Hello")
-            .background(backgroundColor)
-    }
-}
-`
-	dir := t.TempDir()
-	path := filepath.Join(dir, "HogeView.swift")
-	if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	cache := buildMockCache(path, &pb.IndexFileData{
-		Types: []*pb.IndexTypeInfo{
-			{
-				Name:           "HogeView",
-				Kind:           pb.TypeKind_TYPE_KIND_STRUCT,
-				AccessLevel:    "internal",
-				InheritedTypes: []string{"View"},
-				Members: []*pb.IndexMemberInfo{
-					{Name: "backgroundColor", Kind: pb.MemberKind_MEMBER_KIND_INSTANCE_PROPERTY, IsComputed: true, Line: 4},
-					{Name: "body", Kind: pb.MemberKind_MEMBER_KIND_INSTANCE_PROPERTY, IsComputed: true, Line: 7},
-				},
-			},
-		},
-	})
-
-	file, err := SourceFile(path, cache, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	types := file.Types
-
-	ti := types[0]
-	if ti.Name != "HogeView" {
-		t.Errorf("Name = %q, want HogeView", ti.Name)
-	}
-	if len(ti.Properties) != 2 {
-		t.Fatalf("Properties count = %d, want 2", len(ti.Properties))
-	}
-	if ti.Properties[0].Name != "backgroundColor" {
-		t.Errorf("Properties[0].Name = %q, want backgroundColor", ti.Properties[0].Name)
-	}
-	if ti.Properties[1].Name != "body" {
-		t.Errorf("Properties[1].Name = %q, want body", ti.Properties[1].Name)
-	}
-}
-
-func TestParseSourceFile_MultipleViews(t *testing.T) {
-	src := `import SwiftUI
-
-struct HogeView: View {
-    var body: some View {
-        TextField("", text: .constant(""))
-    }
-}
-
-struct FugaView: View {
-    var body: some View {
-        SecureField("", text: .constant(""))
-    }
-}
-
-struct PiyoView: View {
-    var body: some View {
-        Text("Pick")
-    }
-}
-`
-	dir := t.TempDir()
-	path := filepath.Join(dir, "Views.swift")
-	if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	cache := buildMockCache(path, &pb.IndexFileData{
-		Types: []*pb.IndexTypeInfo{
-			{
-				Name: "HogeView", Kind: pb.TypeKind_TYPE_KIND_STRUCT, AccessLevel: "internal",
-				InheritedTypes: []string{"View"},
-				Members:        []*pb.IndexMemberInfo{{Name: "body", Kind: pb.MemberKind_MEMBER_KIND_INSTANCE_PROPERTY, IsComputed: true, Line: 4}},
-			},
-			{
-				Name: "FugaView", Kind: pb.TypeKind_TYPE_KIND_STRUCT, AccessLevel: "internal",
-				InheritedTypes: []string{"View"},
-				Members:        []*pb.IndexMemberInfo{{Name: "body", Kind: pb.MemberKind_MEMBER_KIND_INSTANCE_PROPERTY, IsComputed: true, Line: 10}},
-			},
-			{
-				Name: "PiyoView", Kind: pb.TypeKind_TYPE_KIND_STRUCT, AccessLevel: "internal",
-				InheritedTypes: []string{"View"},
-				Members:        []*pb.IndexMemberInfo{{Name: "body", Kind: pb.MemberKind_MEMBER_KIND_INSTANCE_PROPERTY, IsComputed: true, Line: 16}},
-			},
-		},
-	})
-
-	file, err := SourceFile(path, cache, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	types := file.Types
-
-	if len(types) != 3 {
-		t.Fatalf("types count = %d, want 3", len(types))
-	}
-	names := []string{types[0].Name, types[1].Name, types[2].Name}
-	want := []string{"HogeView", "FugaView", "PiyoView"}
-	for i, n := range names {
-		if n != want[i] {
-			t.Errorf("types[%d].Name = %q, want %q", i, n, want[i])
+	// Nothing is replaced in a file that is not in the last build.
+	want.ModuleName, want.Types = "", nil
+	for name, index := range map[string]*IndexStoreCache{"no index": nil, "index without the file": indexOf("/other.swift")} {
+		if got, err := DependencyFile(path, index, ""); err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: DependencyFile() = %+v, %v, want %+v", name, got, err, want)
 		}
 	}
-	// Each type should have a body property
-	for i, ti := range types {
-		if len(ti.Properties) != 1 || ti.Properties[0].Name != "body" {
-			t.Errorf("types[%d] missing body property", i)
-		}
+	if _, err := DependencyFile(path+".gone", index, ""); err == nil {
+		t.Error("expected an error for a missing file")
 	}
 }
 
-func TestParsePreviewBlocks(t *testing.T) {
-	src := `import SwiftUI
-
-struct MyView: View {
-    var body: some View {
-        Text("Hello")
-    }
-}
-
-#Preview {
-    MyView()
-}
-`
-	dir := t.TempDir()
-	path := filepath.Join(dir, "MyView.swift")
-	if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
-		t.Fatal(err)
+func TestSourceFile_NeedsSomethingToShow(t *testing.T) {
+	t.Parallel()
+	const view = "struct Hoge: View {\nvar body: Int { 1 }\n}\n"
+	tests := []struct {
+		name, source string
+		conformance  string
+		index        []indexedMember
+		wantErr      bool
+	}{
+		{name: "View", source: view, conformance: "View", index: []indexedMember{{"Hoge", "body", 2}}},
+		{name: "View with its module", source: view, conformance: "SwiftUI.View", index: []indexedMember{{"Hoge", "body", 2}}},
+		{
+			name: "View of which one alternative is built", conformance: "View", index: []indexedMember{{"Hoge", "body", 1}},
+			source: "struct Hoge: View {\n#if A\nvar body: Int { 1 }\n#else\nvar body: Int { 2 }\n#endif\n}\n",
+		},
+		{name: "#Preview only", source: "extension Hoge {\nvar a: Int { 1 }\n}\n#Preview { Hoge() }\n", index: []indexedMember{{"Hoge", "a", 2}}},
+		{name: "#Preview without a build", source: "#Preview { Hoge() }\n"},
+		{name: "body of another type", source: view, conformance: "Request", index: []indexedMember{{"Hoge", "body", 2}}, wantErr: true},
+		{name: "extension of a View", source: "extension Hoge {\nvar a: Int { 1 }\n}\n", conformance: "View", index: []indexedMember{{"Hoge", "a", 2}}, wantErr: true},
+		{name: "View that is not built yet", source: view, wantErr: true},
 	}
-
-	blocks, err := PreviewBlocks(path)
-	if err != nil {
-		t.Fatal(err)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			path := writeTemp(t, t.TempDir(), "Hoge.swift", tt.source)
+			index := indexOf(path, tt.index...)
+			for _, typ := range index.FileData(path).GetTypes() {
+				typ.InheritedTypes = []string{"Identifiable", tt.conformance}
+			}
+			file, err := SourceFile(path, index, "")
+			if (err != nil) != tt.wantErr {
+				t.Errorf("SourceFile() = %+v, %v, want an error: %v", file, err, tt.wantErr)
+			}
+			if err == nil && file.AbsPath != path {
+				t.Errorf("SourceFile() is about %q, want %q", file.AbsPath, path)
+			}
+		})
 	}
-
-	if len(blocks) != 1 {
-		t.Fatalf("blocks count = %d, want 1", len(blocks))
-	}
-	if blocks[0].StartLine != 9 {
-		t.Errorf("StartLine = %d, want 9", blocks[0].StartLine)
-	}
-	if blocks[0].Title != "" {
-		t.Errorf("Title = %q, want empty", blocks[0].Title)
-	}
-}
-
-func TestParsePreviewBlocks_Named(t *testing.T) {
-	src := `import SwiftUI
-
-struct MyView: View {
-    var body: some View {
-        Text("Hello")
-    }
-}
-
-#Preview("Light Mode") {
-    MyView()
-}
-
-#Preview("Dark Mode") {
-    MyView()
-        .preferredColorScheme(.dark)
-}
-`
-	dir := t.TempDir()
-	path := filepath.Join(dir, "MyView.swift")
-	if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	blocks, err := PreviewBlocks(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if len(blocks) != 2 {
-		t.Fatalf("blocks count = %d, want 2", len(blocks))
-	}
-	if blocks[0].Title != "Light Mode" {
-		t.Errorf("blocks[0].Title = %q, want %q", blocks[0].Title, "Light Mode")
-	}
-	if blocks[1].Title != "Dark Mode" {
-		t.Errorf("blocks[1].Title = %q, want %q", blocks[1].Title, "Dark Mode")
-	}
-	if !strings.Contains(blocks[1].Source, ".preferredColorScheme(.dark)") {
-		t.Errorf("blocks[1].Source missing expected content: %q", blocks[1].Source)
+	if _, err := SourceFile(filepath.Join(t.TempDir(), "gone.swift"), nil, ""); err == nil {
+		t.Error("expected an error for a missing file")
 	}
 }
 
-func TestParsePreviewBlocks_NamedWithTraits(t *testing.T) {
-	src := `import SwiftUI
-
-struct MyView: View {
-    var body: some View {
-        Text("Hello")
-    }
-}
-
-#Preview("Landscape", traits: .landscapeLeft) {
-    MyView()
-}
-`
-	dir := t.TempDir()
-	path := filepath.Join(dir, "MyView.swift")
-	if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
-		t.Fatal(err)
+func TestPreviewBlocks(t *testing.T) {
+	t.Parallel()
+	const first, second = "#Preview {\n    HogeView()\n}", "#Preview(\"Dark\", traits: .landscapeLeft) {\n    HogeView()\n        .preferredColorScheme(.dark)\n}"
+	path := writeTemp(t, t.TempDir(), "HogeView.swift", "import SwiftUI\n\n"+first+"\n\n"+second+"\n")
+	got, err := PreviewBlocks(path)
+	want := []PreviewBlock{{StartLine: 3, Source: first}, {StartLine: 7, Title: "Dark", Source: second}}
+	if err != nil || !slices.Equal(got, want) {
+		t.Errorf("PreviewBlocks() = %+v, %v, want %+v", got, err, want)
 	}
-
-	blocks, err := PreviewBlocks(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if len(blocks) != 1 {
-		t.Fatalf("blocks count = %d, want 1", len(blocks))
-	}
-	if blocks[0].Title != "Landscape" {
-		t.Errorf("Title = %q, want %q", blocks[0].Title, "Landscape")
+	if got, err := FindPreview(path, "Dark"); err != nil || got != want[1] {
+		t.Errorf("FindPreview() = %+v, %v, want %+v", got, err, want[1])
 	}
 }
 
-func TestSelectPreview_Empty(t *testing.T) {
-	_, err := SelectPreview(nil, "")
-	if err == nil {
-		t.Fatal("expected error for empty blocks")
+func TestSelectPreview(t *testing.T) {
+	t.Parallel()
+	blocks := []PreviewBlock{{Title: "Light"}, {Title: "Dark"}, {Title: ""}, {Title: "2024"}, {Title: "0"}}
+	tests := []struct {
+		name, selector string
+		want           int // -1 for an error
+	}{
+		{"default", "", 0},
+		{"title", "Dark", 1},
+		{"first index", "0", 0},
+		{"last index", "4", 4},
+		{"number as the title", "2024", 3},
+		{"index too high", "5", -1},
+		{"negative index", "-1", -1},
+		{"unknown title", "dark", -1},
 	}
-}
-
-func TestSelectPreview_DefaultFirst(t *testing.T) {
-	blocks := []PreviewBlock{
-		{StartLine: 1, Title: "A", Source: "ViewA()"},
-		{StartLine: 5, Title: "B", Source: "ViewB()"},
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := SelectPreview(blocks, tt.selector)
+			if tt.want < 0 {
+				if err == nil {
+					t.Errorf("SelectPreview(%q) = %+v, want an error", tt.selector, got)
+				}
+				return
+			}
+			if err != nil || got != blocks[tt.want] {
+				t.Errorf("SelectPreview(%q) = %+v, %v, want %+v", tt.selector, got, err, blocks[tt.want])
+			}
+		})
 	}
-	b, err := SelectPreview(blocks, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if b.Title != "A" {
-		t.Errorf("Title = %q, want %q", b.Title, "A")
-	}
-}
-
-func TestSelectPreview_ByIndex(t *testing.T) {
-	blocks := []PreviewBlock{
-		{StartLine: 1, Title: "A", Source: "ViewA()"},
-		{StartLine: 5, Title: "B", Source: "ViewB()"},
-	}
-	b, err := SelectPreview(blocks, "1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if b.Title != "B" {
-		t.Errorf("Title = %q, want %q", b.Title, "B")
-	}
-}
-
-func TestSelectPreview_ByTitle(t *testing.T) {
-	blocks := []PreviewBlock{
-		{StartLine: 1, Title: "Light", Source: "ViewA()"},
-		{StartLine: 5, Title: "Dark", Source: "ViewB()"},
-	}
-	b, err := SelectPreview(blocks, "Dark")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if b.Title != "Dark" {
-		t.Errorf("Title = %q, want %q", b.Title, "Dark")
-	}
-}
-
-func TestSelectPreview_IndexOutOfRange(t *testing.T) {
-	blocks := []PreviewBlock{
-		{StartLine: 1, Title: "A", Source: "ViewA()"},
-	}
-	_, err := SelectPreview(blocks, "5")
-	if err == nil {
-		t.Fatal("expected error for out-of-range index")
-	}
-}
-
-func TestSelectPreview_TitleNotFound(t *testing.T) {
-	blocks := []PreviewBlock{
-		{StartLine: 1, Title: "A", Source: "ViewA()"},
-	}
-	_, err := SelectPreview(blocks, "NonExistent")
-	if err == nil {
-		t.Fatal("expected error for unknown title")
+	if got, err := SelectPreview(nil, ""); err == nil {
+		t.Errorf("without previews: SelectPreview() = %+v, want an error", got)
 	}
 }
 
 func TestFindPreview_NothingToPreview(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name, source, selector, want string
 	}{
 		{"no #Preview", "import SwiftUI\nstruct HogeView: View { var body: some View { EmptyView() } }\n", "", "no #Preview"},
 		{"PreviewProvider only", "import SwiftUI\nstruct Hoge_Previews: PreviewProvider { static var previews: some View { EmptyView() } }\n", "", "no #Preview"},
-		{"unknown title", "import SwiftUI\n#Preview(\"A\") { EmptyView() }\n", "B", `no preview with title "B"`},
+		{"unknown title", "import SwiftUI\n#Preview(\"A\") { EmptyView() }\n", "B", `"B"`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			dir := t.TempDir()
-			src := filepath.Join(dir, "HogeView.swift")
-			if err := os.WriteFile(src, []byte(tt.source), 0o644); err != nil {
-				t.Fatal(err)
-			}
+			t.Parallel()
+			src := writeTemp(t, t.TempDir(), "HogeView.swift", tt.source)
 			_, err := FindPreview(src, tt.selector)
 			if err == nil || !strings.Contains(err.Error(), tt.want) || !strings.Contains(err.Error(), "HogeView.swift") {
 				t.Errorf("err = %v, want one that names HogeView.swift and contains %q", err, tt.want)
@@ -498,729 +219,109 @@ func TestFindPreview_NothingToPreview(t *testing.T) {
 	}
 }
 
-func TestParseSourceFile_WithMethods(t *testing.T) {
-	src := `import SwiftUI
+// Hot reload replaces bodies. Every other edit needs a build, and an edit that is taken for one
+// of a body would never show up.
+func TestSnapshot(t *testing.T) {
+	t.Parallel()
+	const source = `import SwiftUI
 
-struct HogeView: View {
+struct Hoge: View {
     var body: some View {
         Text("Hello")
     }
 
     func greet(name: String) -> String {
-        return "Hello, \(name)"
-    }
-}
-`
-	dir := t.TempDir()
-	path := filepath.Join(dir, "HogeView.swift")
-	if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	cache := buildMockCache(path, &pb.IndexFileData{
-		Types: []*pb.IndexTypeInfo{
-			{
-				Name: "HogeView", Kind: pb.TypeKind_TYPE_KIND_STRUCT, AccessLevel: "internal",
-				InheritedTypes: []string{"View"},
-				Members: []*pb.IndexMemberInfo{
-					{Name: "body", Kind: pb.MemberKind_MEMBER_KIND_INSTANCE_PROPERTY, IsComputed: true, Line: 4},
-					{Name: "greet", Kind: pb.MemberKind_MEMBER_KIND_INSTANCE_METHOD, Line: 8},
-				},
-			},
-		},
-	})
-
-	file, err := SourceFile(path, cache, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	types := file.Types
-
-	if len(types) != 1 {
-		t.Fatalf("types count = %d, want 1", len(types))
-	}
-	ti := types[0]
-	if len(ti.Methods) != 1 {
-		t.Fatalf("Methods count = %d, want 1", len(ti.Methods))
-	}
-	m := ti.Methods[0]
-	if m.Name != "greet" {
-		t.Errorf("Method.Name = %q, want greet", m.Name)
-	}
-	if m.Selector != "greet(name:)" {
-		t.Errorf("Method.Selector = %q, want greet(name:)", m.Selector)
-	}
-	if m.Signature != "(name: String) -> String" {
-		t.Errorf("Method.Signature = %q, want (name: String) -> String", m.Signature)
-	}
-	if !strings.Contains(m.Source, `return "Hello, \(name)"`) {
-		t.Errorf("Method.Source = %q, want to contain return statement", m.Source)
-	}
-}
-
-func TestParseSourceFile_SkipStaticMethod(t *testing.T) {
-	src := `import SwiftUI
-
-struct HogeView: View {
-    var body: some View {
-        Text("Hello")
-    }
-
-    static func create() -> HogeView {
-        HogeView()
-    }
-}
-`
-	dir := t.TempDir()
-	path := filepath.Join(dir, "HogeView.swift")
-	if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	cache := buildMockCache(path, &pb.IndexFileData{
-		Types: []*pb.IndexTypeInfo{
-			{
-				Name: "HogeView", Kind: pb.TypeKind_TYPE_KIND_STRUCT, AccessLevel: "internal",
-				InheritedTypes: []string{"View"},
-				Members: []*pb.IndexMemberInfo{
-					{Name: "body", Kind: pb.MemberKind_MEMBER_KIND_INSTANCE_PROPERTY, IsComputed: true, Line: 4},
-					{Name: "create", Kind: pb.MemberKind_MEMBER_KIND_STATIC_METHOD, Line: 8},
-				},
-			},
-		},
-	})
-
-	file, err := SourceFile(path, cache, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	types := file.Types
-
-	if len(types[0].Methods) != 0 {
-		t.Errorf("Methods count = %d, want 0 (static should be skipped)", len(types[0].Methods))
-	}
-}
-
-func TestParseSourceFile_MethodNoParams(t *testing.T) {
-	src := `import SwiftUI
-
-struct HogeView: View {
-    var body: some View {
-        Text("Hello")
-    }
-
-    func refresh() {
-        print("refreshing")
-    }
-}
-`
-	dir := t.TempDir()
-	path := filepath.Join(dir, "HogeView.swift")
-	if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	cache := buildMockCache(path, &pb.IndexFileData{
-		Types: []*pb.IndexTypeInfo{
-			{
-				Name: "HogeView", Kind: pb.TypeKind_TYPE_KIND_STRUCT, AccessLevel: "internal",
-				InheritedTypes: []string{"View"},
-				Members: []*pb.IndexMemberInfo{
-					{Name: "body", Kind: pb.MemberKind_MEMBER_KIND_INSTANCE_PROPERTY, IsComputed: true, Line: 4},
-					{Name: "refresh", Kind: pb.MemberKind_MEMBER_KIND_INSTANCE_METHOD, Line: 8},
-				},
-			},
-		},
-	})
-
-	file, err := SourceFile(path, cache, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	types := file.Types
-
-	if len(types[0].Methods) != 1 {
-		t.Fatalf("Methods count = %d, want 1", len(types[0].Methods))
-	}
-	m := types[0].Methods[0]
-	if m.Selector != "refresh()" {
-		t.Errorf("Selector = %q, want refresh()", m.Selector)
-	}
-	if m.Signature != "()" {
-		t.Errorf("Signature = %q, want ()", m.Signature)
-	}
-}
-
-func TestParseSourceFile_MethodUnderscoreLabel(t *testing.T) {
-	src := `import SwiftUI
-
-struct HogeView: View {
-    var body: some View {
-        Text("Calc")
-    }
-
-    func add(_ a: Int, _ b: Int) -> Int {
-        a + b
-    }
-}
-`
-	dir := t.TempDir()
-	path := filepath.Join(dir, "HogeView.swift")
-	if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	cache := buildMockCache(path, &pb.IndexFileData{
-		Types: []*pb.IndexTypeInfo{
-			{
-				Name: "HogeView", Kind: pb.TypeKind_TYPE_KIND_STRUCT, AccessLevel: "internal",
-				InheritedTypes: []string{"View"},
-				Members: []*pb.IndexMemberInfo{
-					{Name: "body", Kind: pb.MemberKind_MEMBER_KIND_INSTANCE_PROPERTY, IsComputed: true, Line: 4},
-					{Name: "add", Kind: pb.MemberKind_MEMBER_KIND_INSTANCE_METHOD, Line: 8},
-				},
-			},
-		},
-	})
-
-	file, err := SourceFile(path, cache, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	types := file.Types
-
-	if len(types[0].Methods) != 1 {
-		t.Fatalf("Methods count = %d, want 1", len(types[0].Methods))
-	}
-	m := types[0].Methods[0]
-	if m.Selector != "add(_:_:)" {
-		t.Errorf("Selector = %q, want add(_:_:)", m.Selector)
-	}
-}
-
-func TestParseSourceFile_MultiLineSignature(t *testing.T) {
-	src := `import SwiftUI
-
-struct HogeView: View {
-    var body: some View {
-        Text("Hello")
-    }
-
-    func configure(
-        title: String,
-        count: Int
-    ) -> String {
-        "\(title): \(count)"
-    }
-}
-`
-	dir := t.TempDir()
-	path := filepath.Join(dir, "HogeView.swift")
-	if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	cache := buildMockCache(path, &pb.IndexFileData{
-		Types: []*pb.IndexTypeInfo{
-			{
-				Name: "HogeView", Kind: pb.TypeKind_TYPE_KIND_STRUCT, AccessLevel: "internal",
-				InheritedTypes: []string{"View"},
-				Members: []*pb.IndexMemberInfo{
-					{Name: "body", Kind: pb.MemberKind_MEMBER_KIND_INSTANCE_PROPERTY, IsComputed: true, Line: 4},
-					{Name: "configure", Kind: pb.MemberKind_MEMBER_KIND_INSTANCE_METHOD, Line: 8},
-				},
-			},
-		},
-	})
-
-	file, err := SourceFile(path, cache, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	types := file.Types
-
-	if len(types[0].Methods) != 1 {
-		t.Fatalf("Methods count = %d, want 1", len(types[0].Methods))
-	}
-	m := types[0].Methods[0]
-	if m.Selector != "configure(title:count:)" {
-		t.Errorf("Selector = %q, want configure(title:count:)", m.Selector)
-	}
-	if !strings.Contains(m.Signature, "-> String") {
-		t.Errorf("Signature = %q, want to contain -> String", m.Signature)
-	}
-}
-
-// --- computeSkeleton tests ---
-
-// writeTemp is a helper that writes content to a temp .swift file and returns its path.
-// It also resets the parse cache to ensure the new content is re-parsed.
-func writeTemp(t *testing.T, dir, name, content string) string {
-	t.Helper()
-	path := filepath.Join(dir, name)
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	ResetCache()
-	return path
-}
-
-// skeletonOf returns the part of the file's snapshot that covers everything but bodies.
-func skeletonOf(path string) (string, error) {
-	s, err := TakeSnapshot(path)
-	return s.skeleton, err
-}
-
-func TestComputeSkeleton_BodyOnlyChange(t *testing.T) {
-	dir := t.TempDir()
-
-	base := `import SwiftUI
-
-struct MyView: View {
-    var body: some View {
-        Text("Hello")
+        "Hello"
     }
 }
 
 #Preview {
-    MyView()
+    Hoge()
 }
 `
-	modified := `import SwiftUI
-
-struct MyView: View {
-    var body: some View {
-        Text("World")
-            .foregroundColor(.red)
-    }
+	tests := []struct {
+		name, old, new string
+		onlyBodies     bool
+		members        []int // whose bodies differ
+	}{
+		{name: "nothing", onlyBodies: true},
+		{name: "body of a property", old: `Text("Hello")`, new: "Text(\"Hi\")\n            .bold()", onlyBodies: true, members: []int{0}},
+		{name: "body of a method", old: `        "Hello"`, new: `        "Hi"`, onlyBodies: true, members: []int{1}},
+		{name: "body of the preview", old: "    Hoge()\n", new: "    Hoge()\n        .bold()\n", onlyBodies: true},
+		{name: "new import", old: "import SwiftUI", new: "import SwiftUI\nimport HogeKit"},
+		{name: "new stored property", old: "    var body", new: "    @State var count = 0\n\n    var body"},
+		{name: "new type", old: "struct Hoge", new: "struct Fuga {}\n\nstruct Hoge"},
+		{name: "new preview", old: "#Preview", new: "#Preview(\"Dark\") { Hoge() }\n\n#Preview"},
+		{name: "signature", old: "(name: String)", new: "(name: String, loud: Bool)"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			path := writeTemp(t, t.TempDir(), "Hoge.swift", strings.Replace(source, tt.old, tt.new, 1))
+			edited, err := TakeSnapshot(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			old, err := SnapshotOf([]byte(source))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := edited.DiffersOnlyInBodies(old); got != tt.onlyBodies {
+				t.Errorf("DiffersOnlyInBodies() = %v, want %v", got, tt.onlyBodies)
+			}
+			for _, allowed := range [][]int{nil, {0}, {1}, {0, 1}} {
+				members := make(map[int]bool)
+				for _, m := range allowed {
+					members[m] = true
+				}
+				want := tt.onlyBodies && !slices.ContainsFunc(tt.members, func(m int) bool { return !members[m] })
+				if got := edited.DiffersOnlyIn(members, old); got != want {
+					t.Errorf("DiffersOnlyIn(%v) = %v, want %v", allowed, got, want)
+				}
+			}
+			if edited.DiffersOnlyInBodies(Snapshot{}) || edited.DiffersOnlyIn(map[int]bool{0: true, 1: true}, Snapshot{}) {
+				t.Error("the zero value matches the file")
+			}
+		})
+	}
+	if _, err := TakeSnapshot(filepath.Join(t.TempDir(), "gone.swift")); err == nil {
+		t.Error("expected an error for a missing file")
+	}
 }
 
-#Preview {
-    MyView()
-}
-`
-	path := writeTemp(t, dir, "MyView.swift", base)
-	hash1, err := skeletonOf(path)
-	if err != nil {
+// Parsing takes a process for each file, so a file is only parsed again after an edit.
+func TestSourceImports_Cache(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "Hoge.swift")
+	edited := time.Now().Add(-time.Hour)
+	importsAfter := func(module string, modified time.Time) []string {
+		t.Helper()
+		if err := os.WriteFile(path, []byte("import "+module+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, modified, modified); err != nil {
+			t.Fatal(err)
+		}
+		imports, err := SourceImports(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return imports
+	}
+	if got := importsAfter("HogeKit", edited); !slices.Equal(got, []string{"import HogeKit"}) {
+		t.Errorf("imports = %q, want HogeKit", got)
+	}
+	if got := importsAfter("FugaKit", edited.Add(time.Nanosecond)); !slices.Equal(got, []string{"import FugaKit"}) {
+		t.Errorf("imports after an edit = %q, want FugaKit", got)
+	}
+	// An older file, such as one that is restored from a backup, is an edit as well.
+	if got := importsAfter("HogeKit", edited); !slices.Equal(got, []string{"import HogeKit"}) {
+		t.Errorf("imports of an older file = %q, want HogeKit", got)
+	}
+	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-
-	writeTemp(t, dir, "MyView.swift", modified)
-	hash2, err := skeletonOf(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if hash1 != hash2 {
-		t.Errorf("body-only change should produce same skeleton hash, got %s != %s", hash1, hash2)
-	}
-}
-
-func TestComputeSkeleton_ImportAdded(t *testing.T) {
-	dir := t.TempDir()
-
-	base := `import SwiftUI
-
-struct MyView: View {
-    var body: some View {
-        Text("Hello")
-    }
-}
-`
-	modified := `import SwiftUI
-import SomeFramework
-
-struct MyView: View {
-    var body: some View {
-        Text("Hello")
-    }
-}
-`
-	path := writeTemp(t, dir, "MyView.swift", base)
-	hash1, err := skeletonOf(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	writeTemp(t, dir, "MyView.swift", modified)
-	hash2, err := skeletonOf(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if hash1 == hash2 {
-		t.Error("import addition should produce different skeleton hash")
-	}
-}
-
-func TestComputeSkeleton_StoredPropertyAdded(t *testing.T) {
-	dir := t.TempDir()
-
-	base := `import SwiftUI
-
-struct MyView: View {
-    var body: some View {
-        Text("Hello")
-    }
-}
-`
-	modified := `import SwiftUI
-
-struct MyView: View {
-    @State var count = 0
-
-    var body: some View {
-        Text("Hello")
-    }
-}
-`
-	path := writeTemp(t, dir, "MyView.swift", base)
-	hash1, err := skeletonOf(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	writeTemp(t, dir, "MyView.swift", modified)
-	hash2, err := skeletonOf(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if hash1 == hash2 {
-		t.Error("stored property addition should produce different skeleton hash")
-	}
-}
-
-func TestComputeSkeleton_StructAdded(t *testing.T) {
-	dir := t.TempDir()
-
-	base := `import SwiftUI
-
-struct MyView: View {
-    var body: some View {
-        Text("Hello")
-    }
-}
-`
-	modified := `import SwiftUI
-
-struct FugaView: View {
-    var body: some View {
-        Image(systemName: "star")
-    }
-}
-
-struct MyView: View {
-    var body: some View {
-        Text("Hello")
-    }
-}
-`
-	path := writeTemp(t, dir, "MyView.swift", base)
-	hash1, err := skeletonOf(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	writeTemp(t, dir, "MyView.swift", modified)
-	hash2, err := skeletonOf(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if hash1 == hash2 {
-		t.Error("struct addition should produce different skeleton hash")
-	}
-}
-
-func TestComputeSkeleton_PreviewBodyChange(t *testing.T) {
-	dir := t.TempDir()
-
-	base := `import SwiftUI
-
-struct MyView: View {
-    var body: some View {
-        Text("Hello")
-    }
-}
-
-#Preview {
-    MyView()
-}
-`
-	modified := `import SwiftUI
-
-struct MyView: View {
-    var body: some View {
-        Text("Hello")
-    }
-}
-
-#Preview {
-    MyView()
-        .preferredColorScheme(.dark)
-}
-`
-	path := writeTemp(t, dir, "MyView.swift", base)
-	hash1, err := skeletonOf(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	writeTemp(t, dir, "MyView.swift", modified)
-	hash2, err := skeletonOf(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if hash1 != hash2 {
-		t.Errorf("#Preview body change should produce same skeleton hash, got %s != %s", hash1, hash2)
-	}
-}
-
-func TestComputeSkeleton_PreviewAdded(t *testing.T) {
-	dir := t.TempDir()
-
-	base := `import SwiftUI
-
-struct MyView: View {
-    var body: some View {
-        Text("Hello")
-    }
-}
-
-#Preview {
-    MyView()
-}
-`
-	modified := `import SwiftUI
-
-struct MyView: View {
-    var body: some View {
-        Text("Hello")
-    }
-}
-
-#Preview {
-    MyView()
-}
-
-#Preview("Dark") {
-    MyView()
-        .preferredColorScheme(.dark)
-}
-`
-	path := writeTemp(t, dir, "MyView.swift", base)
-	hash1, err := skeletonOf(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	writeTemp(t, dir, "MyView.swift", modified)
-	hash2, err := skeletonOf(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if hash1 == hash2 {
-		t.Error("#Preview addition should produce different skeleton hash")
-	}
-}
-
-func TestComputeSkeleton_MethodBodyChange(t *testing.T) {
-	dir := t.TempDir()
-
-	base := `import SwiftUI
-
-struct MyView: View {
-    var body: some View {
-        Text("Hello")
-    }
-
-    func greet(name: String) -> String {
-        return "Hello, \(name)"
-    }
-}
-`
-	modified := `import SwiftUI
-
-struct MyView: View {
-    var body: some View {
-        Text("Hello")
-    }
-
-    func greet(name: String) -> String {
-        return "Hi, \(name)!"
-    }
-}
-`
-	path := writeTemp(t, dir, "MyView.swift", base)
-	hash1, err := skeletonOf(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	writeTemp(t, dir, "MyView.swift", modified)
-	hash2, err := skeletonOf(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if hash1 != hash2 {
-		t.Errorf("method body change should produce same skeleton hash, got %s != %s", hash1, hash2)
-	}
-}
-
-func TestComputeSkeleton_MethodSignatureChange(t *testing.T) {
-	dir := t.TempDir()
-
-	base := `import SwiftUI
-
-struct MyView: View {
-    var body: some View {
-        Text("Hello")
-    }
-
-    func greet(name: String) -> String {
-        return "Hello, \(name)"
-    }
-}
-`
-	modified := `import SwiftUI
-
-struct MyView: View {
-    var body: some View {
-        Text("Hello")
-    }
-
-    func greet(name: String, loud: Bool) -> String {
-        return "Hello, \(name)"
-    }
-}
-`
-	path := writeTemp(t, dir, "MyView.swift", base)
-	hash1, err := skeletonOf(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	writeTemp(t, dir, "MyView.swift", modified)
-	hash2, err := skeletonOf(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if hash1 == hash2 {
-		t.Error("method signature change should produce different skeleton hash")
-	}
-}
-
-// --- parseDependencyFile tests ---
-
-func TestParseDependencyFile_ViewFile(t *testing.T) {
-	src := `import SwiftUI
-
-struct HogeView: View {
-    var body: some View {
-        Text("Child")
-    }
-}
-`
-	dir := t.TempDir()
-	path := filepath.Join(dir, "HogeView.swift")
-	if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	ResetCache()
-
-	cache := buildMockCache(path, &pb.IndexFileData{
-		Types: []*pb.IndexTypeInfo{
-			{
-				Name: "HogeView", Kind: pb.TypeKind_TYPE_KIND_STRUCT, AccessLevel: "internal",
-				InheritedTypes: []string{"View"},
-				Members: []*pb.IndexMemberInfo{
-					{Name: "body", Kind: pb.MemberKind_MEMBER_KIND_INSTANCE_PROPERTY, IsComputed: true, Line: 4},
-				},
-			},
-		},
-	})
-
-	file, err := DependencyFile(path, cache, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	types := file.Types
-
-	if len(types) != 1 {
-		t.Fatalf("types count = %d, want 1", len(types))
-	}
-	if types[0].Name != "HogeView" {
-		t.Errorf("Name = %q, want HogeView", types[0].Name)
-	}
-}
-
-func TestParseDependencyFile_NonViewFile(t *testing.T) {
-	// parseDependencyFile should not fail on files without View conformance.
-	src := `import Foundation
-
-struct NotAView {
-    var name: String
-}
-`
-	dir := t.TempDir()
-	path := filepath.Join(dir, "NotAView.swift")
-	if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	ResetCache()
-
-	// No computed properties in index data.
-	cache := buildMockCache(path, &pb.IndexFileData{
-		Types: []*pb.IndexTypeInfo{
-			{
-				Name: "NotAView", Kind: pb.TypeKind_TYPE_KIND_STRUCT, AccessLevel: "internal",
-				Members: []*pb.IndexMemberInfo{
-					{Name: "name", Kind: pb.MemberKind_MEMBER_KIND_INSTANCE_PROPERTY, IsComputed: false, Line: 4},
-				},
-			},
-		},
-	})
-
-	file, err := DependencyFile(path, cache, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	types := file.Types
-
-	// No computed properties, so no types should be returned.
-	if len(types) != 0 {
-		t.Errorf("types count = %d, want 0 for struct without computed properties", len(types))
-	}
-}
-
-func TestParseDependencyFile_NilCache(t *testing.T) {
-	src := `import SwiftUI
-
-struct HogeView: View {
-    var body: some View {
-        Text("Hello")
-    }
-}
-`
-	dir := t.TempDir()
-	path := filepath.Join(dir, "HogeView.swift")
-	if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	ResetCache()
-
-	// With nil cache, no types are produced (but no error either).
-	file, err := DependencyFile(path, nil, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	types := file.Types
-	if len(types) != 0 {
-		t.Errorf("types count = %d, want 0 with nil cache", len(types))
+	if got, err := SourceImports(path); err == nil {
+		t.Errorf("imports of a missing file = %q, want an error", got)
 	}
 }

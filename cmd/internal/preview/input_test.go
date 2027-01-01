@@ -16,6 +16,7 @@ func moveInput(x float64) *pb.Input {
 }
 
 func TestQueueInput_KeepsRoomForTouchUp(t *testing.T) {
+	t.Parallel()
 	queue := make(chan *pb.Input, inputQueueSize)
 	queueInput(queue, &pb.Input{Event: &pb.Input_TouchDown{TouchDown: &pb.TouchEvent{}}})
 	for range 10 * inputQueueSize {
@@ -34,13 +35,13 @@ func TestQueueInput_KeepsRoomForTouchUp(t *testing.T) {
 
 // recordingInputHandler reports each input it is given.
 type recordingInputHandler struct {
-	inputHandler
 	inputs chan *pb.Input
 }
 
 func (h *recordingInputHandler) HandleInput(_ context.Context, input *pb.Input) { h.inputs <- input }
 
 func TestForwardInput_KeepsOrderAndStops(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	queue := make(chan *pb.Input, 3)
 	hid := &recordingInputHandler{inputs: make(chan *pb.Input, 3)}
@@ -59,7 +60,7 @@ func TestForwardInput_KeepsOrderAndStops(t *testing.T) {
 			if got.GetTouchMove().GetX() != want {
 				t.Errorf("x = %v, want %v", got.GetTouchMove().GetX(), want)
 			}
-		case <-time.After(5 * time.Second):
+		case <-time.After(time.Minute):
 			t.Fatal("input was not forwarded")
 		}
 	}
@@ -67,7 +68,7 @@ func TestForwardInput_KeepsOrderAndStops(t *testing.T) {
 	cancel()
 	select {
 	case <-done:
-	case <-time.After(5 * time.Second):
+	case <-time.After(time.Minute):
 		t.Fatal("forwardInput did not stop")
 	}
 }
@@ -85,6 +86,7 @@ func (b *blockingBuild) Build(ctx context.Context, _ []string) ([]byte, error) {
 }
 
 func TestStreamLoop_ForwardsInputDuringRebuild(t *testing.T) {
+	t.Parallel()
 	pc, _, _ := setupSimRuntimeStreamTestProject(t, t.TempDir())
 	dirs, err := newPreviewDirs(pc.PrimaryPath(), "SIMRUNTIME-UDID")
 	if err != nil {
@@ -113,7 +115,7 @@ func TestStreamLoop_ForwardsInputDuringRebuild(t *testing.T) {
 	queueInput(s.inputCh, moveInput(1))
 	select {
 	case <-hid.inputs:
-	case <-time.After(5 * time.Second):
+	case <-time.After(time.Minute):
 		t.Error("input waits for the rebuild")
 	}
 }

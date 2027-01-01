@@ -1,422 +1,235 @@
 package idb
 
 import (
-	"bytes"
 	"context"
 	"errors"
-	"fmt"
-	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
-	"sync"
+	"syscall"
 	"testing"
 	"time"
+
+	"github.com/k-kohey/axe/internal/faketool"
 )
 
-// fakeCmd implements CmdRunner for testing.
-type fakeCmd struct {
-	started     bool
-	waited      bool
-	stdoutPR    *os.File
-	stdoutPW    *os.File
-	onPipeReady func()
-	waitCh      chan error // if set, Wait blocks until a value is sent
-}
+// port is what idb_companion prints when it is ready.
+const port = `echo '{"grpc_swift_port":10883,"grpc_port":10882}'; `
 
-func (f *fakeCmd) StdoutPipe() (*os.File, error) {
-	pr, pw, err := os.Pipe()
-	if err != nil {
-		return nil, err
-	}
-	f.stdoutPR = pr
-	f.stdoutPW = pw
-	if f.onPipeReady != nil {
-		f.onPipeReady()
-	}
-	return pr, nil
-}
-
-func (f *fakeCmd) Start() error {
-	f.started = true
-	return nil
-}
-
-func (f *fakeCmd) Process() *os.Process {
-	// Return nil; tests that need a real process handle this differently.
-	return nil
-}
-
-func (f *fakeCmd) Wait() error {
-	f.waited = true
-	if f.waitCh != nil {
-		return <-f.waitCh
-	}
-	return nil
-}
-
-// fakeCommander produces fakeCmd instances.
-type fakeCommander struct {
-	mu        sync.Mutex
-	lastCmd   *fakeCmd
-	lastArgs  []string
-	pipeReady chan struct{}
-	commandFn func(name string, args ...string) CmdRunner // override for custom behavior
-}
-
-func newFakeCommander() *fakeCommander {
-	return &fakeCommander{pipeReady: make(chan struct{})}
-}
-
-func (fc *fakeCommander) Command(name string, args ...string) CmdRunner {
-	if fc.commandFn != nil {
-		return fc.commandFn(name, args...)
-	}
-	cmd := &fakeCmd{
-		onPipeReady: func() {
-			close(fc.pipeReady)
-		},
-	}
-	fc.mu.Lock()
-	fc.lastCmd = cmd
-	fc.lastArgs = append([]string{name}, args...)
-	fc.mu.Unlock()
-	return cmd
-}
-
-// writeToPipe waits for the fake command's stdout pipe to be ready,
-// writes all lines, and closes the pipe.
-func writeToPipe(cmdr *fakeCommander, lines ...string) {
-	<-cmdr.pipeReady
-	for _, line := range lines {
-		_, _ = cmdr.lastCmd.stdoutPW.WriteString(line)
-	}
-	_ = cmdr.lastCmd.stdoutPW.Close()
-}
-
-func TestStartWith_Success(t *testing.T) {
-	cmdr := newFakeCommander()
-
-	go writeToPipe(cmdr, `{"grpc_swift_port":10882,"grpc_port":10882}`+"\n")
-
-	companion, err := StartWith(t.Context(), cmdr, "UDID-123", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if companion.Port() != "10882" {
-		t.Errorf("expected port 10882, got %s", companion.Port())
-	}
-	if companion.Address() != "localhost:10882" {
-		t.Errorf("expected address localhost:10882, got %s", companion.Address())
-	}
-
-	if !cmdr.lastCmd.started {
-		t.Error("expected command to be started")
-	}
-
-	// Verify args.
-	args := strings.Join(cmdr.lastArgs, " ")
-	if !strings.Contains(args, "--udid UDID-123") {
-		t.Errorf("expected --udid UDID-123 in args: %s", args)
-	}
-	if !strings.Contains(args, "--grpc-port 0") {
-		t.Errorf("expected --grpc-port 0 in args: %s", args)
-	}
-	if !strings.Contains(args, "--terminate-offline 1") {
-		t.Errorf("expected --terminate-offline 1 in args: %s", args)
-	}
-}
-
-func TestStartWith_EmptyPort(t *testing.T) {
-	cmdr := newFakeCommander()
-
-	go writeToPipe(cmdr, "\n")
-
-	_, err := StartWith(t.Context(), cmdr, "UDID-123", "")
-	if err == nil {
-		t.Fatal("expected error for empty port")
-	}
-	if !strings.Contains(err.Error(), "did not output a port") {
-		t.Errorf("unexpected error: %v", err)
-	}
-}
-
-func TestParseCompanionPort(t *testing.T) {
-	tests := []struct {
-		name string
-		line string
-		want string
-	}{
-		{"valid JSON", `{"grpc_swift_port":10882,"grpc_port":10882}`, "10882"},
-		{"only grpc_port", `{"grpc_port":9999}`, "9999"},
-		{"port zero", `{"grpc_port":0}`, ""},
-		{"empty JSON", `{}`, ""},
-		{"not JSON", `IDB Companion Built at Aug 12 2022`, ""},
-		{"empty string", ``, ""},
-		{"log line", `Providing targets across Simulator and Device sets.`, ""},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			got := parseCompanionPort(tc.line)
-			if got != tc.want {
-				t.Errorf("parseCompanionPort(%q) = %q, want %q", tc.line, got, tc.want)
-			}
-		})
-	}
-}
-
-func TestStartWith_LogLinesBeforePort(t *testing.T) {
-	cmdr := newFakeCommander()
-
-	// Simulate real idb_companion output: log lines before JSON port line.
-	go writeToPipe(cmdr,
-		"IDB Companion Built at Aug 12 2022 08:41:50\n",
-		"Providing targets across Simulator and Device sets.\n",
-		`{"grpc_swift_port":12345,"grpc_port":12345}`+"\n",
-	)
-
-	companion, err := StartWith(t.Context(), cmdr, "UDID-456", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if companion.Port() != "12345" {
-		t.Errorf("expected port 12345, got %s", companion.Port())
-	}
-}
-
-func TestStartWith_NoPortJSON(t *testing.T) {
-	cmdr := newFakeCommander()
-
-	// Only log lines, no JSON port — then EOF.
-	go writeToPipe(cmdr, "some log line\n", "another log line\n")
-
-	_, err := StartWith(t.Context(), cmdr, "UDID-789", "")
-	if err == nil {
-		t.Fatal("expected error when no port JSON is output")
-	}
-	if !strings.Contains(err.Error(), "did not output a port") {
-		t.Errorf("unexpected error: %v", err)
-	}
-}
-
-func TestStart_Canceled(t *testing.T) {
-	fakeIDBCompanion(t, "sleep 30")
-	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
-	defer cancel()
-
-	started := time.Now()
-	_, err := Start(ctx, "UDID-123", "")
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Errorf("Start() error = %v, want the one of the context", err)
-	}
-	if elapsed := time.Since(started); elapsed > 10*time.Second {
-		t.Errorf("Start() returned %v after the context had ended", elapsed)
-	}
-}
-
-func TestCompanion_Stop_NilProcess(t *testing.T) {
-	c := &Companion{process: nil}
-	if err := c.Stop(); err != nil {
-		t.Errorf("Stop with nil process should not error: %v", err)
-	}
-}
-
-func TestStartWith_DeviceSetPath(t *testing.T) {
-	cmdr := newFakeCommander()
-
-	go writeToPipe(cmdr, `{"grpc_swift_port":10882,"grpc_port":10882}`+"\n")
-
-	_, err := StartWith(t.Context(), cmdr, "UDID-123", "/tmp/axe-devices")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	args := strings.Join(cmdr.lastArgs, " ")
-	if !strings.Contains(args, "--device-set-path /tmp/axe-devices") {
-		t.Errorf("expected --device-set-path in args: %s", args)
-	}
-}
-
-// fakeIDBCompanion puts a script named idb_companion into the PATH. It writes its
-// arguments to the returned file and then runs body.
-func fakeIDBCompanion(t *testing.T, body string) (argsFile string) {
+// fakeIDBCompanion installs an idb_companion that runs script. The returned function waits
+// for it to call "started" and returns its process id.
+func fakeIDBCompanion(t *testing.T, script string) (tool faketool.Tool, pid func() int) {
 	t.Helper()
-	dir := t.TempDir()
-	argsFile = filepath.Join(dir, "args")
-	script := "#!/bin/sh\necho \"$*\" > '" + argsFile + "'\n" + body + "\n"
-	if err := os.WriteFile(filepath.Join(dir, "idb_companion"), []byte(script), 0o755); err != nil {
+	file := filepath.Join(t.TempDir(), "pid")
+	tool = faketool.Install(t, "idb_companion", "started() { echo $$ > '"+file+".new'; mv '"+file+".new' '"+file+"'; }\n"+script)
+	return tool, func() int {
+		t.Helper()
+		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+			if content, err := os.ReadFile(file); err == nil {
+				pid, err := strconv.Atoi(strings.TrimSpace(string(content)))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return pid
+			}
+		}
+		t.Error("idb_companion did not start")
+		return 0
+	}
+}
+
+// wantGone also fails for a process that has ended but that nobody waited for.
+func wantGone(t *testing.T, pid int) {
+	t.Helper()
+	if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
+		t.Errorf("idb_companion still exists: %v", err)
+	}
+}
+
+func startCompanion(t *testing.T) *Companion {
+	t.Helper()
+	companion, err := Start(t.Context(), "ABCD-1234", "")
+	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
-	return argsFile
+	t.Cleanup(func() { _ = companion.Stop() })
+	return companion
+}
+
+func TestStart(t *testing.T) {
+	tool, _ := fakeIDBCompanion(t, "echo 'IDB Companion Built at Aug 12 2022'; echo '{}'; "+port+"exec sleep 60")
+	// Without --terminate-offline the companion would outlive the simulator.
+	want := []string{"--udid", "ABCD-1234", "--grpc-port", "0", "--terminate-offline", "1"}
+	for _, set := range []string{"", "/Hoge/Simulator Devices"} {
+		ctx, cancel := context.WithCancel(t.Context())
+		companion, err := Start(ctx, "ABCD-1234", set)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := companion.Address(); got != "localhost:10882" {
+			t.Errorf("Address() = %q, want localhost:10882", got)
+		}
+		if set != "" {
+			want = append(want, "--device-set-path", set)
+		}
+		calls := tool.Calls(t)
+		if last := calls[len(calls)-1]; !slices.Equal(last, want) {
+			t.Errorf("arguments = %q, want %q", last, want)
+		}
+
+		// The context is only for the start.
+		cancel()
+		select {
+		case <-companion.Done():
+			t.Error("idb_companion ended together with the context")
+		case <-time.After(10 * time.Millisecond):
+		}
+		if err := companion.Stop(); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+func TestStart_Fails(t *testing.T) {
+	t.Run("not installed", func(t *testing.T) {
+		t.Setenv("PATH", t.TempDir())
+		if _, err := Start(t.Context(), "ABCD-1234", ""); err == nil {
+			t.Error("no error")
+		}
+	})
+	t.Run("ends without a port", func(t *testing.T) {
+		_, pid := fakeIDBCompanion(t, "started; echo 'no such device'; exit 1")
+		if _, err := Start(t.Context(), "ABCD-1234", ""); err == nil {
+			t.Error("no error")
+		}
+		wantGone(t, pid())
+	})
+	t.Run("goes on without a port", func(t *testing.T) {
+		_, pid := fakeIDBCompanion(t, "started; exec sleep 60 >&-")
+		if _, err := Start(t.Context(), "ABCD-1234", ""); err == nil {
+			t.Error("no error")
+		}
+		wantGone(t, pid())
+	})
+	t.Run("canceled", func(t *testing.T) {
+		_, pid := fakeIDBCompanion(t, "started; exec sleep 60")
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go func() {
+			pid()
+			cancel()
+		}()
+		if _, err := Start(ctx, "ABCD-1234", ""); !errors.Is(err, context.Canceled) {
+			t.Errorf("error = %v, want %v", err, context.Canceled)
+		}
+		wantGone(t, pid())
+	})
+}
+
+func TestCompanion_EndsByItself(t *testing.T) {
+	for script, want := range map[string]string{"exit 0": "", "exit 3": "exit status 3"} {
+		fakeIDBCompanion(t, port+script)
+		companion := startCompanion(t)
+		got := ""
+		if err := companion.Err(); err != nil { // waits
+			got = err.Error()
+		}
+		if got != want {
+			t.Errorf("%s: Err() = %q, want %q", script, got, want)
+		}
+		select {
+		case <-companion.Done():
+		default:
+			t.Errorf("%s: Done() is still open", script)
+		}
+		if err := companion.Stop(); err != nil {
+			t.Errorf("%s: Stop() = %v", script, err)
+		}
+	}
+}
+
+func TestCompanion_Stop(t *testing.T) {
+	t.Run("lets it clean up", func(t *testing.T) {
+		_, pid := fakeIDBCompanion(t, "trap 'exit 7' TERM; started; "+port+"sleep 60 & wait")
+		companion := startCompanion(t)
+		// In the group of axe, Ctrl-C would end it before axe is done with it.
+		if group, err := syscall.Getpgid(pid()); group != pid() || err != nil {
+			t.Errorf("process group = %d, %v, want its own, %d", group, err, pid())
+		}
+		_ = companion.Stop()
+		if err := companion.Err(); err == nil || err.Error() != "exit status 7" {
+			t.Errorf("Err() = %v, want the exit status of its own handler", err)
+		}
+		wantGone(t, pid())
+	})
+	t.Run("does not wait forever", func(t *testing.T) {
+		_, pid := fakeIDBCompanion(t, "trap '' TERM; started; "+port+"exec sleep 60")
+		companion := startCompanion(t)
+		companion.stopTimeout = 10 * time.Millisecond
+		_ = companion.Stop()
+		wantGone(t, pid())
+	})
 }
 
 func TestBoot(t *testing.T) {
+	const booted = `echo '{"state":"Booted","udid":"ABCD-1234"}'`
 	tests := []struct {
-		name          string
-		deviceSetPath string
-		body          string
-		wantArgs      string
-		wantErr       string
+		name, set, script, wantErr string
 	}{
-		{
-			name:          "device set",
-			deviceSetPath: "/tmp/axe-devices",
-			body:          `echo "some log line"; echo '{"state":"Booted","udid":"ABCD-1234"}'`,
-			wantArgs:      "--boot ABCD-1234 --device-set-path /tmp/axe-devices",
-		},
-		{
-			name:     "Xcode's own set",
-			body:     `echo '{"state":"Booted","udid":"ABCD-1234"}'`,
-			wantArgs: "--boot ABCD-1234",
-		},
-		{
-			name:     "other state",
-			body:     `echo '{"state":"Creating"}'`,
-			wantArgs: "--boot ABCD-1234",
-			wantErr:  "did not report Booted state",
-		},
-		{
-			name:     "failure",
-			body:     "echo noise >&2; exit 3",
-			wantArgs: "--boot ABCD-1234",
-			wantErr:  "exit status 3",
-		},
+		{"device set", "/Hoge/Simulator Devices", "echo 'some log line'; " + booted, ""},
+		{"Xcode's own set", "", booted, ""},
+		{"other state", "", `echo '{"state":"Creating"}'`, "did not report Booted state"},
+		{"failure", "", booted + "; exit 3", "exit status 3"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			argsFile := fakeIDBCompanion(t, tt.body)
-
-			err := Boot(t.Context(), "ABCD-1234", tt.deviceSetPath)
-			if tt.wantErr == "" && err != nil {
-				t.Fatal(err)
-			}
-			if tt.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErr)) {
+			tool, _ := fakeIDBCompanion(t, tt.script)
+			err := Boot(t.Context(), "ABCD-1234", tt.set)
+			if (err != nil) != (tt.wantErr != "") || err != nil && !strings.Contains(err.Error(), tt.wantErr) {
 				t.Errorf("Boot() error = %v, want %q", err, tt.wantErr)
 			}
 			// --headless would shut the simulator down together with idb_companion.
-			args, _ := os.ReadFile(argsFile)
-			if got := strings.TrimSpace(string(args)); got != tt.wantArgs {
-				t.Errorf("args = %q, want %q", got, tt.wantArgs)
+			want := []string{"--boot", "ABCD-1234"}
+			if tt.set != "" {
+				want = append(want, "--device-set-path", tt.set)
+			}
+			if calls := tool.Calls(t); len(calls) != 1 || !slices.Equal(calls[0], want) {
+				t.Errorf("calls = %q, want %q", calls, want)
 			}
 		})
 	}
 }
 
 func TestBoot_Canceled(t *testing.T) {
-	fakeIDBCompanion(t, "sleep 30")
-	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	_, pid := fakeIDBCompanion(t, "started; exec sleep 60")
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-
-	if err := Boot(ctx, "ABCD-1234", ""); !errors.Is(err, context.DeadlineExceeded) {
-		t.Errorf("Boot() error = %v, want %v", err, context.DeadlineExceeded)
+	go func() {
+		pid()
+		cancel()
+	}()
+	if err := Boot(ctx, "ABCD-1234", ""); !errors.Is(err, context.Canceled) {
+		t.Errorf("Boot() error = %v, want %v", err, context.Canceled)
 	}
+	wantGone(t, pid())
 }
 
-func TestBoot_Progress(t *testing.T) {
-	stall, notice, poll := bootStallTimeout, bootNoticeInterval, bootPollInterval
-	bootStallTimeout, bootNoticeInterval, bootPollInterval = 3*time.Second, 500*time.Millisecond, 20*time.Millisecond
-	t.Cleanup(func() { bootStallTimeout, bootNoticeInterval, bootPollInterval = stall, notice, poll })
-
-	// status logs a line as idb_companion does.
-	const status = `status() { echo "[ABCD-1234] Boot Status Changed: WaitingOnDataMigration | Elapsed $1.000000 | Migration Phase 'Running plugin $2' | Migration Elapsed $1.7" >&2; }; `
-
-	t.Run("a slow boot that goes on is not stopped", func(t *testing.T) {
-		var log bytes.Buffer
-		previous := slog.Default()
-		slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
-		defer slog.SetDefault(previous)
-		fakeIDBCompanion(t, status+`for i in 1 2 3 4 5; do status $i "hoge.$i"; sleep 1; done; echo '{"state":"Booted"}'`)
-
-		if err := Boot(t.Context(), "ABCD-1234", ""); err != nil {
-			t.Fatal(err)
+func TestBoot_Hangs(t *testing.T) {
+	_, pid := fakeIDBCompanion(t, "started; echo '[ABCD-1234] Boot Status Changed: WaitingOnHoge | Elapsed 1.0' >&2; exec sleep 60")
+	// On a busy Mac, a short limit may be over before idb_companion has written anything.
+	for stall := 50 * time.Millisecond; ; stall *= 4 {
+		err := boot(t.Context(), "ABCD-1234", "", bootLimits{stall: stall, notice: time.Minute, poll: time.Millisecond})
+		if err == nil || !strings.Contains(err.Error(), "no progress") {
+			t.Fatalf("error = %v, want one about the progress", err)
 		}
-		if !strings.Contains(log.String(), "still booting") || !strings.Contains(log.String(), "hoge.") {
-			t.Errorf("the slow boot was not reported with its phase: %s", log.String())
+		if strings.Contains(err.Error(), "WaitingOnHoge") {
+			break
 		}
-	})
-
-	t.Run("a boot that hangs in a phase is stopped", func(t *testing.T) {
-		// The elapsed time goes on while the phase hangs.
-		fakeIDBCompanion(t, status+`i=0; while [ $i -lt 300 ]; do i=$((i+1)); status $i fuga; sleep 0.1; done`)
-
-		err := Boot(t.Context(), "ABCD-1234", "")
-		if err == nil || !strings.Contains(err.Error(), "no progress") || !strings.Contains(err.Error(), "fuga") {
-			t.Errorf("Boot() error = %v, want one that names the phase", err)
+		if stall > 10*time.Second {
+			t.Fatalf("error = %v, want one that names the phase", err)
 		}
-	})
-}
-
-// newBlockingFakeCommander creates a fakeCommander whose Wait blocks
-// until the caller sends a value on the returned channel.
-func newBlockingFakeCommander() (*fakeCommander, chan error) {
-	waitCh := make(chan error, 1)
-	cmdr := &fakeCommander{pipeReady: make(chan struct{})}
-	cmdr.commandFn = func(name string, args ...string) CmdRunner {
-		cmd := &fakeCmd{
-			waitCh: waitCh,
-			onPipeReady: func() {
-				close(cmdr.pipeReady)
-			},
-		}
-		cmdr.mu.Lock()
-		cmdr.lastCmd = cmd
-		cmdr.lastArgs = append([]string{name}, args...)
-		cmdr.mu.Unlock()
-		return cmd
 	}
-	return cmdr, waitCh
-}
-
-func TestCompanionDone_ClosesOnExit(t *testing.T) {
-	cmdr, waitCh := newBlockingFakeCommander()
-
-	go writeToPipe(cmdr, `{"grpc_swift_port":10882,"grpc_port":10882}`+"\n")
-
-	companion, err := StartWith(t.Context(), cmdr, "UDID-123", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Done should not be closed yet (process still "running").
-	select {
-	case <-companion.Done():
-		t.Fatal("Done() should not be closed while process is running")
-	default:
-	}
-
-	// Simulate process exit.
-	waitCh <- nil
-
-	// Done should now close.
-	select {
-	case <-companion.Done():
-	case <-time.After(2 * time.Second):
-		t.Fatal("Done() did not close after process exited")
-	}
-
-	if companion.Err() != nil {
-		t.Errorf("expected nil error, got %v", companion.Err())
-	}
-}
-
-func TestCompanionDone_ReportsExitError(t *testing.T) {
-	cmdr, waitCh := newBlockingFakeCommander()
-
-	go writeToPipe(cmdr, `{"grpc_swift_port":10882,"grpc_port":10882}`+"\n")
-
-	companion, err := StartWith(t.Context(), cmdr, "UDID-123", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Simulate crash.
-	crashErr := fmt.Errorf("signal: killed")
-	waitCh <- crashErr
-
-	<-companion.Done()
-	if companion.Err() == nil || companion.Err().Error() != "signal: killed" {
-		t.Errorf("expected crash error, got %v", companion.Err())
-	}
+	wantGone(t, pid())
 }

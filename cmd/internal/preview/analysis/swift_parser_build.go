@@ -109,12 +109,22 @@ func downloadSwiftBinary(product string) (string, error) {
 	if Version == "" || Version == "dev" {
 		return "", fmt.Errorf("no release version available")
 	}
+	releaseURL := fmt.Sprintf("https://github.com/%s/releases/download/%s", githubRepo, Version)
+	return downloadReleaseBinary(product, releaseURL, filepath.Join(swiftCacheRoot(), swiftReleasesDirName, Version))
+}
 
+// swiftCacheRoot returns the directory of the helper cache, see swift_parser_cache.go.
+func swiftCacheRoot() string {
 	cacheDir, err := os.UserCacheDir()
 	if err != nil {
 		cacheDir = filepath.Join(os.Getenv("HOME"), "Library", "Caches")
 	}
-	binDir := filepath.Join(cacheDir, "axe", "swift-analysis", swiftReleasesDirName, Version)
+	return filepath.Join(cacheDir, "axe", "swift-analysis")
+}
+
+// downloadReleaseBinary returns the binary of the release at releaseURL. It is downloaded to
+// binDir, unless it is there already.
+func downloadReleaseBinary(product, releaseURL, binDir string) (string, error) {
 	binPath := filepath.Join(binDir, product)
 
 	// Return cached download if present.
@@ -130,8 +140,8 @@ func downloadSwiftBinary(product string) (string, error) {
 		_ = os.Remove(checksumSidecarPath(binPath))
 	}
 
-	arch := runtime.GOARCH
-	url := fmt.Sprintf("https://github.com/%s/releases/download/%s/%s-darwin-%s", githubRepo, Version, product, arch)
+	binaryName := fmt.Sprintf("%s-darwin-%s", product, runtime.GOARCH)
+	url := releaseURL + "/" + binaryName
 
 	slog.Debug("Downloading Swift binary from GitHub Releases", "product", product, "url", url)
 	fmt.Fprintf(os.Stderr, "Downloading %s...\n", product)
@@ -144,7 +154,7 @@ func downloadSwiftBinary(product string) (string, error) {
 		return "", fmt.Errorf("creating request: %w", err)
 	}
 
-	resp, err := http.DefaultClient.Do(req) //nolint:gosec // URL is constructed from a hardcoded GitHub repo constant
+	resp, err := http.DefaultClient.Do(req) //nolint:gosec // the caller constructs the URL from a constant
 	if err != nil {
 		return "", fmt.Errorf("downloading %s: %w", product, err)
 	}
@@ -180,18 +190,17 @@ func downloadSwiftBinary(product string) (string, error) {
 	}
 
 	// Verify checksum against checksums.txt from the same release.
-	binaryName := fmt.Sprintf("%s-darwin-%s", product, arch)
 	actualHash := hex.EncodeToString(hasher.Sum(nil))
-	if err := verifyChecksum(ctx, binaryName, actualHash); err != nil {
+	if err := verifyChecksum(ctx, releaseURL, binaryName, actualHash); err != nil {
 		return "", err
 	}
 
+	// The checksum comes first: another axe process deletes a binary that has none.
+	if err := os.WriteFile(checksumSidecarPath(binPath), []byte(actualHash+"\n"), 0o600); err != nil {
+		return "", fmt.Errorf("writing checksum sidecar: %w", err)
+	}
 	if err := os.Rename(tmpPath, binPath); err != nil {
 		return "", fmt.Errorf("renaming to %s: %w", binPath, err)
-	}
-	if err := os.WriteFile(checksumSidecarPath(binPath), []byte(actualHash+"\n"), 0o600); err != nil {
-		_ = os.Remove(binPath)
-		return "", fmt.Errorf("writing checksum sidecar: %w", err)
 	}
 
 	slog.Debug("Downloaded Swift binary", "product", product, "path", binPath)
@@ -228,15 +237,13 @@ func verifyCachedBinaryHash(binPath string) (bool, error) {
 
 // verifyChecksum downloads checksums.txt from the GitHub release and verifies
 // that the binary hash matches. Skips verification for old releases without checksums.txt.
-func verifyChecksum(ctx context.Context, binaryName, actualHash string) error {
-	checksumsURL := fmt.Sprintf("https://github.com/%s/releases/download/%s/checksums.txt", githubRepo, Version)
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, checksumsURL, nil)
+func verifyChecksum(ctx context.Context, releaseURL, binaryName, actualHash string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, releaseURL+"/checksums.txt", nil)
 	if err != nil {
 		return fmt.Errorf("checksum verification failed: %w", err)
 	}
 
-	resp, err := http.DefaultClient.Do(req) //nolint:gosec // URL is constructed from a hardcoded GitHub repo constant
+	resp, err := http.DefaultClient.Do(req) //nolint:gosec // the caller constructs the URL from a constant
 	if err != nil {
 		return fmt.Errorf("checksum verification failed: %w", err)
 	}
@@ -244,7 +251,7 @@ func verifyChecksum(ctx context.Context, binaryName, actualHash string) error {
 
 	if resp.StatusCode == http.StatusNotFound {
 		// Old releases without checksums.txt: skip verification with a warning.
-		slog.Warn("checksums.txt not found for this release, skipping verification", "version", Version)
+		slog.Warn("checksums.txt not found for this release, skipping verification", "release", releaseURL)
 		return nil
 	}
 	if resp.StatusCode != http.StatusOK {
@@ -331,11 +338,7 @@ func buildSwiftAnalysisProduct(product string) (string, error) {
 
 	cacheKey := fmt.Sprintf("%x", h.Sum(nil))
 
-	cacheDir, err := os.UserCacheDir()
-	if err != nil {
-		cacheDir = filepath.Join(os.Getenv("HOME"), "Library", "Caches")
-	}
-	binDir := filepath.Join(cacheDir, "axe", "swift-analysis", cacheKey)
+	binDir := filepath.Join(swiftCacheRoot(), cacheKey)
 	binPath := filepath.Join(binDir, product)
 
 	// Protect this version from removal by other axe processes. Taken before

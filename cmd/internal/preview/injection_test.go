@@ -116,10 +116,10 @@ func injectionCases(t *testing.T, live bool, test func(t *testing.T, rules *neth
 }
 
 func TestSessionLaunchInjectsNetworkRules(t *testing.T) {
+	t.Parallel()
 	injectionCases(t, false, func(t *testing.T, rules *nethook.Rules, check func(*testing.T, map[string]string)) {
 		dir := t.TempDir()
 		pc, bs, copier := setupSimRuntimeStreamTestProject(t, dir)
-		removeProjectCache(t, pc)
 		runtime := newFakeSimRuntimeManager()
 		sess, err := NewPreviewSession(t.Context(), SessionConfig{
 			PC:             pc,
@@ -127,7 +127,6 @@ func TestSessionLaunchInjectsNetworkRules(t *testing.T) {
 			Preparer:       sessionPreparer(t, pc, filepath.Join(dir, "build"), bs),
 			NetworkRules:   rules,
 			Toolchain:      &sessionToolchainRunner{sdkPathResult: "/fake/sdk"},
-			AppRunner:      &fakeAppRunner{},
 			Copier:         copier,
 			RuntimeManager: runtime,
 		})
@@ -154,12 +153,14 @@ func TestSessionLaunchInjectsNetworkRules(t *testing.T) {
 }
 
 func TestServeLaunchInjectsNetworkRules(t *testing.T) {
+	t.Parallel()
 	injectionCases(t, true, func(t *testing.T, rules *nethook.Rules, check func(*testing.T, map[string]string)) {
 		check(t, serveOneStream(t, hooks{rules: rules})[0].env)
 	})
 }
 
 func TestServeStartsAStreamWithTheRulesOfThatMoment(t *testing.T) {
+	t.Parallel()
 	path, rules := writeTestRules(t, "https://hoge.invalid/at-start")
 	rewriteTestRules(t, path, "https://hoge.invalid/later")
 
@@ -169,6 +170,7 @@ func TestServeStartsAStreamWithTheRulesOfThatMoment(t *testing.T) {
 }
 
 func TestServeKeepsTheThunkWhenTheRulesChange(t *testing.T) {
+	t.Parallel()
 	path, rules := writeTestRules(t, "https://hoge.invalid/one")
 	launches := serveOneStream(t, hooks{rules: rules}, func() { rewriteTestRules(t, path, "https://hoge.invalid/two") })
 
@@ -183,7 +185,6 @@ func serveOneStream(t *testing.T, h hooks, edits ...func()) []runtimeLaunchCall 
 	t.Helper()
 	dir := t.TempDir()
 	pc, _, copier := setupSimRuntimeStreamTestProject(t, dir)
-	removeProjectCache(t, pc)
 	source := writeFixtureFile(t, dir, "HogeView.swift", injectionTestSource)
 	projectDirs, err := build.NewProjectDirs(pc.PrimaryPath())
 	if err != nil {
@@ -221,14 +222,14 @@ func serveFile(t *testing.T, pc ProjectConfig, source string, h hooks, br BuildR
 	in, commands := io.Pipe()
 	served := make(chan error, 1)
 	go func() {
-		served <- runServeWithDeps(t.Context(), pc, h.rules, h.values, false, 32, 0, serveDeps{
+		served <- runServeWithDeps(t.Context(), pc, h.rules, h.values, false, 32, 0, serviceDeps{
 			in:  in,
 			out: &syncBuffer{},
-			runners: func() (BuildRunner, ToolchainRunner, AppRunner, FileCopier, SourceLister) {
-				return br, &sessionToolchainRunner{sdkPathResult: "/fake/sdk"}, &fakeAppRunner{}, copier, &errSourceLister{}
+			runners: func() (BuildRunner, ToolchainRunner, FileCopier, SourceLister) {
+				return br, &sessionToolchainRunner{sdkPathResult: "/fake/sdk"}, copier, &errSourceLister{}
 			},
 			newRuntime: func(context.Context, string) (simruntime.Manager, error) { return runtime, nil },
-			newWatcher: defaultServeDeps(nil).newWatcher,
+			newWatcher: defaultServiceDeps(nil).newWatcher,
 		})
 	}()
 	command := fmt.Sprintf(`{"streamId":"a","addStream":{"file":%q,"deviceType":"iPhone-16-Pro","runtime":"iOS-18-2"}}`, source)
@@ -264,10 +265,10 @@ func loadTestValues(t *testing.T, value string) (string, *storehook.Values) {
 }
 
 func TestSessionStoresValuesAtEveryLaunch(t *testing.T) {
+	t.Parallel()
 	_, values := loadTestValues(t, "signed in")
 	dir := t.TempDir()
 	pc, bs, copier := setupSimRuntimeStreamTestProject(t, dir)
-	removeProjectCache(t, pc)
 	runtime := newFakeSimRuntimeManager()
 	sess, err := NewPreviewSession(t.Context(), SessionConfig{
 		PC:             pc,
@@ -275,7 +276,6 @@ func TestSessionStoresValuesAtEveryLaunch(t *testing.T) {
 		Preparer:       sessionPreparer(t, pc, filepath.Join(dir, "build"), bs),
 		StoredValues:   values,
 		Toolchain:      &sessionToolchainRunner{sdkPathResult: "/fake/sdk"},
-		AppRunner:      &fakeAppRunner{},
 		Copier:         copier,
 		RuntimeManager: runtime,
 	})
@@ -310,6 +310,7 @@ func TestSessionStoresValuesAtEveryLaunch(t *testing.T) {
 }
 
 func TestCheckValues(t *testing.T) {
+	t.Parallel()
 	answer := func(content string) func(net.Conn) {
 		return func(conn net.Conn) {
 			_, _ = io.Copy(io.Discard, conn)
@@ -372,6 +373,7 @@ func assertNoCopyOfValues(t *testing.T, launch runtimeLaunchCall) {
 
 // A relaunch must not undo what the user has changed in the meantime.
 func TestServeStoresValuesOnlyAtTheFirstLaunch(t *testing.T) {
+	t.Parallel()
 	rulesPath, rules := writeTestRules(t, "https://hoge.invalid/one")
 	valuesPath, values := loadTestValues(t, "at the start of serve")
 	writeTestValues(t, valuesPath, "at the start of the stream")
@@ -392,6 +394,7 @@ func TestServeStoresValuesOnlyAtTheFirstLaunch(t *testing.T) {
 }
 
 func TestServeShowsAPreviewDespiteAMistakeInTheValues(t *testing.T) {
+	t.Parallel()
 	path, values := loadTestValues(t, "valid")
 	if err := os.WriteFile(path, []byte(`{"defaults": [{}]}`), 0o600); err != nil {
 		t.Fatal(err)
@@ -403,6 +406,7 @@ func TestServeShowsAPreviewDespiteAMistakeInTheValues(t *testing.T) {
 
 // The stream loop is entered directly, because only the relaunch matters here.
 func TestRelaunchAfterRebuildInjectsNetworkRules(t *testing.T) {
+	t.Parallel()
 	injectionCases(t, true, func(t *testing.T, rules *nethook.Rules, check func(*testing.T, map[string]string)) {
 		s, sm, bs, runtime := launchedStream(t, rules)
 		startFakeWatchSocket(t, s.dirs.Socket)
@@ -421,6 +425,7 @@ func TestRelaunchAfterRebuildInjectsNetworkRules(t *testing.T) {
 
 // Each loop follows the file by itself, so all are run.
 func TestChangedRulesRelaunchThePreview(t *testing.T) {
+	t.Parallel()
 	loops := map[string]func(ctx context.Context, s *stream, sm *StreamManager, bs *build.Settings) error{
 		"serve": func(ctx context.Context, s *stream, sm *StreamManager, bs *build.Settings) error {
 			return runStreamLoop(ctx, s, sm, bs, nil)
@@ -428,7 +433,7 @@ func TestChangedRulesRelaunchThePreview(t *testing.T) {
 		"watch": func(ctx context.Context, s *stream, sm *StreamManager, bs *build.Settings) error {
 			wctx := watchContext{device: s.deviceUDID, injection: s.injection, networkRules: s.networkRules,
 				toolchain: sm.toolchain, app: s.appRunner, copier: sm.copier, sources: sm.sources}
-			return runWatcher(ctx, s.file, sm.pc, bs, s.dirs, wctx, s.ws, nil, nil, nil)
+			return runWatcher(ctx, s.file, sm.pc, bs, s.dirs, wctx, s.ws, strings.NewReader(""), defaultServiceDeps(nil).newWatcher, nil)
 		},
 	}
 	for name, loop := range loops {
@@ -479,6 +484,7 @@ func TestChangedRulesRelaunchThePreview(t *testing.T) {
 }
 
 func TestChangedRulesKeepTheThunkOfTheLastRebuild(t *testing.T) {
+	t.Parallel()
 	path, rules := writeTestRules(t, "https://hoge.invalid/one")
 	s, sm, bs, runtime := launchedStream(t, rules)
 	startFakeWatchSocket(t, s.dirs.Socket)
@@ -502,6 +508,7 @@ func TestChangedRulesKeepTheThunkOfTheLastRebuild(t *testing.T) {
 }
 
 func TestChangedRulesAfterARebuildThatCouldNotLaunch(t *testing.T) {
+	t.Parallel()
 	path, rules := writeTestRules(t, "https://hoge.invalid/one")
 	s, sm, bs, runtime := launchedStream(t, rules)
 	startFakeWatchSocket(t, s.dirs.Socket)
@@ -536,6 +543,7 @@ func TestChangedRulesAfterARebuildThatCouldNotLaunch(t *testing.T) {
 
 // The installed app is still the old one, so the thunk from before still fits it.
 func TestThunkAfterAFailedDeploy(t *testing.T) {
+	t.Parallel()
 	s, _, bs, runtime := launchedStream(t, nil)
 	before := s.ws.thunkDylib
 	runtime.failLaunches = 1
@@ -550,6 +558,7 @@ func TestThunkAfterAFailedDeploy(t *testing.T) {
 }
 
 func TestChangedRulesSurviveAFailedLaunch(t *testing.T) {
+	t.Parallel()
 	path, rules := writeTestRules(t, "https://hoge.invalid/one")
 	s, sm, bs, runtime := launchedStream(t, rules)
 	startFakeWatchSocket(t, s.dirs.Socket)
@@ -573,15 +582,14 @@ func launchedStream(t *testing.T, rules *nethook.Rules) (*stream, *StreamManager
 	t.Helper()
 	dir := t.TempDir()
 	pc, bs, copier := setupSimRuntimeStreamTestProject(t, dir)
-	removeProjectCache(t, pc)
 	runtime := newFakeSimRuntimeManager()
 	session, err := runtime.CreateSession(t.Context(), simruntime.CreateSessionRequest{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	toolchain := &sessionToolchainRunner{sdkPathResult: "/fake/sdk"}
-	sm := NewRuntimeStreamManager(runtime, protocol.NewEventWriter(&syncBuffer{}), pc, "", nil,
-		&buildLog{}, &fakeBuildRunner{}, toolchain, &fakeAppRunner{}, copier, &errSourceLister{}, false, 32, 0)
+	sm := newStreamManager(runtime, protocol.NewEventWriter(&syncBuffer{}), pc, "", nil,
+		&buildLog{}, &fakeBuildRunner{}, toolchain, copier, &errSourceLister{}, false, 32, 0)
 
 	s := newTestStream("a")
 	s.file = writeFixtureFile(t, dir, "HogeView.swift", injectionTestSource)
@@ -597,16 +605,6 @@ func launchedStream(t *testing.T, rules *nethook.Rules) (*stream, *StreamManager
 		t.Fatal(err)
 	}
 	return s, sm, bs, runtime
-}
-
-// removeProjectCache deletes what the test writes to the user's cache directory.
-func removeProjectCache(t *testing.T, pc ProjectConfig) {
-	t.Helper()
-	dirs, err := build.NewProjectDirs(pc.PrimaryPath())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dirs.Root) })
 }
 
 func waitForLaunches(t *testing.T, runtime *fakeSimRuntimeManager, n int) {

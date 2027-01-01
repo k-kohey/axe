@@ -55,29 +55,6 @@ func (h *simRuntimeInputHandler) HandleInput(ctx context.Context, input *pb.Inpu
 	}
 }
 
-func (h *simRuntimeInputHandler) HandleTap(ctx context.Context, x, y float64) {
-	if h == nil {
-		return
-	}
-	h.sendRuntimeInput(ctx, simruntime.InputEvent{TouchDown: &simruntime.Point{X: x, Y: y}})
-	h.sendRuntimeInput(ctx, simruntime.InputEvent{TouchUp: &simruntime.Point{X: x, Y: y}})
-}
-
-func (h *simRuntimeInputHandler) HandleSwipe(ctx context.Context, startX, startY, endX, endY, _ float64) {
-	if h == nil {
-		return
-	}
-	h.sendRuntimeInput(ctx, simruntime.InputEvent{TouchDown: &simruntime.Point{X: startX, Y: startY}})
-	h.sendRuntimeInput(ctx, simruntime.InputEvent{TouchMove: &simruntime.Point{X: endX, Y: endY}})
-	h.sendRuntimeInput(ctx, simruntime.InputEvent{TouchUp: &simruntime.Point{X: endX, Y: endY}})
-}
-
-func (h *simRuntimeInputHandler) sendRuntimeInput(ctx context.Context, input simruntime.InputEvent) {
-	if err := h.manager.SendInput(ctx, h.sessionID, input); err != nil {
-		slog.Warn("simruntime input failed", "sessionId", h.sessionID, "err", err)
-	}
-}
-
 func inputToRuntimeEvent(input *pb.Input) simruntime.InputEvent {
 	switch {
 	case input.GetTouchDown() != nil:
@@ -105,7 +82,7 @@ func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream
 
 	// Fail before the slow boot and build if there is nothing to preview.
 	if _, err := analysis.FindPreview(s.file, initialSelector); err != nil {
-		s.sendStopped(sm.ew, "build_error", err.Error(), "")
+		s.sendFailed(ctx, sm.ew, "build_error", err.Error(), "")
 		return
 	}
 
@@ -115,7 +92,7 @@ func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream
 		Runtime:    s.runtime,
 	})
 	if err != nil {
-		s.sendStopped(sm.ew, "resource_error", fmt.Sprintf("creating simruntime session: %v", err), "")
+		s.sendFailed(ctx, sm.ew, "resource_error", fmt.Sprintf("creating simruntime session: %v", err), "")
 		return
 	}
 	s.runtimeSessionID = info.ID
@@ -125,7 +102,7 @@ func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream
 
 	dirs, err := newPreviewDirs(sm.pc.PrimaryPath(), info.DeviceUDID)
 	if err != nil {
-		s.sendStopped(sm.ew, "resource_error", err.Error(), "")
+		s.sendFailed(ctx, sm.ew, "resource_error", err.Error(), "")
 		return
 	}
 	s.dirs = dirs
@@ -133,7 +110,7 @@ func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream
 	sm.builds.expect(s.file)
 	prepared, err := sm.preparer.Prepare(ctx)
 	if err != nil {
-		s.sendStopped(sm.ew, "build_error", "Build failed", err.Error())
+		s.sendFailed(ctx, sm.ew, "build_error", "Build failed", err.Error())
 		return
 	}
 	bs := prepared.Settings.Clone()
@@ -145,14 +122,14 @@ func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream
 
 	thunk, err := compileLaunchThunk(ctx, sm.launchThunkConfig(s, bs, prepared.Built, sendStatus))
 	if err != nil {
-		s.sendStopped(sm.ew, "build_error", err.Error(), "")
+		s.sendFailed(ctx, sm.ew, "build_error", err.Error(), "")
 		return
 	}
 
 	sendStatus("installing")
 	terminateApp(ctx, bs, info.DeviceUDID, sm.deviceSetPath, s.appRunner)
 	if _, err := installApp(ctx, bs, s.dirs, info.DeviceUDID, sm.deviceSetPath, s.appRunner, sm.copier); err != nil {
-		s.sendStopped(sm.ew, "install_error", err.Error(), "")
+		s.sendFailed(ctx, sm.ew, "install_error", err.Error(), "")
 		return
 	}
 
@@ -171,7 +148,7 @@ func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream
 	}
 	s.injection, err = prepareInjection(ctx, s.dirs, bs.DeploymentTarget, hooks{rules: s.networkRules, values: values, live: true}, sm.toolchain)
 	if err != nil {
-		s.sendStopped(sm.ew, "build_error", err.Error(), "")
+		s.sendFailed(ctx, sm.ew, "build_error", err.Error(), "")
 		return
 	}
 
@@ -179,7 +156,7 @@ func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream
 	launched, previewErr := showPreview(ctx, bs, s.injection, thunk.dylibPath, s.dirs.Socket, info.DeviceUDID, sm.deviceSetPath, s.appRunner)
 	s.injection = s.injection.withoutValues() // a relaunch keeps what the user or the app has stored since
 	if !launched {
-		s.sendStopped(sm.ew, "runtime_error", previewErr.Error(), "")
+		s.sendFailed(ctx, sm.ew, "runtime_error", previewErr.Error(), "")
 		return
 	}
 	reportPreviewFailure(ctx, previewErr)
@@ -192,15 +169,13 @@ func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream
 		slog.Warn("Failed to send StreamStarted", "streamId", s.id, "err", err)
 	}
 
-	idbErrCh := make(chan error, 1)
-	go relaySimRuntimeVideo(ctx, sm.runtime, info.ID, sm.ew, s.id, info.DeviceUDID, s.file, idbErrCh)
-	go relaySimRuntimeEvents(ctx, sm.runtime, info.ID, idbErrCh)
+	runtimeErrCh := make(chan error, 1)
+	go relaySimRuntimeVideo(ctx, sm.runtime, info.ID, sm.ew, s.id, info.DeviceUDID, s.file, runtimeErrCh)
+	go relaySimRuntimeEvents(ctx, sm.runtime, info.ID, runtimeErrCh)
 
-	if sm.watcher != nil {
-		sm.watcher.AddListener(s.id, s.fileChangeCh)
-	}
+	sm.watcher.AddListener(s.id, s.fileChangeCh)
 
-	if err := runStreamLoop(ctx, s, sm, bs, idbErrCh); err != nil {
+	if err := runStreamLoop(ctx, s, sm, bs, runtimeErrCh); err != nil {
 		slog.Info("Stream loop exited", "streamId", s.id, "err", err)
 	}
 }
@@ -240,9 +215,6 @@ func relaySimRuntimeVideo(ctx context.Context, manager simruntime.Manager, sessi
 			if !ok {
 				reportSimRuntimeRelayError(ctx, errCh, fmt.Errorf("runtime video stream ended unexpectedly"))
 				return
-			}
-			if ew == nil {
-				continue
 			}
 			encoded := base64.StdEncoding.EncodeToString(frame.JPEG)
 			if err := ew.Send(&pb.Event{

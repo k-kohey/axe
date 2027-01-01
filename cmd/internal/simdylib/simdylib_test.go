@@ -122,6 +122,48 @@ func TestBuildReusesDylibUntilAnInputChanges(t *testing.T) {
 	}
 }
 
+func TestBuildDoesNotTrustAnIncompleteResult(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name  string
+		spoil func(dir string) error
+	}{
+		{"dylib is gone", func(dir string) error { return os.Remove(filepath.Join(dir, "hoge.dylib")) }},
+		{"another version was compiled but not signed", func(dir string) error {
+			other := source()
+			other.Code = "int fuga;"
+			_, err := simdylib.Build(context.Background(), other, dir, "17.0",
+				&fakeToolchain{sdk: "/sdk", codesignErr: errors.New("codesign failed")})
+			if err == nil {
+				return errors.New("no error from Build")
+			}
+			return nil
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := t.TempDir()
+			if _, err := simdylib.Build(context.Background(), source(), dir, "17.0", &fakeToolchain{sdk: "/sdk"}); err != nil {
+				t.Fatal(err)
+			}
+			if err := tt.spoil(dir); err != nil {
+				t.Fatal(err)
+			}
+
+			tc := &fakeToolchain{sdk: "/sdk"}
+			if _, err := simdylib.Build(context.Background(), source(), dir, "17.0", tc); err != nil {
+				t.Fatal(err)
+			}
+			if len(tc.signed) != 1 {
+				t.Errorf("signed %d times, want a new build", len(tc.signed))
+			}
+		})
+	}
+}
+
 func TestBuildReportsWhichStepFailed(t *testing.T) {
 	t.Parallel()
 

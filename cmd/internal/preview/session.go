@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/k-kohey/axe/internal/nethook"
-	"github.com/k-kohey/axe/internal/platform"
 	"github.com/k-kohey/axe/internal/preview/build"
 	"github.com/k-kohey/axe/internal/preview/codegen"
 	"github.com/k-kohey/axe/internal/preview/runner"
@@ -31,13 +30,11 @@ type SessionConfig struct {
 	ReuseBuild       bool
 	NetworkRules     *nethook.Rules    // nil leaves the app's network traffic alone
 	StoredValues     *storehook.Values // every launch of the app starts with them; nil leaves alone what is stored
-	Reuse            *platform.Reuse   // nil starts with a fresh simulator; ignored if RuntimeManager is set
 
 	BuildRunner    BuildRunner
 	Toolchain      ToolchainRunner
-	AppRunner      AppRunner
 	Copier         FileCopier
-	RuntimeManager simruntime.Manager
+	RuntimeManager simruntime.Manager // the caller shuts it down after the session is closed
 }
 
 // CaptureRequest describes a single preview capture within an existing session.
@@ -55,13 +52,12 @@ type CaptureRequest struct {
 // concurrently on the same session. Each parallel worker should create its
 // own session.
 type PreviewSession struct {
-	cfg         SessionConfig
-	dirs        previewDirs
-	bs          *build.Settings
-	injection   injection
-	runtime     simruntime.Manager
-	sessionID   string
-	ownsRuntime bool
+	cfg       SessionConfig
+	dirs      previewDirs
+	bs        *build.Settings
+	injection injection
+	runtime   simruntime.Manager
+	sessionID string
 
 	// Hot-reload state (mutable, not goroutine-safe).
 	reloadCounter int  // incremented after each successful reload/launch
@@ -70,23 +66,7 @@ type PreviewSession struct {
 
 // NewPreviewSession creates a PreviewSession by running Build and Boot in parallel,
 // then installing the app and preparing the injected libraries.
-func NewPreviewSession(ctx context.Context, cfg SessionConfig) (*PreviewSession, error) {
-	runtime := cfg.RuntimeManager
-	ownsRuntime := false
-	if runtime == nil {
-		var err error
-		runtime, err = simruntime.New(
-			ctx,
-			simruntime.WithDeviceSetPath(cfg.DeviceSetPath),
-			simruntime.WithSkipOrphanCleanup(cfg.DeviceSetPath == ""),
-			simruntime.WithReuse(cfg.Reuse),
-		)
-		if err != nil {
-			return nil, fmt.Errorf("creating simulator runtime: %w", err)
-		}
-		ownsRuntime = true
-	}
-
+func NewPreviewSession(ctx context.Context, cfg SessionConfig) (_ *PreviewSession, err error) {
 	projDirs, err := build.NewProjectDirs(cfg.PC.PrimaryPath())
 	if err != nil {
 		return nil, fmt.Errorf("preview project dirs: %w", err)
@@ -120,62 +100,49 @@ func NewPreviewSession(ctx context.Context, cfg SessionConfig) (*PreviewSession,
 			NoHeadless: cfg.NoHeadless || cfg.IsExternalDevice,
 		}
 		var createErr error
-		info, createErr = runtime.CreateSession(gctx, req)
+		info, createErr = cfg.RuntimeManager.CreateSession(gctx, req)
 		if createErr != nil {
 			return fmt.Errorf("creating simulator session: %w", createErr)
 		}
 		return nil
 	})
 
-	if err := g.Wait(); err != nil {
-		if info != nil {
-			_ = runtime.StopSession(context.Background(), info.ID)
+	err = g.Wait()
+	defer func() {
+		if err != nil && info != nil {
+			_ = cfg.RuntimeManager.StopSession(context.Background(), info.ID)
 		}
-		if ownsRuntime {
-			runtime.Shutdown(context.Background())
-		}
+	}()
+	if err != nil {
 		return nil, err
 	}
 
 	dirs, err := newPreviewDirs(cfg.PC.PrimaryPath(), info.DeviceUDID)
 	if err != nil {
-		_ = runtime.StopSession(context.Background(), info.ID)
-		if ownsRuntime {
-			runtime.Shutdown(context.Background())
-		}
 		return nil, fmt.Errorf("preview dirs: %w", err)
 	}
 
 	// Sequential: Install + injected libraries (requires both Build result and Boot completion)
-	appRunner := newSimRuntimeAppRunner(runtime, info.ID)
+	appRunner := newSimRuntimeAppRunner(cfg.RuntimeManager, info.ID)
 	terminateApp(ctx, bs, info.DeviceUDID, cfg.DeviceSetPath, appRunner)
 
 	if _, err := installApp(ctx, bs, dirs, info.DeviceUDID, cfg.DeviceSetPath, appRunner, cfg.Copier); err != nil {
-		_ = runtime.StopSession(context.Background(), info.ID)
-		if ownsRuntime {
-			runtime.Shutdown(context.Background())
-		}
 		return nil, fmt.Errorf("install: %w", err)
 	}
 
 	inj, err := prepareInjection(ctx, dirs, bs.DeploymentTarget, hooks{rules: cfg.NetworkRules, values: cfg.StoredValues}, cfg.Toolchain)
 	if err != nil {
-		_ = runtime.StopSession(context.Background(), info.ID)
-		if ownsRuntime {
-			runtime.Shutdown(context.Background())
-		}
 		return nil, fmt.Errorf("prepare injection: %w", err)
 	}
 
 	cfg.DeviceUDID = info.DeviceUDID
 	return &PreviewSession{
-		cfg:         cfg,
-		dirs:        dirs,
-		bs:          bs,
-		injection:   inj,
-		runtime:     runtime,
-		sessionID:   info.ID,
-		ownsRuntime: ownsRuntime,
+		cfg:       cfg,
+		dirs:      dirs,
+		bs:        bs,
+		injection: inj,
+		runtime:   cfg.RuntimeManager,
+		sessionID: info.ID,
 	}, nil
 }
 
@@ -334,20 +301,14 @@ func (s *PreviewSession) Close() {
 	removeSocket(s.dirs.Storage)
 	s.injection = s.injection.withoutValues()
 
-	if s.runtime != nil && s.sessionID != "" {
-		if err := s.runtime.StopSession(cleanupCtx, s.sessionID); err != nil {
-			slog.Debug("Failed to stop preview runtime session", "sessionId", s.sessionID, "err", err)
-		}
-	}
-
-	if s.ownsRuntime && s.runtime != nil {
-		s.runtime.Shutdown(cleanupCtx)
+	if err := s.runtime.StopSession(cleanupCtx, s.sessionID); err != nil {
+		slog.Debug("Failed to stop preview runtime session", "sessionId", s.sessionID, "err", err)
 	}
 }
 
 // DefaultSessionRunners returns the production implementations of runner interfaces
 // for use with SessionConfig. This keeps the report package from directly
 // depending on the runner package.
-func DefaultSessionRunners() (BuildRunner, ToolchainRunner, AppRunner, FileCopier) {
-	return build.NewRunner(), &runner.Toolchain{}, &runner.App{}, &runner.FileCopy{}
+func DefaultSessionRunners() (BuildRunner, ToolchainRunner, FileCopier) {
+	return build.NewRunner(), &runner.Toolchain{}, &runner.FileCopy{}
 }

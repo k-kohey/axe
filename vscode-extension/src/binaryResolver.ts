@@ -6,19 +6,9 @@ import * as vscode from "vscode";
 import { runInstallScript } from "./installScript";
 import { checkCliVersion, type VersionCheckDeps } from "./versionCheck";
 
-/** Default install location used by install.sh */
-const DEFAULT_INSTALL_DIR = path.join(os.homedir(), ".local", "bin");
-
 export interface BinaryResolverDeps {
 	which?: (command: string) => Promise<string | null>;
-	showPrompt?: (
-		message: string,
-		...items: string[]
-	) => Thenable<string | undefined>;
-	openSettings?: (settingId: string) => Promise<void>;
-	createTerminal?: (name: string) => vscode.Terminal;
 	versionCheck?: VersionCheckDeps;
-	waitForTerminalClose?: (terminal: vscode.Terminal) => Promise<void>;
 }
 
 function defaultWhich(command: string): Promise<string | null> {
@@ -31,10 +21,9 @@ function defaultWhich(command: string): Promise<string | null> {
 					return;
 				}
 			}
-			// Fallback: check the default install location (~/.local/bin).
-			// `which` uses the Node.js process PATH which may not include
-			// the directory where install.sh places the binary.
-			const fallbackPath = path.join(DEFAULT_INSTALL_DIR, command);
+			// Fallback: check the default install location of install.sh.
+			// `which` uses the Node.js process PATH which may not include it.
+			const fallbackPath = path.join(os.homedir(), ".local", "bin", command);
 			fs.access(fallbackPath, fs.constants.X_OK, (accessErr) => {
 				resolve(accessErr ? null : fallbackPath);
 			});
@@ -42,7 +31,7 @@ function defaultWhich(command: string): Promise<string | null> {
 	});
 }
 
-function defaultWaitForTerminalClose(terminal: vscode.Terminal): Promise<void> {
+function waitForTerminalClose(terminal: vscode.Terminal): Promise<void> {
 	return new Promise((resolve) => {
 		const disposable = vscode.window.onDidCloseTerminal((t) => {
 			if (t === terminal) {
@@ -57,13 +46,6 @@ function defaultWaitForTerminalClose(terminal: vscode.Terminal): Promise<void> {
 const INSTALL_RETRY_INTERVAL_MS = 90 * 1000; // 1.5 minutes
 /** Maximum number of times to retry `which` after running the install script. */
 const MAX_INSTALL_RETRIES = 3;
-
-async function defaultOpenSettings(settingId: string): Promise<void> {
-	await vscode.commands.executeCommand(
-		"workbench.action.openSettings",
-		settingId,
-	);
-}
 
 /**
  * Thrown when the user has initiated an action (install / configure) that
@@ -86,16 +68,7 @@ export class BinaryResolver {
 	constructor(deps?: BinaryResolverDeps) {
 		this.deps = {
 			which: deps?.which ?? defaultWhich,
-			showPrompt:
-				deps?.showPrompt ??
-				((msg, ...items) =>
-					vscode.window.showInformationMessage(msg, ...items)),
-			openSettings: deps?.openSettings ?? defaultOpenSettings,
-			createTerminal:
-				deps?.createTerminal ?? ((name) => vscode.window.createTerminal(name)),
 			versionCheck: deps?.versionCheck ?? {},
-			waitForTerminalClose:
-				deps?.waitForTerminalClose ?? defaultWaitForTerminalClose,
 		};
 	}
 
@@ -132,7 +105,7 @@ export class BinaryResolver {
 	private async doResolve(): Promise<string> {
 		// 1. Check explicit setting
 		const cfg = vscode.workspace.getConfiguration("axe");
-		const configured = cfg.get<string>("executablePath", "axe");
+		const configured = cfg.get<string>("executablePath") || "axe";
 		if (configured !== "axe") {
 			// Fire-and-forget: version check runs in the background so it never
 			// blocks binary resolution. Warnings are shown asynchronously.
@@ -149,24 +122,28 @@ export class BinaryResolver {
 		}
 
 		// 3. Prompt to install
-		const choice = await this.deps.showPrompt(
+		const choice = await vscode.window.showInformationMessage(
 			"axe CLI was not found. Install it?",
 			"Run Install Script",
 			"Configure Path",
 		);
 
 		if (choice === "Run Install Script") {
-			const terminal = runInstallScript(this.deps.createTerminal);
-			const terminalClosed = this.deps.waitForTerminalClose(terminal);
+			const terminal = runInstallScript();
+			const terminalClosed = waitForTerminalClose(terminal);
 
 			// Retry `which` up to MAX_INSTALL_RETRIES times, waiting
 			// INSTALL_RETRY_INTERVAL_MS between each attempt. If the terminal
 			// closes early the interval resolves immediately on subsequent iterations.
 			for (let i = 0; i < MAX_INSTALL_RETRIES; i++) {
+				let timer: NodeJS.Timeout | undefined;
 				await Promise.race([
 					terminalClosed,
-					new Promise<void>((r) => setTimeout(r, INSTALL_RETRY_INTERVAL_MS)),
+					new Promise<void>((r) => {
+						timer = setTimeout(r, INSTALL_RETRY_INTERVAL_MS);
+					}),
 				]);
+				clearTimeout(timer);
 
 				const retryPath = await this.deps.which("axe");
 				if (retryPath) {
@@ -182,7 +159,10 @@ export class BinaryResolver {
 		}
 
 		if (choice === "Configure Path") {
-			await this.deps.openSettings("axe.executablePath");
+			await vscode.commands.executeCommand(
+				"workbench.action.openSettings",
+				"axe.executablePath",
+			);
 			throw new UserActionPendingError("axe binary not available");
 		}
 

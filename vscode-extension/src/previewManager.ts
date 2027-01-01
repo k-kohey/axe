@@ -6,12 +6,15 @@ import {
 	buildArgs,
 	getConfig as defaultGetConfig,
 } from "./config";
-import { type Command, serializeCommand } from "./protocol";
+import { type Command, type Input, serializeCommand } from "./protocol";
+import type { InputMessage } from "./simulatorWebview";
 
-const KILL_TIMEOUT_MS = 3000;
+// Longer than axe takes to shut down its simulators. Killed before that, it would leave them running.
+const KILL_TIMEOUT_MS = 60_000;
 
 export interface AxeProcess {
-	killed: boolean;
+	/** Undefined if the process could not be started. */
+	pid?: number;
 	stdin: NodeJS.WritableStream | null;
 	stdout: NodeJS.ReadableStream | null;
 	stderr: NodeJS.ReadableStream | null;
@@ -44,12 +47,6 @@ export interface StatusBarLike {
 	hide(): void;
 }
 
-export interface InputMessage {
-	type: string;
-	streamId: string;
-	[key: string]: unknown;
-}
-
 export interface StreamInfo {
 	file: string;
 	deviceType: string;
@@ -61,11 +58,13 @@ export interface PreviewManagerDeps {
 	getConfig?: () => AxeConfig;
 	resolveExecutablePath?: () => Promise<string>;
 	onStdoutLine?: (line: string) => void;
-	onPreviewStop?: () => void;
+	/** Gets a description if axe ended by itself because of a failure. */
+	onPreviewStop?: (failure?: string) => void;
 }
 
 export class PreviewManager {
 	private process: AxeProcess | null = null;
+	private starting: Promise<void> | null = null;
 	private streams: Map<string, StreamInfo> = new Map();
 	private outputChannel: OutputChannel;
 	private statusBar: StatusBarLike;
@@ -73,8 +72,7 @@ export class PreviewManager {
 	private getConfigFn: () => AxeConfig;
 	private resolveExecutablePath?: () => Promise<string>;
 	private onStdoutLine?: (line: string) => void;
-	private onPreviewStop?: () => void;
-	private stdoutBuf = "";
+	private onPreviewStop?: (failure?: string) => void;
 
 	constructor(
 		outputChannel: OutputChannel,
@@ -90,69 +88,63 @@ export class PreviewManager {
 		this.onPreviewStop = deps?.onPreviewStop;
 	}
 
-	/** Add a new preview stream. Lazily spawns the axe process on first call. */
+	/**
+	 * Add a preview stream, in place of the streams in replaced. Starts the axe process if none
+	 * runs, and keeps it otherwise.
+	 */
 	async addStream(
 		streamId: string,
-		file: string,
-		deviceType: string,
-		runtime: string,
+		info: StreamInfo,
+		replaced: Iterable<string> = [],
 	): Promise<void> {
-		if (this.streams.has(streamId)) {
-			return;
+		for (const old of replaced) {
+			this.closeStream(old);
 		}
-
-		if (!this.process || this.process.killed) {
-			await this.spawnProcess();
+		this.streams.set(streamId, info);
+		try {
+			await this.ensureProcess();
+		} catch (err) {
+			this.streams.delete(streamId);
+			throw err;
 		}
-
-		this.streams.set(streamId, { file, deviceType, runtime });
-		this.sendCommand({ streamId, addStream: { file, deviceType, runtime } });
-
-		const fileName = path.basename(file);
-		this.statusBar.showRunning(fileName);
-	}
-
-	/** Remove a preview stream. Stops the process when the last stream is removed. */
-	async removeStream(streamId: string): Promise<void> {
+		// The user can remove the stream while the process starts.
 		if (!this.streams.has(streamId)) {
 			return;
 		}
-		this.sendCommand({ streamId, removeStream: {} });
-		this.streams.delete(streamId);
+		this.sendCommand({ streamId, addStream: info });
+		this.showLastFile();
+	}
 
+	/** Remove a preview stream. Stops the process when the last stream is removed. */
+	removeStream(streamId: string): void {
+		this.closeStream(streamId);
 		if (this.streams.size === 0) {
-			await this.stopPreview();
+			this.stopPreview();
+		} else {
+			this.showLastFile();
 		}
 	}
 
-	/**
-	 * Replace all existing streams with a single new stream.
-	 * Sends RemoveStream commands for old streams and AddStream for the new one
-	 * without stopping the process (avoids unnecessary restart during auto-switch).
-	 */
-	async replaceAllStreams(
-		streamId: string,
-		file: string,
-		deviceType: string,
-		runtime: string,
-	): Promise<void> {
-		// Send RemoveStream for all existing streams.
-		for (const [sid] of this.streams) {
-			this.sendCommand({ streamId: sid, removeStream: {} });
+	private closeStream(streamId: string): void {
+		if (this.streams.delete(streamId)) {
+			this.sendCommand({ streamId, removeStream: {} });
 		}
-		this.streams.clear();
+	}
 
-		// Ensure process is running.
-		if (!this.process || this.process.killed) {
-			await this.spawnProcess();
+	private showLastFile(): void {
+		for (const { file } of [...this.streams.values()].slice(-1)) {
+			this.statusBar.showRunning(path.basename(file));
 		}
+	}
 
-		// Add the new stream.
-		this.streams.set(streamId, { file, deviceType, runtime });
-		this.sendCommand({ streamId, addStream: { file, deviceType, runtime } });
-
-		const fileName = path.basename(file);
-		this.statusBar.showRunning(fileName);
+	private async ensureProcess(): Promise<void> {
+		if (this.process) {
+			return;
+		}
+		this.starting ??= this.spawnProcess().finally(() => {
+			this.starting = null;
+		});
+		await this.starting;
 	}
 
 	/** Send a nextPreview command for a specific stream. */
@@ -166,86 +158,46 @@ export class PreviewManager {
 	}
 
 	/** Stop the axe process and clear all streams. */
-	async stopPreview(): Promise<void> {
-		if (!this.process) {
+	stopPreview(): void {
+		this.streams.clear();
+		const proc = this.process;
+		if (!proc) {
 			return;
 		}
-
-		const proc = this.process;
 		this.process = null;
-		this.streams.clear();
 		this.statusBar.hide();
 		this.onPreviewStop?.();
 
-		if (proc.killed) {
-			return;
-		}
-
-		return new Promise<void>((resolve) => {
-			const killTimer = setTimeout(() => {
-				if (!proc.killed) {
-					proc.kill("SIGKILL");
-				}
-				resolve();
-			}, KILL_TIMEOUT_MS);
-
-			proc.once("exit", () => {
-				clearTimeout(killTimer);
-				resolve();
-			});
-
-			proc.kill("SIGTERM");
-		});
+		const killTimer = setTimeout(() => proc.kill("SIGKILL"), KILL_TIMEOUT_MS);
+		proc.once("exit", () => clearTimeout(killTimer));
+		proc.kill("SIGTERM");
+		// axe up to 0.0.17 ends only after it has read another command or the end of stdin.
+		proc.stdin?.end();
 	}
 
 	// sendCommand writes a protocol Command to the axe process stdin.
 	private sendCommand(cmd: Command): void {
-		if (!this.process || this.process.killed || !this.process.stdin) {
+		if (!this.process?.stdin) {
 			return;
 		}
 		this.process.stdin.write(`${serializeCommand(cmd)}\n`);
 	}
 
-	// sendInput converts a WebView InputMessage to a protocol Command and sends it.
+	/** Forward a touch or a key to the app of a stream. */
 	sendInput(msg: InputMessage): void {
-		if (!this.process || this.process.killed || !this.process.stdin) {
-			return;
-		}
-		if (!msg.streamId) {
-			return;
-		}
-		const cmd: Command = { streamId: msg.streamId };
-		switch (msg.type) {
-			case "touchDown":
-				cmd.input = { touchDown: { x: msg.x as number, y: msg.y as number } };
-				break;
-			case "touchMove":
-				cmd.input = { touchMove: { x: msg.x as number, y: msg.y as number } };
-				break;
-			case "touchUp":
-				cmd.input = { touchUp: { x: msg.x as number, y: msg.y as number } };
-				break;
-			case "text":
-				cmd.input = { text: { value: msg.value as string } };
-				break;
-			default:
-				return;
-		}
-		this.sendCommand(cmd);
+		const input: Input =
+			msg.type === "text"
+				? { text: { value: msg.value } }
+				: { [msg.type]: { x: msg.x, y: msg.y } };
+		this.sendCommand({ streamId: msg.streamId, input });
 	}
 
 	get isRunning(): boolean {
-		return this.process !== null && !this.process.killed;
-	}
-
-	get streamCount(): number {
-		return this.streams.size;
+		return this.process !== null;
 	}
 
 	dispose(): void {
-		if (this.process && !this.process.killed) {
-			this.process.kill("SIGTERM");
-		}
+		this.stopPreview();
 	}
 
 	private async spawnProcess(): Promise<void> {
@@ -253,6 +205,9 @@ export class PreviewManager {
 		const executablePath = this.resolveExecutablePath
 			? await this.resolveExecutablePath()
 			: config.executablePath;
+		if (this.streams.size === 0) {
+			return; // Everything was closed in the meantime.
+		}
 		const args = buildArgs(config);
 		const cwd = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
 
@@ -268,42 +223,52 @@ export class PreviewManager {
 			this.outputChannel.appendLine(`[axe stdin] ${err.message}`);
 		});
 
-		this.stdoutBuf = "";
-		this.process.stdout?.on("data", (data: Buffer) => {
-			if (this.onStdoutLine) {
-				this.stdoutBuf += data.toString();
-				const lines = this.stdoutBuf.split("\n");
-				this.stdoutBuf = lines.pop() ?? "";
-				for (const line of lines) {
-					this.onStdoutLine(line);
-				}
-			} else {
-				this.outputChannel.append(data.toString());
+		// setEncoding keeps characters whole that are split between two chunks.
+		let partialLine = "";
+		this.process.stdout?.setEncoding("utf8");
+		this.process.stdout?.on("data", (data: string) => {
+			const lines = (partialLine + data).split("\n");
+			partialLine = lines.pop() ?? "";
+			for (const line of lines) {
+				this.onStdoutLine?.(line);
 			}
 		});
 
-		this.process.stderr?.on("data", (data: Buffer) => {
-			this.outputChannel.append(data.toString());
-		});
-
-		this.process.on("error", (err: Error) => {
-			this.outputChannel.appendLine(`[axe error] ${err.message}`);
-			this.statusBar.showError();
+		this.process.stderr?.setEncoding("utf8");
+		this.process.stderr?.on("data", (data: string) => {
+			this.outputChannel.append(data);
 		});
 
 		const proc = this.process;
-		this.process.on("exit", (code: number | null, signal: string | null) => {
-			if (signal) {
-				this.outputChannel.appendLine(`[axe] terminated by ${signal}`);
-			} else if (code !== 0) {
-				this.outputChannel.appendLine(`[axe] exited with code ${code}`);
-				this.statusBar.showError();
+		const onEnd = (failure?: string) => {
+			if (failure) {
+				this.outputChannel.appendLine(`[axe] ${failure}`);
 			}
-			if (this.process === proc) {
-				this.process = null;
-				this.streams.clear();
+			if (this.process !== proc) {
+				return; // Stopped on purpose.
+			}
+			this.process = null;
+			this.streams.clear();
+			if (failure) {
+				this.statusBar.showError();
+			} else {
 				this.statusBar.hide();
-				this.onPreviewStop?.();
+			}
+			this.onPreviewStop?.(failure);
+		};
+
+		proc.on("error", (err: Error) => {
+			if (proc.pid === undefined) {
+				onEnd(err.message); // Node emits no "exit" then.
+			} else {
+				this.outputChannel.appendLine(`[axe error] ${err.message}`);
+			}
+		});
+		proc.on("exit", (code: number | null, signal: string | null) => {
+			if (signal) {
+				onEnd(`terminated by ${signal}`);
+			} else {
+				onEnd(code ? `exited with code ${code}` : undefined);
 			}
 		});
 	}
