@@ -130,6 +130,11 @@ func TestInteractiveShowsWhyLoadingFails(t *testing.T) {
 	ui.waitFor("no such process")
 }
 
+func TestInteractiveShowsThatThereAreNoViews(t *testing.T) {
+	ui := startTUI(t, &fakeLLDB{hierarchy: makeBplistMap(nil, nil)})
+	ui.waitFor("no views")
+}
+
 func TestInteractiveCyclesThroughTheSwiftUITree(t *testing.T) {
 	lldb := &fakeLLDB{hierarchy: screen(t), swiftUI: swiftUITree}
 	ui := startTUI(t, lldb)

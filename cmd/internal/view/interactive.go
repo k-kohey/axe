@@ -148,6 +148,10 @@ func (b *browser) load() {
 }
 
 func (b *browser) showTree(data *rawBplistData, demangled map[string]string) {
+	if len(data.Views) == 0 {
+		b.loadingView.SetText("\n   The app has no views.")
+		return
+	}
 	b.classmap = data.Classmap
 	b.demangled = demangled
 	b.classes = buildAddressClassMap(data.Views, demangled)
