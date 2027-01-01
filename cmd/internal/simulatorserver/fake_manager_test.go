@@ -2,35 +2,54 @@ package simulatorserver
 
 import (
 	"context"
-	"fmt"
 	"sync"
 
 	"github.com/k-kohey/axe/internal/simruntime"
 )
 
+// fakeManager records what the server asks for. Every method fails with err if it is set.
 type fakeManager struct {
-	mu sync.Mutex
-
 	devices []simruntime.DeviceType
 	session *simruntime.SessionInfo
+	events  chan simruntime.Event
+	frames  chan simruntime.VideoFrame
+	err     error
 
-	createReqs []simruntime.CreateSessionRequest
-	inputs     []simruntime.InputEvent
-	stoppedIDs []string
-	installed  []string
-	launched   []launchCall
-	terminated []string
+	// block makes CreateSession wait for the end of its context.
+	block bool
 
-	events chan simruntime.Event
-	frames chan simruntime.VideoFrame
+	mu    sync.Mutex
+	calls []any
+
+	// Gets the context of each stream and of each blocked CreateSession.
+	started chan context.Context
+	// Gets the context of Shutdown.
+	shutdown chan context.Context
 }
 
-type launchCall struct {
-	sessionID string
-	bundleID  string
-	env       map[string]string
-	args      []string
-}
+type (
+	createCall struct {
+		req simruntime.CreateSessionRequest
+	}
+	getCall     struct{ id string }
+	stopCall    struct{ id string }
+	installCall struct{ id, appPath string }
+	launchCall  struct {
+		id, bundleID string
+		env          map[string]string
+		args         []string
+	}
+	terminateCall struct{ id, bundleID string }
+	inputCall     struct {
+		id    string
+		input simruntime.InputEvent
+	}
+	eventsCall struct{ id string }
+	videoCall  struct {
+		id  string
+		fps int
+	}
+)
 
 func newFakeManager() *fakeManager {
 	return &fakeManager{
@@ -52,84 +71,81 @@ func newFakeManager() *fakeManager {
 			ScreenWidth:  390,
 			ScreenHeight: 844,
 		},
-		events: make(chan simruntime.Event, 4),
-		frames: make(chan simruntime.VideoFrame, 4),
+		events:   make(chan simruntime.Event, 4),
+		frames:   make(chan simruntime.VideoFrame, 4),
+		started:  make(chan context.Context, 4),
+		shutdown: make(chan context.Context, 1),
 	}
+}
+
+func (m *fakeManager) record(call any) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.calls = append(m.calls, call)
+	return m.err
+}
+
+func (m *fakeManager) recorded() []any {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.calls
 }
 
 func (m *fakeManager) ListDevices(context.Context) ([]simruntime.DeviceType, error) {
-	return m.devices, nil
+	return m.devices, m.err
 }
 
-func (m *fakeManager) CreateSession(_ context.Context, req simruntime.CreateSessionRequest) (*simruntime.SessionInfo, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.createReqs = append(m.createReqs, req)
-	if m.session == nil {
-		return nil, fmt.Errorf("no session")
+func (m *fakeManager) CreateSession(ctx context.Context, req simruntime.CreateSessionRequest) (*simruntime.SessionInfo, error) {
+	if m.block {
+		m.started <- ctx
+		<-ctx.Done()
+		return nil, ctx.Err()
 	}
-	return m.session, nil
+	return m.session, m.record(createCall{req})
 }
 
 func (m *fakeManager) GetSession(id string) (*simruntime.SessionInfo, error) {
-	if m.session == nil || m.session.ID != id {
-		return nil, fmt.Errorf("session %s not found", id)
-	}
-	return m.session, nil
+	return m.session, m.record(getCall{id})
 }
 
 func (m *fakeManager) StopSession(_ context.Context, id string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.stoppedIDs = append(m.stoppedIDs, id)
-	return nil
+	return m.record(stopCall{id})
 }
 
 func (m *fakeManager) StartOver(context.Context, string) (bool, error) {
-	return false, nil
+	panic("not part of the API")
 }
 
 func (m *fakeManager) InstallApp(_ context.Context, id, appPath string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.installed = append(m.installed, id+":"+appPath)
-	return nil
+	return m.record(installCall{id, appPath})
 }
 
 func (m *fakeManager) LaunchApp(_ context.Context, id, bundleID string, env map[string]string, args []string) (int, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.launched = append(m.launched, launchCall{sessionID: id, bundleID: bundleID, env: env, args: args})
-	return 0, nil
+	return 42, m.record(launchCall{id, bundleID, env, args})
 }
 
 func (m *fakeManager) TerminateApp(_ context.Context, id, bundleID string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.terminated = append(m.terminated, id+":"+bundleID)
-	return nil
+	return m.record(terminateCall{id, bundleID})
 }
 
 func (m *fakeManager) SendInput(_ context.Context, id string, input simruntime.InputEvent) error {
-	if id == "" {
-		return fmt.Errorf("session id is required")
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.inputs = append(m.inputs, input)
-	return nil
+	return m.record(inputCall{id, input})
 }
 
 func (m *fakeManager) Screenshot(context.Context, string) ([]byte, error) {
-	return []byte("fake-png"), nil
+	panic("not part of the API")
 }
 
-func (m *fakeManager) SubscribeEvents(context.Context, string) (<-chan simruntime.Event, error) {
-	return m.events, nil
+func (m *fakeManager) SubscribeEvents(ctx context.Context, id string) (<-chan simruntime.Event, error) {
+	m.started <- ctx
+	return m.events, m.record(eventsCall{id})
 }
 
-func (m *fakeManager) WatchVideo(context.Context, string, int) (<-chan simruntime.VideoFrame, error) {
-	return m.frames, nil
+func (m *fakeManager) WatchVideo(ctx context.Context, id string, fps int) (<-chan simruntime.VideoFrame, error) {
+	m.started <- ctx
+	return m.frames, m.record(videoCall{id, fps})
 }
 
-func (m *fakeManager) Shutdown(context.Context) {}
+func (m *fakeManager) Shutdown(ctx context.Context) {
+	m.shutdown <- ctx
+}

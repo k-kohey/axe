@@ -2,125 +2,47 @@ package simulatorserver
 
 import (
 	"net/http"
-	"net/http/httptest"
-	"strings"
 	"testing"
-
-	simulatorv1 "github.com/k-kohey/axe/pkg/simulatorapi/v1"
-	"google.golang.org/protobuf/encoding/protojson"
 )
 
-func TestHTTPServerHealth(t *testing.T) {
-	server := NewHTTPServer(newFakeManager(), "test-version")
-	req := httptest.NewRequest(http.MethodGet, "/v1/health", nil)
-	rec := httptest.NewRecorder()
+func TestHTTPRejectsWrongRequests(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name, method, path, body string
+		want                     int
+	}{
+		{"health is read only", "POST", "/v1/health", "", http.StatusMethodNotAllowed},
+		{"devices are read only", "POST", "/v1/devices", "", http.StatusMethodNotAllowed},
+		{"sessions cannot be listed", "GET", "/v1/sessions", "", http.StatusMethodNotAllowed},
+		{"a session cannot be posted to", "POST", "/v1/sessions/session-1", "{}", http.StatusMethodNotAllowed},
+		{"input has to be posted", "GET", "/v1/sessions/session-1/input", "", http.StatusMethodNotAllowed},
+		{"install has to be posted", "GET", "/v1/sessions/session-1/install", "", http.StatusMethodNotAllowed},
+		{"launch has to be posted", "GET", "/v1/sessions/session-1/launch", "", http.StatusMethodNotAllowed},
+		{"terminate has to be posted", "GET", "/v1/sessions/session-1/terminate", "", http.StatusMethodNotAllowed},
+		{"events are read only", "POST", "/v1/sessions/session-1/events", "", http.StatusMethodNotAllowed},
+		{"video is read only", "POST", "/v1/sessions/session-1/video", "", http.StatusMethodNotAllowed},
 
-	server.Handler().ServeHTTP(rec, req)
+		{"session without id", "GET", "/v1/sessions/", "", http.StatusNotFound},
+		{"unknown resource", "GET", "/v1/sessions/session-1/nope", "", http.StatusNotFound},
+		{"too long path", "POST", "/v1/sessions/session-1/launch/now", "{}", http.StatusNotFound},
+		{"unknown path", "GET", "/", "", http.StatusNotFound},
 
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
-	}
-	resp := &simulatorv1.HealthResponse{}
-	if err := protojson.Unmarshal(rec.Body.Bytes(), resp); err != nil {
-		t.Fatal(err)
-	}
-	if resp.GetStatus() != "ok" || resp.GetVersion() != "test-version" {
-		t.Fatalf("unexpected response: %+v", resp)
-	}
-}
-
-func TestHTTPServerCreateSession(t *testing.T) {
-	manager := newFakeManager()
-	server := NewHTTPServer(manager, "test")
-	body := `{
-		"deviceType": "device",
-		"runtime": "runtime",
-		"appBundle": {"path": "/tmp/App.app", "bundleId": "com.example.App"}
-	}`
-	req := httptest.NewRequest(http.MethodPost, "/v1/sessions", strings.NewReader(body))
-	rec := httptest.NewRecorder()
-
-	server.Handler().ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
-	}
-	if len(manager.createReqs) != 1 {
-		t.Fatalf("create calls = %d", len(manager.createReqs))
-	}
-	got := manager.createReqs[0]
-	if got.Target.AppBundle == nil || got.Target.AppBundle.Path != "/tmp/App.app" {
-		t.Fatalf("unexpected create request: %+v", got)
-	}
-	resp := &simulatorv1.CreateSessionResponse{}
-	if err := protojson.Unmarshal(rec.Body.Bytes(), resp); err != nil {
-		t.Fatal(err)
-	}
-	if resp.GetSession().GetSessionId() != "session-1" {
-		t.Fatalf("unexpected session response: %+v", resp.GetSession())
-	}
-}
-
-func TestHTTPServerSendInputUsesPathSessionID(t *testing.T) {
-	manager := newFakeManager()
-	server := NewHTTPServer(manager, "test")
-	body := `{"input":{"tap":{"x":0.25,"y":0.75}}}`
-	req := httptest.NewRequest(http.MethodPost, "/v1/sessions/session-1/input", strings.NewReader(body))
-	rec := httptest.NewRecorder()
-
-	server.Handler().ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
-	}
-	if len(manager.inputs) != 1 {
-		t.Fatalf("input calls = %d", len(manager.inputs))
-	}
-	if manager.inputs[0].Tap == nil || manager.inputs[0].Tap.X != 0.25 || manager.inputs[0].Tap.Y != 0.75 {
-		t.Fatalf("unexpected input: %+v", manager.inputs[0])
-	}
-}
-
-func TestHTTPServerLaunchApp(t *testing.T) {
-	manager := newFakeManager()
-	server := NewHTTPServer(manager, "test")
-	body := `{
-		"bundleId": "com.example.App",
-		"env": {"SIMCTL_CHILD_FOO": "bar"},
-		"args": ["--flag"]
-	}`
-	req := httptest.NewRequest(http.MethodPost, "/v1/sessions/session-1/launch", strings.NewReader(body))
-	rec := httptest.NewRecorder()
-
-	server.Handler().ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
-	}
-	if len(manager.launched) != 1 {
-		t.Fatalf("launch calls = %d", len(manager.launched))
-	}
-	got := manager.launched[0]
-	if got.sessionID != "session-1" || got.bundleID != "com.example.App" {
-		t.Fatalf("launch = %+v", got)
-	}
-	if got.env["SIMCTL_CHILD_FOO"] != "bar" || len(got.args) != 1 || got.args[0] != "--flag" {
-		t.Fatalf("launch details = %+v", got)
-	}
-}
-
-func TestHTTPServerDeleteSession(t *testing.T) {
-	manager := newFakeManager()
-	server := NewHTTPServer(manager, "test")
-	req := httptest.NewRequest(http.MethodDelete, "/v1/sessions/session-1", nil)
-	rec := httptest.NewRecorder()
-
-	server.Handler().ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
-	}
-	if len(manager.stoppedIDs) != 1 || manager.stoppedIDs[0] != "session-1" {
-		t.Fatalf("stopped IDs = %+v", manager.stoppedIDs)
+		{"create without JSON", "POST", "/v1/sessions", "", http.StatusBadRequest},
+		{"create with broken JSON", "POST", "/v1/sessions", `{"deviceType":`, http.StatusBadRequest},
+		{"input with broken JSON", "POST", "/v1/sessions/session-1/input", "tap", http.StatusBadRequest},
+		{"install with broken JSON", "POST", "/v1/sessions/session-1/install", "[]", http.StatusBadRequest},
+		{"launch with a wrong type", "POST", "/v1/sessions/session-1/launch", `{"bundleId":1}`, http.StatusBadRequest},
+		{"terminate with broken JSON", "POST", "/v1/sessions/session-1/terminate", "{", http.StatusBadRequest},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			manager := newFakeManager()
+			if got := send(t, serveHTTP(t, manager), tt.method, tt.path, tt.body).StatusCode; got != tt.want {
+				t.Errorf("status = %d, want %d", got, tt.want)
+			}
+			if calls := manager.recorded(); len(calls) > 0 {
+				t.Errorf("the manager was asked for %+v", calls)
+			}
+		})
 	}
 }

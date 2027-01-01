@@ -1,0 +1,250 @@
+package simulatorserver
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"io"
+	"mime"
+	"mime/multipart"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/k-kohey/axe/internal/simruntime"
+	simulatorv1 "github.com/k-kohey/axe/pkg/simulatorapi/v1"
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
+)
+
+var eventCases = []struct {
+	event simruntime.Event
+	want  *simulatorv1.Event
+}{
+	{
+		simruntime.Event{SessionID: "session-1", Time: time.Unix(10, 250e6), Status: &simruntime.StatusEvent{Phase: "booting"}},
+		&simulatorv1.Event{SessionId: "session-1", TimestampUnixMs: 10250, Payload: &simulatorv1.Event_Status{
+			Status: &simulatorv1.StatusEvent{Phase: "booting"},
+		}},
+	},
+	{
+		simruntime.Event{SessionID: "session-1", Time: time.Unix(11, 0), Error: &simruntime.ErrorEvent{Message: "idb ended\n"}},
+		&simulatorv1.Event{SessionId: "session-1", TimestampUnixMs: 11000, Payload: &simulatorv1.Event_Error{
+			Error: &simulatorv1.ErrorEvent{Message: "idb ended\n"},
+		}},
+	},
+	{
+		simruntime.Event{SessionID: "session-1", Time: time.Unix(12, 0), Stopped: &simruntime.StoppedEvent{Reason: "stopped", Message: "bye"}},
+		&simulatorv1.Event{SessionId: "session-1", TimestampUnixMs: 12000, Payload: &simulatorv1.Event_Stopped{
+			Stopped: &simulatorv1.StoppedEvent{Reason: "stopped", Message: "bye"},
+		}},
+	},
+}
+
+// The clients below read each event or frame before the next one is produced, so that a server
+// that holds something back does not pass.
+
+func TestHTTPEvents(t *testing.T) {
+	t.Parallel()
+	manager := newFakeManager()
+	manager.events <- eventCases[0].event
+	resp := send(t, serveHTTP(t, manager), "GET", "/v1/sessions/session-1/events", "")
+	if got := resp.Header.Get("Content-Type"); got != "text/event-stream" {
+		t.Errorf("content type = %q", got)
+	}
+	lines := bufio.NewReader(resp.Body)
+	for i, tt := range eventCases {
+		if i > 0 {
+			manager.events <- tt.event
+		}
+		line, err := lines.ReadString('\n')
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, ok := strings.CutPrefix(line, "data: ")
+		got := &simulatorv1.Event{}
+		if err := protojson.Unmarshal([]byte(data), got); !ok || err != nil || !proto.Equal(got, tt.want) {
+			t.Errorf("line = %q (%v), want %v", line, err, tt.want)
+		}
+		if end, err := lines.ReadString('\n'); end != "\n" {
+			t.Fatalf("the event ends with %q, %v, want an empty line", end, err)
+		}
+	}
+
+	close(manager.events)
+	if rest, err := io.ReadAll(lines); len(rest) > 0 || err != nil {
+		t.Errorf("after the session ended: %q, %v", rest, err)
+	}
+	if got := manager.recorded()[0]; got != (eventsCall{"session-1"}) {
+		t.Errorf("manager call = %+v", got)
+	}
+}
+
+func TestGRPCEvents(t *testing.T) {
+	t.Parallel()
+	manager := newFakeManager()
+	stream, err := dialGRPC(t, manager).WatchEvents(t.Context(), &simulatorv1.WatchEventsRequest{SessionId: "session-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range eventCases {
+		manager.events <- tt.event
+		if got, err := stream.Recv(); err != nil || !proto.Equal(got, tt.want) {
+			t.Errorf("event = %v, %v, want %v", got, err, tt.want)
+		}
+	}
+
+	close(manager.events)
+	if got, err := stream.Recv(); !errors.Is(err, io.EOF) {
+		t.Errorf("after the session ended: %v, %v", got, err)
+	}
+	if got := manager.recorded()[0]; got != (eventsCall{"session-1"}) {
+		t.Errorf("manager call = %+v", got)
+	}
+}
+
+func TestHTTPVideo(t *testing.T) {
+	t.Parallel()
+	manager := newFakeManager()
+	for _, jpeg := range []string{"one", "two"} {
+		manager.frames <- simruntime.VideoFrame{JPEG: []byte(jpeg)}
+	}
+	close(manager.frames)
+	resp := send(t, serveHTTP(t, manager), "GET", "/v1/sessions/session-1/video", "")
+	mediaType, params, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	if err != nil || mediaType != "multipart/x-mixed-replace" {
+		t.Fatalf("content type = %q, %v", mediaType, err)
+	}
+	parts := multipart.NewReader(resp.Body, params["boundary"])
+	for _, want := range []string{"one", "two"} {
+		part, err := parts.NextPart()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := part.Header.Get("Content-Type"); got != "image/jpeg" {
+			t.Errorf("content type of the frame = %q", got)
+		}
+		if got, err := io.ReadAll(part); string(got) != want || err != nil {
+			t.Errorf("frame = %q, %v, want %q", got, err, want)
+		}
+	}
+	if _, err := parts.NextPart(); !errors.Is(err, io.EOF) {
+		t.Errorf("after the session ended: %v", err)
+	}
+	if got := manager.recorded()[0]; got != (videoCall{"session-1", 30}) {
+		t.Errorf("manager call = %+v", got)
+	}
+}
+
+func TestGRPCVideo(t *testing.T) {
+	t.Parallel()
+	manager := newFakeManager()
+	stream, err := dialGRPC(t, manager).WatchVideo(t.Context(), &simulatorv1.WatchVideoRequest{SessionId: "session-1", Fps: 12})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager.frames <- simruntime.VideoFrame{SessionID: "session-1", JPEG: []byte("one"), Width: 2, Height: 3, Time: time.Unix(10, 250e6)}
+	want := &simulatorv1.VideoFrame{SessionId: "session-1", Jpeg: []byte("one"), Width: 2, Height: 3, TimestampUnixMs: 10250}
+	if got, err := stream.Recv(); err != nil || !proto.Equal(got, want) {
+		t.Errorf("frame = %v, %v, want %v", got, err, want)
+	}
+
+	close(manager.frames)
+	if got, err := stream.Recv(); !errors.Is(err, io.EOF) {
+		t.Errorf("after the session ended: %v, %v", got, err)
+	}
+	if got := manager.recorded()[0]; got != (videoCall{"session-1", 12}) {
+		t.Errorf("manager call = %+v", got)
+	}
+}
+
+func TestStreamEndsWhenTheClientGoesAway(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name string
+		open func(ctx context.Context, t *testing.T, manager *fakeManager)
+	}{
+		{"HTTP events", openHTTP("/v1/sessions/session-1/events")},
+		{"HTTP video", openHTTP("/v1/sessions/session-1/video")},
+		{"gRPC events", func(ctx context.Context, t *testing.T, manager *fakeManager) {
+			_, err := dialGRPC(t, manager).WatchEvents(ctx, &simulatorv1.WatchEventsRequest{SessionId: "session-1"})
+			if err != nil {
+				t.Error(err)
+			}
+		}},
+		{"gRPC video", func(ctx context.Context, t *testing.T, manager *fakeManager) {
+			_, err := dialGRPC(t, manager).WatchVideo(ctx, &simulatorv1.WatchVideoRequest{SessionId: "session-1"})
+			if err != nil {
+				t.Error(err)
+			}
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			manager := newFakeManager()
+			ctx, leave := context.WithCancel(t.Context())
+			defer leave()
+			tt.open(ctx, t, manager)
+			streamCtx := receive(t, manager.started)
+			if streamCtx.Err() != nil {
+				t.Fatal("the stream ended although the client is there")
+			}
+			leave()
+			receive(t, streamCtx.Done())
+		})
+	}
+}
+
+func openHTTP(path string) func(context.Context, *testing.T, *fakeManager) {
+	return func(ctx context.Context, t *testing.T, manager *fakeManager) {
+		req, err := http.NewRequestWithContext(ctx, "GET", serveHTTP(t, manager)+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() {
+			if resp, err := http.DefaultClient.Do(req); err == nil {
+				<-ctx.Done()
+				_ = resp.Body.Close()
+			}
+		}()
+	}
+}
+
+func TestStreamOfAMissingSessionFails(t *testing.T) {
+	t.Parallel()
+	manager := newFakeManager()
+	manager.err = errors.New("session session-1 not found")
+	url, client := serveHTTP(t, manager), dialGRPC(t, manager)
+
+	for _, resource := range []string{"events", "video"} {
+		if got := send(t, url, "GET", "/v1/sessions/session-1/"+resource, "").StatusCode; got != http.StatusNotFound {
+			t.Errorf("HTTP %s: status = %d", resource, got)
+		}
+	}
+	events, err := client.WatchEvents(t.Context(), &simulatorv1.WatchEventsRequest{SessionId: "session-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := events.Recv(); err == nil || errors.Is(err, io.EOF) {
+		t.Errorf("gRPC events: %v", err)
+	}
+	video, err := client.WatchVideo(t.Context(), &simulatorv1.WatchVideoRequest{SessionId: "session-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := video.Recv(); err == nil || errors.Is(err, io.EOF) {
+		t.Errorf("gRPC video: %v", err)
+	}
+}
+
+func receive[T any](t *testing.T, ch <-chan T) T {
+	t.Helper()
+	select {
+	case v := <-ch:
+		return v
+	case <-time.After(10 * time.Second):
+		t.Fatal("timeout")
+		panic("unreachable")
+	}
+}
