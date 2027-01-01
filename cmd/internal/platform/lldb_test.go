@@ -1,11 +1,14 @@
 package platform
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/k-kohey/axe/internal/faketool"
 )
@@ -25,6 +28,16 @@ func TestRunLLDB(t *testing.T) {
 	faketool.Install(t, "lldb", "echo 'attach failed'; exit 1")
 	if out, err := RunLLDB(4242, nil); err == nil || !strings.Contains(out, "attach failed") {
 		t.Errorf("RunLLDB() = %q, %v, want an error and the output", out, err)
+	}
+}
+
+func TestRunLLDB_TakesTooLong(t *testing.T) {
+	faketool.Install(t, "lldb", "sleep 60")
+	tooLong := errors.New("too long")
+	ctx, cancel := context.WithTimeoutCause(t.Context(), 50*time.Millisecond, tooLong)
+	defer cancel()
+	if _, err := runLLDB(ctx, 4242, nil); !errors.Is(err, tooLong) {
+		t.Errorf("error = %v, want that it took too long", err)
 	}
 }
 
