@@ -100,7 +100,7 @@ export interface Frame {
 
 /** StreamStarted is sent when an AddStream completes successfully. */
 export interface StreamStarted {
-  /** number of #Preview blocks in the file */
+  /** number of #Preview blocks in the file; comes again after a SwitchFile */
   previewCount: number;
 }
 
@@ -119,6 +119,7 @@ export interface StreamStatus {
   /**
    * "booting", "reusing_build", "building", "compiling_thunk", "installing", "running", or
    * "build_failed" when the code does not compile and the previous preview keeps running.
+   * "switch_failed" when the file of a SwitchFile cannot be shown: the stream keeps the previous one.
    * The simulator boots during the build, so "booting" can come again after "building".
    */
   phase: string;

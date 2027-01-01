@@ -99,12 +99,7 @@ func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream
 		return
 	}
 
-	if err := s.ew.Send(&pb.Event{
-		StreamId: s.streamID,
-		Payload:  &pb.Event_StreamStarted{StreamStarted: &pb.StreamStarted{PreviewCount: int32(p.ws.previewCount)}},
-	}); err != nil {
-		slog.Warn("Failed to send StreamStarted", "streamId", s.streamID, "err", err)
-	}
+	p.sendStarted(p.ws.previewCount)
 
 	runtimeErrCh := make(chan error, 1)
 	go relaySimRuntimeVideo(ctx, sm.runtime, info.ID, s.ew, s.streamID, info.DeviceUDID, s.file, runtimeErrCh)

@@ -505,13 +505,14 @@ def serve(variant, simulator, recorder, log, warmup, wanted):
         served.add("a", variant.view)
         recorder.add(variant, "serve", served.axe.start, served.wait_for_picture("a", variant.view), warmup)
         if wanted("screen-switch"):
-            # No client sends it yet.
+            # "Clear & Add" in VS Code.
             for source in (variant.other, variant.view):
                 time.sleep(1)
                 start = time.time()
                 served.send("a", switchFile={"file": str(source.path)})
                 recorder.add(variant, "screen-switch", start, served.wait_for_picture("a", source), warmup)
         if wanted("screen-clear-add"):
+            # What "Clear & Add" does if the running app cannot show the file.
             time.sleep(1)
             start = time.time()
             served.send("a", removeStream={})

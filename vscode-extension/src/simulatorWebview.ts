@@ -89,6 +89,11 @@ export class SimulatorWebviewPanel {
 		});
 	}
 
+	/** Change the file name on a card, whose stream goes on to another file. */
+	setFile(streamId: string, fileName: string): void {
+		this.panel?.webview.postMessage({ type: "setFile", streamId, fileName });
+	}
+
 	/** Remove a card from the grid. */
 	removeCard(streamId: string): void {
 		this.panel?.webview.postMessage({ type: "removeCard", streamId });
@@ -109,9 +114,13 @@ export class SimulatorWebviewPanel {
 		this.panel?.webview.postMessage({ type: "error", streamId, text });
 	}
 
-	/** Show the Next button on a card (when previewCount > 1). */
-	showNextButton(streamId: string): void {
-		this.panel?.webview.postMessage({ type: "showNextButton", streamId });
+	/** Show the Next button on a card, or hide it (when previewCount is 1). */
+	showNextButton(streamId: string, visible: boolean): void {
+		this.panel?.webview.postMessage({
+			type: "showNextButton",
+			streamId,
+			visible,
+		});
 	}
 
 	dispose(): void {

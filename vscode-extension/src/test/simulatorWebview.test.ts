@@ -123,6 +123,20 @@ suite("simulator.html", () => {
 		assert.ok(!label.classes.has("failed"));
 	});
 
+	test("a card goes on to another file", () => {
+		const { card, post } = openCard();
+		post({ type: "showNextButton", visible: true });
+		assert.strictEqual(card.querySelector(".btn-next").style.display, "");
+
+		post({ type: "setFile", fileName: "FugaView.swift" });
+		post({ type: "showNextButton", visible: false });
+		assert.strictEqual(
+			card.querySelector(".file-name").textContent,
+			"FugaView.swift",
+		);
+		assert.strictEqual(card.querySelector(".btn-next").style.display, "none");
+	});
+
 	test("a failed build at launch waits for the first frame", () => {
 		const { card, post } = openCard();
 		const overlay = card.querySelector(".status-overlay");
@@ -241,7 +255,8 @@ suite("SimulatorWebviewPanel", () => {
 		webview.postStatus("a", "building");
 		webview.postFrame("a", "AAAA");
 		webview.postError("a", "Error");
-		webview.showNextButton("a");
+		webview.showNextButton("a", true);
+		webview.setFile("a", "FugaView.swift");
 		webview.removeCard("a");
 		assert.deepStrictEqual(panelOf(0).posted, [
 			{
@@ -253,7 +268,8 @@ suite("SimulatorWebviewPanel", () => {
 			{ type: "status", streamId: "a", phase: "building" },
 			{ type: "frame", streamId: "a", data: "AAAA" },
 			{ type: "error", streamId: "a", text: "Error" },
-			{ type: "showNextButton", streamId: "a" },
+			{ type: "showNextButton", streamId: "a", visible: true },
+			{ type: "setFile", streamId: "a", fileName: "FugaView.swift" },
 			{ type: "removeCard", streamId: "a" },
 		]);
 	});

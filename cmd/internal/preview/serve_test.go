@@ -366,9 +366,9 @@ func TestServe_Commands(t *testing.T) {
 			f.source = f.other
 			f.edit(".padding(7)", ".padding(8)")
 			f.shows("FugaView().padding(8)")
-			reload := []string{"compiling_thunk", "running"} // a switch has none
-			f.wait("the result of the edit", func(parsedEvent) bool { return len(f.phases("a")[before:]) >= 2*len(reload) })
-			if got, want := f.phases("a")[before:], slices.Repeat(reload, 2); !slices.Equal(got, want) {
+			reload := []string{"compiling_thunk", "running"}
+			f.wait("the result of the edit", func(parsedEvent) bool { return len(f.phases("a")[before:]) >= 3*len(reload) })
+			if got, want := f.phases("a")[before:], slices.Repeat(reload, 3); !slices.Equal(got, want) {
 				t.Errorf("phases = %q, want %q, without a build for code that the app has", got, want)
 			}
 
@@ -377,6 +377,25 @@ func TestServe_Commands(t *testing.T) {
 			thunks, err := filepath.Glob(filepath.Join(filepath.Dir(thunkIn(t, takeLaunches(f.runtime)[0].env)), "*.dylib"))
 			if err != nil || len(thunks) != 2 {
 				t.Errorf("after three hot reloads, the libraries %q are left, want the last two", thunks)
+			}
+		},
+		"another file with one preview": func(t *testing.T, f *serveFixture) {
+			single := strings.Replace(serveTestSource, "#Preview { HogeView().padding(7) }\n", "", 1)
+			piyo := writeFixtureFile(t, f.dir, "PiyoView.swift", strings.ReplaceAll(single, "Hoge", "Piyo"))
+			f.send("a", fmt.Sprintf(`"switchFile":{"file":%q}`, piyo))
+			f.shows("PiyoView()")
+			f.wait("the number of its previews", func(e parsedEvent) bool {
+				return e.StreamStarted != nil && e.StreamStarted["previewCount"] == 1.0
+			})
+		},
+		"another file that has nothing to show": func(t *testing.T, f *serveFixture) {
+			before := len(f.phases("a"))
+			f.send("a", fmt.Sprintf(`"switchFile":{"file":%q}`, writeFixtureFile(t, f.dir, "Text.swift", "import SwiftUI\n")))
+			f.wait("the failure", func(parsedEvent) bool { return slices.Contains(f.phases("a")[before:], "switch_failed") })
+			f.edit("HogeView() }", "HogeView().opacity(0.5) }")
+			f.shows(".opacity(0.5)")
+			if got := f.ends("a"); len(got) != 0 {
+				t.Errorf("the stream ended with %q", got)
 			}
 		},
 		"a file in a new folder": func(t *testing.T, f *serveFixture) {

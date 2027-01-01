@@ -27,6 +27,8 @@ let resolver: BinaryResolver;
 interface Card {
 	file: string;
 	device: DeviceSelection;
+	/** The preview is on the screen, so the stream can go on to another file. */
+	started: boolean;
 	/** The stream has ended with an error, which the card still shows. */
 	failed: boolean;
 }
@@ -84,9 +86,14 @@ export function activate(
 			} else if (isFrame(event)) {
 				webviewPanel.postFrame(event.streamId, event.frame.data);
 			} else if (isStreamStarted(event)) {
-				if (event.streamStarted.previewCount > 1) {
-					webviewPanel.showNextButton(event.streamId);
+				const card = cards.get(event.streamId);
+				if (card) {
+					card.started = true;
 				}
+				webviewPanel.showNextButton(
+					event.streamId,
+					event.streamStarted.previewCount > 1,
+				);
 			} else if (isStreamStopped(event)) {
 				outputChannel.appendLine(
 					`[axe] Stream stopped: ${event.streamStopped.reason} - ${event.streamStopped.message}`,
@@ -105,7 +112,13 @@ export function activate(
 					card.failed = true;
 				}
 			} else if (isStreamStatus(event)) {
-				webviewPanel.postStatus(event.streamId, event.streamStatus.phase);
+				const card = cards.get(event.streamId);
+				if (card && event.streamStatus.phase === "switch_failed") {
+					// A new stream builds the app again, and reports what is wrong if that does not help.
+					void startStream(card.file, card.device, [event.streamId]);
+				} else {
+					webviewPanel.postStatus(event.streamId, event.streamStatus.phase);
+				}
 			}
 		},
 		onPreviewStop: (failure) => {
@@ -326,7 +339,7 @@ async function processFile(file: string): Promise<void> {
 			return;
 		}
 		if (choice === "Clear & Add") {
-			await startStream(file, lastDevice, cards.keys());
+			await replaceStreams(file, lastDevice);
 		} else if (choice === "Add") {
 			await startStream(file, lastDevice);
 		}
@@ -357,6 +370,33 @@ async function handleChangeDevice(streamId: string): Promise<void> {
 	await startStream(card.file, device, [streamId]);
 }
 
+/**
+ * Show only the file. A preview that runs on the device goes on to it, because the app contains
+ * the other files as well. A new stream would start the app again.
+ */
+async function replaceStreams(
+	file: string,
+	device: DeviceSelection,
+): Promise<void> {
+	const running = [...cards].find(
+		([, card]) =>
+			card.started &&
+			!card.failed &&
+			card.device.deviceType === device.deviceType &&
+			card.device.runtime === device.runtime,
+	);
+	if (!running) {
+		await startStream(file, device, cards.keys());
+		return;
+	}
+	const [streamId, card] = running;
+	const others = [...cards.keys()].filter((id) => id !== streamId);
+	removeCards(others);
+	card.file = file;
+	webviewPanel.setFile(streamId, path.basename(file));
+	previewManager.switchFile(streamId, file, others);
+}
+
 /** Show a new card for the file, in place of the cards in replaced and of an older one for the file. */
 async function startStream(
 	file: string,
@@ -378,7 +418,7 @@ async function startStream(
 		cards.clear();
 	});
 	webviewPanel.addCard(streamId, device.name, path.basename(file));
-	cards.set(streamId, { file, device, failed: false });
+	cards.set(streamId, { file, device, started: false, failed: false });
 
 	try {
 		const { deviceType, runtime } = device;

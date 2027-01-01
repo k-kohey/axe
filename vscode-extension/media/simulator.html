@@ -258,6 +258,11 @@
           ensureStableButtons(msg.streamId);
           break;
         }
+        case 'setFile': {
+          const name = queryCard(msg.streamId, '.file-name');
+          if (name) name.textContent = msg.fileName;
+          break;
+        }
         case 'removeCard': {
           const el = queryCard(msg.streamId);
           if (el) el.remove();
@@ -295,7 +300,7 @@
         }
         case 'showNextButton': {
           const btn = queryCard(msg.streamId, '.btn-next');
-          if (btn) btn.style.display = '';
+          if (btn) btn.style.display = msg.visible ? '' : 'none';
           break;
         }
       }

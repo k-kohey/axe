@@ -147,6 +147,26 @@ export class PreviewManager {
 		await this.starting;
 	}
 
+	/** Show another file in a stream, which keeps its simulator and its app. Ends the streams in replaced. */
+	switchFile(
+		streamId: string,
+		file: string,
+		replaced: Iterable<string> = [],
+	): void {
+		for (const old of replaced) {
+			this.closeStream(old);
+		}
+		const stream = this.streams.get(streamId);
+		if (!stream) {
+			return;
+		}
+		// Last, as if it was added now.
+		this.streams.delete(streamId);
+		this.streams.set(streamId, { ...stream, file });
+		this.sendCommand({ streamId, switchFile: { file } });
+		this.showLastFile();
+	}
+
 	/** Send a nextPreview command for a specific stream. */
 	nextPreview(streamId: string): void {
 		this.sendCommand({ streamId, nextPreview: {} });

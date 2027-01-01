@@ -215,6 +215,7 @@ func (p *livePreview) switchFile(ctx context.Context, newSourceFile string) erro
 	case buildErr != nil:
 		reportLastBuildShown(buildErr)
 	}
+	p.sendResult(plan.missing != nil)
 	return nil
 }
 
@@ -363,9 +364,15 @@ func (p *livePreview) handleSwitchFileCmd(ctx context.Context, newFile string) {
 		return
 	}
 	fmt.Fprintf(os.Stderr, "\nSwitching file to %s...\n", newFile)
+	p.sendStatus("compiling_thunk")
 	if err := p.switchFile(ctx, newFile); err != nil {
-		fmt.Fprintf(os.Stderr, "File switch error: %v\n", err)
+		if ctx.Err() == nil {
+			fmt.Fprintf(os.Stderr, "File switch error: %v\n", err)
+			p.sendStatus("switch_failed")
+		}
+		return
 	}
+	p.sendStarted(p.ws.previewCount)
 }
 
 // handleNextPreviewCmd cycles to the next preview index and hot-reloads.

@@ -831,7 +831,7 @@ func (x *Frame) GetData() string {
 // StreamStarted is sent when an AddStream completes successfully.
 type StreamStarted struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	PreviewCount  int32                  `protobuf:"varint,1,opt,name=preview_count,json=previewCount,proto3" json:"preview_count,omitempty"` // number of #Preview blocks in the file
+	PreviewCount  int32                  `protobuf:"varint,1,opt,name=preview_count,json=previewCount,proto3" json:"preview_count,omitempty"` // number of #Preview blocks in the file; comes again after a SwitchFile
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -939,6 +939,7 @@ type StreamStatus struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// "booting", "reusing_build", "building", "compiling_thunk", "installing", "running", or
 	// "build_failed" when the code does not compile and the previous preview keeps running.
+	// "switch_failed" when the file of a SwitchFile cannot be shown: the stream keeps the previous one.
 	// The simulator boots during the build, so "booting" can come again after "building".
 	Phase         string `protobuf:"bytes,1,opt,name=phase,proto3" json:"phase,omitempty"`
 	unknownFields protoimpl.UnknownFields
