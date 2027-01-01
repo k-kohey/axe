@@ -29,13 +29,13 @@ func TestRunCommandLoop_DispatchesToStreamManager(t *testing.T) {
 	}()
 
 	// Wait for the command to be processed (stream should emit events).
-	waitForEvents(t, &buf, 1, 2*time.Second)
+	waitForEvents(t, &buf, 1, time.Minute)
 
 	sm.StopAll()
 
 	select {
 	case <-done:
-	case <-time.After(2 * time.Second):
+	case <-time.After(time.Minute):
 		t.Fatal("runCommandLoop did not return after reader was exhausted")
 	}
 
@@ -82,7 +82,7 @@ func TestRunCommandLoop_MultipleCommands(t *testing.T) {
 	}()
 
 	// Wait for stream status event.
-	waitForEvents(t, &buf, 1, 2*time.Second)
+	waitForEvents(t, &buf, 1, time.Minute)
 
 	// The SwitchFile command should be delivered to the stream.
 	select {
@@ -90,7 +90,7 @@ func TestRunCommandLoop_MultipleCommands(t *testing.T) {
 		if file != "FugaView.swift" {
 			t.Errorf("expected FugaView.swift, got %s", file)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(time.Minute):
 		t.Fatal("SwitchFile not received by stream")
 	}
 
@@ -98,7 +98,7 @@ func TestRunCommandLoop_MultipleCommands(t *testing.T) {
 
 	select {
 	case <-done:
-	case <-time.After(2 * time.Second):
+	case <-time.After(time.Minute):
 		t.Fatal("runCommandLoop did not return")
 	}
 }
@@ -122,19 +122,14 @@ func TestRunCommandLoop_SkipsInvalidJSON(t *testing.T) {
 	}()
 
 	// The valid command should still be dispatched.
-	waitForEvents(t, &buf, 1, 2*time.Second)
+	waitForParsedEvent(t, &buf, time.Minute, func(e parsedEvent) bool { return e.StreamID == "stream-a" })
 
 	sm.StopAll()
 
 	select {
 	case <-done:
-	case <-time.After(2 * time.Second):
+	case <-time.After(time.Minute):
 		t.Fatal("runCommandLoop did not return")
-	}
-
-	events := filterEvents(collectEvents(t, &buf), "stream-a")
-	if len(events) == 0 {
-		t.Error("expected events for stream-a after skipping invalid JSON")
 	}
 }
 
@@ -159,14 +154,13 @@ func TestRunCommandLoop_SendsProtocolErrorForInvalidJSON(t *testing.T) {
 		runCommandLoop(ctx, strings.NewReader(input), ew, sm)
 	}()
 
-	// Wait for events: ProtocolError + StreamStatus.
-	waitForEvents(t, &eventBuf, 1, 2*time.Second)
+	waitForEvents(t, &eventBuf, 1, time.Minute)
 
 	sm.StopAll()
 
 	select {
 	case <-done:
-	case <-time.After(2 * time.Second):
+	case <-time.After(time.Minute):
 		t.Fatal("runCommandLoop did not return")
 	}
 

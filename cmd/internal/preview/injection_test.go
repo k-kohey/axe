@@ -225,14 +225,14 @@ func serveFile(t *testing.T, pc ProjectConfig, source string, h hooks, br BuildR
 	in, commands := io.Pipe()
 	served := make(chan error, 1)
 	go func() {
-		served <- runServeWithDeps(t.Context(), pc, h.rules, h.values, false, 32, 0, serveDeps{
+		served <- runServeWithDeps(t.Context(), pc, h.rules, h.values, false, 32, 0, serviceDeps{
 			in:  in,
 			out: &syncBuffer{},
 			runners: func() (BuildRunner, ToolchainRunner, AppRunner, FileCopier, SourceLister) {
 				return br, &sessionToolchainRunner{sdkPathResult: "/fake/sdk"}, &fakeAppRunner{}, copier, &errSourceLister{}
 			},
 			newRuntime: func(context.Context, string) (simruntime.Manager, error) { return runtime, nil },
-			newWatcher: defaultServeDeps(nil).newWatcher,
+			newWatcher: defaultServiceDeps(nil).newWatcher,
 		})
 	}()
 	command := fmt.Sprintf(`{"streamId":"a","addStream":{"file":%q,"deviceType":"iPhone-16-Pro","runtime":"iOS-18-2"}}`, source)
@@ -438,7 +438,7 @@ func TestChangedRulesRelaunchThePreview(t *testing.T) {
 		"watch": func(ctx context.Context, s *stream, sm *StreamManager, bs *build.Settings) error {
 			wctx := watchContext{device: s.deviceUDID, injection: s.injection, networkRules: s.networkRules,
 				toolchain: sm.toolchain, app: s.appRunner, copier: sm.copier, sources: sm.sources}
-			return runWatcher(ctx, s.file, sm.pc, bs, s.dirs, wctx, s.ws, nil, nil, nil)
+			return runWatcher(ctx, s.file, sm.pc, bs, s.dirs, wctx, s.ws, strings.NewReader(""), defaultServiceDeps(nil).newWatcher, nil)
 		},
 	}
 	for name, loop := range loops {

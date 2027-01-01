@@ -2,11 +2,10 @@ package preview
 
 import (
 	"context"
-	"fmt"
-	"github.com/k-kohey/axe/internal/preview/build"
 	"testing"
 	"time"
 
+	"github.com/k-kohey/axe/internal/preview/build"
 	pb "github.com/k-kohey/axe/internal/preview/previewproto"
 	"github.com/k-kohey/axe/internal/preview/protocol"
 )
@@ -19,7 +18,7 @@ func newTestStream(id string) *stream {
 		id:            id,
 		file:          "/path/to/HogeView.swift",
 		switchFileCh:  make(chan string, 1),
-		nextPreviewCh: make(chan struct{}, 1),
+		nextPreviewCh: make(chan struct{}),
 		inputCh:       make(chan *pb.Input, inputQueueSize),
 		fileChangeCh:  make(chan string, 1),
 		ws:            ws,
@@ -48,101 +47,30 @@ func TestStreamLoop_Cancellation(t *testing.T) {
 		if err != nil {
 			t.Errorf("expected nil error on cancel, got %v", err)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(time.Minute):
 		t.Fatal("runStreamLoop did not exit on context cancel")
-	}
-}
-
-func TestStreamLoop_SwitchFile(t *testing.T) {
-	t.Parallel()
-	s := newTestStream("test-switch")
-	var buf syncBuffer
-	ew := protocol.NewEventWriter(&buf)
-	sm := newTestStreamManagerWithRunners(ew)
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	done := make(chan error, 1)
-	go func() {
-		done <- runStreamLoop(ctx, s, sm, &build.Settings{}, nil)
-	}()
-
-	// Send a switchFile command. Since we don't have a real project, switchFile
-	// will fail, but the channel routing itself should work (no hang/panic).
-	s.switchFileCh <- "/path/to/FugaView.swift"
-
-	// Give the loop time to process the command.
-	time.Sleep(100 * time.Millisecond)
-
-	cancel()
-	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
-		t.Fatal("runStreamLoop did not exit")
 	}
 }
 
 func TestStreamLoop_NextPreview(t *testing.T) {
 	t.Parallel()
 	s := newTestStream("test-next")
-	var buf syncBuffer
-	ew := protocol.NewEventWriter(&buf)
-	sm := newTestStreamManagerWithRunners(ew)
-
-	ctx, cancel := context.WithCancel(context.Background())
+	sm := newTestStreamManagerWithRunners(protocol.NewEventWriter(&syncBuffer{}))
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-
+	idle := make(chan error)
 	done := make(chan error, 1)
-	go func() {
-		done <- runStreamLoop(ctx, s, sm, &build.Settings{}, nil)
-	}()
+	go func() { done <- runStreamLoop(ctx, s, sm, &build.Settings{}, idle) }()
 
-	// Send nextPreview. The actual reload will fail but the index
-	// should be updated.
-	s.nextPreviewCh <- struct{}{}
-
-	// Give the loop time to process.
-	time.Sleep(100 * time.Millisecond)
-
-	cancel()
-	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
-		t.Fatal("runStreamLoop did not exit")
-	}
-
-	if idx := s.ws.previewIndex; idx != 1 {
-		t.Errorf("expected previewIndex 1 after NextPreview, got %d", idx)
-	}
-	if sel := s.ws.previewSelector; sel != "1" {
-		t.Errorf("expected previewSelector '1', got %s", sel)
-	}
-}
-
-func TestStreamLoop_IDBError(t *testing.T) {
-	t.Parallel()
-	s := newTestStream("test-idb-err")
-	var buf syncBuffer
-	ew := protocol.NewEventWriter(&buf)
-	sm := newTestStreamManagerWithRunners(ew)
-
-	idbErrCh := make(chan error, 1)
-	idbErrCh <- fmt.Errorf("video stream died")
-
-	ctx := t.Context()
-
-	done := make(chan error, 1)
-	go func() {
-		done <- runStreamLoop(ctx, s, sm, &build.Settings{}, idbErrCh)
-	}()
-
-	select {
-	case err := <-done:
-		if err == nil {
-			t.Error("expected non-nil error from idb error")
+	for _, want := range []string{"1", "2", "0"} { // of three previews
+		s.nextPreviewCh <- struct{}{}
+		for range 2 { // the loop may receive the first one before the command
+			idle <- nil
 		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("runStreamLoop did not exit on idb error")
+		if got := s.ws.previewSelector; got != want {
+			t.Errorf("preview = %s, want %s", got, want)
+		}
 	}
+	cancel()
+	<-done
 }

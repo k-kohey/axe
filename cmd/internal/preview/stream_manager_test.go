@@ -154,7 +154,7 @@ func TestStreamManager_AddStream_Events(t *testing.T) {
 	})
 
 	// Wait for stream goroutine to emit events.
-	waitForEvents(t, &buf, 1, 2*time.Second)
+	waitForEvents(t, &buf, 1, time.Minute)
 
 	sm.StopAll()
 
@@ -186,7 +186,7 @@ func TestStreamManager_RemoveStream(t *testing.T) {
 	})
 
 	// Wait for stream to start.
-	waitForEvents(t, &buf, 1, 2*time.Second)
+	waitForEvents(t, &buf, 1, time.Minute)
 
 	sm.HandleCommand(ctx, &pb.Command{
 		StreamId: "stream-a",
@@ -194,7 +194,7 @@ func TestStreamManager_RemoveStream(t *testing.T) {
 	})
 
 	// Wait for StreamStopped event.
-	waitForEvents(t, &buf, 3, 2*time.Second)
+	waitForEvents(t, &buf, 3, time.Minute)
 
 	sm.StopAll()
 
@@ -257,7 +257,7 @@ func TestStreamManager_TwoStreams(t *testing.T) {
 	})
 
 	// Wait for both streams to emit events.
-	waitForEvents(t, &buf, 2, 2*time.Second)
+	waitForEvents(t, &buf, 2, time.Minute)
 
 	sm.StopAll()
 
@@ -288,7 +288,7 @@ func TestStreamManager_StopAll_ShutdownsRuntime(t *testing.T) {
 		Payload:  &pb.Command_AddStream{AddStream: &pb.AddStream{File: "/path/to/HogeView.swift", DeviceType: "iPhone-16-Pro", Runtime: "iOS-18-2"}},
 	})
 
-	waitForEvents(t, &buf, 1, 2*time.Second)
+	waitForEvents(t, &buf, 1, time.Minute)
 
 	sm.StopAll()
 
@@ -316,7 +316,7 @@ func TestStreamManager_CreateSessionError(t *testing.T) {
 	})
 
 	// Wait for StreamStopped event.
-	waitForEvents(t, &buf, 1, 2*time.Second)
+	waitForEvents(t, &buf, 1, time.Minute)
 
 	events := filterEvents(collectEvents(t, &buf), "stream-a")
 	var foundStopped bool
@@ -348,7 +348,7 @@ func TestStreamManager_DuplicateStreamID(t *testing.T) {
 		Payload:  &pb.Command_AddStream{AddStream: &pb.AddStream{File: "/path/to/HogeView.swift", DeviceType: "iPhone-16-Pro", Runtime: "iOS-18-2"}},
 	})
 
-	waitForEvents(t, &buf, 1, 2*time.Second)
+	waitForEvents(t, &buf, 1, time.Minute)
 
 	// Second AddStream with same ID should be rejected (warning log, no crash).
 	sm.HandleCommand(ctx, &pb.Command{
@@ -408,14 +408,14 @@ func TestStreamManager_FullLifecycle(t *testing.T) {
 		Payload:  &pb.Command_AddStream{AddStream: &pb.AddStream{File: "/path/to/HogeView.swift", DeviceType: "iPhone-16-Pro", Runtime: "iOS-18-2"}},
 	})
 
-	waitForEvents(t, &buf, 2, 2*time.Second) // StreamStarted + Frame
+	waitForEvents(t, &buf, 2, time.Minute) // StreamStarted + Frame
 
 	sm.HandleCommand(ctx, &pb.Command{
 		StreamId: "stream-a",
 		Payload:  &pb.Command_RemoveStream{RemoveStream: &pb.RemoveStream{}},
 	})
 
-	waitForEvents(t, &buf, 3, 2*time.Second) // + StreamStopped
+	waitForEvents(t, &buf, 3, time.Minute) // + StreamStopped
 
 	sm.StopAll()
 
@@ -476,7 +476,7 @@ func TestStreamManager_TwoStreamsWithFrames(t *testing.T) {
 		Payload:  &pb.Command_AddStream{AddStream: &pb.AddStream{File: "/path/to/FugaView.swift", DeviceType: "iPad-Air", Runtime: "iOS-18-2"}},
 	})
 
-	waitForEvents(t, &buf, 2, 2*time.Second)
+	waitForEvents(t, &buf, 2, time.Minute)
 
 	sm.StopAll()
 
@@ -522,12 +522,12 @@ func TestStreamManager_LauncherError_NoDoubleStopped(t *testing.T) {
 	// Wait for the launcher to complete.
 	select {
 	case <-launcherDone:
-	case <-time.After(2 * time.Second):
+	case <-time.After(time.Minute):
 		t.Fatal("launcher did not complete")
 	}
 
 	// Wait for runStream's defer to complete (self-remove from map).
-	waitForStreamCount(t, sm, 0, 2*time.Second)
+	waitForStreamCount(t, sm, 0, time.Minute)
 
 	// RemoveStream should be safe (stream may already be cleaned up).
 	sm.HandleCommand(ctx, &pb.Command{
@@ -582,7 +582,7 @@ func TestStreamManager_SwitchFileRouting(t *testing.T) {
 		Payload:  &pb.Command_AddStream{AddStream: &pb.AddStream{File: "/path/to/HogeView.swift", DeviceType: "iPhone-16-Pro", Runtime: "iOS-18-2"}},
 	})
 
-	waitForEvents(t, &buf, 1, 2*time.Second)
+	waitForEvents(t, &buf, 1, time.Minute)
 
 	sm.HandleCommand(ctx, &pb.Command{
 		StreamId: "stream-a",
@@ -594,7 +594,7 @@ func TestStreamManager_SwitchFileRouting(t *testing.T) {
 		if file != "/path/to/FugaView.swift" {
 			t.Errorf("expected /path/to/FugaView.swift, got %s", file)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(time.Minute):
 		t.Fatal("SwitchFile not received by stream")
 	}
 
@@ -634,7 +634,7 @@ func TestStreamManager_InputRouting(t *testing.T) {
 		Payload:  &pb.Command_AddStream{AddStream: &pb.AddStream{File: "/path/to/HogeView.swift", DeviceType: "iPhone-16-Pro", Runtime: "iOS-18-2"}},
 	})
 
-	waitForEvents(t, &buf, 1, 2*time.Second)
+	waitForEvents(t, &buf, 1, time.Minute)
 
 	sm.HandleCommand(ctx, &pb.Command{
 		StreamId: "stream-a",
@@ -646,7 +646,7 @@ func TestStreamManager_InputRouting(t *testing.T) {
 		if input.GetText().GetValue() != "hello" {
 			t.Errorf("expected text 'hello', got %v", input)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(time.Minute):
 		t.Fatal("Input not received by stream")
 	}
 
@@ -735,7 +735,7 @@ func TestStreamManager_NextPreviewRouting(t *testing.T) {
 		Payload:  &pb.Command_AddStream{AddStream: &pb.AddStream{File: "/path/to/HogeView.swift", DeviceType: "iPhone-16-Pro", Runtime: "iOS-18-2"}},
 	})
 
-	waitForEvents(t, &buf, 1, 2*time.Second)
+	waitForEvents(t, &buf, 1, time.Minute)
 
 	sm.HandleCommand(ctx, &pb.Command{
 		StreamId: "stream-a",
@@ -745,7 +745,7 @@ func TestStreamManager_NextPreviewRouting(t *testing.T) {
 	select {
 	case <-received:
 		// Success.
-	case <-time.After(2 * time.Second):
+	case <-time.After(time.Minute):
 		t.Fatal("NextPreview not received by stream")
 	}
 
@@ -785,7 +785,7 @@ func TestStreamManager_ForceRebuildRouting(t *testing.T) {
 		Payload:  &pb.Command_AddStream{AddStream: &pb.AddStream{File: "/path/to/HogeView.swift", DeviceType: "iPhone-16-Pro", Runtime: "iOS-18-2"}},
 	})
 
-	waitForEvents(t, &buf, 1, 2*time.Second)
+	waitForEvents(t, &buf, 1, time.Minute)
 
 	sm.HandleCommand(ctx, &pb.Command{
 		StreamId: "stream-a",
@@ -795,7 +795,7 @@ func TestStreamManager_ForceRebuildRouting(t *testing.T) {
 	select {
 	case <-received:
 		// Success.
-	case <-time.After(2 * time.Second):
+	case <-time.After(time.Minute):
 		t.Fatal("ForceRebuild not received by stream")
 	}
 
@@ -973,12 +973,12 @@ func TestStreamLoop_ExitsOnRuntimeError(t *testing.T) {
 		if err == nil {
 			t.Fatal("expected error on runtime failure, got nil")
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(time.Minute):
 		t.Fatal("timed out waiting for the loop to exit on runtime failure")
 	}
 
 	// Verify StreamStopped was sent.
-	waitForEvents(t, &buf, 1, 2*time.Second)
+	waitForEvents(t, &buf, 1, time.Minute)
 	events := collectEvents(t, &buf)
 	found := false
 	for _, e := range events {

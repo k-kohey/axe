@@ -313,9 +313,9 @@ func (f *watchFixture) watch(justBuilt bool) (edit func(path, source string, wan
 	f.idle = append(f.idle, idle)
 	cfg := &eventLoopConfig{
 		sourceFile: f.source, pc: f.pc, bs: f.bs.Clone(), dirs: f.dirs, ws: ws,
-		fileChangeCh: changes, switchFileCh: f.switches, nextPreviewCh: f.nexts, forceRebuildCh: f.rebuilds, rulesCh: f.rules, idbErrCh: idle,
+		fileChangeCh: changes, switchFileCh: f.switches, nextPreviewCh: f.nexts, forceRebuildCh: f.rebuilds, rulesCh: f.rules, runtimeErrCh: idle,
 		wctx: watchContext{
-			serve: true, streamID: "s", ew: protocol.NewEventWriter(&f.events),
+			streamID: "s", ew: protocol.NewEventWriter(&f.events),
 			build: f, toolchain: f, copier: f.copier,
 			app: f.app, sources: &errSourceLister{err: errors.New("not a git repository")},
 		},
@@ -607,8 +607,8 @@ func TestCompileLaunchThunk_ReusedAppLacksEditOfDependency(t *testing.T) {
 }
 
 // Members that are left out have to be named, or the user cannot know why editing them rebuilds.
+// Not parallel, because it replaces os.Stderr.
 func TestCompileLaunchThunk_ReportsAmbiguousMembers(t *testing.T) {
-	t.Parallel()
 	f := newWatchFixture(t)
 	writeFixtureFile(t, f.dirs.Root, "HogeView.swift", ambiguousTitle)
 	stderr, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
@@ -760,7 +760,7 @@ func TestReload_FailureEndsCompilingPhase(t *testing.T) {
 	}
 	ws := newWatchState(thunk, nil, "0", f.cache, f.log, 32, 0)
 	f.set(nil, func(string) string { return errorAt(f.hogePath, 5) })
-	wctx := watchContext{toolchain: f, serve: true, streamID: "s", ew: protocol.NewEventWriter(&f.events)}
+	wctx := watchContext{toolchain: f, streamID: "s", ew: protocol.NewEventWriter(&f.events)}
 	job := newWatchJob(f.hogePath, f.bs, f.dirs, wctx, ws)
 
 	if err := reload(t.Context(), job, ws.plan(job, ws.target, ws.seen, false), wctx, ws); err == nil {

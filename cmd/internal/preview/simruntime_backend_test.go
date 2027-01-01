@@ -177,6 +177,12 @@ func (m *fakeSimRuntimeManager) Shutdown(context.Context) {
 	m.shutdown = true
 }
 
+func (m *fakeSimRuntimeManager) isShutDown() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.shutdown
+}
+
 func TestStreamManagerWithSimRuntimeRoutesLifecycleVideoInputAndStop(t *testing.T) {
 	t.Parallel()
 	tmpDir := t.TempDir()
@@ -269,27 +275,6 @@ func TestStreamManagerWithSimRuntimeRoutesLifecycleVideoInputAndStop(t *testing.
 	}
 	if !foundFrame {
 		t.Fatalf("expected relayed frame event, got %+v", events)
-	}
-}
-
-func TestSimRuntimeInputHandlerTapAndSwipeUseRuntimeEvents(t *testing.T) {
-	t.Parallel()
-	runtime := newFakeSimRuntimeManager()
-	handler := newSimRuntimeInputHandler(runtime, "session-1")
-
-	handler.HandleTap(context.Background(), 0.5, 0.25)
-	handler.HandleSwipe(context.Background(), 0.1, 0.2, 0.8, 0.9, 0.5)
-
-	runtime.mu.Lock()
-	defer runtime.mu.Unlock()
-	if len(runtime.inputs) != 5 {
-		t.Fatalf("runtime inputs = %d, want 5", len(runtime.inputs))
-	}
-	if runtime.inputs[0].TouchDown == nil || runtime.inputs[1].TouchUp == nil {
-		t.Fatalf("tap inputs = %+v, %+v; want touch down/up", runtime.inputs[0], runtime.inputs[1])
-	}
-	if runtime.inputs[2].TouchDown == nil || runtime.inputs[3].TouchMove == nil || runtime.inputs[4].TouchUp == nil {
-		t.Fatalf("swipe inputs = %+v, %+v, %+v; want touch down/move/up", runtime.inputs[2], runtime.inputs[3], runtime.inputs[4])
 	}
 }
 
@@ -591,9 +576,9 @@ func useFastSimRuntimeLauncher(t *testing.T, sm *StreamManager, bs *build.Settin
 			return
 		}
 
-		idbErrCh := make(chan error, 1)
-		go relaySimRuntimeVideo(ctx, sm.runtime, info.ID, sm.ew, s.id, info.DeviceUDID, s.file, idbErrCh)
-		go relaySimRuntimeEvents(ctx, sm.runtime, info.ID, idbErrCh)
+		runtimeErrCh := make(chan error, 1)
+		go relaySimRuntimeVideo(ctx, sm.runtime, info.ID, sm.ew, s.id, info.DeviceUDID, s.file, runtimeErrCh)
+		go relaySimRuntimeEvents(ctx, sm.runtime, info.ID, runtimeErrCh)
 		if err := sm.ew.Send(&pb.Event{
 			StreamId: s.id,
 			Payload:  &pb.Event_StreamStarted{StreamStarted: &pb.StreamStarted{PreviewCount: 1}},
@@ -602,7 +587,7 @@ func useFastSimRuntimeLauncher(t *testing.T, sm *StreamManager, bs *build.Settin
 		}
 
 		s.ws = newTestWatchState(nil)
-		if err := runStreamLoop(ctx, s, sm, bs, idbErrCh); err != nil {
+		if err := runStreamLoop(ctx, s, sm, bs, runtimeErrCh); err != nil {
 			return
 		}
 	}

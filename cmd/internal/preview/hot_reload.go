@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -13,11 +14,10 @@ import (
 	"github.com/k-kohey/axe/internal/preview/analysis"
 	"github.com/k-kohey/axe/internal/preview/build"
 	pb "github.com/k-kohey/axe/internal/preview/previewproto"
-	"github.com/k-kohey/axe/internal/preview/watch"
 )
 
 func sendWatchStatus(wctx watchContext, phase string) {
-	if !wctx.serve || wctx.ew == nil {
+	if wctx.ew == nil {
 		return
 	}
 	if err := wctx.ew.Send(&pb.Event{
@@ -44,17 +44,14 @@ func sendResult(wctx watchContext, ws *watchState, buildFailed bool) {
 	sendWatchStatus(wctx, resultPhase(buildFailed))
 }
 
-// runWatcher sets up file watching and command dispatching, then delegates
-// to the unified event loop. It uses SharedWatcher for file change detection
-// and dispatchStdinCommands / dispatchProtocolCommands for stdin routing.
+// runWatcher follows the source files and the lines of in, each of which asks for the next
+// preview, and delegates to the unified event loop.
 func runWatcher(ctx context.Context, sourceFile string, pc ProjectConfig,
-	bs *build.Settings, dirs previewDirs, wctx watchContext,
-	ws *watchState, hid inputHandler,
-	idbErrCh <-chan error, bootDiedCh <-chan struct{}) error {
+	bs *build.Settings, dirs previewDirs, wctx watchContext, ws *watchState,
+	in io.Reader, newWatcher newWatcherFunc, runtimeErrCh <-chan error) error {
 
-	// Set up shared file watcher.
 	watchRoot := pc.ProjectRoot()
-	sw, err := watch.NewSharedWatcher(ctx, watchRoot, wctx.sources)
+	sw, err := newWatcher(ctx, watchRoot, wctx.sources)
 	if err != nil {
 		return fmt.Errorf("creating file watcher: %w", err)
 	}
@@ -62,44 +59,24 @@ func runWatcher(ctx context.Context, sourceFile string, pc ProjectConfig,
 
 	fmt.Fprintf(os.Stderr, "Watching %s for changes (Enter to cycle previews, Ctrl+C to stop)...\n", watchRoot)
 
-	// Create typed channels for the event loop.
 	fileChangeCh := make(chan string, fileChangeBuffer)
-	switchFileCh := make(chan string, 1)
-	nextPreviewCh := make(chan struct{}, 1)
-	forceRebuildCh := make(chan struct{}, 1)
-	inputCh := make(chan *pb.Input, inputQueueSize)
-
-	// Register as a listener on the shared watcher.
 	const singleStreamID = "single"
 	sw.AddListener(singleStreamID, fileChangeCh)
 
-	// Dispatch stdin commands to typed channels.
-	if wctx.serve {
-		protoCmdCh := make(chan *pb.Command, 1)
-		go readProtocolCommands(ctx, wctx.ew, protoCmdCh)
-		go dispatchProtocolCommands(ctx, protoCmdCh, switchFileCh, nextPreviewCh, forceRebuildCh, inputCh)
-	} else {
-		cmdCh := make(chan stdinCommand, 1)
-		go readStdinCommands(cmdCh, false)
-		go dispatchStdinCommands(ctx, cmdCh, hid, switchFileCh, nextPreviewCh, forceRebuildCh, inputCh)
-	}
+	nextPreviewCh := make(chan struct{}, 1)
+	go cyclePreviews(in, nextPreviewCh)
 
 	cfg := &eventLoopConfig{
-		sourceFile:     sourceFile,
-		pc:             pc,
-		bs:             bs,
-		dirs:           dirs,
-		wctx:           wctx,
-		ws:             ws,
-		hid:            hid,
-		fileChangeCh:   fileChangeCh,
-		switchFileCh:   switchFileCh,
-		nextPreviewCh:  nextPreviewCh,
-		forceRebuildCh: forceRebuildCh,
-		inputCh:        inputCh,
-		rulesCh:        watchRules(ctx, wctx.networkRules),
-		idbErrCh:       idbErrCh,
-		bootDiedCh:     bootDiedCh,
+		sourceFile:    sourceFile,
+		pc:            pc,
+		bs:            bs,
+		dirs:          dirs,
+		wctx:          wctx,
+		ws:            ws,
+		fileChangeCh:  fileChangeCh,
+		nextPreviewCh: nextPreviewCh,
+		rulesCh:       watchRules(ctx, wctx.networkRules),
+		runtimeErrCh:  runtimeErrCh,
 		onCancel: func() {
 			fmt.Fprintln(os.Stderr, "\nStopping watcher...")
 		},

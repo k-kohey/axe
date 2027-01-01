@@ -36,7 +36,6 @@ type RunOptions struct {
 	Watch           bool
 	PreviewSelector string
 	Expr            string // Swift expression to show instead of a #Preview (oneshot only)
-	Serve           bool
 	PreferredDevice string
 	ReuseBuild      bool
 	Strict          bool
@@ -47,18 +46,6 @@ type RunOptions struct {
 	StoredValues    *storehook.Values // the app starts with them; nil leaves alone what is stored
 	Reuse           *platform.Reuse   // nil starts with a fresh simulator and shuts it down
 
-	// DeviceUDID is a pre-acquired simulator UDID.
-	// When set, Run() skips ResolveAxeSimulator and uses this device directly.
-	// Used by callers that need to bind the preview lifecycle to an existing simulator.
-	DeviceUDID    string
-	DeviceSetPath string
-
-	// OnReady is called after the preview app has launched and is confirmed ready.
-	// Receives the simulator device UDID and device set path.
-	// Only invoked in oneshot mode (not watch, not serve).
-	// If nil, oneshot returns immediately after verifying readiness.
-	OnReady func(ctx context.Context, device, deviceSetPath string) error
-
 	// OnScreenshot is called with a runtime-captured screenshot after the
 	// preview is ready. Used by the CLI oneshot path to write PNG bytes.
 	OnScreenshot func(ctx context.Context, data []byte) error
@@ -66,8 +53,6 @@ type RunOptions struct {
 
 type inputHandler interface {
 	HandleInput(ctx context.Context, input *pb.Input)
-	HandleTap(ctx context.Context, x, y float64)
-	HandleSwipe(ctx context.Context, startX, startY, endX, endY, duration float64)
 }
 
 // compileConfigFromSettings converts build.Settings to codegen.CompileConfig.
@@ -129,11 +114,10 @@ type watchContext struct {
 	device        string // simulator device identifier for simctl
 	deviceSetPath string // custom device set path for simctl --set
 	injection     injection
-	networkRules  *nethook.Rules // the rules at launch, whose file the loop follows
-	streamID      string         // protocol stream id in serve mode
-	serve         bool           // true when running in serve mode (IDE integration)
-	strict        bool           // true when members that fail in the thunk are an error
-	ew            *protocol.EventWriter
+	networkRules  *nethook.Rules        // the rules at launch, whose file the loop follows
+	streamID      string                // protocol stream id in serve mode
+	strict        bool                  // true when members that fail in the thunk are an error
+	ew            *protocol.EventWriter // nil outside of serve mode
 
 	// Injected runners for testability.
 	build     build.Runner

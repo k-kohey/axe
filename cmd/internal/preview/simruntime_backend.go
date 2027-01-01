@@ -55,29 +55,6 @@ func (h *simRuntimeInputHandler) HandleInput(ctx context.Context, input *pb.Inpu
 	}
 }
 
-func (h *simRuntimeInputHandler) HandleTap(ctx context.Context, x, y float64) {
-	if h == nil {
-		return
-	}
-	h.sendRuntimeInput(ctx, simruntime.InputEvent{TouchDown: &simruntime.Point{X: x, Y: y}})
-	h.sendRuntimeInput(ctx, simruntime.InputEvent{TouchUp: &simruntime.Point{X: x, Y: y}})
-}
-
-func (h *simRuntimeInputHandler) HandleSwipe(ctx context.Context, startX, startY, endX, endY, _ float64) {
-	if h == nil {
-		return
-	}
-	h.sendRuntimeInput(ctx, simruntime.InputEvent{TouchDown: &simruntime.Point{X: startX, Y: startY}})
-	h.sendRuntimeInput(ctx, simruntime.InputEvent{TouchMove: &simruntime.Point{X: endX, Y: endY}})
-	h.sendRuntimeInput(ctx, simruntime.InputEvent{TouchUp: &simruntime.Point{X: endX, Y: endY}})
-}
-
-func (h *simRuntimeInputHandler) sendRuntimeInput(ctx context.Context, input simruntime.InputEvent) {
-	if err := h.manager.SendInput(ctx, h.sessionID, input); err != nil {
-		slog.Warn("simruntime input failed", "sessionId", h.sessionID, "err", err)
-	}
-}
-
 func inputToRuntimeEvent(input *pb.Input) simruntime.InputEvent {
 	switch {
 	case input.GetTouchDown() != nil:
@@ -192,15 +169,15 @@ func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream
 		slog.Warn("Failed to send StreamStarted", "streamId", s.id, "err", err)
 	}
 
-	idbErrCh := make(chan error, 1)
-	go relaySimRuntimeVideo(ctx, sm.runtime, info.ID, sm.ew, s.id, info.DeviceUDID, s.file, idbErrCh)
-	go relaySimRuntimeEvents(ctx, sm.runtime, info.ID, idbErrCh)
+	runtimeErrCh := make(chan error, 1)
+	go relaySimRuntimeVideo(ctx, sm.runtime, info.ID, sm.ew, s.id, info.DeviceUDID, s.file, runtimeErrCh)
+	go relaySimRuntimeEvents(ctx, sm.runtime, info.ID, runtimeErrCh)
 
 	if sm.watcher != nil {
 		sm.watcher.AddListener(s.id, s.fileChangeCh)
 	}
 
-	if err := runStreamLoop(ctx, s, sm, bs, idbErrCh); err != nil {
+	if err := runStreamLoop(ctx, s, sm, bs, runtimeErrCh); err != nil {
 		slog.Info("Stream loop exited", "streamId", s.id, "err", err)
 	}
 }
@@ -240,9 +217,6 @@ func relaySimRuntimeVideo(ctx context.Context, manager simruntime.Manager, sessi
 			if !ok {
 				reportSimRuntimeRelayError(ctx, errCh, fmt.Errorf("runtime video stream ended unexpectedly"))
 				return
-			}
-			if ew == nil {
-				continue
 			}
 			encoded := base64.StdEncoding.EncodeToString(frame.JPEG)
 			if err := ew.Send(&pb.Event{
