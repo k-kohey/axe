@@ -374,6 +374,29 @@ func TestSharedWatcher_LimitsFilesInNewDirectories(t *testing.T) {
 	}
 }
 
+// Nothing tells axe about the directory itself when it has too many files to be watched.
+func TestSharedWatcher_ReplacedDirectoryWithManyFiles(t *testing.T) {
+	t.Parallel()
+	root, outside := t.TempDir(), t.TempDir()
+	ch := listen(startWatcher(t, root, fakeDirLister{dirs: []string{root}}), "a")
+	for i := range maxOtherFiles {
+		tree(t, outside, fmt.Sprint("First/", i, ".json"), fmt.Sprint("Second/", i, ".json"))
+	}
+	tree(t, outside, "First/Views/Fuga.swift", "Second/Views/Fuga.swift")
+
+	assets := filepath.Join(root, "Assets")
+	fuga, other := filepath.Join(assets, "Views/Fuga.swift"), filepath.Join(assets, "Views/Other.swift")
+	move(t, filepath.Join(outside, "First"), assets)
+	expectChange(t, ch, fuga)
+	move(t, assets, filepath.Join(outside, "Old"))
+	move(t, filepath.Join(outside, "Second"), assets)
+	expectChange(t, ch, fuga)
+	write(t, other)
+	expectChange(t, ch, other)
+	write(t, fuga)
+	expectChange(t, ch, fuga)
+}
+
 // Listeners compare the time with that of a build, which can start before they receive the change.
 func TestSharedWatcher_TellsWhenItNoticedAChange(t *testing.T) {
 	t.Parallel()
@@ -382,7 +405,12 @@ func TestSharedWatcher_TellsWhenItNoticedAChange(t *testing.T) {
 	start := time.Now()
 	tree(t, root, "Hoge.swift", "Added/Fuga.swift")
 	for range 2 {
-		change := <-ch
+		var change Change
+		select {
+		case change = <-ch:
+		case <-time.After(5 * time.Second):
+			t.Fatal("no change was reported")
+		}
 		if change.At.Before(start) || change.At.After(time.Now()) {
 			t.Errorf("%s was noticed at %v, want after %v", change.Path, change.At, start)
 		}

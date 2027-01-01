@@ -26,6 +26,8 @@ type baseline struct {
 	// appBuilt is the same, except for an app described by build info. The files that the preview
 	// depends on are assumed to match it, but it may lack other files that were modified later.
 	appBuilt time.Time
+	// compiled is true for the code of a build, which used all files as they were at start.
+	compiled bool
 
 	mu sync.Mutex // of the fields below, because streams share the code of builds (see buildLog)
 	// files holds the content of the files that were asked for, by clean path. It is nil when it
@@ -95,15 +97,17 @@ func (b *baseline) store(path string, content []byte) {
 	delete(b.snapshots, path)
 }
 
-// noteMoved records that the file at path, which has changed, may not have existed yet if it looks
-// older than b. Files that are moved keep their modification time, so content would take this one
-// for old code.
-func (b *baseline) noteMoved(path string) {
+// noteMoved records that the changed file may not have existed yet if it looks older than b. Files
+// that are moved keep their modification time, so content would take this one for old code.
+func (b *baseline) noteMoved(change watch.Change) {
+	if b.compiled && change.At.Before(b.start) {
+		return // b has the change, and it was only received late
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	modified := modTime(path)
-	if _, known := b.files[path]; !known && !modified.IsZero() && modified.Before(b.start) {
-		b.store(path, nil)
+	modified := modTime(change.Path)
+	if _, known := b.files[change.Path]; !known && !modified.IsZero() && modified.Before(b.start) {
+		b.store(change.Path, nil)
 	}
 }
 
@@ -286,6 +290,7 @@ func (l *buildLog) begin(code *baseline) *baseline {
 	}
 	slices.Sort(paths)
 	l.running = readBaseline(slices.Compact(paths))
+	l.running.compiled = true
 	return l.running
 }
 
