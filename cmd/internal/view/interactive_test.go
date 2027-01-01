@@ -150,6 +150,44 @@ func TestInteractiveEndsWhileLoading(t *testing.T) {
 	ui.waitForEnd()
 }
 
+func TestInteractiveShowsSwiftUITreeOnlyForItsView(t *testing.T) {
+	fetching, fetched := make(chan struct{}), make(chan struct{})
+	lldb := &fakeLLDB{hierarchy: screen(t), swiftUI: swiftUITree}
+	ui := startTUI(t, lldb)
+	ui.waitFor("UIWindow")
+	lldb.onRun = func() { fetching <- struct{}{}; <-fetched }
+	ui.press("<down>", "<enter>")
+	ui.waitFor("Detail: App.Root")
+	ui.press("s")
+	<-fetching
+	ui.press("<esc>", "<down>", "<enter>")
+	ui.waitFor("Detail: UILabel")
+	ui.expectNot("Fetching")
+	fetched <- struct{}{}
+	ui.waitUntil("the fetch is over", func() (over bool) {
+		ui.browser.app.QueueUpdate(func() { over = !ui.browser.swiftFetching })
+		return over
+	})
+	ui.expectNot("SwiftUI Tree")
+}
+
+func TestInteractiveFetchesOneSwiftUITreeAtATime(t *testing.T) {
+	fetching, fetched := make(chan struct{}, 9), make(chan struct{})
+	lldb := &fakeLLDB{hierarchy: screen(t), swiftUI: swiftUITree}
+	ui := startTUI(t, lldb)
+	ui.waitFor("UIWindow")
+	lldb.onRun = func() { fetching <- struct{}{}; <-fetched }
+	ui.press("<down>", "<enter>", "s")
+	<-fetching
+	ui.press("s", "<esc>", "<enter>", "s")
+	ui.waitFor("Fetching SwiftUI tree")
+	close(fetched)
+	ui.waitFor("SwiftUI Tree (compact)")
+	if len(fetching) > 0 {
+		t.Error("LLDB was started while it was already attached to the app")
+	}
+}
+
 func TestInteractiveShowsThatThereAreNoViews(t *testing.T) {
 	ui := startTUI(t, &fakeLLDB{hierarchy: makeBplistMap(nil, nil)})
 	ui.waitFor("no views")

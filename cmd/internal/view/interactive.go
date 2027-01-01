@@ -62,7 +62,7 @@ type browser struct {
 	current       UIKitView
 	swiftMode     swiftUIMode
 	swiftJSON     []byte // nil before it was fetched
-	swiftFetching bool
+	swiftFetching bool   // also true while LLDB is busy with a view that was left
 }
 
 func newBrowser(i *inspector, showImages bool) *browser {
@@ -221,7 +221,6 @@ func (b *browser) showDetail(view rawViewNode) {
 	b.current = b.inspector.detailOf(view, b.classmap, b.demangled)
 	b.swiftMode = swiftUIOff
 	b.swiftJSON = nil
-	b.swiftFetching = false
 
 	b.updateDetail()
 	b.detailView.SetTitle(fmt.Sprintf(" Detail: %s ", b.current.Class))
@@ -332,13 +331,18 @@ func (b *browser) fetchSwiftUI() {
 	b.swiftFetching = true
 	address := b.current.Address
 	stop := b.spin(func(frame rune) {
-		b.detailFooter.SetText(fmt.Sprintf(" %c Fetching SwiftUI tree...", frame))
+		if b.current.Address == address {
+			b.detailFooter.SetText(fmt.Sprintf(" %c Fetching SwiftUI tree...", frame))
+		}
 	})
 	go func() {
 		data, err := b.inspector.fetchSwiftUI(address)
 		stop()
 		b.app.QueueUpdateDraw(func() {
 			b.swiftFetching = false
+			if b.current.Address != address {
+				return // The user has gone on to another view.
+			}
 			if err != nil {
 				b.detailFooter.SetText(fmt.Sprintf(" Error: %v", err))
 				time.AfterFunc(3*time.Second, func() {
