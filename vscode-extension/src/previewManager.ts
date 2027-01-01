@@ -78,7 +78,6 @@ export class PreviewManager {
 	private resolveExecutablePath?: () => Promise<string>;
 	private onStdoutLine?: (line: string) => void;
 	private onPreviewStop?: (failure?: string) => void;
-	private stdoutBuf = "";
 
 	constructor(
 		outputChannel: OutputChannel,
@@ -266,22 +265,20 @@ export class PreviewManager {
 			this.outputChannel.appendLine(`[axe stdin] ${err.message}`);
 		});
 
-		this.stdoutBuf = "";
-		this.process.stdout?.on("data", (data: Buffer) => {
-			if (this.onStdoutLine) {
-				this.stdoutBuf += data.toString();
-				const lines = this.stdoutBuf.split("\n");
-				this.stdoutBuf = lines.pop() ?? "";
-				for (const line of lines) {
-					this.onStdoutLine(line);
-				}
-			} else {
-				this.outputChannel.append(data.toString());
+		// setEncoding keeps characters whole that are split between two chunks.
+		let partialLine = "";
+		this.process.stdout?.setEncoding("utf8");
+		this.process.stdout?.on("data", (data: string) => {
+			const lines = (partialLine + data).split("\n");
+			partialLine = lines.pop() ?? "";
+			for (const line of lines) {
+				this.onStdoutLine?.(line);
 			}
 		});
 
-		this.process.stderr?.on("data", (data: Buffer) => {
-			this.outputChannel.append(data.toString());
+		this.process.stderr?.setEncoding("utf8");
+		this.process.stderr?.on("data", (data: string) => {
+			this.outputChannel.append(data);
 		});
 
 		const proc = this.process;

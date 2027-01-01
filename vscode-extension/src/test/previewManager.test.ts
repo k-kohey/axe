@@ -94,6 +94,7 @@ const removed = (streamId: string) => ({ streamId, removeStream: {} });
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
 suite("PreviewManager", () => {
+	setup(() => mock.timers.enable({ apis: ["setTimeout"] }));
 	teardown(() => mock.timers.reset());
 
 	test("one process serves all streams", async () => {
@@ -269,6 +270,36 @@ suite("PreviewManager", () => {
 		assert.deepStrictEqual(seen.lines, ["first", "second", "third"]);
 	});
 
+	test("output split inside a character stays intact", async () => {
+		const { add, processes, seen } = createManager();
+		await add("a");
+		for (const stream of ["stdout", "stderr"] as const) {
+			const bytes = Buffer.from("/src/画面.swift\n");
+			processes[0][stream].write(bytes.subarray(0, 7));
+			await settle();
+			processes[0][stream].write(bytes.subarray(7));
+			await settle();
+		}
+		assert.deepStrictEqual(seen.lines, ["/src/画面.swift"]);
+		assert.match(seen.output, /画面/);
+	});
+
+	test("the rest of an old process does not end up in the lines of the next one", async () => {
+		const { manager, add, processes, seen } = createManager();
+		await add("a");
+		processes[0].stdout.write("half a li");
+		await settle();
+		manager.stopPreview();
+		await add("b");
+		processes[1].stdout.write("whole ");
+		await settle();
+		processes[0].stdout.write("ne\n");
+		await settle();
+		processes[1].stdout.write("line\n");
+		await settle();
+		assert.deepStrictEqual(seen.lines, ["half a line", "whole line"]);
+	});
+
 	test("starts a new process after the old one has ended", async () => {
 		const { manager, add, processes, seen } = createManager();
 		await add("a");
@@ -323,7 +354,6 @@ suite("PreviewManager", () => {
 
 	for (const stop of ["stopPreview", "dispose"] as const) {
 		test(`${stop} leaves no process behind`, async () => {
-			mock.timers.enable({ apis: ["setTimeout"] });
 			const { manager, add, processes, seen } = createManager();
 			await add("a");
 
@@ -341,7 +371,6 @@ suite("PreviewManager", () => {
 	}
 
 	test("does not kill a process that has ended", async () => {
-		mock.timers.enable({ apis: ["setTimeout"] });
 		const { manager, add, processes } = createManager();
 		await add("a");
 		manager.stopPreview();
