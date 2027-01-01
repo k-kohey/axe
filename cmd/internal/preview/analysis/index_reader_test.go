@@ -282,6 +282,78 @@ struct Hoge: Titled {
 	checkDependencies(t, index, filepath.Join(dir, "External.swift"), -1)
 }
 
+// Nearly every file uses types like String, so a file with an extension of them only matters where its
+// members are used.
+func TestLoadIndexStore_FindsUsedMembersOfExtensions(t *testing.T) {
+	t.Parallel()
+	titled, store := indexSource(t, "protocol Titled { var title: String { get } }\n")
+	dir := filepath.Dir(titled)
+	files := []string{titled}
+	members := []struct{ name, extension, use string }{
+		{"Property", "extension String { var hogeProperty: Int { count } }", `let property = "".hogeProperty`},
+		{"Method", "extension String { func hogeMethod() {} }", `func method() { "".hogeMethod() }`},
+		{"Static", "extension Int { static var hogeStatic: Int { 1 } }", "let number: Int = .hogeStatic"},
+		{"StaticMethod", "extension Int { static func hogeStaticMethod() -> Int { 1 } }", "let another = Int.hogeStaticMethod()"},
+		{"Initializer", "extension Int { init(hoge: Bool) { self = 1 } }", "let initialized = Int(hoge: true)"},
+		{"Subscript", "extension Array { subscript(hoge index: Int) -> Element { self[index] } }", "let element = [1][hoge: 0]"},
+		{"Operator", "extension String { static func / (a: String, b: String) -> String { a + b } }", `let path = "a" / "b"`},
+		{"Setter", "extension Array { var hogeSetter: Int { get { 1 } set {} } }", "func set(_ array: inout [Int]) { array.hogeSetter = 1 }"},
+		{"KeyPath", "extension String { var hogeKeyPath: Int { count } }", `let keyPath = \String.hogeKeyPath`},
+		{"Constrained", "extension Array where Element == Int { var hogeSum: Int { 1 } }", "let sum = [1].hogeSum"},
+		{"OutsideProtocol", "extension Collection { func hogeCollection() {} }", "func collection() { [1].hogeCollection() }"},
+		{"OwnProtocol", "extension Titled { func hogeTitled() {} }", "func show(_ titled: some Titled) { titled.hogeTitled() }"},
+		{"Default", "extension Titled { var title: String { \"\" } }", "struct Hoge: Titled {}"},
+		{"OutsideDefault", "extension CustomStringConvertible { var description: String { \"\" } }", "struct Fuga: CustomStringConvertible {}"},
+	}
+	for _, member := range members {
+		files = append(files,
+			writeTemp(t, dir, member.name+".swift", member.extension+"\n"),
+			writeTemp(t, dir, "Uses"+member.name+".swift", member.use+"\n"))
+	}
+	unrelated := writeTemp(t, dir, "Unrelated.swift", "extension Int { var unused: Int { 1 } }\nlet text = String(1).uppercased()\nlet array = [1, 2].count\n")
+	// The call names the requirement, which only leads to the implementations through the types.
+	generic := writeTemp(t, dir, "Generic.swift", "func title(of titled: some Titled) -> String { titled.title }\nlet hoge = title(of: Hoge())\n")
+	indexFile(t, store, files[0], append(files[1:], unrelated, generic)...)
+	index, err := LoadIndexStore(t.Context(), store, IndexStoreScope{SourceRoot: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, member := range members {
+		checkDependencies(t, index, filepath.Join(dir, "Uses"+member.name+".swift"), 1, member.name+".swift")
+	}
+	checkDependencies(t, index, unrelated, -1)
+	checkDependencies(t, index, generic, 1, "UsesDefault.swift")
+	checkDependencies(t, index, generic, 2, "Default.swift", "UsesDefault.swift")
+}
+
+// Modules can extend the same type with members that have the same name.
+func TestLoadIndexStore_KeepsMembersOfModulesApart(t *testing.T) {
+	t.Parallel()
+	kit, store := indexSource(t, "extension Int { public var half: Int { self / 2 } }\n")
+	root := filepath.Dir(kit)
+	other := writeTemp(t, root, "Other.swift", "extension Int { public var half: Int { self / 2 } }\n")
+	indexFile(t, store, other, "-module-name", "Other", "-emit-module-path", filepath.Join(root, "Other.swiftmodule"))
+	compile := func(module, source string, files ...string) (path string) {
+		path = writeTemp(t, root, module+".swift", source)
+		flags := []string{"-I", root, "-module-name", module, "-emit-module-path", filepath.Join(root, module+".swiftmodule")}
+		indexFile(t, store, path, append(flags, files...)...)
+		return path
+	}
+	// The app and its widget share a file that uses something which both of them have.
+	shared := writeTemp(t, root, "Shared.swift", "let shared = 1.third\n")
+	app := compile("App", "import Hoge\nextension Int { var third: Int { half } }\n", shared)
+	widget := compile("Widget", "import Other\nextension Int { var third: Int { half } }\n", shared)
+	index, err := LoadIndexStore(t.Context(), store, IndexStoreScope{SourceRoot: root, AppModule: "App"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	checkDependencies(t, index, app, -1, "Hoge.swift")
+	checkDependencies(t, index, widget, -1, "Other.swift")
+	checkDependencies(t, index, shared, -1, "App.swift", "Hoge.swift") // one extension uses the other
+}
+
 // Modules can have types with the same name, and a target can extend what it shares with the app.
 func TestLoadIndexStore_KeepsExtensionsOfModulesApart(t *testing.T) {
 	t.Parallel()

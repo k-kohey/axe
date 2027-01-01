@@ -382,8 +382,9 @@ public struct Axe_Analysis_IndexFileData: Sendable {
   /// Swift module this file belongs to (e.g. "TodoApp", "DSComponents")
   public var moduleName: String = String()
 
-  /// Other files that define or extend the types which this file defines or extends. Types from
-  /// outside of the project do not count.
+  /// Other files that define or extend the types which this file defines or extends, except for
+  /// types from outside of the project, and those with extensions whose members this file uses,
+  /// whatever they extend.
   public var relatedFiles: [String] = []
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()

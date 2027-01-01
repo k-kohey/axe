@@ -41,7 +41,7 @@ type bfsEntry struct {
 // The returned graph includes targetFile itself.
 //
 // The type→file map names the files that define a type. Those that extend it are one step further,
-// see IndexStoreCache.RelatedFiles.
+// unless the file uses a member of the extension, see IndexStoreCache.RelatedFiles.
 func BuildTransitiveDeps(ctx context.Context, targetFile string, typeMap map[string][]string, cache *IndexStoreCache) (*DependencyGraph, error) {
 	graph := &DependencyGraph{
 		all:   make(map[string]bool),
@@ -87,7 +87,7 @@ func BuildTransitiveDeps(ctx context.Context, targetFile string, typeMap map[str
 }
 
 // usedFiles returns the files that the file at path depends on directly: those that define the types
-// it refers to, and the other parts of its own types.
+// it refers to, the other parts of its own types, and the extensions whose members it uses.
 func usedFiles(path string, typeMap map[string][]string, cache *IndexStoreCache) []string {
 	if cache == nil {
 		return nil
