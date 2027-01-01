@@ -1,0 +1,26 @@
+# Temporary: runs the released action the way the README describes. Not meant to be merged.
+name: Axe previews test
+on:
+  pull_request:
+    paths: ['**/*.swift']
+concurrency:
+  group: axe-previews-${{ github.event.number }}
+  cancel-in-progress: true
+jobs:
+  previews:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: macos-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: k-kohey/axe@v0.0.17
+        with:
+          project: cmd/e2e/testdata/HogeApp/HogeApp.xcodeproj
+          scheme: HogeApp

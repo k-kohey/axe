@@ -10,7 +10,7 @@ import MapKit
 struct HogeView: View {
     var body: some View {
         VStack(spacing: 0) {
-            Color(red: 1, green: 0, blue: 0)
+            Color(red: 0, green: 0, blue: 1)
                 .opacity(hoge_opacity())
             FugaView()
         }
