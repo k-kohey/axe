@@ -161,6 +161,24 @@ func TestGRPCVideo(t *testing.T) {
 	}
 }
 
+func TestHTTPStreamAnswersBeforeSomethingHappens(t *testing.T) {
+	t.Parallel()
+	for _, resource := range []string{"events", "video"} {
+		t.Run(resource, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			req, err := http.NewRequestWithContext(ctx, "GET", serveHTTP(t, newFakeManager())+"/v1/sessions/session-1/"+resource, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if resp := do(t, req); resp.StatusCode != http.StatusOK {
+				t.Errorf("status = %d", resp.StatusCode)
+			}
+		})
+	}
+}
+
 func TestStreamEndsWhenTheClientGoesAway(t *testing.T) {
 	t.Parallel()
 	for _, tt := range []struct {

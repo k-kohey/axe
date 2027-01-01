@@ -172,6 +172,9 @@ func (s *HTTPServer) handleEvents(w http.ResponseWriter, r *http.Request, sessio
 	stream := http.NewResponseController(w)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
+	if err := stream.Flush(); err != nil {
+		return
+	}
 	for {
 		select {
 		case <-r.Context().Done():
@@ -212,6 +215,9 @@ func (s *HTTPServer) handleVideo(w http.ResponseWriter, r *http.Request, session
 		}
 	}()
 	w.Header().Set("Content-Type", "multipart/x-mixed-replace; boundary="+mw.Boundary())
+	if err := stream.Flush(); err != nil {
+		return
+	}
 	for {
 		select {
 		case <-r.Context().Done():
