@@ -204,6 +204,23 @@ func TestFindDefaultDeviceSpec(t *testing.T) {
 	}
 }
 
+// Among the iPhones with the latest iOS, the last name in the alphabet wins. That is fine for
+// "iPhone 16" and "iPhone 16 Pro", but "iPhone SE" and "iPhone Air" beat all numbers, and "iPhone 9"
+// beats "iPhone 16". On a Mac with an iPhone SE, previews without --device are small, and adding
+// one in Xcode changes them. Right would be an order by generation, for example the one in which
+// simctl lists the device types, but that changes the pictures of everyone who relies on the
+// default. Turn this test around when it is fixed.
+func TestKnownBug_LatestIPhoneIsTheLastInTheAlphabet(t *testing.T) {
+	t.Parallel()
+	simctl := newFakeSimctl(t)
+	simctl.xcodeDevices = []simDevice{
+		iPhone("iPhone 16 Pro", "PRO", "iOS-18-2"), iPhone("iPhone SE (3rd generation)", "SE", "iOS-18-2"),
+	}
+	if got, _, err := FindDefaultDeviceSpec(t.Context(), simctl); err != nil || got != "type of iPhone SE (3rd generation)" {
+		t.Errorf("FindDefaultDeviceSpec() = %q, %v", got, err)
+	}
+}
+
 func TestParseDevicesJSON(t *testing.T) {
 	t.Parallel()
 	got, err := parseDevicesJSON([]byte(`{"devices": {
