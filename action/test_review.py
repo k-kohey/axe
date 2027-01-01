@@ -1,5 +1,6 @@
 import base64
 from contextlib import redirect_stdout
+import html
 import io
 import json
 import os
@@ -179,6 +180,19 @@ class CommentTest(unittest.TestCase):
         self.github.head = "newer"
         self.assertEqual(self.comment({"Test.swift": ""}), [])
         self.assertEqual(self.github.refs, {})
+
+    def test_a_file_name_is_only_text(self):
+        for name in ("<img src=x onerror=alert(1)>", "</code>**bold**", "`code`", "_My_*View*", "[a](b)", "![a](b)",
+                     "a\n\n# Heading", "@somebody", "www.example.com", "https:__example.com", "a|b", "&lt;", "\\*"):
+            with self.subTest(name=name):
+                self.report(dict(source=name, line=4, causes=["Test.swift"]))
+                self.github = FakeGitHub()
+                (comment,) = self.comment({"Test.swift": ""})
+                label = re.fullmatch(r"<code>(.*)#L4</code>", comment["body"].splitlines()[3])[1]
+                self.assertEqual(html.unescape(label), name)
+                # Nothing is left that Markdown or GitHub gives a meaning to.
+                self.assertRegex(label, r"^(\w|/|&#\d+;)*$")
+                self.assertNotIn("_", label)
 
     def test_rejects_files_that_are_no_screenshots(self):
         # The build runs code of the pull request, which can write into the report.
