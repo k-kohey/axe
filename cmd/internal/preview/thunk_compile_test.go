@@ -190,7 +190,7 @@ func buildFixtureModule(t *testing.T, srcFiles []string, moduleName, sdk string)
 	return buildFixtureModuleFor(t, srcFiles, moduleName, sdk, compileTestTarget)
 }
 
-func buildFixtureModuleFor(t *testing.T, srcFiles []string, moduleName, sdk, target string) (string, *analysis.IndexStoreCache) {
+func buildFixtureModuleFor(t *testing.T, srcFiles []string, moduleName, sdk, target string, flags ...string) (string, *analysis.IndexStoreCache) {
 	t.Helper()
 	outDir := t.TempDir()
 	indexStorePath := filepath.Join(outDir, "index-store")
@@ -211,6 +211,7 @@ func buildFixtureModuleFor(t *testing.T, srcFiles []string, moduleName, sdk, tar
 		"-Xfrontend", "-enable-private-imports",
 		"-index-store-path", indexStorePath,
 	}
+	args = append(args, flags...)
 	args = append(args, srcFiles...)
 
 	cmd := exec.CommandContext(swiftCtx, args[0], args[1:]...)
@@ -234,8 +235,8 @@ func buildFixtureModuleFor(t *testing.T, srcFiles []string, moduleName, sdk, tar
 	return outDir, cache
 }
 
-// typecheckThunks runs swiftc -typecheck on the generated thunks against a fixture module.
-func typecheckThunks(t *testing.T, thunkPaths []string, moduleDir string) ([]byte, error) {
+// typecheckThunks runs swiftc -typecheck on the generated thunks against fixture modules.
+func typecheckThunks(t *testing.T, thunkPaths []string, moduleDirs ...string) ([]byte, error) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
@@ -245,11 +246,13 @@ func typecheckThunks(t *testing.T, thunkPaths []string, moduleDir string) ([]byt
 		"-sdk", simulatorSDKPath(t),
 		"-target", compileTestTarget,
 		"-enable-testing",
-		"-I", moduleDir,
 		"-module-name", compileTestModuleName + "_PreviewReplacement_Test_0",
 		"-parse-as-library",
 		"-Xfrontend", "-disable-previous-implementation-calls-in-dynamic-replacements",
 		"-Xfrontend", "-enable-private-imports",
+	}
+	for _, dir := range moduleDirs {
+		args = append(args, "-I", dir)
 	}
 	return exec.CommandContext(ctx, "xcrun", append(args, thunkPaths...)...).CombinedOutput()
 }

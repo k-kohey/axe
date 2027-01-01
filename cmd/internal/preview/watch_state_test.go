@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	pb "github.com/k-kohey/axe/internal/preview/analysisproto"
 	"github.com/k-kohey/axe/internal/preview/build"
 )
 
@@ -496,6 +497,37 @@ func TestWatch_BuildInfoWithManyChangedFiles(t *testing.T) {
 		if !f.shows(code) {
 			t.Errorf("%s is not shown", code)
 		}
+	}
+}
+
+// The app and a local package can have files with the same name.
+func TestWatch_FirstEditOfDependencyWithTheSameFileName(t *testing.T) {
+	t.Parallel()
+	for name, buildInfo := range map[string]string{"xcodebuild": "", "build info": "build-info.json"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newWatchFixture(t)
+			f.pc.BuildInfoPath = buildInfo
+			dir := filepath.Join(f.dirs.Root, "HogeUI")
+			if err := os.Mkdir(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			path := writeFixtureFile(t, dir, filepath.Base(f.hogePath), piyoSource)
+			f.index[path] = &pb.IndexFileData{FilePath: path, ModuleName: "HogeUI", Types: []*pb.IndexTypeInfo{{
+				Name: "PiyoView", Kind: pb.TypeKind_TYPE_KIND_STRUCT, Members: []*pb.IndexMemberInfo{property("body", 8)},
+			}}}
+			f.typeMap["PiyoView"] = []string{path}
+			f.refer(f.hogePath, "PiyoView")
+			edit, _ := f.watch(true)
+
+			edit(path, change(t, piyoSource, `"piyo"`, `"b"`), "reload")
+			edit(f.hogePath, change(t, hogeSource, `"a"`, `"c"`), "reload")
+			for _, code := range []string{`"b"`, `"c"`, "import HogeUI"} {
+				if !f.shows(code) {
+					t.Errorf("the thunk lacks %s", code)
+				}
+			}
+		})
 	}
 }
 

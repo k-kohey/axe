@@ -4,23 +4,97 @@ package preview
 //
 // These tests focus on scenarios where multiple source files interact
 // in ways that may break thunk generation: name collisions across files,
-// same basenames, cross-file extensions, etc.
+// equal file names, cross-file extensions, etc.
 
 import (
+	"context"
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"testing"
+	"time"
+
+	"github.com/k-kohey/axe/internal/preview/analysis"
 )
 
 // ============================================================
-// Multi 1: Same basename files from different directories
+// Multi 1: Same file name in two modules
 //
-// Two dependency files both named "ItemView.swift" but in different dirs.
-// @_private(sourceFile: "ItemView.swift") is identical for both.
-// The per-file thunks may import the wrong file's private types.
-// Also, the thunk filenames collide (thunk_0_ItemView.swift).
+// The app and a local package both have an ItemView.swift, which is a habit in many projects.
+// Even the types in them can have the same names. The thunks get the private types of the right
+// file, because @_private(sourceFile:) belongs to the import of one module. Within a module, the
+// compiler does not accept two files with the same name.
 // ============================================================
 
-// Multi 1: Same basename files from different directories — known bug.
-// Fixtures and test moved to thunk_compile_known_bugs_test.go (TestKnownBug_SameBasenameDifferentDirs).
+const fixtureMultiSameFileNamePackage = `import SwiftUI
+
+private struct LocalStyle {
+    var packageColor: Color { .red }
+}
+
+public struct ItemView: View {
+    public init() {}
+    public var body: some View {
+        Text("package").foregroundColor(LocalStyle().packageColor)
+    }
+}
+`
+
+const fixtureMultiSameFileNameApp = `import HogeUI
+import SwiftUI
+
+private struct LocalStyle {
+    var appColor: Color { .blue }
+}
+
+struct ItemView: View {
+    var body: some View {
+        VStack {
+            Text("app").foregroundColor(LocalStyle().appColor)
+            HogeUI.ItemView()
+        }
+    }
+}
+
+#Preview {
+    ItemView()
+}
+`
+
+func TestThunks_SameFileNameInTwoModules(t *testing.T) {
+	t.Parallel()
+	sdk := simulatorSDKPath(t)
+	source := writeFixtureFile(t, t.TempDir(), "ItemView.swift", fixtureMultiSameFileNamePackage)
+	packageDir, packageIndex := buildFixtureModuleFor(t, []string{source}, "HogeUI", sdk, compileTestTarget)
+	target := writeFixtureFile(t, t.TempDir(), "ItemView.swift", stripPreviewBlocks(fixtureMultiSameFileNameApp))
+	appDir, appIndex := buildFixtureModuleFor(t, []string{target}, compileTestModuleName, sdk, compileTestTarget, "-I", packageDir)
+	writeFixtureFile(t, filepath.Dir(target), "ItemView.swift", fixtureMultiSameFileNameApp)
+
+	app, err := analysis.SourceFile(target, appIndex, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dependency, err := analysis.DependencyFile(source, packageIndex, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	thunks := generateTestThunks(t, []analysis.FileThunkData{app, dependency}, filepath.Join(t.TempDir(), "thunk"), target)
+	if out, err := typecheckThunks(t, thunks, appDir, packageDir); err != nil {
+		t.Errorf("thunks do not compile: %v\n%s\n%s", err, out, readAll(t, thunks))
+	}
+	if got, want := replacedMembers(t, thunks), "ItemView.body ItemView.body LocalStyle.appColor LocalStyle.packageColor"; got != want {
+		t.Errorf("replaced members:\n got %s\nwant %s", got, want)
+	}
+
+	// What this relies on. If a compiler accepts it one day, thunks have to tell such files apart.
+	other := writeFixtureFile(t, t.TempDir(), "ItemView.swift", "struct Other {}\n")
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "xcrun", "swiftc", "-typecheck", "-parse-as-library", "-sdk", sdk, "-target", compileTestTarget, source, other).CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "used twice") {
+		t.Errorf("compiling two files with the same name: %v, want an error\n%s", err, out)
+	}
+}
 
 // ============================================================
 // Multi 2: Same type name in different dependency files

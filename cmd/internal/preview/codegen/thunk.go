@@ -37,6 +37,9 @@ func replacementName(member string) string {
 // via @_private(sourceFile:). This scoping prevents private type name collisions
 // across files because each thunk only sees the private types from its own file.
 //
+// The import names the file without its directory. That is enough, because it also names the
+// module, and the compiler rejects a module that has two files with the same name.
+//
 // Declarations and bodies are mapped to their original lines, so that compiler errors point
 // at the user's code and can be traced back to a member (see CompileError.FailingMembers).
 var PerFileThunkTmpl = template.Must(template.New("perFileThunk").Funcs(thunkFuncMap).Parse(
@@ -159,16 +162,10 @@ func GenerateThunks(
 	cleanOldThunkFiles(thunkDir, reloadCounter)
 
 	perFilePaths := PerFileThunkPaths(files, thunkDir, reloadCounter)
-	var generated []string
 	for i, f := range files {
 		if perFilePaths[i] == "" {
 			continue // nothing to replace
 		}
-		if HasBaseNameCollision(f.AbsPath, generated) {
-			slog.Warn("Duplicate Swift basenames detected; @_private(sourceFile:) may bind ambiguously", "file", f.AbsPath)
-		}
-		generated = append(generated, f.AbsPath)
-
 		// Use per-file module name from index store if available.
 		// Falls back to the main module name when the file's module is unknown
 		// (e.g. index store not loaded or file not in index store).
@@ -224,8 +221,8 @@ func GenerateThunks(
 // of files. The path is empty for files without members to replace, which get no thunk.
 func PerFileThunkPaths(files []analysis.FileThunkData, thunkDir string, reloadCounter int) []string {
 	paths := make([]string, len(files))
-	// Compare case-insensitively: the default macOS file system would otherwise write
-	// ItemView.swift and itemView.swift to the same thunk file.
+	// Files of different modules can have the same name. Compare case-insensitively: the default
+	// macOS file system would otherwise write ItemView.swift and itemView.swift to the same thunk.
 	used := map[string]bool{"_main": true, "_support": true} // see writeMainThunk
 	for i, f := range files {
 		if len(f.Types) == 0 {
@@ -288,24 +285,6 @@ func writeMainThunk(
 		return nil, fmt.Errorf("writing preview support: %w", err)
 	}
 	return []string{mainPath, supportPath}, nil
-}
-
-// HasBaseNameCollision reports whether newFile's basename (without extension,
-// case-insensitive) collides with any file in existingFiles.
-// If newFile is the same path as an existing file, it is not considered a collision.
-func HasBaseNameCollision(newFile string, existingFiles []string) bool {
-	newBase := strings.ToLower(strings.TrimSuffix(filepath.Base(newFile), filepath.Ext(newFile)))
-	newClean := filepath.Clean(newFile)
-	for _, f := range existingFiles {
-		if filepath.Clean(f) == newClean {
-			continue // same file, not a collision
-		}
-		base := strings.ToLower(strings.TrimSuffix(filepath.Base(f), filepath.Ext(f)))
-		if base == newBase {
-			return true
-		}
-	}
-	return false
 }
 
 // writeTemplate renders a template to a file.

@@ -13,7 +13,6 @@ import (
 	"strconv"
 
 	"github.com/k-kohey/axe/internal/preview/analysis"
-	"github.com/k-kohey/axe/internal/preview/codegen"
 )
 
 // watchState holds mutable state for the watch loop. Only the goroutine of the loop may use it.
@@ -315,9 +314,6 @@ func (ws *watchState) plan(job thunkJob, target *previewTarget, code *baseline, 
 		if err == nil {
 			err = ws.built.differsOnlyIn(file.Members(), path, content)
 		}
-		if err == nil && codegen.HasBaseNameCollision(path, tracked) {
-			err = fmt.Errorf("another file is called like %s", path)
-		}
 		if err != nil {
 			reject(path, err)
 			continue
@@ -325,7 +321,6 @@ func (ws *watchState) plan(job thunkJob, target *previewTarget, code *baseline, 
 		p.changes[path] = content
 		if len(file.Types) > 0 && (replaced || ws.built.differsOnlyIn(nil, path, content) != nil) {
 			added = append(added, file)
-			tracked = append(tracked, path)
 		}
 	}
 
