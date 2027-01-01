@@ -49,7 +49,7 @@ func TestDetectFrameDimensions(t *testing.T) {
 			t.Errorf("%s: %dx%d, want %dx%d", tt.device, w, h, tt.width, tt.height)
 		}
 	}
-	if w, h := detectFrameDimensions(4*4, 1, 1000); w != 0 || h != 0 {
+	if w, h := detectFrameDimensions(1000*1000*4, 375, 667); w != 0 || h != 0 {
 		t.Errorf("a frame that does not fit to the screen: %dx%d, want none", w, h)
 	}
 	if w, h := detectFrameDimensions(375*667*4, 0, 0); w != 0 || h != 0 {
@@ -186,7 +186,9 @@ func TestWatchVideo_CutsThePaddingOfRows(t *testing.T) {
 	}{
 		{"iPhone Air", 420, 912, 640, 630, 1368},
 		{"iPad Pro 13-inch", 1032, 1376, 1040, 1032, 1376},
-		{"iPhone SE", 375, 667, 375, 375, 667},
+		{"iPhone SE", 375, 667, 384, 375, 667},
+		{"iPad", 810, 1080, 816, 810, 1080},
+		{"iPad Pro 11-inch", 834, 1210, 848, 834, 1210},
 		{"iPhone 16 Pro", 402, 874, 603, 603, 1311},
 	} {
 		row := append(bgraFrame(tt.width, 1, red), make([]byte, 4*(tt.stride-tt.width))...)

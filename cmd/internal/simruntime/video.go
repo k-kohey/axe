@@ -72,26 +72,31 @@ func visibleWidth(stride, height, screenW, screenH int) int {
 	return min(stride, int(math.Ceil(width-0.01)))
 }
 
-func detectFrameDimensions(dataSize, screenW, screenH int) (int, int) {
+// maxPadding is how many pixels of a row may not belong to the screen. The rows of idb_companion have
+// been multiples of 64 bytes, which are 16 pixels.
+const maxPadding = 32
+
+// detectFrameDimensions returns how long a row is in memory, in pixels, and how many rows there are. Of
+// the sizes that are possible, it takes the one with the least padding.
+func detectFrameDimensions(dataSize, screenW, screenH int) (stride, height int) {
 	if dataSize%4 != 0 || screenW == 0 || screenH == 0 {
 		return 0, 0
 	}
 	totalPixels := dataSize / 4
 	aspect := float64(screenW) / float64(screenH)
-	approxW := int(math.Sqrt(float64(totalPixels) * aspect))
-	for w := approxW - 20; w <= approxW+20; w++ {
-		if w <= 0 {
-			continue
-		}
+	approxW := int(math.Sqrt(float64(totalPixels) * aspect)) // without any padding
+	least := float64(maxPadding)
+	for w := max(approxW-1, 1); w < approxW+maxPadding; w++ {
 		if totalPixels%w != 0 {
 			continue
 		}
 		h := totalPixels / w
-		if math.Abs(float64(w)/float64(h)-aspect) < 0.05 {
-			return w, h
+		// Slightly negative if the width of the screen was rounded down.
+		if padding := float64(w) - float64(h)*aspect; padding > -1 && padding < least {
+			stride, height, least = w, h, padding
 		}
 	}
-	return 0, 0
+	return stride, height
 }
 
 func validateFrameSize(data []byte, width, height int) error {
