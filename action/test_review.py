@@ -61,7 +61,8 @@ class FakeGitHub:
         method = args[args.index("-X") + 1]
         if (endpoint, method) == ("pulls/5/comments", "GET"):
             half = len(self.comments) // 2
-            return json.dumps([self.comments[:half], self.comments[half:]]).encode()  # two pages
+            pages = [self.comments[:half], self.comments[half:]]
+            return json.dumps(pages if {"--paginate", "--slurp"} <= set(args) else pages[0]).encode()
         data = json.loads(input)
         created = {}
         if endpoint == "git/blobs":
@@ -129,10 +130,11 @@ class CommentTest(unittest.TestCase):
 
     def test_comments_on_the_line_of_the_preview(self):
         self.report(dict(source="Test.swift", line=4), dict(source="Other.swift", line=9))
-        first, second = self.comment({"Test.swift": "@@ -3 +3,2 @@\n context\n+#Preview", "Other.swift": ""})
+        first, second = self.comment({"Test.swift": "@@ -3 +3,2 @@\n+new\n #Preview", "Other.swift": ""})
 
         self.assertEqual((first["path"], first["line"], first["side"]), ("Test.swift", 4, "RIGHT"))
         self.assertEqual(first["commit_id"], "head")
+        self.assertNotIn("Before", first["body"])
         self.assertEqual(self.github.images(first), [PNG + b"0 image"])
         # GitHub sends no patch for a large diff.
         self.assertEqual((second["path"], second["subject_type"]), ("Other.swift", "file"))
@@ -144,7 +146,7 @@ class CommentTest(unittest.TestCase):
     def test_a_changed_view_shows_its_previews_in_other_files(self):
         self.report(dict(source="Parent.swift", line=15, causes=["Unchanged.swift", "A&B.swift"]),
                     dict(source="Another.swift", line=3, causes=["A&B.swift"]))
-        (comment,) = self.comment({"A&B.swift": "@@ -1 +1,2 @@\n context\n+test"})
+        (comment,) = self.comment({"A&B.swift": "@@ -1 +1,2 @@\n context\n+first\n@@ -14,0 +15 @@\n+second"})
         self.assertEqual((comment["path"], comment["line"]), ("A&B.swift", 2))
         self.assertEqual(self.github.images(comment), [PNG + b"0 image", PNG + b"1 image"])
         self.assertIn("#L15", comment["body"])
