@@ -279,7 +279,7 @@ func TestAcquireUDID(t *testing.T) {
 	}
 }
 
-func TestAcquireUDID_UnreadableLease(t *testing.T) {
+func TestAcquire_UnreadableLease(t *testing.T) {
 	t.Parallel()
 	simctl := newFakeSimctl(t, device("A", stateBooted))
 	if err := os.WriteFile(filepath.Join(simctl.setPath, "A.idle"), nil, 0o600); err != nil {
