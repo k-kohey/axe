@@ -238,6 +238,9 @@ func runSimulatorDefault(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	if udid == "" {
+		if simulatorDefaultJSON {
+			return printJSON(out, nil)
+		}
 		_, _ = fmt.Fprintln(out, "No default simulator set.")
 		return nil
 	}
@@ -284,7 +287,7 @@ func init() {
 	_ = simulatorAddCmd.MarkFlagRequired("runtime")
 
 	simulatorDefaultCmd.Flags().BoolVar(&simulatorDefaultClear, "clear", false, "clear the default simulator")
-	simulatorDefaultCmd.Flags().BoolVar(&simulatorDefaultJSON, "json", false, "output as JSON")
+	simulatorDefaultCmd.Flags().BoolVar(&simulatorDefaultJSON, "json", false, "output as JSON, which is null without a default simulator")
 
 	simulatorCmd.AddCommand(simulatorListCmd, simulatorAddCmd, simulatorRemoveCmd, simulatorDefaultCmd)
 	previewCmd.AddCommand(simulatorCmd)

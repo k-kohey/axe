@@ -220,6 +220,9 @@ func TestSimulatorDefault(t *testing.T) {
 	if out := simulator(t, "default"); !strings.Contains(out, "No default") {
 		t.Errorf("get after --clear = %q", out)
 	}
+	if out := simulator(t, "default", "--json"); strings.TrimSpace(out) != "null" {
+		t.Errorf("get --json without a default = %q, want null", out)
+	}
 }
 
 func TestSimulatorCommandsReportErrors(t *testing.T) {
