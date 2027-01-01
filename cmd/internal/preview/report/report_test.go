@@ -247,14 +247,15 @@ func TestResolveSourceDisplay(t *testing.T) {
 func TestRender_Escapes(t *testing.T) {
 	t.Parallel()
 	captures := []reportCapture{{file: "/src/<b>A<b>.swift", title: "<img onerror=alert(1)>", imageRef: "a.png"}}
-	failures := []captureFailure{{file: "/src/A.swift", title: "A|B\nC", err: errors.New("x|y\n<script>")}}
+	failures := []captureFailure{{file: "/src/A.swift", title: "A|B\nC", err: errors.New("x|y\nBinding<String>")}}
 
 	md, err := renderMarkdownReport(captures, failures, "", goldenVersion)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if row := "| `A.swift` | 0 — A\\|B C | x\\|y <script> |\n"; !strings.Contains(md, row) {
-		t.Errorf("the failure breaks the table:\n%s", md)
+	// Without the escape, a Markdown viewer takes <String> for a tag and does not show it.
+	if row := "| `A.swift` | 0 — A\\|B C | x\\|y Binding&lt;String> |\n"; !strings.Contains(md, row) {
+		t.Errorf("the table does not show the failure:\n%s", md)
 	}
 	if strings.Contains(md, "<img onerror") || strings.Contains(md, `alt="<b>`) {
 		t.Errorf("HTML of the app gets into the Markdown report:\n%s", md)
@@ -264,7 +265,7 @@ func TestRender_Escapes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, tag := range []string{"<b>A", "<img onerror", "y\n<script>"} {
+	for _, tag := range []string{"<b>A", "<img onerror", "Binding<String>"} {
 		if strings.Contains(html, tag) {
 			t.Errorf("%q of the app gets into the HTML report", tag)
 		}

@@ -58,12 +58,8 @@ func displayTitle(title string) string {
 	return title
 }
 
-// escapeMDTableCell escapes characters that would break a Markdown table cell.
-func escapeMDTableCell(s string) string {
-	s = strings.ReplaceAll(s, "|", "\\|")
-	s = strings.ReplaceAll(s, "\n", " ")
-	return s
-}
+// mdTableCell escapes what would end a Markdown table cell or would be taken for an HTML tag.
+var mdTableCell = strings.NewReplacer("|", "\\|", "\n", " ", "<", "&lt;")
 
 // pluralizeWord returns singular when count is 1, plural otherwise.
 func pluralizeWord(count int, singular, plural string) string {
@@ -469,7 +465,7 @@ func renderMarkdownReport(captures []reportCapture, failures []captureFailure, c
 		b.WriteString("| --- | ---: | --- |\n")
 		for _, f := range failures {
 			fmt.Fprintf(&b, "| `%s` | %d — %s | %s |\n",
-				filepath.Base(f.file), f.index, escapeMDTableCell(displayTitle(f.title)), escapeMDTableCell(f.err.Error()))
+				filepath.Base(f.file), f.index, mdTableCell.Replace(displayTitle(f.title)), mdTableCell.Replace(f.err.Error()))
 		}
 		b.WriteString("\n")
 	}
