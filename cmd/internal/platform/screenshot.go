@@ -25,7 +25,7 @@ func Screenshot(ctx context.Context, udid, deviceSetPath string) ([]byte, error)
 	}
 	args = append(args, "io", udid, "screenshot", "--type=png", tmpFile)
 
-	if _, err := runSimctl(ctx, args...); err != nil {
+	if _, err := RunSimctl(ctx, nil, args...); err != nil {
 		return nil, fmt.Errorf("simctl screenshot: %w", err)
 	}
 
