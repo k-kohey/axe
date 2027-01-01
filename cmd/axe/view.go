@@ -22,7 +22,11 @@ var viewCmd = &cobra.Command{
 	Use:   "view [0xADDRESS]",
 	Short: "Display view hierarchy tree, or detail for a specific view",
 	Long: `Without arguments, displays the UIKit view hierarchy as a tree.
-With a 0x address argument, shows detailed info for that specific view.`,
+With a 0x address argument, shows detailed info for that specific view.
+
+The app can also be a running preview. If the app runs more than once, axe inspects the one that
+'axe ps' lists first, so your app takes precedence over its preview. Choose another simulator
+with --simulator.`,
 	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		device := platform.ResolveSimulator(viewSimulator)
@@ -66,6 +70,6 @@ func init() {
 		`SwiftUI tree display mode: none, compact, full (detail mode). Output can be large; use with yq for filtering (e.g. yq '.swiftui')`)
 	viewCmd.Flags().BoolVarP(&viewInteractive, "interactive", "i", false,
 		"interactive tree navigation mode (TUI)")
-	viewCmd.Flags().StringVar(&viewSimulator, "simulator", "", "simulator device UDID or name")
+	viewCmd.Flags().StringVar(&viewSimulator, "simulator", "", "UDID or name of the simulator, as 'axe ps' lists it")
 	rootCmd.AddCommand(viewCmd)
 }

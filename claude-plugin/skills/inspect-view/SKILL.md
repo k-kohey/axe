@@ -19,6 +19,8 @@ If the user hasn't specified an app name, list running processes first:
 axe ps
 ```
 
+The list includes running previews, which come last and have a bundle ID that starts with `axe.`. If the app is listed more than once, `axe view` takes the first one. Choose another simulator with `--simulator <udid>`.
+
 ### 2. Get the view hierarchy
 
 Pass all user arguments directly to `axe view`:

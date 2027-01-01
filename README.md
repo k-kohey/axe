@@ -345,6 +345,13 @@ axe view [0xADDRESS] [flags]
 
 The app is the one of `--app` or of `APP_NAME` in `.axerc`. `axe ps` lists the names of the running apps.
 
+The app can also be a preview that `axe preview watch` or `serve` shows. `axe ps` lists previews last, with a bundle ID that starts with `axe.`. If the app runs more than once, `axe view` inspects the one that `axe ps` lists first, so your app takes precedence over its preview. It prints a warning then, except in interactive mode. Choose another simulator with `--simulator`:
+
+```bash
+axe ps
+axe view --app MyApp --simulator <udid>
+```
+
 **Tree mode** (default):
 
 ```bash
@@ -380,7 +387,7 @@ axe view -i
 | `--frontmost` | Show only the frontmost view controller's subtree |
 | `--swiftui` | SwiftUI tree mode: `none`, `compact`, `full` (detail mode only) |
 | `-i`, `--interactive` | Interactive TUI navigation |
-| `--simulator` | Target simulator by UDID or name |
+| `--simulator` | Target simulator by UDID or name, as `axe ps` lists it |
 
 ### Global Flags
 

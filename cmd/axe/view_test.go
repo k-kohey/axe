@@ -70,20 +70,17 @@ type fakeProcesses string
 func (f fakeProcesses) ListProcesses() (string, error) { return string(f), nil }
 
 func TestPs(t *testing.T) {
-	useSimulators(t)
-	backend.processes = fakeProcesses("  4711 /Library/CoreSimulator/Devices/AAAA-1/data/Containers/Bundle/Application/B/Hoge.app/Hoge\n")
+	useSimulators(t, "B")
+	backend.processes = fakeProcesses("  4711 /Library/CoreSimulator/Devices/AAAA-1/data/Containers/Bundle/Application/B/Hoge.app/Hoge\n" +
+		"  4712 /Library/Developer/axe/Simulator Devices/B/data/Containers/Bundle/Application/B/Hoge.app/Hoge\n")
 	out, err := axe(t, "ps")
 	if err != nil {
 		t.Fatal(err)
 	}
-	table := rows(out)
-	if len(table) != 2 || table[0] != "PID|APP|BUNDLE ID|DEVICE|UDID" {
-		t.Fatalf("ps = %q", table)
-	}
-	for _, want := range []string{"4711", "Hoge", "iPhone 16 Pro", "AAAA-1"} {
-		if !slices.Contains(strings.Split(table[1], "|"), want) {
-			t.Errorf("row = %q, want it to contain %s", table[1], want)
-		}
+	// The bundle IDs are unknown.
+	want := []string{"PID|APP|BUNDLE ID|DEVICE|UDID", "4711|Hoge|iPhone 16 Pro|AAAA-1", "4712|Hoge|axe iPhone 16 Pro (1)|B"}
+	if got := rows(out); !slices.Equal(got, want) {
+		t.Errorf("ps = %q, want %q", got, want)
 	}
 
 	backend.processes = fakeProcesses("")

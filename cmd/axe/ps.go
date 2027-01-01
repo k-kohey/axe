@@ -11,7 +11,9 @@ import (
 var psCmd = &cobra.Command{
 	Use:   "ps",
 	Short: "List running app processes on iOS simulators",
-	Long:  `Lists app processes running on booted iOS simulators with their PID, app name, device UDID, and device name.`,
+	Long: `Lists app processes running on booted iOS simulators with their PID, app name, device UDID, and device name.
+
+This includes running previews, which are listed last. Their bundle IDs start with "axe.".`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		procs, err := platform.ListSimulatorProcesses(backend.simctl, backend.processes)
 		if err != nil {
