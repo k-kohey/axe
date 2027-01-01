@@ -1,19 +1,18 @@
 import * as assert from "node:assert";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
+import { mock } from "node:test";
 import type { AxeConfig } from "../config";
 import { PreviewManager, type PreviewManagerDeps } from "../previewManager";
 
 /** Behaves like a ChildProcess of Node. It runs until the test calls exit(). */
 class FakeProcess extends EventEmitter {
-	killed = false;
 	signals: string[] = [];
 	stdin = new PassThrough();
 	stdout = new PassThrough();
 	stderr = new PassThrough();
 
 	kill(signal = "SIGTERM"): boolean {
-		this.killed = true; // Node sets it when the signal is sent, not when the process ends.
 		this.signals.push(signal);
 		return true;
 	}
@@ -91,6 +90,8 @@ const removed = (streamId: string) => ({ streamId, removeStream: {} });
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
 suite("PreviewManager", () => {
+	teardown(() => mock.timers.reset());
+
 	test("one process serves all streams", async () => {
 		const { add, processes, spawned, seen } = createManager();
 
@@ -145,12 +146,12 @@ suite("PreviewManager", () => {
 		await add("b");
 		processes[0].commands();
 
-		void manager.removeStream("unknown");
-		void manager.removeStream("a");
+		manager.removeStream("unknown");
+		manager.removeStream("a");
 		assert.deepStrictEqual(processes[0].commands(), [removed("a")]);
 		assert.deepStrictEqual(processes[0].signals, []);
 
-		void manager.removeStream("b");
+		manager.removeStream("b");
 		assert.deepStrictEqual(processes[0].commands(), [removed("b")]);
 		assert.deepStrictEqual(processes[0].signals, ["SIGTERM"]);
 		assert.strictEqual(seen.status, "");
@@ -201,7 +202,7 @@ suite("PreviewManager", () => {
 		const { manager, processes } = createManager();
 		manager.nextPreview("a");
 		manager.sendInput({ type: "text", streamId: "a", value: "x" });
-		void manager.stopPreview();
+		manager.stopPreview();
 		assert.strictEqual(processes.length, 0);
 	});
 
@@ -232,10 +233,32 @@ suite("PreviewManager", () => {
 		assert.deepStrictEqual(processes[1].commands(), [added("a")]);
 	});
 
-	test("dispose ends the process", async () => {
+	for (const stop of ["stopPreview", "dispose"] as const) {
+		test(`${stop} leaves no process behind`, async () => {
+			mock.timers.enable({ apis: ["setTimeout"] });
+			const { manager, add, processes, seen } = createManager();
+			await add("a");
+
+			manager[stop]();
+			assert.deepStrictEqual(processes[0].signals, ["SIGTERM"]);
+			assert.ok(processes[0].stdin.writableEnded, "axe waits for commands");
+			assert.strictEqual(manager.isRunning, false);
+			assert.strictEqual(seen.stops, 1);
+
+			mock.timers.tick(30_000); // axe may still be shutting down simulators
+			assert.deepStrictEqual(processes[0].signals, ["SIGTERM"]);
+			mock.timers.tick(60_000);
+			assert.deepStrictEqual(processes[0].signals, ["SIGTERM", "SIGKILL"]);
+		});
+	}
+
+	test("does not kill a process that has ended", async () => {
+		mock.timers.enable({ apis: ["setTimeout"] });
 		const { manager, add, processes } = createManager();
 		await add("a");
-		manager.dispose();
+		manager.stopPreview();
+		processes[0].exit(0);
+		mock.timers.tick(90_000);
 		assert.deepStrictEqual(processes[0].signals, ["SIGTERM"]);
 	});
 });

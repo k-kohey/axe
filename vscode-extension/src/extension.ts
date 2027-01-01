@@ -118,7 +118,7 @@ export function activate(context: vscode.ExtensionContext): void {
 	// Connect WebView control messages (removeStream, changeDevice, nextPreview, forceRebuild).
 	webviewPanel.setWebViewMessageHandler((msg) => {
 		if (msg.type === "removeStream" && msg.streamId) {
-			void untrackStream(msg.streamId);
+			untrackStream(msg.streamId);
 		} else if (msg.type === "changeDevice" && msg.streamId) {
 			void handleChangeDevice(msg.streamId);
 		} else if (msg.type === "nextPreview" && msg.streamId) {
@@ -235,8 +235,8 @@ async function pickDevice(): Promise<DeviceSelection | undefined> {
 }
 
 /** Remove a stream from PreviewManager, WebView, and activeStreams tracking. */
-async function untrackStream(streamId: string): Promise<void> {
-	await previewManager.removeStream(streamId);
+function untrackStream(streamId: string): void {
+	previewManager.removeStream(streamId);
 	webviewPanel.removeCard(streamId);
 	deleteStreamFromMap(streamId);
 	if (activeStreams.size === 0) {
@@ -352,7 +352,7 @@ async function showDevicePickerAndAddStream(file: string): Promise<void> {
 	// If this file already has a stream, remove it first (replace with new device).
 	const existing = activeStreams.get(file);
 	if (existing) {
-		await untrackStream(existing);
+		untrackStream(existing);
 	}
 
 	await addStreamForFile(file, device);
@@ -371,7 +371,7 @@ async function handleChangeDevice(oldStreamId: string): Promise<void> {
 	}
 	lastDevice = device;
 
-	await untrackStream(oldStreamId);
+	untrackStream(oldStreamId);
 	await addStreamForFile(file, device);
 }
 

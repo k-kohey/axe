@@ -8,10 +8,10 @@ import {
 } from "./config";
 import { type Command, serializeCommand } from "./protocol";
 
-const KILL_TIMEOUT_MS = 3000;
+// Longer than axe takes to shut down its simulators. Killed before that, it would leave them running.
+const KILL_TIMEOUT_MS = 60_000;
 
 export interface AxeProcess {
-	killed: boolean;
 	stdin: NodeJS.WritableStream | null;
 	stdout: NodeJS.ReadableStream | null;
 	stderr: NodeJS.ReadableStream | null;
@@ -101,7 +101,7 @@ export class PreviewManager {
 			return;
 		}
 
-		if (!this.process || this.process.killed) {
+		if (!this.process) {
 			await this.spawnProcess();
 		}
 
@@ -113,7 +113,7 @@ export class PreviewManager {
 	}
 
 	/** Remove a preview stream. Stops the process when the last stream is removed. */
-	async removeStream(streamId: string): Promise<void> {
+	removeStream(streamId: string): void {
 		if (!this.streams.has(streamId)) {
 			return;
 		}
@@ -121,7 +121,7 @@ export class PreviewManager {
 		this.streams.delete(streamId);
 
 		if (this.streams.size === 0) {
-			await this.stopPreview();
+			this.stopPreview();
 		}
 	}
 
@@ -143,7 +143,7 @@ export class PreviewManager {
 		this.streams.clear();
 
 		// Ensure process is running.
-		if (!this.process || this.process.killed) {
+		if (!this.process) {
 			await this.spawnProcess();
 		}
 
@@ -166,41 +166,26 @@ export class PreviewManager {
 	}
 
 	/** Stop the axe process and clear all streams. */
-	async stopPreview(): Promise<void> {
-		if (!this.process) {
+	stopPreview(): void {
+		const proc = this.process;
+		if (!proc) {
 			return;
 		}
-
-		const proc = this.process;
 		this.process = null;
 		this.streams.clear();
 		this.statusBar.hide();
 		this.onPreviewStop?.();
 
-		if (proc.killed) {
-			return;
-		}
-
-		return new Promise<void>((resolve) => {
-			const killTimer = setTimeout(() => {
-				if (!proc.killed) {
-					proc.kill("SIGKILL");
-				}
-				resolve();
-			}, KILL_TIMEOUT_MS);
-
-			proc.once("exit", () => {
-				clearTimeout(killTimer);
-				resolve();
-			});
-
-			proc.kill("SIGTERM");
-		});
+		const killTimer = setTimeout(() => proc.kill("SIGKILL"), KILL_TIMEOUT_MS);
+		proc.once("exit", () => clearTimeout(killTimer));
+		proc.kill("SIGTERM");
+		// axe waits for the next command, also after SIGTERM. It only ends when there can be none.
+		proc.stdin?.end();
 	}
 
 	// sendCommand writes a protocol Command to the axe process stdin.
 	private sendCommand(cmd: Command): void {
-		if (!this.process || this.process.killed || !this.process.stdin) {
+		if (!this.process?.stdin) {
 			return;
 		}
 		this.process.stdin.write(`${serializeCommand(cmd)}\n`);
@@ -208,7 +193,7 @@ export class PreviewManager {
 
 	// sendInput converts a WebView InputMessage to a protocol Command and sends it.
 	sendInput(msg: InputMessage): void {
-		if (!this.process || this.process.killed || !this.process.stdin) {
+		if (!this.process?.stdin) {
 			return;
 		}
 		if (!msg.streamId) {
@@ -235,7 +220,7 @@ export class PreviewManager {
 	}
 
 	get isRunning(): boolean {
-		return this.process !== null && !this.process.killed;
+		return this.process !== null;
 	}
 
 	get streamCount(): number {
@@ -243,9 +228,7 @@ export class PreviewManager {
 	}
 
 	dispose(): void {
-		if (this.process && !this.process.killed) {
-			this.process.kill("SIGTERM");
-		}
+		this.stopPreview();
 	}
 
 	private async spawnProcess(): Promise<void> {
