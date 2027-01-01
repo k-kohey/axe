@@ -47,6 +47,7 @@ type serveFixture struct {
 	loaded   chan string // the code of every thunk that an app loads
 	end      func() error
 
+	app       string // in the build directory
 	sockets   []string
 	onRequest func() // called before the app answers axe
 }
@@ -120,8 +121,8 @@ func newServeFixture(t *testing.T, configure func(*serveFixture)) *serveFixture 
 		if err != nil {
 			t.Fatal(err)
 		}
-		app := filepath.Join(dirs.Build, "Build", "Products", "Debug-iphonesimulator", "TestModule.app")
-		if err := os.MkdirAll(app, 0o755); err != nil {
+		f.app = filepath.Join(dirs.Build, "Build", "Products", "Debug-iphonesimulator", "TestModule.app")
+		if err := os.MkdirAll(f.app, 0o755); err != nil {
 			t.Fatal(err)
 		}
 		f.sockets = append(f.sockets, dirs.Socket)
@@ -299,6 +300,39 @@ func TestServe_ShowsAPreview(t *testing.T) {
 	frame := f.wait("a frame", func(e parsedEvent) bool { return e.Frame != nil })
 	if want := map[string]any{"device": "SIMRUNTIME-UDID", "file": f.source, "data": base64.StdEncoding.EncodeToString([]byte("jpeg"))}; !reflect.DeepEqual(frame.Frame, want) {
 		t.Errorf("frame = %v, want %v", frame.Frame, want)
+	}
+}
+
+// The first build takes minutes, in which the client must not show something else. It is the same for a
+// stream that waits for the build of another one.
+func TestServe_TellsThatTheAppIsBuilding(t *testing.T) {
+	t.Parallel()
+	built := make(chan struct{})
+	f := newServeFixture(t, func(f *serveFixture) {
+		if err := os.Remove(f.app); err != nil {
+			t.Fatal(err)
+		}
+		f.build.onBuild = func(ctx context.Context) error {
+			select {
+			case <-built:
+				return os.MkdirAll(f.app, 0o755)
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+	})
+	for _, streamID := range []string{"a", "b"} {
+		f.add(streamID, f.source)
+		waitForCondition(t, time.Minute, func() bool { return slices.Equal(f.phases(streamID), []string{"booting", "building"}) })
+	}
+	close(built)
+	f.wait("the start of a", func(e parsedEvent) bool { return e.StreamID == "a" && e.StreamStarted != nil })
+	if got, want := f.phases("a"), []string{"booting", "building", "compiling_thunk", "installing", "running"}; !slices.Equal(got, want) {
+		t.Errorf("phases = %q, want %q", got, want)
+	}
+	f.wait("the start of b", func(e parsedEvent) bool { return e.StreamID == "b" && e.StreamStarted != nil })
+	if got := f.phases("b"); got[2] != "compiling_thunk" {
+		t.Errorf("phases = %q, want to compile the thunk after the build", got)
 	}
 }
 

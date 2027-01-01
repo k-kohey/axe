@@ -103,15 +103,17 @@ func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream
 	s.dirs = dirs
 
 	sm.builds.expect(s.file)
-	prepared, err := sm.preparer.Prepare(ctx)
+	building := false
+	prepared, err := sm.preparer.Prepare(ctx, func() {
+		building = true
+		s.sendStatus("building")
+	})
 	if err != nil {
 		s.sendFailed(ctx, "build_error", "Build failed", err.Error())
 		return
 	}
 	bs := prepared.Settings.Clone()
-	if prepared.Built {
-		s.sendStatus("building")
-	} else {
+	if !building {
 		s.sendStatus("reusing_build")
 	}
 

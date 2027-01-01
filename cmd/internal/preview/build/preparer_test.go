@@ -3,6 +3,8 @@ package build
 import (
 	"context"
 	"errors"
+	"slices"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -17,11 +19,13 @@ const validOutput = `    FULL_PRODUCT_NAME = TestModule.app
 
 // slowRunner is an xcodebuild that takes a minute, unless it is canceled.
 type slowRunner struct {
-	err    error
-	builds int // started
+	settings time.Duration // how long it takes to print them
+	err      error
+	builds   int // started
 }
 
 func (r *slowRunner) FetchBuildSettings(context.Context, []string) ([]byte, error) {
+	time.Sleep(r.settings)
 	return []byte(validOutput), nil
 }
 
@@ -51,7 +55,7 @@ func TestPreparer_BuildsOnce(t *testing.T) {
 		}
 		prepare := func(wantBuilt bool, wantBuilds int) *Result {
 			t.Helper()
-			result, err := p.Prepare(t.Context())
+			result, err := p.Prepare(t.Context(), nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -84,12 +88,38 @@ func TestPreparer_TriesAgainAfterAnError(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := &slowRunner{err: errors.New("exit status 65")}
 		p := newTestPreparer(t, r)
-		if _, err := p.Prepare(t.Context()); !errors.Is(err, r.err) {
+		if _, err := p.Prepare(t.Context(), nil); !errors.Is(err, r.err) {
 			t.Errorf("error = %v, want %v", err, r.err)
 		}
 		r.err = nil
-		if result, err := p.Prepare(t.Context()); err != nil || !result.Built {
+		if result, err := p.Prepare(t.Context(), nil); err != nil || !result.Built {
 			t.Errorf("Prepare() = %v, %v, want another build", result, err)
+		}
+	})
+}
+
+func TestPreparer_TellsWhenTheBuildStarts(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		p := newTestPreparer(t, &slowRunner{settings: 5 * time.Second})
+		// The first two come before the build, the third during the build and the last one after it.
+		arrivals := []time.Duration{0, time.Second, 10 * time.Second, 2 * time.Minute}
+		want := []time.Duration{5 * time.Second, 5 * time.Second, 10 * time.Second, 0}
+
+		start := time.Now()
+		told := make([]time.Duration, len(arrivals))
+		var callers sync.WaitGroup
+		for i, arrival := range arrivals {
+			callers.Go(func() {
+				time.Sleep(arrival)
+				if _, err := p.Prepare(t.Context(), func() { told[i] = time.Since(start) }); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		callers.Wait()
+		if !slices.Equal(told, want) {
+			t.Errorf("told of the build after %v, want %v", told, want)
 		}
 	})
 }
@@ -145,7 +175,7 @@ func TestPreparer_SharesARunningBuild(t *testing.T) {
 					outcomes[i] = make(chan outcome, 1)
 					go func() {
 						start := time.Now()
-						result, err := p.Prepare(ctx)
+						result, err := p.Prepare(ctx, nil)
 						if err == nil && (result == nil || result.Settings.ModuleName != "TestModule") {
 							t.Errorf("stream %d: result = %v without an error", i, result)
 						}

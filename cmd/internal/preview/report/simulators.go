@@ -59,7 +59,7 @@ func prepareSimulators(ctx context.Context, opts ReportOptions, preparer *build.
 		if cfg.DeviceSetPath, err = platform.AxeDeviceSetPath(); err != nil {
 			return nil, nil, err
 		}
-		if _, err := preparer.Prepare(ctx); err != nil {
+		if _, err := preparer.Prepare(ctx, nil); err != nil {
 			return nil, nil, err
 		}
 	}

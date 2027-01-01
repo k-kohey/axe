@@ -65,7 +65,7 @@ func affectedFiles(ctx context.Context, rev string, pc build.ProjectConfig, dirs
 	// xcodebuild runs in a process group of its own, so Ctrl-C does not reach it. The other steps
 	// are left to the default, which ends axe at once.
 	buildCtx, stop := procgroup.NotifyContext(ctx)
-	result, err := preparer.Prepare(buildCtx)
+	result, err := preparer.Prepare(buildCtx, nil)
 	err = cmp.Or(err, buildCtx.Err())
 	stop()
 	if err != nil {
