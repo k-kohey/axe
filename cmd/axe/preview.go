@@ -50,8 +50,8 @@ var previewCmd = &cobra.Command{
 	  3. PROJECT / WORKSPACE in .axerc
 
 	--network-rules (or NETWORK_RULES in .axerc) names a JSON file that stubs, fails or
-	proxies the app's URLSession requests without changing its code. In watch
-	and serve mode, saving the file relaunches the app with the new rules.
+	proxies the app's URLSession requests without changing its code. In watch,
+	web and serve mode, saving the file relaunches the app with the new rules.
 
 	--stored-values (or STORED_VALUES in .axerc) names a JSON file with UserDefaults and
 	keychain items, for example the token of a login session. They are stored before the
@@ -62,7 +62,7 @@ var previewCmd = &cobra.Command{
 	    "keychain": [{ "service": "com.example.app", "account": "token", "valueFile": "~/token.txt" }]
 	  }
 
-	While watch or serve shows a preview, 'axe preview defaults' and 'axe preview keychain'
+	While watch, web or serve shows a preview, 'axe preview defaults' and 'axe preview keychain'
 	read and write what the app has stored.
 
 	By default the command runs in oneshot mode: build, launch, capture a screenshot
@@ -81,7 +81,7 @@ var previewCmd = &cobra.Command{
 	  build     — build the project (xcodebuild phase only)
 	  watch     — watch a source file and hot-reload on changes
 	  serve     — run as multi-stream IDE backend (JSON Lines protocol)
-	  web       — show a preview with hot reload in the browser (experimental)
+	  web       — show previews with hot reload in the browser
 	  report    — capture screenshots of all #Preview blocks
 	  defaults  — read and write the UserDefaults of a running preview
 	  keychain  — read and write the keychain items of a running preview
@@ -111,7 +111,7 @@ func resolveSourceFile(sourceArg string) (string, error) {
 }
 
 // previewPreamble resolves the project and checks for idb_companion.
-// Common setup shared by oneshot, watch, and serve modes. It also returns the simulator to use, if
+// Common setup shared by oneshot, watch, web and serve modes. It also returns the simulator to use, if
 // the user wants a certain one.
 func previewPreamble() (pc preview.ProjectConfig, device string, err error) {
 	pc, device, err = resolveProjectConfig()
@@ -232,17 +232,17 @@ func runWatchLogic(sourceArg, selector string, reuseBuild, strict, noHeadless, f
 }
 
 // streamOptions returns the options of the commands that show streams: serve and web.
-func streamOptions(strict, fresh bool, maxThunkFiles, preThunkDepth int) (preview.Options, error) {
+func streamOptions(strict, fresh bool, maxThunkFiles, preThunkDepth int) (opts preview.Options, device string, err error) {
 	if err := validateThunkFlags(maxThunkFiles, preThunkDepth); err != nil {
-		return preview.Options{}, err
+		return preview.Options{}, "", err
 	}
-	pc, _, err := previewPreamble() // every stream has its own simulator
+	pc, device, err := previewPreamble()
 	if err != nil {
-		return preview.Options{}, err
+		return preview.Options{}, "", err
 	}
 	data, err := loadPreviewData()
 	if err != nil {
-		return preview.Options{}, err
+		return preview.Options{}, "", err
 	}
 	return preview.Options{
 		PC:            pc,
@@ -252,29 +252,31 @@ func streamOptions(strict, fresh bool, maxThunkFiles, preThunkDepth int) (previe
 		NetworkRules:  data.networkRules,
 		StoredValues:  data.storedValues,
 		Reuse:         simulatorReuse(fresh),
-	}, nil
+	}, device, nil
 }
 
 // runServeLogic starts preview in multi-stream serve mode.
 func runServeLogic(strict, fresh bool, maxThunkFiles, preThunkDepth int) error {
-	opts, err := streamOptions(strict, fresh, maxThunkFiles, preThunkDepth)
+	opts, _, err := streamOptions(strict, fresh, maxThunkFiles, preThunkDepth) // each stream names its device
 	if err != nil {
 		return err
 	}
 	return backend.serve(opts)
 }
 
-// runWebLogic shows a preview in the browser.
+// runWebLogic shows previews in the browser. Without a source file, the user chooses one there.
 func runWebLogic(sourceArg string, port int, strict, fresh bool, maxThunkFiles, preThunkDepth int) error {
-	opts, err := streamOptions(strict, fresh, maxThunkFiles, preThunkDepth)
+	opts, device, err := streamOptions(strict, fresh, maxThunkFiles, preThunkDepth)
 	if err != nil {
 		return err
 	}
-	sourceFile, err := resolveSourceFile(sourceArg)
-	if err != nil {
-		return err
+	var sourceFile string
+	if sourceArg != "" {
+		if sourceFile, err = resolveSourceFile(sourceArg); err != nil {
+			return err
+		}
 	}
-	return backend.web(web.Options{Options: opts, SourceFile: sourceFile, Port: port})
+	return backend.web(web.Options{Options: opts, SourceFile: sourceFile, PreferredDevice: device, Port: port})
 }
 
 // projectSettings say what to build and where to show it. An empty one is not set.

@@ -22,8 +22,8 @@ var (
 var previewDefaultsCmd = &cobra.Command{
 	Use:   "defaults",
 	Short: "Read and write the UserDefaults of a running preview",
-	Long: `Read and write the UserDefaults of the app in a running preview, which watch, serve
-	or the VS Code extension shows.
+	Long: `Read and write the UserDefaults of the app in a running preview, which watch, web,
+	serve or the VS Code extension shows.
 
 	The value is written inside the app, so @AppStorage and other observers of
 	UserDefaults update the preview at once:

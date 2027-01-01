@@ -3,7 +3,6 @@ package web
 
 import (
 	"context"
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -11,7 +10,9 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/k-kohey/axe/internal/platform"
@@ -23,11 +24,13 @@ import (
 // Options are the parameters of Run.
 type Options struct {
 	preview.Options
-	SourceFile string
-	Port       int // 0 for any free port
+	SourceFile string // if empty, the user chooses one on the page
+	// PreferredDevice is the UDID of a simulator. The previews run on any one of the same kind.
+	PreferredDevice string
+	Port            int // 0 for any free port
 }
 
-// Run shows the preview of a file on a web page until the user stops it.
+// Run shows previews on a web page until the user stops it.
 func Run(opts Options) error {
 	ctx, stop := procgroup.NotifyContext(context.Background())
 	defer stop()
@@ -38,18 +41,25 @@ func Run(opts Options) error {
 	if err != nil {
 		return fmt.Errorf("opening the port of the page: %w", err)
 	}
-	deviceType, runtime, err := platform.FindDefaultDeviceSpec(ctx, &platform.RealSimctlRunner{})
+	simctl := &platform.RealSimctlRunner{}
+	deviceType, runtime, err := platform.DeviceSpec(ctx, simctl, opts.PreferredDevice)
 	if err != nil {
 		_ = listener.Close()
 		return fmt.Errorf("choosing a simulator: %w", err)
 	}
 
-	s := newServer(func(ctx context.Context) []file { return previewFiles(ctx, opts.PC) })
-	if err := s.handle(&pb.Command{StreamId: rand.Text(), Payload: &pb.Command_AddStream{AddStream: &pb.AddStream{
-		File: opts.SourceFile, DeviceType: deviceType, Runtime: runtime,
-	}}}); err != nil {
-		_ = listener.Close()
-		return err
+	s := newServer(deviceType, runtime, sources{
+		files: func(ctx context.Context) []file { return previewFiles(ctx, opts.PC) },
+		devices: func(context.Context) ([]platform.AvailableDeviceType, error) {
+			all, err := platform.ListAvailable(simctl)
+			return iOSDevices(all), err
+		},
+	})
+	if opts.SourceFile != "" {
+		if err := s.handle(&pb.Command{Payload: &pb.Command_AddStream{AddStream: &pb.AddStream{File: opts.SourceFile}}}); err != nil {
+			_ = listener.Close()
+			return err
+		}
 	}
 	fmt.Fprintf(os.Stderr, "Preview at http://%s/ (Ctrl+C to stop)\n", listener.Addr())
 	return serve(ctx, listener, s, func(ctx context.Context, in io.Reader, out io.Writer) error {
@@ -98,4 +108,18 @@ func previewFiles(ctx context.Context, pc preview.ProjectConfig) []file {
 		files = append(files, file{Path: path, Name: name})
 	}
 	return files
+}
+
+// iOSDevices leaves out the devices and runtimes that cannot show a preview, such as a watch.
+func iOSDevices(all []platform.AvailableDeviceType) []platform.AvailableDeviceType {
+	devices := []platform.AvailableDeviceType{}
+	for _, device := range all {
+		device.Runtimes = slices.DeleteFunc(slices.Clone(device.Runtimes), func(r platform.AvailableRuntime) bool {
+			return !strings.Contains(r.Identifier, ".SimRuntime.iOS-")
+		})
+		if len(device.Runtimes) > 0 {
+			devices = append(devices, device)
+		}
+	}
+	return devices
 }

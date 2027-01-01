@@ -10,8 +10,8 @@ import (
 // topic is what a message is about. A newer message about the same topic replaces an older one.
 type topic struct{ streamID, kind string }
 
-// cardsTopic is about which streams there are. A page needs it before anything about a stream.
-var cardsTopic = topic{kind: "cards"}
+// cardTopic is about which stream the page shows. A page needs it before anything about the stream.
+var cardTopic = topic{kind: "card"}
 
 type message struct {
 	topic
@@ -59,7 +59,7 @@ func (b *board) since(seq int) (messages []message, last int, changed <-chan str
 		}
 	}
 	order := func(m message) int {
-		if m.topic == cardsTopic {
+		if m.topic == cardTopic {
 			return 0
 		}
 		return m.seq

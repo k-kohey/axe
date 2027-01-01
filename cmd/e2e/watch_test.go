@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
 	"image/png"
 	"io"
 	"os"
@@ -187,13 +188,12 @@ var sessions = []session{
 }
 
 func TestWatchRecoversFromErrors(t *testing.T) {
-	axe := os.Getenv("AXE_E2E_BIN")
-	if axe == "" {
-		t.Skip("needs a simulator and AXE_E2E_BIN, the path of the axe binary; run: mise run test:e2e")
+	var longest time.Duration
+	for _, s := range sessions {
+		longest += launchTimeout + screenTimeout + stopTimeout
+		longest += time.Duration(len(s.steps)) * (stepTimeout + screenTimeout)
 	}
-	checkDeadline(t)
-
-	env := environment{axe: axe, project: copyProject(t), udid: createSimulator(t, axe)}
+	env := newEnvironment(t, longest)
 	for _, s := range sessions {
 		if !t.Run(s.name, func(t *testing.T) { s.run(t, env) }) {
 			return
@@ -201,15 +201,21 @@ func TestWatchRecoversFromErrors(t *testing.T) {
 	}
 }
 
-// checkDeadline makes sure that a wait in this file times out before the test binary does,
-// which would skip the cleanup.
-func checkDeadline(t *testing.T) {
+// newEnvironment prepares a test that takes longest at most.
+func newEnvironment(t *testing.T, longest time.Duration) environment {
 	t.Helper()
-	longest := 5*commandTimeout + firstBootTimeout
-	for _, s := range sessions {
-		longest += launchTimeout + screenTimeout + stopTimeout
-		longest += time.Duration(len(s.steps)) * (stepTimeout + screenTimeout)
+	axe := os.Getenv("AXE_E2E_BIN")
+	if axe == "" {
+		t.Skip("needs a simulator and AXE_E2E_BIN, the path of the axe binary; run: mise run test:e2e")
 	}
+	checkDeadline(t, 5*commandTimeout+firstBootTimeout+longest)
+	return environment{axe: axe, project: copyProject(t), udid: createSimulator(t, axe)}
+}
+
+// checkDeadline makes sure that a wait of the test times out before the test binary does,
+// which would skip the cleanup.
+func checkDeadline(t *testing.T, longest time.Duration) {
+	t.Helper()
 	if deadline, ok := t.Deadline(); ok && time.Until(deadline) < longest {
 		t.Fatalf("go test -timeout has to be longer than %v", longest)
 	}
@@ -223,18 +229,38 @@ type environment struct {
 
 func (e environment) path(v view) string { return filepath.Join(e.project, v.path) }
 
-// write replaces the source file atomically, like editors do, so that axe never reads half of it.
 func (e environment) write(t *testing.T, v version) {
 	t.Helper()
+	e.writeSource(t, v.view, v.render(t))
+}
+
+// writeSource replaces a file atomically, like editors do, so that axe never reads half of it.
+func (e environment) writeSource(t *testing.T, v view, source string) {
+	t.Helper()
 	tmp := filepath.Join(t.TempDir(), "View.swift")
-	if err := os.WriteFile(tmp, []byte(v.render(t)), 0o644); err != nil {
+	if err := os.WriteFile(tmp, []byte(source), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Dir(e.path(v.view)), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(e.path(v)), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Rename(tmp, e.path(v.view)); err != nil {
+	if err := os.Rename(tmp, e.path(v)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// stop ends axe and waits for its exit, which closes exited.
+func (e environment) stop(t *testing.T, axe *exec.Cmd, exited <-chan struct{}) {
+	_ = axe.Process.Signal(syscall.SIGINT)
+	select {
+	case <-exited:
+	case <-time.After(stopTimeout):
+		t.Errorf("axe did not stop within %v after SIGINT", stopTimeout)
+		_ = axe.Process.Kill()
+		// Its children run in process groups of their own, and survive.
+		for _, argument := range []string{e.udid, e.project} {
+			_ = exec.Command("pkill", "-KILL", "-f", argument).Run()
+		}
 	}
 }
 
@@ -261,6 +287,7 @@ type watch struct {
 	cmd      *exec.Cmd
 	logPath  string
 	outcomes chan outcome // closed when axe has exited
+	exited   chan struct{}
 }
 
 func startWatch(t *testing.T, env environment, flags []string) *watch {
@@ -275,6 +302,7 @@ func startWatch(t *testing.T, env environment, flags []string) *watch {
 		cmd:      exec.Command(env.axe, args...),
 		logPath:  filepath.Join(t.ArtifactDir(), "axe.log"),
 		outcomes: make(chan outcome, 100),
+		exited:   make(chan struct{}),
 	}
 	w.cmd.Dir = env.project
 	stderr, err := w.cmd.StderrPipe()
@@ -289,12 +317,13 @@ func startWatch(t *testing.T, env environment, flags []string) *watch {
 		t.Fatal(err)
 	}
 	go w.read(stderr, log)
-	t.Cleanup(func() { w.stop(t) })
+	t.Cleanup(func() { env.stop(t, w.cmd, w.exited) })
 	return w
 }
 
 // read copies stderr to log and reports the outcomes in it, until axe exits.
 func (w *watch) read(stderr io.Reader, log io.WriteCloser) {
+	defer close(w.exited)
 	defer close(w.outcomes)
 	lines := bufio.NewReader(stderr) // not a Scanner: a build error is one very long line
 	for {
@@ -311,27 +340,6 @@ func (w *watch) read(stderr io.Reader, log io.WriteCloser) {
 	}
 	_ = log.Close()
 	_ = w.cmd.Wait()
-}
-
-func (w *watch) stop(t *testing.T) {
-	_ = w.cmd.Process.Signal(syscall.SIGINT)
-	timeout := time.After(stopTimeout)
-	for {
-		select {
-		case _, running := <-w.outcomes:
-			if !running {
-				return
-			}
-		case <-timeout:
-			t.Errorf("axe did not stop within %v after SIGINT", stopTimeout)
-			_ = w.cmd.Process.Kill()
-			// Its children run in process groups of their own, and survive.
-			for _, argument := range []string{w.env.udid, w.env.project} {
-				_ = exec.Command("pkill", "-KILL", "-f", argument).Run()
-			}
-			return
-		}
-	}
 }
 
 // expect waits for the next outcome.
@@ -357,7 +365,7 @@ func (w *watch) expectScreen(t *testing.T, name string, want screen) {
 	timeout := time.After(screenTimeout)
 	for {
 		got, err := w.env.screenshot(path)
-		if err == nil && want.hoge.matches(got.hoge) && want.fuga.matches(got.fuga) {
+		if err == nil && want.matches(got) {
 			t.Logf("%s: screen shows %v for %v", name, got, want)
 			return
 		}
@@ -391,20 +399,32 @@ func (e environment) screenshot(path string) (screenPixels, error) {
 	if err != nil {
 		return screenPixels{}, err
 	}
+	return pixelsOf(img), nil
+}
+
+func pixelsOf(img image.Image) screenPixels {
 	width, height := img.Bounds().Dx(), img.Bounds().Dy()
 	at := func(y int) pixel {
 		r, g, b, _ := img.At(width/2, y).RGBA()
 		return pixel{r >> 8, g >> 8, b >> 8}
 	}
-	return screenPixels{hoge: at(height / 4), fuga: at(height * 3 / 4)}, nil
+	return screenPixels{hoge: at(height / 4), fuga: at(height * 3 / 4)}
 }
+
+func (s screen) matches(p screenPixels) bool { return s.hoge.matches(p.hoge) && s.fuga.matches(p.fuga) }
 
 func (w *watch) fatalf(t *testing.T, format string, args ...any) {
 	t.Helper()
-	log, _ := os.ReadFile(w.logPath)
+	fatalf(t, w.logPath, format, args...)
+}
+
+// fatalf ends the test and shows what axe has written last.
+func fatalf(t *testing.T, logPath, format string, args ...any) {
+	t.Helper()
+	log, _ := os.ReadFile(logPath)
 	lines := strings.Split(strings.TrimSpace(string(log)), "\n")
 	last := lines[max(0, len(lines)-50):] // more than the usage text that follows an error
-	t.Fatalf("%s\n\nLast lines of axe (all in %s):\n%s", fmt.Sprintf(format, args...), w.logPath, strings.Join(last, "\n"))
+	t.Fatalf("%s\n\nLast lines of axe (all in %s):\n%s", fmt.Sprintf(format, args...), logPath, strings.Join(last, "\n"))
 }
 
 // copyProject returns a copy of HogeApp that the test may edit.

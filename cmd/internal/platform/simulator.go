@@ -119,26 +119,15 @@ func ResolveAxeSimulator(ctx context.Context, simctl SimctlRunner, preferredUDID
 
 	// Priority 1: explicit preferred UDID.
 	if preferredUDID != "" {
-		for _, d := range devices {
-			if d.UDID == preferredUDID {
-				slog.Info("Using specified simulator", "name", d.Name, "udid", d.UDID)
-				return d.UDID, deviceSetPath, false, nil
-			}
+		d, external, err := findSimulator(ctx, simctl, preferredUDID, devices, axeSetErr)
+		if err != nil {
+			return "", "", false, err
 		}
-
-		// Fallback: search the standard Xcode simulator set.
-		xcodeDevices, xcodeErr := listXcodeDevices(ctx, simctl)
-		for _, d := range xcodeDevices {
-			if d.UDID == preferredUDID {
-				slog.Info("Using simulator from standard Xcode set", "name", d.Name, "udid", d.UDID)
-				return d.UDID, "", true, nil
-			}
+		slog.Info("Using specified simulator", "name", d.Name, "udid", d.UDID, "standardXcodeSet", external)
+		if external {
+			deviceSetPath = ""
 		}
-
-		if err := errors.Join(axeSetErr, xcodeErr); err != nil {
-			return "", "", false, fmt.Errorf("looking for simulator %s: %w", preferredUDID, err)
-		}
-		return "", "", false, fmt.Errorf("simulator %s not found in axe device set or standard Xcode simulator set. Run 'axe preview simulator list' or 'xcrun simctl list devices' to see available devices", preferredUDID)
+		return d.UDID, deviceSetPath, external, nil
 	}
 
 	if axeSetErr != nil {
@@ -178,6 +167,23 @@ func ResolveAxeSimulator(ctx context.Context, simctl SimctlRunner, preferredUDID
 	return createdUDID, deviceSetPath, false, nil
 }
 
+// findSimulator looks for a simulator in the axe device set first, which listing has given devices or
+// axeSetErr for, and then in the standard set of Xcode (external).
+func findSimulator(ctx context.Context, simctl SimctlRunner, udid string, devices []simDevice, axeSetErr error) (d simDevice, external bool, err error) {
+	is := func(d simDevice) bool { return d.UDID == udid }
+	if i := slices.IndexFunc(devices, is); i >= 0 {
+		return devices[i], false, nil
+	}
+	xcodeDevices, xcodeErr := listXcodeDevices(ctx, simctl)
+	if i := slices.IndexFunc(xcodeDevices, is); i >= 0 {
+		return xcodeDevices[i], true, nil
+	}
+	if err := errors.Join(axeSetErr, xcodeErr); err != nil {
+		return simDevice{}, false, fmt.Errorf("looking for simulator %s: %w", udid, err)
+	}
+	return simDevice{}, false, fmt.Errorf("simulator %s not found in axe device set or standard Xcode simulator set. Run 'axe preview simulator list' or 'xcrun simctl list devices' to see available devices", udid)
+}
+
 func listXcodeDevices(ctx context.Context, simctl SimctlRunner) ([]simDevice, error) {
 	ctx, cancel := context.WithTimeout(ctx, simctlTimeout)
 	defer cancel()
@@ -210,6 +216,33 @@ func selectAvailableSimulator(devices []simDevice, defaultUDID string, isUnused 
 		return devices[i].UDID, true
 	}
 	return "", false
+}
+
+// DeviceSpec returns the device type and runtime for previews that run on any simulator of a kind: that
+// of the simulator preferredUDID, else of the default one of the user, else of the latest iPhone.
+func DeviceSpec(ctx context.Context, simctl SimctlRunner, preferredUDID string) (deviceType, runtime string, err error) {
+	udid := preferredUDID
+	if udid == "" {
+		if store, err := NewConfigStore(); err == nil {
+			udid, _ = store.GetDefault()
+		}
+	}
+	if udid == "" {
+		return FindDefaultDeviceSpec(ctx, simctl)
+	}
+	listCtx, cancel := context.WithTimeout(ctx, simctlTimeout)
+	defer cancel()
+	devices, axeSetErr := listAxeDevices(listCtx, simctl)
+	d, _, err := findSimulator(ctx, simctl, udid, devices, axeSetErr)
+	switch {
+	case err == nil:
+		return d.DeviceTypeIdentifier, d.RuntimeID, nil
+	case preferredUDID != "":
+		return "", "", err
+	default:
+		slog.Warn("Using the latest iPhone instead of the default simulator", "err", err)
+		return FindDefaultDeviceSpec(ctx, simctl)
+	}
 }
 
 // FindDefaultDeviceSpec returns the device type and runtime identifiers

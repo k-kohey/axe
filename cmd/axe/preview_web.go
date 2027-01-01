@@ -1,10 +1,6 @@
 package main
 
-import (
-	"errors"
-
-	"github.com/spf13/cobra"
-)
+import "github.com/spf13/cobra"
 
 var (
 	webPort          int
@@ -15,25 +11,27 @@ var (
 )
 
 var previewWebCmd = &cobra.Command{
-	Use:   "web <source-file.swift>",
-	Short: "Show a preview with hot reload in the browser (experimental)",
-	Long: `Show the preview of the source file on a local web page, which follows every edit and
-	passes clicks and keys on to the app, as the VS Code extension does. The page also works in
-	the browser panel of an editor or an AI agent.
+	Use:   "web [source-file.swift]",
+	Short: "Show previews with hot reload in the browser",
+	Long: `Show previews on a local web page, which follows every edit and passes clicks and text on
+	to the app, as the VS Code extension does. The page also works in the browser panel of an editor
+	or an AI agent. Choose another file or device on the page; without a source file, it starts with
+	that.
+
+	The preview runs on a simulator of the same device type and iOS version as the one that --device
+	names, or else the one of 'axe preview simulator default', or else the latest iPhone.
 
 	Only this Mac can open the page. Websites cannot use the server through your browser, but any
 	other program on this Mac can, without a password.
 
-	The preview runs on the latest iPhone that Xcode has a simulator for.
-
 	Requires idb_companion (install via: brew install facebook/fb/idb-companion).`,
-	Args: cobra.ExactArgs(1),
-	RunE: func(cmd *cobra.Command, args []string) error {
-		// DEVICE in .axerc is for the other commands. A flag is meant for this one.
-		if cmd.Flags().Changed("device") {
-			return errors.New("axe preview web does not support --device yet: it uses the latest iPhone")
+	Args: cobra.MaximumNArgs(1),
+	RunE: func(_ *cobra.Command, args []string) error {
+		var source string
+		if len(args) > 0 {
+			source = args[0]
 		}
-		return runWebLogic(args[0], webPort, webStrict, webFresh, webMaxThunkFiles, webPreThunkDepth)
+		return runWebLogic(source, webPort, webStrict, webFresh, webMaxThunkFiles, webPreThunkDepth)
 	},
 }
 

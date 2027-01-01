@@ -197,9 +197,11 @@ func TestPreviewFlagsReachTheBackend(t *testing.T) {
 			invocation{serve: preview.Options{PC: pc, Strict: true, MaxThunkFiles: 5, PreThunkDepth: 1}}},
 
 		"web": {"web HogeView.swift --fresh=false", invocation{reuse: true,
-			web: web.Options{Options: preview.Options{PC: pc, MaxThunkFiles: 32}, SourceFile: source}}},
+			web: web.Options{Options: preview.Options{PC: pc, MaxThunkFiles: 32}, SourceFile: source, PreferredDevice: "RC-UDID"}}},
+		"web without a file": {"web --device UDID --fresh",
+			invocation{web: web.Options{Options: preview.Options{PC: pc, MaxThunkFiles: 32}, PreferredDevice: "UDID"}}},
 		"web with flags": {"web HogeView.swift --port 8123 --strict --max-thunk-files 5 --pre-thunk-depth 1 --fresh",
-			invocation{web: web.Options{Options: preview.Options{PC: pc, Strict: true, MaxThunkFiles: 5, PreThunkDepth: 1}, SourceFile: source, Port: 8123}}},
+			invocation{web: web.Options{Options: preview.Options{PC: pc, Strict: true, MaxThunkFiles: 5, PreThunkDepth: 1}, SourceFile: source, PreferredDevice: "RC-UDID", Port: 8123}}},
 
 		// Screenshots are compared with each other, so a report starts afresh everywhere.
 		"report": {"report HogeView.swift FugaView.swift -o out", invocation{
@@ -317,7 +319,6 @@ func TestPreviewCommandsReject(t *testing.T) {
 		{"source file not found", []string{"Missing.swift"}},
 		{"source file not found", []string{"watch", "Missing.swift"}},
 		{"source file not found", []string{"web", "Missing.swift"}},
-		{"does not support --device", []string{"web", "HogeView.swift", "--device", "UDID"}},
 		{"--expr is blank", []string{"HogeView.swift", "--expr", ""}}, // as from an unset shell variable
 		{"--expr is blank", []string{"HogeView.swift", "--expr", " \n"}},
 		{"[expr preview]", []string{"HogeView.swift", "--expr", "HogeView()", "--preview", "1"}},
