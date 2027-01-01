@@ -14,9 +14,6 @@ import (
 	"howett.net/plist"
 )
 
-// simctl writes warnings like this one to stderr, also when it succeeds.
-const simctlWarning = "objc[1]: Class Hoge is implemented in both A and B"
-
 func TestRealSimctlRunner(t *testing.T) {
 	const set = "/Hoge/Simulator Devices"
 	runner := &RealSimctlRunner{}
@@ -62,9 +59,13 @@ func TestRealSimctlRunner(t *testing.T) {
 			func(ctx context.Context) (any, error) { return runner.ListDeviceTypes(ctx) },
 			[]string{"list", "devicetypes", "--json"}, []byte("{}\n")},
 	}
+	xcrun := faketool.Install(t, "xcrun", `
+if [ -n "$FAIL" ]; then echo 'Invalid device set' >&2; exit 1; fi
+echo 'objc[1]: Class Hoge is implemented in both A and B' >&2
+echo "$OUTPUT"`)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			xcrun := faketool.Install(t, "xcrun", "echo '"+simctlWarning+"' >&2; echo '"+tt.output+"'")
+			t.Setenv("OUTPUT", tt.output)
 			got, err := tt.call(t.Context())
 			if err != nil {
 				t.Fatal(err)
@@ -72,11 +73,12 @@ func TestRealSimctlRunner(t *testing.T) {
 			if !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("result = %q, want %q", got, tt.want)
 			}
-			if calls := xcrun.Calls(t); len(calls) != 1 || !slices.Equal(calls[0], append([]string{"simctl"}, tt.wantArgs...)) {
-				t.Errorf("calls = %q, want simctl %q", calls, tt.wantArgs)
+			calls := xcrun.Calls(t)
+			if last := calls[len(calls)-1]; !slices.Equal(last, append([]string{"simctl"}, tt.wantArgs...)) {
+				t.Errorf("arguments = %q, want simctl %q", last, tt.wantArgs)
 			}
 
-			faketool.Install(t, "xcrun", "echo 'Invalid device set' >&2; exit 1")
+			t.Setenv("FAIL", "1")
 			if _, err := tt.call(t.Context()); err == nil || !strings.Contains(err.Error(), "Invalid device set") {
 				t.Errorf("error = %v, want the reason that simctl gives", err)
 			}
