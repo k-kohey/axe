@@ -210,7 +210,7 @@ func readBundleID(appPath string) string {
 func FindProcess(simctl SimctlRunner, pl ProcessLister, name string, device string) (int, error) {
 	procs, err := ListSimulatorProcesses(simctl, pl)
 	if err != nil {
-		return 0, fmt.Errorf("process '%s' not found. Is the app running?", name)
+		return 0, fmt.Errorf("looking for process '%s': %w", name, err)
 	}
 
 	matched := matchProcesses(procs, name, device)

@@ -161,12 +161,17 @@ func TestAcquire_NamesNewDevices(t *testing.T) {
 	}
 }
 
-func TestAcquire_CreateFails(t *testing.T) {
+func TestAcquire_SimctlFails(t *testing.T) {
 	t.Parallel()
-	simctl := newFakeSimctl(t)
-	simctl.fail["Create"] = true
-	if _, err := NewDevicePool(simctl, simctl.setPath, nil).Acquire(t.Context(), testDeviceType, testRuntime); !errors.Is(err, errSimctl) {
-		t.Errorf("error = %v, want that of simctl", err)
+	for _, method := range []string{"Create", "ListDevices"} {
+		simctl := newFakeSimctl(t)
+		simctl.fail[method] = true
+		if got, err := NewDevicePool(simctl, simctl.setPath, nil).Acquire(t.Context(), testDeviceType, testRuntime); !errors.Is(err, errSimctl) {
+			t.Errorf("%s fails: Acquire() = %+v, %v, want the error of simctl", method, got, err)
+		}
+		if len(simctl.devices) != 0 {
+			t.Errorf("%s fails: created %+v", method, simctl.devices)
+		}
 	}
 }
 

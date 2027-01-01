@@ -162,16 +162,22 @@ func TestFindProcess(t *testing.T) {
 	}
 }
 
-func TestListSimulatorProcesses_Errors(t *testing.T) {
+func TestProcesses_ToolsFail(t *testing.T) {
 	t.Parallel()
 	errPS := errors.New("ps failed")
-	if _, err := ListSimulatorProcesses(simctlWithApps(t), fakeProcessLister{err: errPS}); !errors.Is(err, errPS) {
-		t.Errorf("error = %v, want that of ps", err)
-	}
-	simctl := simctlWithApps(t)
-	simctl.fail["ListAllDevices"] = true
-	if _, err := ListSimulatorProcesses(simctl, fakeProcessLister{}); !errors.Is(err, errSimctl) {
-		t.Errorf("error = %v, want that of simctl", err)
+	broken := simctlWithApps(t)
+	broken.fail["ListAllDevices"] = true
+	for _, tt := range []struct {
+		simctl *fakeSimctl
+		ps     fakeProcessLister
+		want   error
+	}{{simctlWithApps(t), fakeProcessLister{err: errPS}, errPS}, {broken, fakeProcessLister{}, errSimctl}} {
+		if _, err := ListSimulatorProcesses(tt.simctl, tt.ps); !errors.Is(err, tt.want) {
+			t.Errorf("ListSimulatorProcesses: %v, want %v", err, tt.want)
+		}
+		if _, err := FindProcess(tt.simctl, tt.ps, "Hoge", ""); !errors.Is(err, tt.want) {
+			t.Errorf("FindProcess: %v, want %v", err, tt.want)
+		}
 	}
 }
 

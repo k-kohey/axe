@@ -50,7 +50,6 @@ func TestResolveAxeSimulator(t *testing.T) {
 		{name: "--device is in use", devices: shutdown, preferred: "B", locked: []string{"B"}, want: "B"}, // the session waits or fails
 		{name: "--device of Xcode", devices: shutdown, preferred: "XCODE-1", want: "XCODE-1", wantExternal: true},
 		{name: "--device does not exist", devices: shutdown, preferred: "MISSING", wantErr: true},
-		{name: "--device, and simctl fails", devices: shutdown, preferred: "XCODE-1", fail: "ListAllDevices", wantErr: true},
 		{name: "first one", devices: shutdown, want: "A"},
 		{name: "first one that is not in use", devices: shutdown, locked: []string{"A"}, want: "B"},
 		{name: "one that a crashed axe left running", devices: []simDevice{device("A", stateBooted), device("B", stateShutdown)}, want: "A"},
@@ -102,6 +101,28 @@ func TestResolveAxeSimulator(t *testing.T) {
 				t.Errorf("ResolveAxeSimulator() = %q, %q, %v, want %q, %q, %v", udid, setPath, isExternal, tt.want, wantSet, tt.wantExternal)
 			}
 		})
+	}
+}
+
+func TestResolveAxeSimulator_ListFails(t *testing.T) {
+	simctl := newFakeSimctlInHome(t, device("A", stateShutdown))
+	simctl.xcodeDevices = []simDevice{iPhone("iPhone 16 Pro", "XCODE-1", "iOS-18-2")}
+	simctl.fail["ListDevices"] = true
+	for _, preferred := range []string{"", "A"} {
+		if udid, _, _, err := ResolveAxeSimulator(t.Context(), simctl, preferred); !errors.Is(err, errSimctl) {
+			t.Errorf("with %q: %q, %v, want the error of simctl", preferred, udid, err)
+		}
+	}
+	if len(simctl.devices) != 1 {
+		t.Errorf("created another simulator: %+v", simctl.devices)
+	}
+	if udid, _, _, err := ResolveAxeSimulator(t.Context(), simctl, "XCODE-1"); err != nil || udid != "XCODE-1" {
+		t.Errorf("for a simulator of Xcode: %q, %v", udid, err)
+	}
+
+	simctl.fail = map[string]bool{"ListAllDevices": true}
+	if udid, _, _, err := ResolveAxeSimulator(t.Context(), simctl, "XCODE-1"); !errors.Is(err, errSimctl) {
+		t.Errorf("if the set of Xcode cannot be listed: %q, %v, want the error of simctl", udid, err)
 	}
 }
 

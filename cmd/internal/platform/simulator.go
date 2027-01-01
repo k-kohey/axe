@@ -3,6 +3,7 @@ package platform
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -111,10 +112,7 @@ func ResolveAxeSimulator(ctx context.Context, simctl SimctlRunner, preferredUDID
 
 	listCtx, listCancel := context.WithTimeout(ctx, simctlTimeout)
 	defer listCancel()
-	devices, err := simctl.ListDevices(listCtx, deviceSetPath)
-	if err != nil {
-		slog.Debug("Failed to list devices in axe set, will clone", "err", err)
-	}
+	devices, axeSetErr := simctl.ListDevices(listCtx, deviceSetPath)
 
 	// Priority 1: explicit preferred UDID.
 	if preferredUDID != "" {
@@ -126,26 +124,22 @@ func ResolveAxeSimulator(ctx context.Context, simctl SimctlRunner, preferredUDID
 		}
 
 		// Fallback: search the standard Xcode simulator set.
-		stdCtx, stdCancel := context.WithTimeout(ctx, simctlTimeout)
-		defer stdCancel()
-		stdJSON, listErr := simctl.ListAllDevices(stdCtx, true)
-		if listErr != nil {
-			slog.Warn("Failed to list standard Xcode simulator set", "err", listErr)
-		} else {
-			stdDevices, parseErr := parseDevicesJSON(stdJSON)
-			if parseErr != nil {
-				slog.Warn("Failed to parse standard Xcode simulator set", "err", parseErr)
-			} else {
-				for _, d := range stdDevices {
-					if d.UDID == preferredUDID {
-						slog.Info("Using simulator from standard Xcode set", "name", d.Name, "udid", d.UDID)
-						return d.UDID, "", true, nil
-					}
-				}
+		xcodeDevices, xcodeErr := listXcodeDevices(ctx, simctl)
+		for _, d := range xcodeDevices {
+			if d.UDID == preferredUDID {
+				slog.Info("Using simulator from standard Xcode set", "name", d.Name, "udid", d.UDID)
+				return d.UDID, "", true, nil
 			}
 		}
 
+		if err := errors.Join(axeSetErr, xcodeErr); err != nil {
+			return "", "", false, fmt.Errorf("looking for simulator %s: %w", preferredUDID, err)
+		}
 		return "", "", false, fmt.Errorf("simulator %s not found in axe device set or standard Xcode simulator set. Run 'axe preview simulator list' or 'xcrun simctl list devices' to see available devices", preferredUDID)
+	}
+
+	if axeSetErr != nil {
+		return "", "", false, fmt.Errorf("listing simulators: %w", axeSetErr)
 	}
 
 	// Priority 2-3: pick an unused simulator (config default preferred, then any).
@@ -179,6 +173,16 @@ func ResolveAxeSimulator(ctx context.Context, simctl SimctlRunner, preferredUDID
 		return "", "", false, fmt.Errorf("creating simulator: %w", err)
 	}
 	return createdUDID, deviceSetPath, false, nil
+}
+
+func listXcodeDevices(ctx context.Context, simctl SimctlRunner) ([]simDevice, error) {
+	ctx, cancel := context.WithTimeout(ctx, simctlTimeout)
+	defer cancel()
+	out, err := simctl.ListAllDevices(ctx, true)
+	if err != nil {
+		return nil, err
+	}
+	return parseDevicesJSON(out)
 }
 
 // selectAvailableSimulator picks an unused simulator from devices.

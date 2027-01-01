@@ -63,8 +63,7 @@ func NewDevicePool(simctl SimctlRunner, deviceSetPath string, reuse *Reuse) *Dev
 func (p *DevicePool) Acquire(ctx context.Context, deviceType, runtime string) (AcquiredDevice, error) {
 	devices, err := p.listDevices(ctx)
 	if err != nil {
-		slog.Debug("Failed to list devices", "err", err)
-		devices = nil
+		return AcquiredDevice{}, fmt.Errorf("listing devices: %w", err)
 	}
 
 	// Find the unused devices and a clone source (any device with matching type+runtime).

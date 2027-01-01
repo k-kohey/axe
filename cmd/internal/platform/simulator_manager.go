@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"os"
 	"regexp"
 	"slices"
 	"strconv"
@@ -40,14 +41,16 @@ func ListManaged(simctl SimctlRunner, store *ConfigStore) ([]ManagedSimulator, e
 		return nil, err
 	}
 
+	if _, err := os.Stat(deviceSetPath); os.IsNotExist(err) {
+		return nil, nil // axe has not created a simulator yet
+	}
+
 	ctx, cancel := simctlContext()
 	defer cancel()
 
 	devices, err := simctl.ListDevices(ctx, deviceSetPath)
 	if err != nil {
-		// Device set may not exist yet — return empty list rather than error.
-		slog.Debug("Failed to list devices in axe set", "err", err)
-		return nil, nil
+		return nil, fmt.Errorf("listing simulators: %w", err)
 	}
 
 	defaultUDID, _ := store.GetDefault()
@@ -165,7 +168,10 @@ func Add(simctl SimctlRunner, deviceType, runtime string, setDefault bool, store
 	baseName := deviceTypeBaseName(simctl, deviceType)
 
 	// Determine the next sequence number.
-	existing, _ := ListManaged(simctl, store)
+	existing, err := ListManaged(simctl, store)
+	if err != nil {
+		return ManagedSimulator{}, err
+	}
 	seq := nextSequenceNumber(existing, baseName)
 	name := fmt.Sprintf("axe %s (%d)", baseName, seq)
 

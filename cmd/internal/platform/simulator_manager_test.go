@@ -49,6 +49,19 @@ func TestListManaged_FirstUseOfAxe(t *testing.T) {
 	}
 }
 
+// An empty list would say that the simulators are gone.
+func TestListManaged_SimctlFails(t *testing.T) {
+	simctl := newFakeSimctlInHome(t, device("A", stateShutdown))
+	simctl.fail["ListDevices"] = true
+	store := newTestStore(t, "")
+	if got, err := ListManaged(simctl, store); !errors.Is(err, errSimctl) {
+		t.Errorf("ListManaged() = %+v, %v, want the error of simctl", got, err)
+	}
+	if got, err := Add(simctl, testDeviceType, testRuntime, false, store); !errors.Is(err, errSimctl) {
+		t.Errorf("Add() = %+v, %v, want the error of simctl", got, err)
+	}
+}
+
 func TestListAvailable(t *testing.T) {
 	t.Parallel()
 	simctl := newFakeSimctl(t)
