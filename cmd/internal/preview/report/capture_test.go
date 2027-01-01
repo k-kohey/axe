@@ -465,8 +465,8 @@ func TestReport_WithoutSimulator(t *testing.T) {
 					breakThem(sims)
 					blocks := []fileBlocks{swiftFile("A.swift", "", ""), swiftFile("B.swift", "")}
 					opts := ReportOptions{Format: format, Output: dir, Concurrency: concurrency}
-					if err := sims.write(t.Context(), opts, blocks); err == nil {
-						t.Errorf("%s: the report hides the failure from its caller", format)
+					if err := sims.write(t.Context(), opts, blocks); !errors.Is(err, broken) {
+						t.Errorf("%s: error = %v, want the reason", format, err)
 					}
 					if format == "md" {
 						checkList(t, "failed", readDocument(t, dir).failedPreviews(), []string{"A.swift#0", "A.swift#1", "B.swift#0"})

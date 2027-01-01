@@ -207,11 +207,15 @@ func (r report) writeDocument(ctx context.Context, name string, render func([]re
 		r.out.show(reportPath)
 	}
 
-	if len(result.failures) > 0 {
-		return fmt.Errorf("%d of %d preview captures failed (report generated with partial results)",
-			len(result.failures), len(result.captures)+len(result.failures))
+	if len(result.failures) == 0 {
+		return nil
 	}
-	return nil
+	err = fmt.Errorf("%d of %d preview captures failed (report generated with partial results)",
+		len(result.failures), len(result.captures)+len(result.failures))
+	if result.stopped != nil {
+		err = fmt.Errorf("%w: %w", err, result.stopped)
+	}
+	return err
 }
 
 // resolveVersion returns a version string for the report.
