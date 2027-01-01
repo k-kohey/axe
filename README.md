@@ -42,7 +42,7 @@ Add the action to a macOS job of a `pull_request` workflow:
     ref: ${{ github.event.pull_request.head.sha }}
     fetch-depth: 0
     persist-credentials: false
-- uses: k-kohey/axe@v0.0.17
+- uses: k-kohey/axe@v0.0.18
   with:
     project: App.xcodeproj # or workspace: App.xcworkspace
     scheme: App
@@ -478,7 +478,7 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: k-kohey/axe@v0.0.17
+      - uses: k-kohey/axe@v0.0.18
         with:
           project: App.xcodeproj
           scheme: App
@@ -655,6 +655,7 @@ Point axe at the file with `--build-info <file>` or `BUILD_INFO=<file>` in `.axe
 - **Without the Index Store, only direct (1-level) dependencies are watched**: Transitive dependency detection relies on the Index Store that `xcodebuild` generates. If the Index Store is unavailable (e.g. before the first build or after deleting DerivedData), axe falls back to 1-level resolution — changes to indirect dependencies will not trigger hot-reload until the next build regenerates the Index Store.
 - **Some dependencies are not watched**: axe finds the files that a preview depends on by what the code uses: types, members of extensions, including those of `extension View` or `extension Color`, and functions, variables and type aliases at the top level of a file. It misses conformances that you add to types from outside of the project: `ForEach(["a"])` needs the `id` of your `extension String: Identifiable`, but does not name it. An edit of such code is only shown after the next full rebuild. Restart axe without `--reuse-build` to see it at once.
 - **Folders that have no Swift file when axe starts are not watched**: If you add the first one to such a folder, or to a new folder in it, restart axe to have its changes shown. Other folders that you create while axe is running are watched. If such a folder has more than 1,000 files and none of them is a Swift file, only the folders that it already contains are.
+- **Code that an edit uses for the first time is not watched yet**: axe looks for the dependencies of a preview when it builds the app. If you hot-reload an edit that uses code from another file for the first time, edits of that file are only shown after the next full rebuild.
 
 ### Source Parsing
 

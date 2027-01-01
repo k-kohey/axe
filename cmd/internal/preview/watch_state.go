@@ -112,15 +112,18 @@ func (ws *watchState) choosePreview(index int) {
 	ws.previewMissing = true
 }
 
-// updatePreviewCount re-parses the #Preview blocks of the source file, because an edit can have added
-// or removed some.
+// updatePreviewCount re-parses the #Preview blocks of the source file, because an edit can have added,
+// moved or removed some. A title that is gone stays selected, as it can be back after the next save.
+// Until then, compiling the thunk reports it.
 func (ws *watchState) updatePreviewCount() {
 	blocks, err := analysis.PreviewBlocks(ws.target.sourceFile)
 	if err != nil || len(blocks) == 0 {
 		return
 	}
 	ws.previewCount = len(blocks)
-	if ws.previewIndex >= len(blocks) {
+	if i, err := analysis.PreviewIndex(blocks, ws.previewSelector); err == nil {
+		ws.previewIndex = i
+	} else if ws.previewSelector == strconv.Itoa(ws.previewIndex) { // it was chosen by its index
 		ws.choosePreview(0)
 	}
 }
@@ -137,18 +140,13 @@ func (ws *watchState) adopt(target *previewTarget, selector string) {
 			ws.shown[path] = nil
 		}
 	}
-	previewCount := 0
+	ws.previewSelector, ws.previewIndex, ws.previewCount = selector, 0, 0
 	if blocks, err := analysis.PreviewBlocks(target.sourceFile); err == nil {
-		previewCount = len(blocks)
+		ws.previewCount = len(blocks)
+		if i, err := analysis.PreviewIndex(blocks, selector); err == nil { // not if it was just edited away
+			ws.previewIndex = i
+		}
 	}
-	previewIndex, err := strconv.Atoi(selector)
-	if err != nil {
-		previewIndex = 0 // previews can also be selected by title
-	}
-
-	ws.previewSelector = selector
-	ws.previewIndex = previewIndex
-	ws.previewCount = previewCount
 	ws.target = target
 	ws.incrementalCount = 0
 	ws.lastUsed = make(map[string]int64, len(target.files))

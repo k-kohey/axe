@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -34,10 +35,15 @@ type SimctlRunner interface {
 // RealSimctlRunner executes real xcrun simctl commands.
 type RealSimctlRunner struct{}
 
-// runSimctl returns what simctl prints to stdout. Its stderr only goes into the error, because
-// simctl also prints warnings there when it succeeds.
-func runSimctl(ctx context.Context, args ...string) ([]byte, error) {
+// RunSimctl runs simctl with env on top of the environment of axe, and returns what it prints to
+// stdout. Its stderr only goes into the error, because simctl also prints warnings there when it
+// succeeds.
+func RunSimctl(ctx context.Context, env map[string]string, args ...string) ([]byte, error) {
 	cmd := procgroup.Command(ctx, "xcrun", append([]string{"simctl"}, args...)...)
+	cmd.Env = os.Environ()
+	for name, value := range env {
+		cmd.Env = append(cmd.Env, name+"="+value)
+	}
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -48,7 +54,7 @@ func runSimctl(ctx context.Context, args ...string) ([]byte, error) {
 }
 
 func (r *RealSimctlRunner) ListDevices(ctx context.Context, setPath string) ([]simDevice, error) {
-	out, err := runSimctl(ctx, "--set", setPath, "list", "devices", "--json")
+	out, err := RunSimctl(ctx, nil, "--set", setPath, "list", "devices", "--json")
 	if err != nil {
 		return nil, fmt.Errorf("simctl list devices in set: %w", err)
 	}
@@ -56,7 +62,7 @@ func (r *RealSimctlRunner) ListDevices(ctx context.Context, setPath string) ([]s
 }
 
 func (r *RealSimctlRunner) Clone(ctx context.Context, sourceUDID, name, setPath string) (string, error) {
-	out, err := runSimctl(ctx, "--set", setPath, "clone", sourceUDID, name)
+	out, err := RunSimctl(ctx, nil, "--set", setPath, "clone", sourceUDID, name)
 	if err != nil {
 		return "", fmt.Errorf("simctl clone: %w", err)
 	}
@@ -64,7 +70,7 @@ func (r *RealSimctlRunner) Clone(ctx context.Context, sourceUDID, name, setPath 
 }
 
 func (r *RealSimctlRunner) Create(ctx context.Context, name, deviceType, runtime, setPath string) (string, error) {
-	out, err := runSimctl(ctx, "--set", setPath, "create", name, deviceType, runtime)
+	out, err := RunSimctl(ctx, nil, "--set", setPath, "create", name, deviceType, runtime)
 	if err != nil {
 		return "", fmt.Errorf("simctl create: %w", err)
 	}
@@ -76,7 +82,7 @@ func (r *RealSimctlRunner) Create(ctx context.Context, name, deviceType, runtime
 }
 
 func (r *RealSimctlRunner) Shutdown(ctx context.Context, udid, setPath string) error {
-	_, err := runSimctl(ctx, "--set", setPath, "shutdown", udid)
+	_, err := RunSimctl(ctx, nil, "--set", setPath, "shutdown", udid)
 	// "Unable to shutdown device in current state: Shutdown" means the device
 	// is already shut down — treat as success.
 	if err != nil && !strings.Contains(err.Error(), "current state: Shutdown") {
@@ -86,14 +92,14 @@ func (r *RealSimctlRunner) Shutdown(ctx context.Context, udid, setPath string) e
 }
 
 func (r *RealSimctlRunner) Delete(ctx context.Context, udid, setPath string) error {
-	if _, err := runSimctl(ctx, "--set", setPath, "delete", udid); err != nil {
+	if _, err := RunSimctl(ctx, nil, "--set", setPath, "delete", udid); err != nil {
 		return fmt.Errorf("simctl delete: %w", err)
 	}
 	return nil
 }
 
 func (r *RealSimctlRunner) Boot(ctx context.Context, udid string) error {
-	_, err := runSimctl(ctx, "boot", udid)
+	_, err := RunSimctl(ctx, nil, "boot", udid)
 	// "Unable to boot device in current state: Booted" means it is
 	// already running — treat as success.
 	if err != nil && !strings.Contains(err.Error(), "current state: Booted") {
@@ -107,7 +113,7 @@ func (r *RealSimctlRunner) ListAllDevices(ctx context.Context, onlyAvailable boo
 	if onlyAvailable {
 		args = append(args, "available")
 	}
-	out, err := runSimctl(ctx, append(args, "--json")...)
+	out, err := RunSimctl(ctx, nil, append(args, "--json")...)
 	if err != nil {
 		return nil, fmt.Errorf("simctl list devices: %w", err)
 	}
@@ -115,7 +121,7 @@ func (r *RealSimctlRunner) ListAllDevices(ctx context.Context, onlyAvailable boo
 }
 
 func (r *RealSimctlRunner) ListRuntimes(ctx context.Context) ([]byte, error) {
-	out, err := runSimctl(ctx, "list", "runtimes", "available", "--json")
+	out, err := RunSimctl(ctx, nil, "list", "runtimes", "available", "--json")
 	if err != nil {
 		return nil, fmt.Errorf("simctl list runtimes: %w", err)
 	}
@@ -123,7 +129,7 @@ func (r *RealSimctlRunner) ListRuntimes(ctx context.Context) ([]byte, error) {
 }
 
 func (r *RealSimctlRunner) ListDeviceTypes(ctx context.Context) ([]byte, error) {
-	out, err := runSimctl(ctx, "list", "devicetypes", "--json")
+	out, err := RunSimctl(ctx, nil, "list", "devicetypes", "--json")
 	if err != nil {
 		return nil, fmt.Errorf("simctl list devicetypes: %w", err)
 	}

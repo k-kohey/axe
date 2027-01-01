@@ -37,8 +37,18 @@ URL="https://github.com/${REPO}/releases/download/${VERSION}/${BINARY}"
 echo "Installing axe ${VERSION} (${OS}/${ARCH})..."
 
 mkdir -p "$INSTALL_DIR"
-curl -fsSL -o "${INSTALL_DIR}/axe" "$URL"
-chmod +x "${INSTALL_DIR}/axe"
+if [ -d "${INSTALL_DIR}/axe" ]; then
+  echo "Error: ${INSTALL_DIR}/axe is a directory" >&2
+  exit 1
+fi
+# An axe can be running from the old file. Writing into that file could kill it, and a download that
+# is interrupted would leave a broken one. So the new file replaces it as a whole.
+DOWNLOAD="$(mktemp "${INSTALL_DIR}/.axe.XXXXXX")"
+trap 'rm -f "$DOWNLOAD"' EXIT
+trap 'exit 1' HUP INT TERM
+curl -fsSL -o "$DOWNLOAD" "$URL"
+chmod 755 "$DOWNLOAD"
+mv -f "$DOWNLOAD" "${INSTALL_DIR}/axe"
 
 echo "Installed axe to ${INSTALL_DIR}/axe"
 echo "Swift CLI tools (axe-parser, axe-index-reader) will be downloaded automatically on first use."

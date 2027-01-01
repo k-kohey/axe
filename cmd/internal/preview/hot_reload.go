@@ -371,6 +371,7 @@ func (p *livePreview) handleSwitchFileCmd(ctx context.Context, newFile string) {
 // handleNextPreviewCmd cycles to the next preview index and hot-reloads.
 func (p *livePreview) handleNextPreviewCmd(ctx context.Context) {
 	ws := p.ws
+	ws.updatePreviewCount() // the watcher may not have reported the last edit yet
 	count := ws.previewCount
 	if count <= 1 {
 		return

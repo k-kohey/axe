@@ -2,6 +2,7 @@ package preview
 
 import (
 	"context"
+	"fmt"
 	"github.com/k-kohey/axe/internal/preview/build"
 	"os"
 	"path/filepath"
@@ -258,6 +259,78 @@ struct V: View {
 	// previewIndex 1 is valid for 2 previews, should not reset.
 	if ws.previewIndex != 1 {
 		t.Errorf("previewIndex = %d, want 1 (still valid)", ws.previewIndex)
+	}
+}
+
+// writePreviews writes a source file that has a preview for each of titles.
+func writePreviews(t *testing.T, path string, titles ...string) {
+	t.Helper()
+	source := []byte("import SwiftUI\n")
+	for _, title := range titles {
+		source = fmt.Appendf(source, "#Preview(%q) { Text(\"\") }\n", title)
+	}
+	if err := os.WriteFile(path, source, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// An edit can move the preview that is shown, and its name can look like an index.
+func TestUpdatePreviewCount_KeepsThePreview(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name, selector string
+		before         []string   // titles
+		start          int        // index
+		saves          [][]string // titles after each
+		want           int
+		wantSelector   string
+	}{
+		{"number as the title", "2024", []string{"A", "2024"}, 1, [][]string{{"A", "2024"}}, 1, "2024"},
+		{"preview before it removed", "C", []string{"A", "B", "C"}, 2, [][]string{{"B", "C"}}, 1, "C"},
+		{"preview before it added", "B", []string{"A", "B"}, 1, [][]string{{"New", "A", "B"}}, 2, "B"},
+		{"gone during an edit", "B", []string{"A", "B", "C"}, 1, [][]string{{"A", "C"}, {"A", "C", "B"}}, 2, "B"},
+		{"last one gone during an edit", "B", []string{"A", "B"}, 1, [][]string{{"A"}, {"A", "B"}}, 1, "B"},
+		{"number as the title, gone during an edit", "2024", []string{"A", "2024"}, 1, [][]string{{"A"}, {"2024", "A"}}, 0, "2024"},
+		{"index", "1", []string{"A", "B"}, 1, [][]string{{"New", "A", "B"}}, 1, "1"},
+		{"index that is gone", "1", []string{"A", "B"}, 1, [][]string{{"A"}}, 0, "0"},
+		{"default", "", []string{"A", "B"}, 0, [][]string{{"New", "A", "B"}}, 0, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			path := filepath.Join(t.TempDir(), "V.swift")
+			writePreviews(t, path, tt.before...)
+			ws := newTestWatchState(nil)
+			ws.adopt(&previewTarget{sourceFile: path, code: readBaseline([]string{path})}, tt.selector)
+			if ws.previewIndex != tt.start {
+				t.Errorf("starts with preview %d, want %d", ws.previewIndex, tt.start)
+			}
+
+			for _, titles := range tt.saves {
+				writePreviews(t, path, titles...)
+				ws.updatePreviewCount()
+			}
+
+			if ws.previewIndex != tt.want || ws.previewSelector != tt.wantSelector {
+				t.Errorf("preview = %d, %q, want %d, %q", ws.previewIndex, ws.previewSelector, tt.want, tt.wantSelector)
+			}
+		})
+	}
+}
+
+// Enter can come before the watcher has reported an edit.
+func TestHandleNextPreviewCmd_AfterAnEdit(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "V.swift")
+	writePreviews(t, path, "A", "B")
+	p := newTestPreview(newTestStream("edited"))
+	p.ws.adopt(&previewTarget{sourceFile: path, code: readBaseline([]string{path})}, "A")
+	writePreviews(t, path, "New", "A", "B")
+
+	p.handleNextPreviewCmd(t.Context())
+
+	if p.ws.previewIndex != 2 || p.ws.previewCount != 3 {
+		t.Errorf("shows preview %d of %d, want the one after A, which is 2 of 3", p.ws.previewIndex, p.ws.previewCount)
 	}
 }
 

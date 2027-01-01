@@ -175,10 +175,10 @@ warn) echo a warning >&2; echo result ;;
 fail) echo the reason >&2; exit 3 ;;
 hang) sleep 60 & echo $! > child; wait ;;
 esac`})
-	if out, err := runSimctl(t.Context(), nil, "warn"); err != nil || !bytes.Equal(out, []byte("result\n")) {
+	if out, err := macTools.simctl(t.Context(), nil, "warn"); err != nil || !bytes.Equal(out, []byte("result\n")) {
 		t.Errorf("output = %q, %v, want it without the warning", out, err)
 	}
-	if _, err := runSimctl(t.Context(), nil, "fail"); err == nil || !strings.Contains(err.Error(), "the reason") {
+	if _, err := macTools.simctl(t.Context(), nil, "fail"); err == nil || !strings.Contains(err.Error(), "the reason") {
 		t.Errorf("err = %v, want what simctl printed", err)
 	}
 
@@ -186,7 +186,7 @@ esac`})
 	ctx, cancel := context.WithCancel(t.Context())
 	failed := make(chan error)
 	go func() {
-		_, err := runSimctl(ctx, nil, "hang")
+		_, err := macTools.simctl(ctx, nil, "hang")
 		failed <- err
 	}()
 	child := pidIn(t, filepath.Join(dir, "child"))

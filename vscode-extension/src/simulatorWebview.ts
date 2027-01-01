@@ -118,8 +118,4 @@ export class SimulatorWebviewPanel {
 		this.panel?.dispose();
 		this.panel = null;
 	}
-
-	get visible(): boolean {
-		return this.panel !== null;
-	}
 }
