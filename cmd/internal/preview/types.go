@@ -47,12 +47,6 @@ type RunOptions struct {
 	StoredValues    *storehook.Values // the app starts with them; nil leaves alone what is stored
 	Reuse           *platform.Reuse   // nil starts with a fresh simulator and shuts it down
 
-	// Preparer caches FetchSettings results across multiple Run invocations.
-	// When set, Run() delegates to Preparer.Prepare() instead of calling
-	// build.Prepare() directly. This avoids redundant xcodebuild
-	// -showBuildSettings calls in report mode.
-	Preparer *build.Preparer
-
 	// DeviceUDID is a pre-acquired simulator UDID.
 	// When set, Run() skips ResolveAxeSimulator and uses this device directly.
 	// Used by callers that need to bind the preview lifecycle to an existing simulator.

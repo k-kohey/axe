@@ -576,6 +576,37 @@ func TestBuildLog_PreviewedFile(t *testing.T) {
 	}
 }
 
+// The app counts as built from the code at the start of a build, whether it has finished or not.
+func TestBuildLog_AppCode(t *testing.T) {
+	t.Parallel()
+	log := &buildLog{}
+	check := func(name string, written, want time.Time) {
+		t.Helper()
+		if got := log.appCode(written); !got.start.Equal(want) || !got.appBuilt.Equal(want) {
+			t.Errorf("%s: app built from the code of %v and %v, want %v", name, got.start, got.appBuilt, want)
+		}
+	}
+	earlier := time.Now()
+	check("app of an earlier session", earlier, earlier)
+
+	time.Sleep(time.Millisecond)
+	failed := log.begin(&baseline{})
+	later := failed.start.Add(time.Second)
+	check("changed by the running build", later, failed.start)
+	check("not changed by the running build", earlier, earlier)
+	log.finish(failed, errBuild)
+	check("changed by the failed build", later, failed.start)
+	log.begin(&baseline{})
+	check("changed by one of two builds", later, failed.start)
+
+	succeeded := log.begin(&baseline{})
+	log.finish(succeeded, nil)
+	if log.appCode(later) != succeeded {
+		t.Error("streams have to share the code of the build, or its modules seem to be from another one")
+	}
+	check("app was deleted", time.Time{}, time.Time{})
+}
+
 func TestBuildLog_Compiled(t *testing.T) {
 	t.Parallel()
 	log := &buildLog{}
@@ -836,23 +867,71 @@ func TestWatch_ReusedAppLacksEditOfOtherPreview(t *testing.T) {
 	f.switchTo(f.fugaPath, "build", "launch")
 }
 
-// Another stream has built the app while this one was waiting for it. An edit in that time may have
-// come too late for the compiler.
+// Another stream builds the app that this one starts with. An edit during that build may have come
+// too late for the compiler, no matter whether this stream was already waiting for the app.
 func TestCompileLaunchThunk_EditDuringBuildOfOtherStream(t *testing.T) {
-	f := newWatchFixture(t)
-	f.refer(f.hogePath, "FugaView")
-	cfg := f.launchConfig(false)
-	writeFixtureFile(t, f.dirs.Root, "FugaView.swift", addProperty(t, fugaSource, "n"))
-	time.Sleep(10 * time.Millisecond)
-	f.appBuiltNow()
+	edited := func(f *watchFixture) {
+		writeFixtureFile(f.t, f.dirs.Root, "FugaView.swift", addProperty(f.t, fugaSource, "n"))
+	}
+	tests := []struct {
+		name  string
+		build func(f *watchFixture)
+		want  []string
+	}{
+		{"no edit", func(f *watchFixture) { f.buildApp(func() {}) }, nil},
+		{"edit before the build", func(f *watchFixture) { edited(f); f.buildApp(func() {}) }, nil},
+		{"edit during the build", func(f *watchFixture) { f.buildApp(func() { edited(f) }) }, []string{"build"}},
+		{"generated code is the same again", func(f *watchFixture) {
+			f.log.preview(f.hogePath, []string{f.hogePath, f.fugaPath})
+			f.buildApp(func() { writeFixtureFile(f.t, f.dirs.Root, "FugaView.swift", fugaSource) })
+		}, nil},
+		{"edit during a build that failed after it had changed the app", func(f *watchFixture) {
+			f.appBuiltNow()
+			f.fail(errBuild)
+			f.buildApp(func() { edited(f) })
+			f.fail(nil)
+		}, []string{"build"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newWatchFixture(t)
+			f.refer(f.hogePath, "FugaView")
+			tt.build(f)
+			if _, err := compileLaunchThunk(t.Context(), f.launchConfig(false)); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(f.actions, tt.want) {
+				t.Errorf("actions = %v, want %v", f.actions, tt.want)
+			}
+		})
+	}
+}
 
-	thunk, err := compileLaunchThunk(t.Context(), cfg)
-	if err != nil {
-		t.Fatal(err)
+// The first build takes long, so the previewed file is likely to be edited meanwhile.
+func TestWatch_EditDuringFirstBuild(t *testing.T) {
+	t.Parallel()
+	f := newWatchFixture(t)
+	f.log.expect(f.hogePath)
+	f.buildApp(func() { writeFixtureFile(t, f.dirs.Root, "HogeView.swift", change(t, hogeSource, `"a"`, `"b"`)) })
+	f.expect(func() { f.watch(true) }, "reload")
+	if !f.shows(`"b"`) {
+		t.Error("the edit is not shown")
 	}
-	if thunk.code.content(f.fugaPath) != nil {
-		t.Error("the edit passes for the code that the app was built from")
-	}
+}
+
+// The preview starts to use a file that it did not depend on when another stream built the app.
+func TestWatch_OtherFileSavedDuringBuildOfOtherStream(t *testing.T) {
+	t.Parallel()
+	f := newWatchFixture(t)
+	f.buildApp(func() { writeFixtureFile(t, f.dirs.Root, "NewView.swift", "import SwiftUI\n") })
+	edit, _ := f.watch(false)
+	f.set(nil, func(thunks string) string {
+		if strings.Contains(thunks, "NewView()") && !f.taken("build") {
+			return errorAt(f.hogePath, 5)
+		}
+		return ""
+	})
+	edit(f.hogePath, change(t, hogeSource, "Text(title)", "NewView()"), "build", "launch")
 }
 
 // appBuiltNow makes the app look like it was built after all current source files were saved.

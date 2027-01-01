@@ -263,10 +263,29 @@ func (f *watchFixture) CompileSwift(_ context.Context, args []string) ([]byte, e
 }
 
 func (f *watchFixture) launchConfig(justBuilt bool) launchThunkConfig {
+	if justBuilt && f.log.succeeded == nil {
+		f.log.expect(f.source)
+		f.log.finish(f.log.begin(&baseline{}), nil)
+	}
 	return launchThunkConfig{
 		sourceFile: f.source, selector: "0", pc: f.pc, bs: f.bs, dirs: f.dirs, indexCache: f.cache,
 		builds: f.log, build: f, toolchain: f, justBuilt: justBuilt, onStatus: func(string) {},
-		code: readBaseline([]string{f.source}),
+	}
+}
+
+// buildApp builds the app like the first stream of a session does. Meanwhile, duringBuild is called.
+func (f *watchFixture) buildApp(duringBuild func()) {
+	f.t.Helper()
+	f.duringBuild = func(int) { duringBuild() }
+	err := build.Run(f.t.Context(), f.pc, f.dirs.ProjectDirs, f.log.runner(f))
+	f.duringBuild = nil
+	time.Sleep(time.Millisecond)
+	f.appBuiltNow()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.actions = nil
+	if err != nil && f.buildErr == nil {
+		f.t.Fatal(err)
 	}
 }
 

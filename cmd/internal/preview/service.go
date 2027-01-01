@@ -148,13 +148,9 @@ func Run(opts RunOptions) error {
 
 	sendStatus("building")
 	done = step.begin("Building...")
-	code := readBaseline([]string{opts.SourceFile})
-	var result *build.Result
-	if opts.Preparer != nil {
-		result, err = opts.Preparer.Prepare(ctx)
-	} else {
-		result, err = build.Prepare(ctx, opts.PC, dirs.ProjectDirs, opts.ReuseBuild, br)
-	}
+	builds := &buildLog{}
+	builds.expect(opts.SourceFile)
+	result, err := build.Prepare(ctx, opts.PC, dirs.ProjectDirs, opts.ReuseBuild, builds.runner(br))
 	done()
 	if err != nil {
 		sendStopped("build_error", err.Error(), "")
@@ -163,7 +159,6 @@ func Run(opts RunOptions) error {
 	bs := result.Settings
 
 	indexCache := newSharedIndexCache(nil)
-	builds := &buildLog{}
 	done = step.begin("Compiling thunk...")
 	thunk, err := compileLaunchThunk(ctx, launchThunkConfig{
 		sourceFile:    opts.SourceFile,
@@ -177,7 +172,6 @@ func Run(opts RunOptions) error {
 		strict:        opts.Strict,
 		build:         br,
 		toolchain:     tc,
-		code:          code,
 		justBuilt:     result.Built,
 		onStatus:      sendStatus,
 	})
@@ -327,7 +321,6 @@ func runOneshot(ctx context.Context, opts RunOptions, br BuildRunner, tc Toolcha
 		DeviceSetPath:    deviceSetPath,
 		IsExternalDevice: isExternalDevice,
 		NoHeadless:       opts.NoHeadless,
-		Preparer:         opts.Preparer,
 		ReuseBuild:       opts.ReuseBuild,
 		NetworkRules:     opts.NetworkRules,
 		StoredValues:     opts.StoredValues,
@@ -403,9 +396,10 @@ func runServeWithDeps(ctx context.Context, pc ProjectConfig, rules *nethook.Rule
 	if err != nil {
 		return fmt.Errorf("resolving build directories: %w", err)
 	}
-	preparer := build.NewPreparer(pc, projDirs, true, br)
+	builds := &buildLog{}
+	preparer := build.NewPreparer(pc, projDirs, true, builds.runner(br))
 
-	sm := NewRuntimeStreamManager(runtime, ew, pc, deviceSetPath, preparer, br, tc, ar, fc, sl, strict, maxThunkFiles, preThunkDepth)
+	sm := NewRuntimeStreamManager(runtime, ew, pc, deviceSetPath, preparer, builds, br, tc, ar, fc, sl, strict, maxThunkFiles, preThunkDepth)
 	sm.networkRules = rules
 	sm.storedValues = values
 

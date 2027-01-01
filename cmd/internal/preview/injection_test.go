@@ -200,7 +200,24 @@ func serveOneStream(t *testing.T, h hooks, edits ...func()) []runtimeLaunchCall 
 	}
 	startFakeWatchSocket(t, dirs.Socket)
 
-	runtime := newFakeSimRuntimeManager()
+	runtime, stop := serveFile(t, pc, source, h, &fakeBuildRunner{fetchOutput: []byte(testModuleSettings)}, copier)
+	waitForLaunches(t, runtime, 1)
+	for i, edit := range edits {
+		edit()
+		waitForLaunches(t, runtime, i+2)
+	}
+	stop()
+	return takeLaunches(runtime)
+}
+
+// testModuleSettings is what xcodebuild prints for the project of setupSimRuntimeStreamTestProject.
+const testModuleSettings = "TARGET_NAME = TestModule\nPRODUCT_MODULE_NAME = TestModule\nFULL_PRODUCT_NAME = TestModule.app\n" +
+	"PRODUCT_BUNDLE_IDENTIFIER = com.example.TestModule\nIPHONEOS_DEPLOYMENT_TARGET = 17.0\n"
+
+// serveFile starts serve with a stream for the file at source. stop waits until serve has ended.
+func serveFile(t *testing.T, pc ProjectConfig, source string, h hooks, br BuildRunner, copier FileCopier) (runtime *fakeSimRuntimeManager, stop func()) {
+	t.Helper()
+	runtime = newFakeSimRuntimeManager()
 	in, commands := io.Pipe()
 	served := make(chan error, 1)
 	go func() {
@@ -208,29 +225,23 @@ func serveOneStream(t *testing.T, h hooks, edits ...func()) []runtimeLaunchCall 
 			in:  in,
 			out: &syncBuffer{},
 			runners: func() (BuildRunner, ToolchainRunner, AppRunner, FileCopier, SourceLister) {
-				br := &fakeBuildRunner{fetchOutput: []byte("TARGET_NAME = TestModule\nPRODUCT_MODULE_NAME = TestModule\nFULL_PRODUCT_NAME = TestModule.app\n" +
-					"PRODUCT_BUNDLE_IDENTIFIER = com.example.TestModule\nIPHONEOS_DEPLOYMENT_TARGET = 17.0\n")}
 				return br, &sessionToolchainRunner{sdkPathResult: "/fake/sdk"}, &fakeAppRunner{}, copier, &errSourceLister{}
 			},
 			newRuntime: func(context.Context, string) (simruntime.Manager, error) { return runtime, nil },
 			newWatcher: defaultServeDeps(nil).newWatcher,
 		})
 	}()
-
 	command := fmt.Sprintf(`{"streamId":"a","addStream":{"file":%q,"deviceType":"iPhone-16-Pro","runtime":"iOS-18-2"}}`, source)
 	if _, err := fmt.Fprintln(commands, command); err != nil {
 		t.Fatal(err)
 	}
-	waitForLaunches(t, runtime, 1)
-	for i, edit := range edits {
-		edit()
-		waitForLaunches(t, runtime, i+2)
+	return runtime, func() {
+		t.Helper()
+		_ = commands.Close()
+		if err := <-served; err != nil {
+			t.Fatalf("runServeWithDeps: %v", err)
+		}
 	}
-	_ = commands.Close()
-	if err := <-served; err != nil {
-		t.Fatalf("runServeWithDeps: %v", err)
-	}
-	return takeLaunches(runtime)
 }
 
 // writeTestValues writes a values file with one value.
@@ -570,7 +581,7 @@ func launchedStream(t *testing.T, rules *nethook.Rules) (*stream, *StreamManager
 	}
 	toolchain := &sessionToolchainRunner{sdkPathResult: "/fake/sdk"}
 	sm := NewRuntimeStreamManager(runtime, protocol.NewEventWriter(&syncBuffer{}), pc, "", nil,
-		&fakeBuildRunner{}, toolchain, &fakeAppRunner{}, copier, &errSourceLister{}, false, 32, 0)
+		&buildLog{}, &fakeBuildRunner{}, toolchain, &fakeAppRunner{}, copier, &errSourceLister{}, false, 32, 0)
 
 	s := newTestStream("a")
 	s.file = writeFixtureFile(t, dir, "HogeView.swift", injectionTestSource)

@@ -6,7 +6,11 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/k-kohey/axe/internal/preview/build"
 	"github.com/k-kohey/axe/internal/simruntime"
@@ -75,4 +79,47 @@ func TestRunBuildRejectsBuildInfo(t *testing.T) {
 	if !errors.Is(err, build.ErrRebuildUnsupported) {
 		t.Fatalf("expected ErrRebuildUnsupported, got %v", err)
 	}
+}
+
+// editingBuildRunner builds the app at path, and calls edit while the first build is running.
+type editingBuildRunner struct {
+	fakeBuildRunner
+	path string
+	edit func()
+	once sync.Once
+}
+
+func (r *editingBuildRunner) Build(context.Context, []string) ([]byte, error) {
+	r.once.Do(r.edit)
+	return nil, os.MkdirAll(r.path, 0o755)
+}
+
+// The app is newer than an edit during the build, which has started too early to contain it.
+func TestServe_ShowsEditDuringFirstBuild(t *testing.T) {
+	dir := t.TempDir()
+	pc, _, copier := setupSimRuntimeStreamTestProject(t, dir)
+	removeProjectCache(t, pc)
+	source := writeFixtureFile(t, dir, "HogeView.swift", injectionTestSource)
+	projectDirs, err := build.NewProjectDirs(pc.PrimaryPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dirs, err := newPreviewDirs(pc.PrimaryPath(), "SIMRUNTIME-UDID")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var shown atomic.Int32
+	startFakeWatchSocket(t, dirs.Socket, func(string) { shown.Add(1) })
+	br := &editingBuildRunner{
+		fakeBuildRunner: fakeBuildRunner{fetchOutput: []byte(testModuleSettings)},
+		path:            filepath.Join(projectDirs.Build, "Build", "Products", "Debug-iphonesimulator", "TestModule.app"),
+		edit: func() {
+			writeFixtureFile(t, dir, "HogeView.swift", strings.Replace(injectionTestSource, "Hello", "Edited", 1))
+		},
+	}
+
+	runtime, stop := serveFile(t, pc, source, hooks{}, br, copier)
+	waitForLaunches(t, runtime, 1)
+	waitForCondition(t, 30*time.Second, func() bool { return shown.Load() > 1 })
+	stop()
 }

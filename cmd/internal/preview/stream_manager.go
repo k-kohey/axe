@@ -91,7 +91,8 @@ type StreamManager struct {
 	// see fresh type/reference data without a stale in-memory snapshot.
 	indexCache *sharedIndexCache
 
-	// builds is shared like indexCache, because all streams use the same build directory.
+	// builds is shared like indexCache, because all streams use the same build directory. It also
+	// records the builds of preparer.
 	builds *buildLog
 
 	// Shared file watcher (set by RunServe before starting command loop).
@@ -124,13 +125,13 @@ type StreamManager struct {
 
 // NewRuntimeStreamManager creates a StreamManager backed by simruntime.Manager.
 func NewRuntimeStreamManager(runtime simruntime.Manager, ew *protocol.EventWriter, pc ProjectConfig, deviceSetPath string,
-	preparer *build.Preparer, br BuildRunner, tc ToolchainRunner, ar AppRunner, fc FileCopier, sl SourceLister,
+	preparer *build.Preparer, builds *buildLog, br BuildRunner, tc ToolchainRunner, ar AppRunner, fc FileCopier, sl SourceLister,
 	strict bool, maxThunkFiles, preThunkDepth int) *StreamManager {
-	return newStreamManager(runtime, ew, pc, deviceSetPath, preparer, br, tc, ar, fc, sl, strict, maxThunkFiles, preThunkDepth)
+	return newStreamManager(runtime, ew, pc, deviceSetPath, preparer, builds, br, tc, ar, fc, sl, strict, maxThunkFiles, preThunkDepth)
 }
 
 func newStreamManager(runtime simruntime.Manager, ew *protocol.EventWriter, pc ProjectConfig, deviceSetPath string,
-	preparer *build.Preparer, br BuildRunner, tc ToolchainRunner, ar AppRunner, fc FileCopier, sl SourceLister,
+	preparer *build.Preparer, builds *buildLog, br BuildRunner, tc ToolchainRunner, ar AppRunner, fc FileCopier, sl SourceLister,
 	strict bool, maxThunkFiles, preThunkDepth int) *StreamManager {
 	sm := &StreamManager{
 		streams:       make(map[string]*stream),
@@ -141,7 +142,7 @@ func newStreamManager(runtime simruntime.Manager, ew *protocol.EventWriter, pc P
 		deviceSetPath: deviceSetPath,
 		preparer:      preparer,
 		indexCache:    newSharedIndexCache(nil),
-		builds:        &buildLog{},
+		builds:        builds,
 		maxThunkFiles: maxThunkFiles,
 		preThunkDepth: preThunkDepth,
 		build:         br,
