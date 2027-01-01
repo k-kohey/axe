@@ -16,6 +16,11 @@ type DirLister interface {
 // WalkSwiftDirs returns the directories of the files that WalkSwiftFiles finds.
 func WalkSwiftDirs(root string) ([]string, error) {
 	files, err := WalkSwiftFiles(root)
+	return DirsOf(files), err
+}
+
+// DirsOf returns the directories of the files, each of them once.
+func DirsOf(files []string) []string {
 	seen := make(map[string]bool)
 	var dirs []string
 	for _, path := range files {
@@ -24,7 +29,7 @@ func WalkSwiftDirs(root string) ([]string, error) {
 			dirs = append(dirs, dir)
 		}
 	}
-	return dirs, err
+	return dirs
 }
 
 // WalkSwiftFiles is the fallback for non-git projects. It walks the directory tree
