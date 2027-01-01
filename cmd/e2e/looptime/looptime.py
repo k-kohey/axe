@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Measures how long a developer waits for axe: from the start of a preview to an edit on the screen.
+"""Measures how long a developer waits for axe: from the start of a preview to an edit on the screen
+and to the preview of another screen.
 
 Compares one or more axe binaries on copies of a generated project, in alternating order, and checks
 after each step that the simulator shows the edit. Every command that axe runs is recorded, so the
@@ -13,6 +14,8 @@ idb_companion. Writes looptime.json, the logs of axe and the traces to --out.
 """
 
 import argparse
+import base64
+import copy
 import json
 import os
 import pathlib
@@ -45,6 +48,25 @@ def swift_color(c):
 
 
 # --- The project ---------------------------------------------------------------------------------
+
+# Black, which is none of COLORS, so that no picture of HogeView passes for it.
+OTHER_VIEW = """import HogeUI
+import SwiftUI
+
+struct MofuView: View {
+    var body: some View {
+        VStack(spacing: 0) {
+            Color(red: 0, green: 0, blue: 0)
+            FugaView()
+        }
+        .ignoresSafeArea()
+    }
+}
+
+#Preview {
+    MofuView()
+}
+"""
 
 GENERATED_VIEW = """import SwiftUI
 
@@ -109,6 +131,7 @@ def make_project(folder, name, views, modules):
             (target / ("Piyo%dView.swift" % i)).write_text(
                 GENERATED_VIEW.format(i=i, children=lines, access=access))
 
+    (folder / "HogeApp" / "MofuView.swift").write_text(OTHER_VIEW)
     if views:
         write_views(folder / "HogeApp" / "Generated", range(views), views)
         source = folder / "HogeApp" / "HogeView.swift"
@@ -175,13 +198,18 @@ class Variant:
         for tool in ["axe-parser", "axe-index-reader"]:
             shutil.copy2(pathlib.Path(binaries) / tool, self.bin / "real" / tool)
             shutil.copy2(work / "shim", self.bin / tool)
-        self.project = make_project(work / name, name, args.views, args.modules)
         self.trace = work / ("trace-" + name)
-        self.view = Source(self.project / "HogeApp" / "HogeView.swift", "    var body: some View {\n        VStack(spacing: 0) {\n")
-        self.dependency = Source(self.project / "Packages/HogeUI/Sources/HogeUI/FugaView.swift", "    public var body: some View {\n")
         self.environment = dict(os.environ, PATH="%s:%s" % (work / "shims", os.environ["PATH"]), LOOPTIME_TRACE=str(self.trace))
         self.environment.pop("CI", None)  # axe reuses nothing there
-        self.flags = ["--project", str(self.project / "HogeApp.xcodeproj"), "--scheme", "HogeApp"]
+        self.use(make_project(work / name, name, args.views, args.modules))
+
+    def use(self, project):
+        self.project = project
+        body = "    var body: some View {\n        VStack(spacing: 0) {\n"
+        self.view = Source(project / "HogeApp" / "HogeView.swift", body)
+        self.other = Source(project / "HogeApp" / "MofuView.swift", body)
+        self.dependency = Source(project / "Packages/HogeUI/Sources/HogeUI/FugaView.swift", "    public var body: some View {\n")
+        self.flags = ["--project", str(project / "HogeApp.xcodeproj"), "--scheme", "HogeApp"]
 
     def command(self, *args):
         return [str(self.bin / "axe"), "preview", *args]
@@ -210,7 +238,8 @@ class Process:
         self.lines.put((time.time(), None))
 
     def wait_for(self, want, timeout):
-        """Returns when a line with want arrives. Any sign of a failure before it is an error."""
+        """Returns when a line with want arrives, or one that want accepts. Any sign of a failure before it is an error."""
+        found = want if callable(want) else lambda line: want in line
         deadline = time.time() + timeout
         while True:
             try:
@@ -219,7 +248,7 @@ class Process:
                 raise RuntimeError("no %r within %d s, see %s" % (want, timeout, self.log.name))
             if line is None:
                 raise RuntimeError("axe ended before %r, see %s" % (want, self.log.name))
-            if want in line:
+            if found(line):
                 return at
             if any(f in line for f in FAILURES):
                 raise RuntimeError("%r before %r, see %s" % (line[:300], want, self.log.name))
@@ -248,6 +277,7 @@ class Simulator:
         self.type, self.runtime = device["identifier"], device["runtimes"][-1]["identifier"]
         added = json.loads(run([axe, "preview", "simulator", "add", "--device-type", self.type, "--runtime", self.runtime, "--json"]))
         self.udid = added["udid"]
+        self.extra = set()  # added by axe for a second preview
         self.description = "%s, %s" % (device["name"], device["runtimes"][-1]["name"])
         self.simctl("bootstatus", self.udid, "-b", timeout=900)  # the first boot sets it up
         self.settle()
@@ -278,8 +308,12 @@ class Simulator:
                 raise
 
     def colors(self, udid, picture):
-        """Returns the colors in the middle of the upper and the lower half of the screen."""
         self.simctl("io", udid, "screenshot", str(picture))
+        return self.colors_of(picture)
+
+    @staticmethod
+    def colors_of(picture):
+        """Returns the colors in the middle of the upper and the lower half of the picture."""
         small = picture.with_suffix(".bmp")
         run(["sips", "-s", "format", "bmp", "-z", "8", "8", str(picture), "--out", str(small)])
         data = small.read_bytes()
@@ -294,8 +328,8 @@ class Simulator:
             return tuple(1 if v > 190 else 0 if v < 130 else -1 for v in (r, g, b))
         return pixel(2), pixel(5)
 
-    def expect(self, udid, variant, picture, seconds=20):
-        want, deadline = (variant.view.color, variant.dependency.color), time.time() + seconds
+    def expect(self, udid, variant, picture, source=None, seconds=20):
+        want, deadline = ((source or variant.view).color, variant.dependency.color), time.time() + seconds
         while True:
             got = self.colors(udid, picture)
             if got == want:
@@ -325,12 +359,13 @@ class Recorder:
         print("%-10s %-22s %7.2f s%s" % (variant.name, step, end - start, "  (warm-up)" if warmup else ""), flush=True)
 
 
-def watch(variant, simulator, recorder, step, log, flags=(), warmup=False):
-    axe = Process(variant.command("watch", str(variant.view.path), *variant.flags, "--device", simulator.udid, "--headless", "-v", *flags), variant, log)
+def watch(variant, simulator, recorder, step, log, flags=(), warmup=False, source=None, since=None):
+    source = source or variant.view
+    axe = Process(variant.command("watch", str(source.path), *variant.flags, "--device", simulator.udid, "--headless", "-v", *flags), variant, log)
     try:
         end = axe.wait_for(LAUNCHED, 1200)
-        recorder.add(variant, step, axe.start, end, warmup)
-        simulator.expect(simulator.udid, variant, log.with_suffix(".png"))
+        recorder.add(variant, step, since or axe.start, end, warmup)
+        simulator.expect(simulator.udid, variant, log.with_suffix(".png"), source)
     except BaseException:
         axe.stop()
         raise
@@ -348,12 +383,25 @@ def edit(axe, variant, simulator, recorder, step, source, want, picture, timeout
 def round_of(variant, simulator, recorder, number, args):
     warmup = number == 0
     log = lambda name: recorder.out / ("%s-%d-%s.log" % (variant.name, number, name))  # noqa: E731
-    wanted = lambda name: warmup or name in args.steps  # noqa: E731
+    # The start builds the project, which the other steps rely on.
+    wanted = lambda name: name in args.steps or warmup and name == "start"  # noqa: E731
 
-    if warmup or "start-cold-simulator" in args.steps:
+    if wanted("start-cold-simulator"):
         simulator.shutdown()
         watch(variant, simulator, recorder, "start-cold-simulator", log("cold"), warmup=warmup).stop()
         simulator.settle()
+    if wanted("start-cold-after-edit"):
+        simulator.shutdown()
+        variant.view.write(color=variant.view.next_color())
+        watch(variant, simulator, recorder, "start-cold-after-edit", log("cold-edit"), warmup=warmup).stop()
+        simulator.settle()
+    if wanted("first"):
+        # A fresh copy, so that nothing of the app is built yet. Its packages are in the project.
+        fresh = copy.copy(variant)
+        folder = variant.project.with_name("%s-first-%d" % (variant.name, number))
+        fresh.use(make_project(folder, folder.name, args.views, args.modules))
+        watch(fresh, simulator, recorder, "first", log("first"), warmup=warmup).stop()
+        shutil.rmtree(folder)
     if wanted("start"):
         watch(variant, simulator, recorder, "start", log("start"), warmup=warmup).stop()
     if wanted("start-reuse-build"):
@@ -376,33 +424,116 @@ def round_of(variant, simulator, recorder, number, args):
                      color=variant.view.next_color(), extra=extra, warmup=warmup)
         finally:
             axe.stop()
-    for step, flags in [("oneshot", []), ("oneshot-reuse-build", ["--reuse-build"])]:
+    for step, flags in [("oneshot", []), ("oneshot-reuse-build", ["--reuse-build"]), ("oneshot-after-edit", [])]:
         if wanted(step):
+            if step == "oneshot-after-edit":
+                variant.view.write(color=variant.view.next_color())
             picture = log(step).with_suffix(".png")
             with open(picture, "wb") as out:
                 axe = Process(variant.command(str(variant.view.path), *variant.flags, "--device", simulator.udid, "-v", *flags), variant, log(step), stdout=out)
                 status = axe.process.wait(1200)
             end = time.time()
             axe.stop()
-            if status or picture.stat().st_size < 1000:
-                raise RuntimeError("oneshot failed, see %s" % log(step))
+            if status or Simulator.colors_of(picture) != (variant.view.color, variant.dependency.color):
+                raise RuntimeError("oneshot failed or shows an old view, see %s" % log(step))
             recorder.add(variant, step, axe.start, end, warmup)
-    if wanted("serve"):
-        serve(variant, simulator, recorder, log("serve"), warmup)
-
-
-def serve(variant, simulator, recorder, log, warmup):
-    """As the VS Code extension does it: start serve, then ask for a preview and wait for its first picture."""
-    axe = Process(variant.command("serve", *variant.flags, "-v"), variant, log)
-    try:
-        command = {"streamId": "looptime", "addStream": {"file": str(variant.view.path), "deviceType": simulator.type, "runtime": simulator.runtime}}
-        axe.process.stdin.write((json.dumps(command) + "\n").encode())
-        axe.process.stdin.flush()
-        axe.wait_for('"streamStarted"', 1200)
-        recorder.add(variant, "serve", axe.start, axe.wait_for('"frame"', 60), warmup)
-    finally:
-        axe.process.stdin.close()
+    if wanted("screen-restart"):
+        # What a user of watch does: stop it and start it with the other file.
+        axe = watch(variant, simulator, recorder, "start-for-screen", log("screen-before"), warmup=True)
+        since = time.time()
         axe.stop()
+        watch(variant, simulator, recorder, "screen-restart", log("screen-restart"), warmup=warmup, source=variant.other, since=since).stop()
+    if any(map(wanted, ("serve", "screen-switch", "screen-clear-add", "screen-add"))):
+        serve(variant, simulator, recorder, log("serve"), warmup, wanted)
+    if wanted("report-after-edit"):
+        # One turn of the skills: they start a report after each edit.
+        variant.view.write(color=variant.view.next_color())
+        picture = log("report").with_suffix(".png")
+        axe = Process(variant.command("report", str(variant.view.path), *variant.flags, "--device", simulator.udid, "-v", "--output", str(picture)), variant, log("report"))
+        status = axe.process.wait(1200)
+        end = time.time()
+        axe.stop()
+        if status or Simulator.colors_of(picture) != (variant.view.color, variant.dependency.color):
+            raise RuntimeError("report failed or shows an old view, see %s" % log("report"))
+        recorder.add(variant, "report-after-edit", axe.start, end, warmup)
+        # It has shut the simulator down.
+        watch(variant, simulator, recorder, "start-after-report", log("after-report"), warmup=True).stop()
+        simulator.settle()
+
+
+class Served:
+    """axe serve, as the VS Code extension uses it."""
+
+    def __init__(self, variant, simulator, log):
+        self.variant, self.simulator, self.log = variant, simulator, log
+        self.axe = Process(variant.command("serve", *variant.flags, "-v"), variant, log)
+
+    def send(self, stream, **payload):
+        self.axe.process.stdin.write((json.dumps(dict(payload, streamId=stream)) + "\n").encode())
+        self.axe.process.stdin.flush()
+
+    def add(self, stream, source):
+        self.send(stream, addStream={"file": str(source.path), "deviceType": self.simulator.type, "runtime": self.simulator.runtime})
+
+    def wait_for_picture(self, stream, source, timeout=1200):
+        """Returns when the first picture that shows source arrives. Pictures before it can show another view."""
+        picture = self.log.with_suffix(".jpg")
+
+        def shows(line):
+            if not line.startswith("{"):
+                return False
+            event = json.loads(line)
+            if event.get("streamId") != stream:
+                return False
+            if "streamStopped" in event:
+                raise RuntimeError("the preview of %s ended: %s, see %s" % (source.path.name, event["streamStopped"], self.log))
+            if "frame" not in event:
+                return False
+            picture.write_bytes(base64.b64decode(event["frame"]["data"]))
+            return Simulator.colors_of(picture) == (source.color, self.variant.dependency.color)
+        return self.axe.wait_for(shows, timeout)
+
+    def stop(self):
+        self.axe.process.stdin.close()
+        self.axe.stop()
+
+
+def serve(variant, simulator, recorder, log, warmup, wanted):
+    """Starts a preview and goes on to another screen in each way that the protocol has for it."""
+    served = Served(variant, simulator, log)
+    try:
+        served.add("a", variant.view)
+        recorder.add(variant, "serve", served.axe.start, served.wait_for_picture("a", variant.view), warmup)
+        if wanted("screen-switch"):
+            # No client sends it yet.
+            for source in (variant.other, variant.view):
+                time.sleep(1)
+                start = time.time()
+                served.send("a", switchFile={"file": str(source.path)})
+                recorder.add(variant, "screen-switch", start, served.wait_for_picture("a", source), warmup)
+        if wanted("screen-clear-add"):
+            time.sleep(1)
+            start = time.time()
+            served.send("a", removeStream={})
+            served.add("b", variant.other)
+            recorder.add(variant, "screen-clear-add", start, served.wait_for_picture("b", variant.other), warmup)
+            served.send("b", removeStream={})
+            served.add("a", variant.view)
+            served.wait_for_picture("a", variant.view)
+        if wanted("screen-add"):
+            # The first one goes on, so this one gets a simulator of its own, which has to boot.
+            time.sleep(1)
+            before = set(simulator.devices())
+            start = time.time()
+            served.add("c", variant.other)
+            recorder.add(variant, "screen-add", start, served.wait_for_picture("c", variant.other), warmup)
+            simulator.extra |= set(simulator.devices()) - before
+    finally:
+        served.stop()
+    if wanted("screen-add"):
+        for udid in simulator.extra:
+            simulator.shutdown(udid)
+        simulator.settle()
 
 
 # --- Result --------------------------------------------------------------------------------------
@@ -439,7 +570,9 @@ def report(samples, names):
 
 
 STEPS = ["start", "start-reuse-build", "start-after-edit", "edit", "edit-dependency", "structure", "oneshot", "oneshot-reuse-build", "serve",
-         "start-cold-simulator"]
+         "start-cold-simulator", "start-cold-after-edit"]
+# The way from the first preview to the one of another screen.
+JOURNEY = ["first", "oneshot-after-edit", "report-after-edit", "screen-restart", "screen-switch", "screen-clear-add", "screen-add"]
 
 
 def main():
@@ -452,10 +585,12 @@ def main():
     parser.add_argument("--views", type=int, default=200, help="files to add to the app")
     parser.add_argument("--modules", type=int, default=10, help="modules with ten files each to add to its package")
     parser.add_argument("--device", default="iPhone 17 Pro")
-    parser.add_argument("--steps", type=lambda s: s.split(","), default=STEPS, help="default: " + ",".join(STEPS))
+    parser.add_argument("--steps", type=lambda s: s.split(","), default=STEPS,
+                        help="default: %s; also: %s" % (",".join(STEPS), ",".join(JOURNEY)))
     args = parser.parse_args()
-    if set(args.steps) - set(STEPS):
-        parser.error("unknown steps: %s" % ", ".join(set(args.steps) - set(STEPS)))
+    unknown = set(args.steps) - set(STEPS + JOURNEY)
+    if unknown:
+        parser.error("unknown steps: %s" % ", ".join(unknown))
 
     args.out = args.out.resolve()
     args.out.mkdir(parents=True, exist_ok=True)
