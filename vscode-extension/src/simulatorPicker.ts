@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFile } from "node:child_process";
 import * as vscode from "vscode";
 
 export interface AvailableDeviceType {
@@ -26,43 +26,33 @@ export function execAxe(
 	cwd?: string,
 ): Promise<string> {
 	return new Promise((resolve, reject) => {
-		const proc = spawn(execPath, args, {
-			cwd,
-			stdio: ["ignore", "pipe", "pipe"],
-		});
-		let stdout = "";
-		let stderr = "";
-		proc.stdout.on("data", (d: Buffer) => {
-			stdout += d.toString();
-		});
-		proc.stderr.on("data", (d: Buffer) => {
-			stderr += d.toString();
-		});
-
-		const timer = setTimeout(() => {
-			proc.kill("SIGKILL");
-			reject(new Error("axe command timed out"));
-		}, EXEC_TIMEOUT_MS);
-
-		proc.on("exit", (code) => {
-			clearTimeout(timer);
-			if (code === 0) {
-				resolve(stdout.trim());
-			} else {
-				reject(new Error(`axe exited with code ${code}: ${stderr}`));
-			}
-		});
-		proc.on("error", (err) => {
-			clearTimeout(timer);
-			reject(err);
-		});
+		execFile(
+			execPath,
+			args,
+			{
+				cwd,
+				timeout: EXEC_TIMEOUT_MS,
+				killSignal: "SIGKILL",
+				maxBuffer: Number.POSITIVE_INFINITY,
+			},
+			(err, stdout) => {
+				if (!err) {
+					resolve(stdout.trim());
+				} else if (err.killed) {
+					reject(new Error("axe command timed out"));
+				} else {
+					reject(err); // Its message contains stderr.
+				}
+			},
+		);
 	});
 }
 
 /**
- * Shows a multi-step QuickPick to select a device type and runtime.
+ * Shows a multi-step QuickPick to select a device type and runtime for preview.
+ * Returns the selection for use with AddStream, or undefined if cancelled.
  */
-async function pickDeviceTypeAndRuntime(
+export async function selectDevice(
 	execPath: string,
 	cwd?: string,
 ): Promise<DeviceSelection | undefined> {
@@ -129,15 +119,4 @@ async function pickDeviceTypeAndRuntime(
 		runtime: pickedRuntime.identifier,
 		name: pickedType.label,
 	};
-}
-
-/**
- * Shows a multi-step QuickPick to select a device type and runtime for preview.
- * Returns the selection for use with AddStream, or undefined if cancelled.
- */
-export async function selectDevice(
-	execPath: string,
-	cwd?: string,
-): Promise<DeviceSelection | undefined> {
-	return pickDeviceTypeAndRuntime(execPath, cwd);
 }

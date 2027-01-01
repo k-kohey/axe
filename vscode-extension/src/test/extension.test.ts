@@ -23,9 +23,14 @@ suite("extension", () => {
 	let processes: FakeProcess[];
 	let commandsOfSpawn: string[];
 
+	// One for all tests, because macOS checks every new executable, which takes long.
+	suiteSetup(() => {
+		axe = new FakeAxe();
+	});
+	suiteTeardown(() => axe.remove());
+
 	setup(() => {
 		host.reset();
-		axe = new FakeAxe();
 		axe.setDevices(
 			JSON.stringify(
 				["iPhone", "iPad"].map((name) => ({
@@ -54,10 +59,9 @@ suite("extension", () => {
 		}
 		for (const process of processes) process.exit(0);
 		deactivate();
-		axe.remove();
 	});
 
-	const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
+	const settle = () => new Promise((resolve) => setImmediate(resolve));
 	const fileOf = (name: string) => `/my app/${name}.swift`;
 	const open = (name: string) =>
 		host.openFile(fileOf(name), "import SwiftUI\n#Preview { HogeView() }");
