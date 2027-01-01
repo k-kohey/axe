@@ -173,9 +173,7 @@ func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream
 	go relaySimRuntimeVideo(ctx, sm.runtime, info.ID, sm.ew, s.id, info.DeviceUDID, s.file, runtimeErrCh)
 	go relaySimRuntimeEvents(ctx, sm.runtime, info.ID, runtimeErrCh)
 
-	if sm.watcher != nil {
-		sm.watcher.AddListener(s.id, s.fileChangeCh)
-	}
+	sm.watcher.AddListener(s.id, s.fileChangeCh)
 
 	if err := runStreamLoop(ctx, s, sm, bs, runtimeErrCh); err != nil {
 		slog.Info("Stream loop exited", "streamId", s.id, "err", err)

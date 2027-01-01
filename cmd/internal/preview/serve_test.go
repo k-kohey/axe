@@ -1,0 +1,560 @@
+package preview
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/k-kohey/axe/internal/platform"
+	"github.com/k-kohey/axe/internal/simruntime"
+)
+
+const serveTestSource = `import SwiftUI
+struct HogeView: View {
+    var body: some View { Text("Hello") }
+}
+#Preview { HogeView() }
+#Preview { HogeView().padding(7) }
+`
+
+// serveFixture runs serve as the extension does: it writes commands and reads events. Only Xcode, the
+// simulators and the app are fakes.
+type serveFixture struct {
+	t        *testing.T
+	dir      string
+	source   string
+	runtime  *fakeSimRuntimeManager
+	build    *stepBuildRunner
+	swift    *codeKeepingToolchain
+	commands io.Writer
+	events   syncBuffer
+	loaded   chan string // the code of every thunk that an app loads
+	end      func() error
+
+	sockets   []string
+	onRequest func() // called before the app answers axe
+}
+
+// stepBuildRunner calls a step before it answers.
+type stepBuildRunner struct {
+	fakeBuildRunner
+	onFetch, onBuild func(context.Context) error
+}
+
+func (r *stepBuildRunner) FetchBuildSettings(ctx context.Context, args []string) ([]byte, error) {
+	if err := r.onFetch(ctx); err != nil {
+		return nil, err
+	}
+	return r.fakeBuildRunner.FetchBuildSettings(ctx, args)
+}
+
+func (r *stepBuildRunner) Build(ctx context.Context, _ []string) ([]byte, error) {
+	return []byte("the output of xcodebuild"), r.onBuild(ctx)
+}
+
+// codeKeepingToolchain compiles sources to a file with their code, which tells what an app shows.
+type codeKeepingToolchain struct {
+	sessionToolchainRunner
+	err error
+}
+
+func (r *codeKeepingToolchain) CompileSwift(_ context.Context, args []string) ([]byte, error) {
+	if r.err != nil {
+		return []byte("the output of swiftc"), r.err
+	}
+	output := args[slices.Index(args, "-o")+1]
+	var code []byte
+	for _, arg := range args {
+		if arg != output && (filepath.Ext(arg) == ".swift" || filepath.Ext(arg) == ".o") {
+			content, err := os.ReadFile(arg)
+			if err != nil {
+				return nil, err
+			}
+			code = append(code, content...)
+		}
+	}
+	return nil, os.WriteFile(output, code, 0o644)
+}
+
+// newServeFixture starts serve after configure.
+func newServeFixture(t *testing.T, configure func(*serveFixture)) *serveFixture {
+	t.Helper()
+	dir := t.TempDir()
+	pc, _, copier := setupSimRuntimeStreamTestProject(t, dir)
+	nothing := func(context.Context) error { return nil }
+	f := &serveFixture{
+		t: t, dir: dir, source: writeFixtureFile(t, dir, "HogeView.swift", serveTestSource),
+		runtime: newFakeSimRuntimeManager(),
+		build: &stepBuildRunner{
+			fakeBuildRunner: fakeBuildRunner{fetchOutput: []byte(testModuleSettings)}, onFetch: nothing, onBuild: nothing,
+		},
+		swift:  &codeKeepingToolchain{sessionToolchainRunner: sessionToolchainRunner{sdkPathResult: "/fake/sdk"}},
+		loaded: make(chan string, 64), onRequest: func() {},
+	}
+	load := func(dylib string) {
+		code, err := os.ReadFile(dylib)
+		if err != nil {
+			t.Error(err)
+		}
+		f.loaded <- string(code)
+	}
+	f.runtime.onLaunch = func(launch runtimeLaunchCall) { load(thunkIn(t, launch.env)) }
+	for _, udid := range []string{"SIMRUNTIME-UDID", "SIMRUNTIME-UDID-2"} {
+		dirs, err := newPreviewDirs(pc.PrimaryPath(), udid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		app := filepath.Join(dirs.Build, "Build", "Products", "Debug-iphonesimulator", "TestModule.app")
+		if err := os.MkdirAll(app, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		f.sockets = append(f.sockets, dirs.Socket)
+		startFakeSocketCustom(t, dirs.Socket, func(conn net.Conn) {
+			if scanner := bufio.NewScanner(conn); scanner.Scan() {
+				f.onRequest()
+				acceptReload(conn, scanner.Text(), []func(string){load})
+			}
+		})
+	}
+	if configure != nil {
+		configure(f)
+	}
+
+	in, commands := io.Pipe()
+	f.commands = commands
+	served := make(chan error, 1)
+	go func() {
+		served <- runServeWithDeps(t.Context(), pc, nil, nil, false, 32, 0, serviceDeps{
+			in: in, out: &f.events,
+			runners: func() (BuildRunner, ToolchainRunner, FileCopier, SourceLister) {
+				return f.build, f.swift, copier, &errSourceLister{err: errors.New("not a git repository")}
+			},
+			newRuntime: func(_ context.Context, deviceSet string) (simruntime.Manager, error) {
+				if want, err := platform.AxeDeviceSetPath(); err != nil || deviceSet != want {
+					t.Errorf("device set = %q, want %q (%v)", deviceSet, want, err)
+				}
+				return f.runtime, nil
+			},
+			newWatcher: defaultServiceDeps(nil).newWatcher,
+		})
+	}()
+	f.end = func() error {
+		_ = commands.Close()
+		err := <-served
+		served <- err
+		return err
+	}
+	t.Cleanup(func() { _ = f.end() })
+	return f
+}
+
+// send writes a command for a stream.
+func (f *serveFixture) send(streamID, command string) {
+	f.t.Helper()
+	if _, err := fmt.Fprintf(f.commands, "{\"streamId\":%q,%s}\n", streamID, command); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f *serveFixture) add(streamID, file string) {
+	f.t.Helper()
+	f.send(streamID, fmt.Sprintf(`"addStream":{"file":%q,"deviceType":"iPhone-16-Pro","runtime":"iOS-18-2"}`, file))
+}
+
+// wait returns the first event that matches.
+func (f *serveFixture) wait(what string, match func(parsedEvent) bool) parsedEvent {
+	f.t.Helper()
+	// Without prebuilt helpers, as on CI, the first stream waits until they are built.
+	for deadline := time.Now().Add(5 * time.Minute); ; time.Sleep(5 * time.Millisecond) {
+		events := collectEvents(f.t, &f.events)
+		if i := slices.IndexFunc(events, match); i >= 0 {
+			return events[i]
+		}
+		if time.Now().After(deadline) {
+			f.t.Fatalf("no event for: %s; got %s", what, f.events.Bytes())
+		}
+	}
+}
+
+// start adds a stream and waits until it shows the first preview.
+func (f *serveFixture) start(streamID string) {
+	f.t.Helper()
+	f.add(streamID, f.source)
+	f.wait("the start of "+streamID, func(e parsedEvent) bool { return e.StreamID == streamID && e.StreamStarted != nil })
+	f.shows("HogeView()")
+}
+
+// shows waits until an app loads a thunk with the code, and returns the thunks before it.
+func (f *serveFixture) shows(code string) (before []string) {
+	f.t.Helper()
+	for {
+		select {
+		case loaded := <-f.loaded:
+			if strings.Contains(loaded, code) {
+				return before
+			}
+			before = append(before, loaded)
+		case <-time.After(time.Minute):
+			f.t.Fatalf("no app shows %s, but %q; events: %s", code, before, f.events.Bytes())
+		}
+	}
+}
+
+// phases returns the phases that a stream has reported.
+func (f *serveFixture) phases(streamID string) []string {
+	var phases []string
+	for _, e := range filterEvents(collectEvents(f.t, &f.events), streamID) {
+		if e.StreamStatus != nil {
+			phases = append(phases, fmt.Sprint(e.StreamStatus["phase"]))
+		}
+	}
+	return phases
+}
+
+// ends returns how a stream has ended: the reason, message and diagnostic of each event about it.
+func (f *serveFixture) ends(streamID string) [][3]string {
+	var ends [][3]string
+	for _, e := range filterEvents(collectEvents(f.t, &f.events), streamID) {
+		if s := e.StreamStopped; s != nil {
+			ends = append(ends, [3]string{fmt.Sprint(s["reason"]), fmt.Sprint(s["message"]), fmt.Sprint(s["diagnostic"])})
+		}
+	}
+	return ends
+}
+
+func (f *serveFixture) waitForEnd(streamID string) {
+	f.t.Helper()
+	f.wait("the end of "+streamID, func(e parsedEvent) bool { return e.StreamID == streamID && e.StreamStopped != nil })
+}
+
+// stopped returns the sessions whose simulators were given back.
+func (f *serveFixture) stopped() []string {
+	f.runtime.mu.Lock()
+	defer f.runtime.mu.Unlock()
+	return slices.Sorted(slices.Values(f.runtime.stopped))
+}
+
+// appsEnded returns the sessions in which axe has ended the app since the last call.
+func (f *serveFixture) appsEnded() []string {
+	f.runtime.mu.Lock()
+	defer f.runtime.mu.Unlock()
+	ended := slices.Sorted(slices.Values(f.runtime.terminated))
+	f.runtime.terminated = nil
+	return ended
+}
+
+func TestServe_ShowsAPreview(t *testing.T) {
+	t.Parallel()
+	f := newServeFixture(t, nil)
+	f.start("a")
+
+	// The previous build does not have the file.
+	if got, want := f.phases("a"), []string{"booting", "reusing_build", "compiling_thunk", "building", "compiling_thunk", "installing", "running"}; !slices.Equal(got, want) {
+		t.Errorf("phases = %q, want %q", got, want)
+	}
+	started := f.wait("the start", func(e parsedEvent) bool { return e.StreamStarted != nil })
+	if got := started.StreamStarted["previewCount"]; got != 2.0 {
+		t.Errorf("previewCount = %v, want 2", got)
+	}
+	want := simruntime.CreateSessionRequest{DeviceType: "iPhone-16-Pro", Runtime: "iOS-18-2"}
+	if got := f.runtime.createReqs; !reflect.DeepEqual(got, []simruntime.CreateSessionRequest{want}) {
+		t.Errorf("sessions = %+v, want %+v", got, want)
+	}
+	if got := takeLaunches(f.runtime); len(got) != 1 || got[0].bundleID != "axe.com.example.TestModule" || got[0].sessionID != "session-1" {
+		t.Errorf("launches = %+v", got)
+	}
+
+	// A simulator that is used again may still run the app, which would keep its old code.
+	if got := f.appsEnded(); !slices.Equal(got, []string{"session-1"}) {
+		t.Errorf("before the launch, apps ended in %q", got)
+	}
+
+	f.runtime.frames <- simruntime.VideoFrame{JPEG: []byte("jpeg")}
+	frame := f.wait("a frame", func(e parsedEvent) bool { return e.Frame != nil })
+	if want := map[string]any{"device": "SIMRUNTIME-UDID", "file": f.source, "data": base64.StdEncoding.EncodeToString([]byte("jpeg"))}; !reflect.DeepEqual(frame.Frame, want) {
+		t.Errorf("frame = %v, want %v", frame.Frame, want)
+	}
+}
+
+func TestServe_Commands(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]func(*testing.T, *serveFixture){
+		"next preview": func(_ *testing.T, f *serveFixture) {
+			f.send("a", `"nextPreview":{}`)
+			f.shows(".padding(7)")
+		},
+		"an edit of the file": func(_ *testing.T, f *serveFixture) {
+			writeFixtureFile(f.t, f.dir, "HogeView.swift", strings.Replace(serveTestSource, "HogeView() }", "HogeView().opacity(0.5) }", 1))
+			f.shows(".opacity(0.5)")
+		},
+		"another file": func(_ *testing.T, f *serveFixture) {
+			f.send("a", fmt.Sprintf(`"switchFile":{"file":%q}`, writeFixtureFile(f.t, f.dir, "FugaView.swift", strings.ReplaceAll(serveTestSource, "Hoge", "Fuga"))))
+			f.shows("FugaView()")
+		},
+		"rebuild": func(t *testing.T, f *serveFixture) {
+			built := make(chan struct{})
+			f.build.onBuild = func(context.Context) error { close(built); return nil }
+			before := len(f.phases("a"))
+			f.send("a", `"forceRebuild":{}`)
+			<-built
+			waitForLaunches(t, f.runtime, 2)
+			f.wait("the phase after the rebuild", func(parsedEvent) bool { return slices.Contains(f.phases("a")[before:], "running") })
+			if got := f.phases("a")[before:]; got[0] != "building" {
+				t.Errorf("phases of the rebuild = %q, want building first", got)
+			}
+		},
+		"text": func(t *testing.T, f *serveFixture) {
+			f.send("a", `"input":{"text":{"value":"hoge"}}`)
+			waitForCondition(t, time.Minute, func() bool {
+				f.runtime.mu.Lock()
+				defer f.runtime.mu.Unlock()
+				return reflect.DeepEqual(f.runtime.inputs, []simruntime.InputEvent{{Text: "hoge"}})
+			})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newServeFixture(t, nil)
+			f.start("a")
+			test(t, f)
+		})
+	}
+}
+
+// A user who moves on to a third file while axe is busy wants to see the third.
+func TestServe_LastSwitchWinsWhileBusy(t *testing.T) {
+	t.Parallel()
+	f := newServeFixture(t, nil)
+	f.start("a")
+	building, built := make(chan struct{}), make(chan struct{})
+	var first sync.Once
+	f.build.onBuild = func(context.Context) error {
+		first.Do(func() { close(building); <-built })
+		return nil
+	}
+	f.send("a", `"forceRebuild":{}`)
+	<-building
+	for _, name := range []string{"Fuga", "Piyo"} {
+		f.send("a", fmt.Sprintf(`"switchFile":{"file":%q}`, writeFixtureFile(t, f.dir, name+"View.swift", strings.ReplaceAll(serveTestSource, "Hoge", name))))
+	}
+	f.send("unknown", `"nextPreview":{}`) // serve has read the commands before this one
+	close(built)
+	for _, code := range f.shows("PiyoView()") {
+		if strings.Contains(code, "FugaView()") {
+			t.Error("the file in between was shown")
+		}
+	}
+}
+
+// Every failure ends the stream with one event that tells why, and gives the simulator back.
+func TestServe_Failures(t *testing.T) {
+	t.Parallel()
+	failed := errors.New("out of order")
+	started := func(then func(*serveFixture)) func(*serveFixture) {
+		return func(f *serveFixture) {
+			f.start("a")
+			then(f)
+		}
+	}
+	for name, test := range map[string]struct {
+		configure func(*serveFixture)
+		run       func(*serveFixture)
+		want      [3]string
+		stopped   []string
+	}{
+		"nothing to preview": {
+			configure: func(f *serveFixture) { writeFixtureFile(f.t, f.dir, "HogeView.swift", "import SwiftUI\n") },
+			want:      [3]string{"build_error", "HogeView.swift: no #Preview blocks found", ""},
+		},
+		"no simulator": {
+			configure: func(f *serveFixture) { f.runtime.createErr = failed },
+			want:      [3]string{"resource_error", "creating simruntime session: out of order", ""},
+		},
+		"build settings": {
+			configure: func(f *serveFixture) { f.build.onFetch = func(context.Context) error { return failed } },
+			want:      [3]string{"build_error", "Build failed", "out of order"}, stopped: []string{"session-1"},
+		},
+		"code that swiftc rejects": {
+			configure: func(f *serveFixture) { f.swift.err = failed },
+			want:      [3]string{"build_error", "the output of swiftc", ""}, stopped: []string{"session-1"},
+		},
+		"bug in axe": {
+			configure: func(f *serveFixture) { f.runtime.onCreate = func(context.Context) error { panic("out of order") } },
+			want:      [3]string{"internal_error", "out of order", ""},
+		},
+		"install": {
+			configure: func(f *serveFixture) { f.runtime.installErr = failed },
+			want:      [3]string{"install_error", "out of order", ""}, stopped: []string{"session-1"},
+		},
+		"launch": {
+			configure: func(f *serveFixture) { f.runtime.failLaunches = 9 },
+			want:      [3]string{"runtime_error", "launch failed", ""}, stopped: []string{"session-1"},
+		},
+		"no video": {
+			configure: func(f *serveFixture) { f.runtime.watchVideoErr = failed },
+			want:      [3]string{"runtime_error", "out of order", ""}, stopped: []string{"session-1"},
+		},
+		"end of the video": {
+			run:  started(func(f *serveFixture) { close(f.runtime.frames) }),
+			want: [3]string{"runtime_error", "video stream ended unexpectedly", ""}, stopped: []string{"session-1"},
+		},
+		"end of the events": {
+			run:  started(func(f *serveFixture) { close(f.runtime.events) }),
+			want: [3]string{"runtime_error", "event stream ended unexpectedly", ""}, stopped: []string{"session-1"},
+		},
+		"error of the simulator": {
+			run: started(func(f *serveFixture) {
+				f.runtime.events <- simruntime.Event{Error: &simruntime.ErrorEvent{Message: "idb died"}}
+			}),
+			want: [3]string{"runtime_error", "idb died", ""}, stopped: []string{"session-1"},
+		},
+		"stop of the simulator": {
+			run: started(func(f *serveFixture) {
+				f.runtime.events <- simruntime.Event{Stopped: &simruntime.StoppedEvent{Reason: "shut down"}}
+			}),
+			want: [3]string{"runtime_error", "shut down", ""}, stopped: []string{"session-1"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newServeFixture(t, test.configure)
+			if test.run == nil {
+				test.run = func(f *serveFixture) { f.add("a", f.source) }
+			}
+			test.run(f)
+			f.waitForEnd("a")
+			waitForCondition(t, time.Minute, func() bool { return slices.Equal(f.stopped(), test.stopped) })
+
+			f.send("a", `"removeStream":{}`) // the extension removes the card afterwards
+			if err := f.end(); err != nil {
+				t.Error(err)
+			}
+			ends := f.ends("a")
+			if len(ends) != 1 || ends[0][0] != test.want[0] || !strings.Contains(ends[0][1], test.want[1]) || !strings.Contains(ends[0][2], test.want[2]) {
+				t.Errorf("the stream ended with %q, want %q", ends, test.want)
+			}
+		})
+	}
+}
+
+// Whatever a stream is doing, its end is no failure if the user has removed it.
+func TestServe_Remove(t *testing.T) {
+	t.Parallel()
+	// The end of the stream races with the end of its video and events, so one try is not enough.
+	for _, phase := range append([]string{"boot", "build", "shown"}, slices.Repeat([]string{"load"}, 20)...) {
+		t.Run(phase, func(t *testing.T) {
+			t.Parallel()
+			reached := make(chan struct{}, 8)
+			untilRemoved := func(ctx context.Context) error {
+				reached <- struct{}{}
+				<-ctx.Done()
+				return ctx.Err()
+			}
+			f := newServeFixture(t, func(f *serveFixture) {
+				switch phase {
+				case "boot":
+					f.runtime.onCreate = untilRemoved
+				case "build":
+					f.build.onFetch = untilRemoved
+				case "load":
+					f.onRequest = func() { _ = untilRemoved(t.Context()) }
+				}
+			})
+			if phase == "shown" {
+				f.start("a")
+			} else {
+				f.add("a", f.source)
+				<-reached
+			}
+			f.send("a", `"removeStream":{}`)
+			f.waitForEnd("a")
+			if got, want := f.ends("a"), [][3]string{{"removed", "", ""}}; !slices.Equal(got, want) {
+				t.Errorf("the stream ended with %q, want %q", got, want)
+			}
+			want := []string{"session-1"}
+			if phase == "boot" {
+				want = nil
+			}
+			if got := f.stopped(); !slices.Equal(got, want) {
+				t.Errorf("stopped %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestServe_TwoStreams(t *testing.T) {
+	t.Parallel()
+	f := newServeFixture(t, nil)
+	f.start("a")
+	f.start("b")
+	f.add("b", "/never/read.swift") // the ID is taken
+
+	f.appsEnded() // the ones before the launches
+	f.send("a", `"removeStream":{}`)
+	f.waitForEnd("a")
+	if ended, stopped, want := f.appsEnded(), f.stopped(), []string{"session-1"}; !slices.Equal(ended, want) || !slices.Equal(stopped, want) {
+		t.Errorf("after removing a, apps ended in %q, stopped %q, want %q", ended, stopped, want)
+	}
+	f.runtime.frames <- simruntime.VideoFrame{JPEG: []byte("jpeg")}
+	if frame := f.wait("a frame", func(e parsedEvent) bool { return e.Frame != nil }); frame.StreamID != "b" || frame.Frame["device"] != "SIMRUNTIME-UDID-2" {
+		t.Errorf("frame = %+v, want one of b", frame)
+	}
+	f.send("b", `"nextPreview":{}`)
+	f.shows(".padding(7)")
+	if got := f.ends("b"); got != nil {
+		t.Errorf("b ended with %q", got)
+	}
+}
+
+// The end of the input is the end of serve. It leaves no app and no simulator behind.
+func TestServe_EndsWithItsInput(t *testing.T) {
+	t.Parallel()
+	f := newServeFixture(t, nil)
+	f.start("a")
+	f.start("b")
+	f.appsEnded() // the ones before the launches
+	if err := f.end(); err != nil {
+		t.Fatal(err)
+	}
+	if ended, stopped, want := f.appsEnded(), f.stopped(), []string{"session-1", "session-2"}; !slices.Equal(ended, want) || !slices.Equal(stopped, want) {
+		t.Errorf("apps ended in %q, stopped %q, want %q", ended, stopped, want)
+	}
+	for _, socket := range f.sockets {
+		if _, err := os.Lstat(socket); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s is left: %v", socket, err)
+		}
+	}
+	if !f.runtime.isShutDown() {
+		t.Error("the simulators were not given back")
+	}
+}
+
+func TestServe_UnusableCommands(t *testing.T) {
+	t.Parallel()
+	f := newServeFixture(t, nil)
+	hello := f.events.Bytes
+	waitForCondition(t, time.Minute, func() bool { return bytes.Contains(hello(), []byte(`"hello":{"protocolVersion":`)) })
+	for _, command := range []string{"nextPreview", "forceRebuild", "removeStream", "switchFile", "input"} {
+		f.send("unknown", fmt.Sprintf("%q:{}", command))
+	}
+	_, _ = fmt.Fprintln(f.commands, `{"streamId":"x"}`)
+	_, _ = fmt.Fprintln(f.commands, `{bad json}`)
+	f.start("a") // serve goes on
+	if got := bytes.Count(f.events.Bytes(), []byte("protocolError")); got != 1 {
+		t.Errorf("%d protocol errors, want one for the line that is no JSON: %s", got, f.events.Bytes())
+	}
+}
