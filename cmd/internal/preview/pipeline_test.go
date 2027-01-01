@@ -279,18 +279,21 @@ func TestUpdatePreviewCount_KeepsThePreview(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name, selector string
-		before, after  []string // titles
-		start          int      // index
+		before         []string   // titles
+		start          int        // index
+		saves          [][]string // titles after each
 		want           int
 		wantSelector   string
 	}{
-		{"number as the title", "2024", []string{"A", "2024"}, []string{"A", "2024"}, 1, 1, "2024"},
-		{"preview before it removed", "C", []string{"A", "B", "C"}, []string{"B", "C"}, 2, 1, "C"},
-		{"preview before it added", "B", []string{"A", "B"}, []string{"New", "A", "B"}, 1, 2, "B"},
-		{"renamed", "B", []string{"A", "B", "C"}, []string{"A", "B2", "C"}, 1, 1, "1"},
-		{"removed", "B", []string{"A", "B"}, []string{"A"}, 1, 0, "0"},
-		{"index", "1", []string{"A", "B"}, []string{"New", "A", "B"}, 1, 1, "1"},
-		{"default", "", []string{"A", "B"}, []string{"New", "A", "B"}, 0, 0, ""},
+		{"number as the title", "2024", []string{"A", "2024"}, 1, [][]string{{"A", "2024"}}, 1, "2024"},
+		{"preview before it removed", "C", []string{"A", "B", "C"}, 2, [][]string{{"B", "C"}}, 1, "C"},
+		{"preview before it added", "B", []string{"A", "B"}, 1, [][]string{{"New", "A", "B"}}, 2, "B"},
+		{"gone during an edit", "B", []string{"A", "B", "C"}, 1, [][]string{{"A", "C"}, {"A", "C", "B"}}, 2, "B"},
+		{"last one gone during an edit", "B", []string{"A", "B"}, 1, [][]string{{"A"}, {"A", "B"}}, 1, "B"},
+		{"number as the title, gone during an edit", "2024", []string{"A", "2024"}, 1, [][]string{{"A"}, {"2024", "A"}}, 0, "2024"},
+		{"index", "1", []string{"A", "B"}, 1, [][]string{{"New", "A", "B"}}, 1, "1"},
+		{"index that is gone", "1", []string{"A", "B"}, 1, [][]string{{"A"}}, 0, "0"},
+		{"default", "", []string{"A", "B"}, 0, [][]string{{"New", "A", "B"}}, 0, ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -303,8 +306,10 @@ func TestUpdatePreviewCount_KeepsThePreview(t *testing.T) {
 				t.Errorf("starts with preview %d, want %d", ws.previewIndex, tt.start)
 			}
 
-			writePreviews(t, path, tt.after...)
-			ws.updatePreviewCount()
+			for _, titles := range tt.saves {
+				writePreviews(t, path, titles...)
+				ws.updatePreviewCount()
+			}
 
 			if ws.previewIndex != tt.want || ws.previewSelector != tt.wantSelector {
 				t.Errorf("preview = %d, %q, want %d, %q", ws.previewIndex, ws.previewSelector, tt.want, tt.wantSelector)

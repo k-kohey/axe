@@ -113,20 +113,17 @@ func (ws *watchState) choosePreview(index int) {
 }
 
 // updatePreviewCount re-parses the #Preview blocks of the source file, because an edit can have added,
-// moved or removed some. If the one to show is gone or has another title, the one in its place follows.
+// moved or removed some. A title that is gone stays selected, as it can be back after the next save.
+// Until then, compiling the thunk reports it.
 func (ws *watchState) updatePreviewCount() {
 	blocks, err := analysis.PreviewBlocks(ws.target.sourceFile)
 	if err != nil || len(blocks) == 0 {
 		return
 	}
 	ws.previewCount = len(blocks)
-	i, err := analysis.PreviewIndex(blocks, ws.previewSelector)
-	switch {
-	case err == nil:
+	if i, err := analysis.PreviewIndex(blocks, ws.previewSelector); err == nil {
 		ws.previewIndex = i
-	case ws.previewIndex < len(blocks):
-		ws.choosePreview(ws.previewIndex)
-	default:
+	} else if ws.previewSelector == strconv.Itoa(ws.previewIndex) { // it was chosen by its index
 		ws.choosePreview(0)
 	}
 }
