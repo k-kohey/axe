@@ -1344,3 +1344,34 @@ func TestWatch_ExcludedMemberIsNoFailedBuild(t *testing.T) {
 	edit(f.hogePath, addProperty(t, hogeSource, "n"), "build", "launch")
 	f.expectPhase("running")
 }
+
+// With --build-info nothing is rebuilt, so the previews of a file change with a hot reload.
+func TestWatch_BuildInfoNextPreviewFollowsTheFile(t *testing.T) {
+	t.Parallel()
+	f := newWatchFixture(t)
+	f.pc.BuildInfoPath = "build-info.json"
+	edit, _ := f.watch(false)
+	const added = "#Preview { Text(\"added\") }\n"
+
+	edit(f.hogePath, hogeSource+added) // the shown preview is still the same
+	f.expect(func() { f.nexts <- struct{}{} }, "reload")
+	if !f.shows(`"added"`) {
+		t.Error("the added preview is not shown")
+	}
+	edit(f.hogePath, hogeSource, "reload")
+	if f.shows(`"added"`) || !f.shows("HogeView()") {
+		t.Error("the first preview is not shown after the other one was removed")
+	}
+}
+
+func TestWatch_NextPreviewAfterSwitch(t *testing.T) {
+	t.Parallel()
+	f := newWatchFixture(t)
+	writeFixtureFile(t, f.dirs.Root, "FugaView.swift", strings.Replace(fugaSource, "#Preview(\"Second\") {", "#Preview(\"Second\") {\n    Text(\"second\")", 1))
+	f.watch(true)
+	f.switchTo(f.fugaPath, "reload")
+	f.expect(func() { f.nexts <- struct{}{} }, "reload") // HogeView.swift has only one
+	if !f.shows(`Text("second")`) {
+		t.Error("the second preview is not shown")
+	}
+}
