@@ -117,6 +117,8 @@ export class PreviewManager {
 
 		if (this.streams.size === 0) {
 			this.stopPreview();
+		} else {
+			this.showLastFile();
 		}
 	}
 
@@ -153,7 +155,13 @@ export class PreviewManager {
 			return;
 		}
 		this.sendCommand({ streamId, addStream: info });
-		this.statusBar.showRunning(path.basename(info.file));
+		this.showLastFile();
+	}
+
+	private showLastFile(): void {
+		for (const { file } of [...this.streams.values()].slice(-1)) {
+			this.statusBar.showRunning(path.basename(file));
+		}
 	}
 
 	private async ensureProcess(): Promise<void> {

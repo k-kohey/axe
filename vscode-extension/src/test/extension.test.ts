@@ -248,6 +248,14 @@ suite("extension", () => {
 				{ streamId, input: { text: { value: "a" } } },
 			]);
 		});
+
+		test("the status bar names a file that is still shown", async () => {
+			await preview("Hoge");
+			const fuga = await preview("Fuga");
+			panel().send({ type: "removeStream", streamId: fuga });
+			await settle();
+			assert.strictEqual(host.statusBar.text, "$(eye) axe: Hoge.swift");
+		});
 	});
 
 	suite("commands", () => {
