@@ -227,8 +227,8 @@ func serveFile(t *testing.T, pc ProjectConfig, source string, h hooks, br BuildR
 		served <- runServeWithDeps(t.Context(), pc, h.rules, h.values, false, 32, 0, serviceDeps{
 			in:  in,
 			out: &syncBuffer{},
-			runners: func() (BuildRunner, ToolchainRunner, AppRunner, FileCopier, SourceLister) {
-				return br, &sessionToolchainRunner{sdkPathResult: "/fake/sdk"}, &fakeAppRunner{}, copier, &errSourceLister{}
+			runners: func() (BuildRunner, ToolchainRunner, FileCopier, SourceLister) {
+				return br, &sessionToolchainRunner{sdkPathResult: "/fake/sdk"}, copier, &errSourceLister{}
 			},
 			newRuntime: func(context.Context, string) (simruntime.Manager, error) { return runtime, nil },
 			newWatcher: defaultServiceDeps(nil).newWatcher,
@@ -592,8 +592,8 @@ func launchedStream(t *testing.T, rules *nethook.Rules) (*stream, *StreamManager
 		t.Fatal(err)
 	}
 	toolchain := &sessionToolchainRunner{sdkPathResult: "/fake/sdk"}
-	sm := NewRuntimeStreamManager(runtime, protocol.NewEventWriter(&syncBuffer{}), pc, "", nil,
-		&buildLog{}, &fakeBuildRunner{}, toolchain, &fakeAppRunner{}, copier, &errSourceLister{}, false, 32, 0)
+	sm := newStreamManager(runtime, protocol.NewEventWriter(&syncBuffer{}), pc, "", nil,
+		&buildLog{}, &fakeBuildRunner{}, toolchain, copier, &errSourceLister{}, false, 32, 0)
 
 	s := newTestStream("a")
 	s.file = writeFixtureFile(t, dir, "HogeView.swift", injectionTestSource)

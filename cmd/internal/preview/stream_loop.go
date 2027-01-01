@@ -213,13 +213,6 @@ func runStreamLoop(ctx context.Context, s *stream, sm *StreamManager,
 	return runEventLoop(ctx, cfg)
 }
 
-func streamAppRunner(s *stream, fallback AppRunner) AppRunner {
-	if s.appRunner != nil {
-		return s.appRunner
-	}
-	return fallback
-}
-
 func newStreamWatchContext(s *stream, sm *StreamManager) watchContext {
 	return watchContext{
 		device:        s.deviceUDID,
@@ -231,7 +224,7 @@ func newStreamWatchContext(s *stream, sm *StreamManager) watchContext {
 		ew:            sm.ew,
 		build:         sm.build,
 		toolchain:     sm.toolchain,
-		app:           streamAppRunner(s, sm.app),
+		app:           s.appRunner,
 		copier:        sm.copier,
 		sources:       sm.sources,
 	}

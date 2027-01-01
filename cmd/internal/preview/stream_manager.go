@@ -112,7 +112,6 @@ type StreamManager struct {
 	// Injected runners for testability.
 	build     BuildRunner
 	toolchain ToolchainRunner
-	app       AppRunner
 	copier    FileCopier
 	sources   SourceLister
 
@@ -123,15 +122,9 @@ type StreamManager struct {
 	StreamLauncher func(ctx context.Context, sm *StreamManager, s *stream)
 }
 
-// NewRuntimeStreamManager creates a StreamManager backed by simruntime.Manager.
-func NewRuntimeStreamManager(runtime simruntime.Manager, ew *protocol.EventWriter, pc ProjectConfig, deviceSetPath string,
-	preparer *build.Preparer, builds *buildLog, br BuildRunner, tc ToolchainRunner, ar AppRunner, fc FileCopier, sl SourceLister,
-	strict bool, maxThunkFiles, preThunkDepth int) *StreamManager {
-	return newStreamManager(runtime, ew, pc, deviceSetPath, preparer, builds, br, tc, ar, fc, sl, strict, maxThunkFiles, preThunkDepth)
-}
-
+// newStreamManager creates a StreamManager backed by simruntime.Manager.
 func newStreamManager(runtime simruntime.Manager, ew *protocol.EventWriter, pc ProjectConfig, deviceSetPath string,
-	preparer *build.Preparer, builds *buildLog, br BuildRunner, tc ToolchainRunner, ar AppRunner, fc FileCopier, sl SourceLister,
+	preparer *build.Preparer, builds *buildLog, br BuildRunner, tc ToolchainRunner, fc FileCopier, sl SourceLister,
 	strict bool, maxThunkFiles, preThunkDepth int) *StreamManager {
 	sm := &StreamManager{
 		streams:       make(map[string]*stream),
@@ -147,7 +140,6 @@ func newStreamManager(runtime simruntime.Manager, ew *protocol.EventWriter, pc P
 		preThunkDepth: preThunkDepth,
 		build:         br,
 		toolchain:     tc,
-		app:           ar,
 		copier:        fc,
 		sources:       sl,
 	}
@@ -318,14 +310,10 @@ func (sm *StreamManager) cleanupStreamResources(s *stream) {
 		}
 
 		// Terminate the app on the device.
-		if s.deviceUDID != "" {
+		if s.appRunner != nil {
 			if p := sm.preparer.Cached(); p != nil {
 				cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 30*time.Second)
-				appRunner := sm.app
-				if s.appRunner != nil {
-					appRunner = s.appRunner
-				}
-				terminateApp(cleanupCtx, p.Settings, s.deviceUDID, sm.deviceSetPath, appRunner)
+				terminateApp(cleanupCtx, p.Settings, s.deviceUDID, sm.deviceSetPath, s.appRunner)
 				cleanupCancel()
 			}
 		}

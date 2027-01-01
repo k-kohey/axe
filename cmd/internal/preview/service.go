@@ -23,7 +23,7 @@ import (
 type serviceDeps struct {
 	in            io.Reader
 	out           io.Writer
-	runners       func() (BuildRunner, ToolchainRunner, AppRunner, FileCopier, SourceLister)
+	runners       func() (BuildRunner, ToolchainRunner, FileCopier, SourceLister)
 	resolveDevice func(ctx context.Context, preferredUDID string) (udid, deviceSetPath string, isExternal bool, err error)
 	newRuntime    func(ctx context.Context, deviceSetPath string) (simruntime.Manager, error)
 	newWatcher    newWatcherFunc
@@ -70,8 +70,8 @@ func (s *stepper) begin(label string) func() {
 }
 
 // defaultRunners creates the production implementations of all runner interfaces.
-func defaultRunners() (BuildRunner, ToolchainRunner, AppRunner, FileCopier, SourceLister) {
-	return build.NewRunner(), &runner.Toolchain{}, &runner.App{}, &runner.FileCopy{}, &runner.SourceList{}
+func defaultRunners() (BuildRunner, ToolchainRunner, FileCopier, SourceLister) {
+	return build.NewRunner(), &runner.Toolchain{}, &runner.FileCopy{}, &runner.SourceList{}
 }
 
 // Run shows one preview: once, or with hot reload until the user stops it.
@@ -97,7 +97,7 @@ func runWithDeps(ctx context.Context, opts RunOptions, deps serviceDeps) error {
 
 // runWatch shows the preview and reloads it at every edit, until ctx is done.
 func runWatch(ctx context.Context, opts RunOptions, deps serviceDeps) error {
-	br, tc, _, fc, sl := deps.runners()
+	br, tc, fc, sl := deps.runners()
 	step := &stepper{total: 6}
 
 	done := step.begin("Resolving simulator...")
@@ -220,7 +220,7 @@ func runWatch(ctx context.Context, opts RunOptions, deps serviceDeps) error {
 // PreviewSession. Build and Boot run in parallel, then a single
 // CapturePreview captures the preview.
 func runOneshot(ctx context.Context, opts RunOptions, deps serviceDeps) error {
-	br, tc, _, fc, _ := deps.runners()
+	br, tc, fc, _ := deps.runners()
 	step := &stepper{total: 3}
 
 	done := step.begin("Resolving simulator...")
@@ -314,7 +314,7 @@ func runServeWithDeps(ctx context.Context, pc ProjectConfig, rules *nethook.Rule
 		return fmt.Errorf("creating simulator runtime: %w", err)
 	}
 
-	br, tc, ar, fc, sl := deps.runners()
+	br, tc, fc, sl := deps.runners()
 
 	projDirs, err := build.NewProjectDirs(pc.PrimaryPath())
 	if err != nil {
@@ -323,7 +323,7 @@ func runServeWithDeps(ctx context.Context, pc ProjectConfig, rules *nethook.Rule
 	builds := &buildLog{}
 	preparer := build.NewPreparer(pc, projDirs, true, builds.runner(br))
 
-	sm := NewRuntimeStreamManager(runtime, ew, pc, deviceSetPath, preparer, builds, br, tc, ar, fc, sl, strict, maxThunkFiles, preThunkDepth)
+	sm := newStreamManager(runtime, ew, pc, deviceSetPath, preparer, builds, br, tc, fc, sl, strict, maxThunkFiles, preThunkDepth)
 	sm.networkRules = rules
 	sm.storedValues = values
 

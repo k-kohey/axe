@@ -193,8 +193,8 @@ func TestStreamManagerWithSimRuntimeRoutesLifecycleVideoInputAndStop(t *testing.
 
 	var buf syncBuffer
 	ew := protocol.NewEventWriter(&buf)
-	sm := NewRuntimeStreamManager(runtime, ew, pc, filepath.Join(tmpDir, "device-set"),
-		preparer, &buildLog{}, br, &sessionToolchainRunner{sdkPathResult: "/fake/sdk"}, &fakeAppRunner{}, &fakeFileCopier{}, &errSourceLister{}, false, 32, 0)
+	sm := newStreamManager(runtime, ew, pc, filepath.Join(tmpDir, "device-set"),
+		preparer, &buildLog{}, br, &sessionToolchainRunner{sdkPathResult: "/fake/sdk"}, &fakeFileCopier{}, &errSourceLister{}, false, 32, 0)
 	useFastSimRuntimeLauncher(t, sm, bs)
 
 	ctx := t.Context()
@@ -449,9 +449,9 @@ func TestStreamManagerWithSimRuntimeStopAllShutsDownRuntime(t *testing.T) {
 	t.Parallel()
 	runtime := newFakeSimRuntimeManager()
 	var buf syncBuffer
-	br, tc, ar, fc, sl := nopRunners()
+	br, tc, fc, sl := nopRunners()
 	preparer := build.NewPreparer(ProjectConfig{}, build.ProjectDirs{}, false, br)
-	sm := NewRuntimeStreamManager(runtime, protocol.NewEventWriter(&buf), ProjectConfig{}, "", preparer, &buildLog{}, br, tc, ar, fc, sl, false, 32, 0)
+	sm := newStreamManager(runtime, protocol.NewEventWriter(&buf), ProjectConfig{}, "", preparer, &buildLog{}, br, tc, fc, sl, false, 32, 0)
 
 	sm.StopAll()
 
@@ -529,8 +529,8 @@ func newSimRuntimeStreamManagerFixture(t *testing.T) (*fakeSimRuntimeManager, *s
 
 	var buf syncBuffer
 	ew := protocol.NewEventWriter(&buf)
-	sm := NewRuntimeStreamManager(runtime, ew, pc, filepath.Join(tmpDir, "device-set"),
-		preparer, &buildLog{}, br, &sessionToolchainRunner{sdkPathResult: "/fake/sdk"}, &fakeAppRunner{}, copier, &errSourceLister{}, false, 32, 0)
+	sm := newStreamManager(runtime, ew, pc, filepath.Join(tmpDir, "device-set"),
+		preparer, &buildLog{}, br, &sessionToolchainRunner{sdkPathResult: "/fake/sdk"}, copier, &errSourceLister{}, false, 32, 0)
 	useFastSimRuntimeLauncher(t, sm, bs)
 
 	return runtime, &buf, sm, filepath.Join(tmpDir, "ContentView.swift")
@@ -602,9 +602,9 @@ func TestStream_RemovedWhilePreviewStarts(t *testing.T) {
 		t.Fatal(err)
 	}
 	var buf syncBuffer
-	sm := NewRuntimeStreamManager(newFakeSimRuntimeManager(), protocol.NewEventWriter(&buf), pc, filepath.Join(tmpDir, "device-set"),
+	sm := newStreamManager(newFakeSimRuntimeManager(), protocol.NewEventWriter(&buf), pc, filepath.Join(tmpDir, "device-set"),
 		sessionPreparer(t, pc, filepath.Join(tmpDir, "build"), bs), &buildLog{}, &fakeBuildRunner{}, &sessionToolchainRunner{sdkPathResult: "/fake/sdk"},
-		&fakeAppRunner{}, copier, &errSourceLister{}, false, 32, 0)
+		copier, &errSourceLister{}, false, 32, 0)
 	dirs, err := newPreviewDirs(pc.PrimaryPath(), "SIMRUNTIME-UDID")
 	if err != nil {
 		t.Fatal(err)

@@ -22,9 +22,9 @@ func TestStreamManager_UsesSharedPreparer(t *testing.T) {
 	pc := ProjectConfig{Project: "/tmp/TestProject.xcodeproj", Scheme: "TestScheme"}
 	preparer := build.NewPreparer(pc, build.ProjectDirs{Build: t.TempDir()}, false, br)
 
-	sm := NewRuntimeStreamManager(newFakeSimRuntimeManager(), protocol.NewEventWriter(&syncBuffer{}),
+	sm := newStreamManager(newFakeSimRuntimeManager(), protocol.NewEventWriter(&syncBuffer{}),
 		pc, "", preparer, &buildLog{},
-		br, &fakeToolchainRunner{sdkPathResult: "/fake/sdk"}, &fakeAppRunner{}, &fakeFileCopier{}, &errSourceLister{}, false, 32, 0)
+		br, &fakeToolchainRunner{sdkPathResult: "/fake/sdk"}, &fakeFileCopier{}, &errSourceLister{}, false, 32, 0)
 
 	if sm.preparer != preparer {
 		t.Error("StreamManager.preparer should be the Preparer passed at construction")

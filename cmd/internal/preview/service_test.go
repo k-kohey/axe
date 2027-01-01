@@ -46,7 +46,7 @@ func TestRunServeWithDepsUsesRuntimeManagerAndShutsItDown(t *testing.T) {
 	err = runServeWithDeps(context.Background(), pc, nil, nil, false, 32, 0, serviceDeps{
 		in:  bytes.NewReader(nil),
 		out: &out,
-		runners: func() (BuildRunner, ToolchainRunner, AppRunner, FileCopier, SourceLister) {
+		runners: func() (BuildRunner, ToolchainRunner, FileCopier, SourceLister) {
 			return nopRunners()
 		},
 		newRuntime: func(_ context.Context, deviceSetPath string) (simruntime.Manager, error) {
@@ -171,8 +171,8 @@ func newRunFixture(t *testing.T) *runFixture {
 		runtime: runtime, build: br, dirs: dirs, enter: enter, loaded: loaded, source: source,
 		deps: serviceDeps{
 			in: in,
-			runners: func() (BuildRunner, ToolchainRunner, AppRunner, FileCopier, SourceLister) {
-				return br, &sessionToolchainRunner{sdkPathResult: "/fake/sdk"}, &fakeAppRunner{}, copier, &errSourceLister{}
+			runners: func() (BuildRunner, ToolchainRunner, FileCopier, SourceLister) {
+				return br, &sessionToolchainRunner{sdkPathResult: "/fake/sdk"}, copier, &errSourceLister{}
 			},
 			resolveDevice: func(_ context.Context, preferredUDID string) (string, string, bool, error) {
 				if preferredUDID != "wanted" {

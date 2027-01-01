@@ -74,27 +74,27 @@ func filterEvents(events []parsedEvent, streamID string) []parsedEvent {
 // Tests that override StreamLauncher don't call these, but providing non-nil
 // values prevents panics if cleanupStreamResources or other code paths are
 // reached unexpectedly.
-func nopRunners() (BuildRunner, ToolchainRunner, AppRunner, FileCopier, SourceLister) {
-	return &fakeBuildRunner{}, &fakeToolchainRunner{sdkPathResult: "/fake/sdk"}, &fakeAppRunner{}, &fakeFileCopier{}, &errSourceLister{}
+func nopRunners() (BuildRunner, ToolchainRunner, FileCopier, SourceLister) {
+	return &fakeBuildRunner{}, &fakeToolchainRunner{sdkPathResult: "/fake/sdk"}, &fakeFileCopier{}, &errSourceLister{}
 }
 
 // newTestStreamManagerWithRunners creates a StreamManager with nop runners and
 // the default stream launcher. Tests that need a custom launcher should set
 // sm.StreamLauncher after calling this.
 func newTestStreamManagerWithRunners(ew *protocol.EventWriter) *StreamManager {
-	br, tc, ar, fc, sl := nopRunners()
+	br, tc, fc, sl := nopRunners()
 	pc := ProjectConfig{}
 	preparer := build.NewPreparer(pc, build.ProjectDirs{}, false, br)
-	return NewRuntimeStreamManager(newFakeSimRuntimeManager(), ew, pc, "", preparer, &buildLog{}, br, tc, ar, fc, sl, false, 32, 0)
+	return newStreamManager(newFakeSimRuntimeManager(), ew, pc, "", preparer, &buildLog{}, br, tc, fc, sl, false, 32, 0)
 }
 
 // newTestStreamManager creates a StreamManager with a fake launcher that acquires
 // a device, sends a "booting" status event, and blocks until ctx is cancelled.
 func newTestStreamManager(runtime *fakeSimRuntimeManager, ew *protocol.EventWriter) *StreamManager {
-	br, tc, ar, fc, sl := nopRunners()
+	br, tc, fc, sl := nopRunners()
 	pc := ProjectConfig{}
 	preparer := build.NewPreparer(pc, build.ProjectDirs{}, false, br)
-	sm := NewRuntimeStreamManager(runtime, ew, pc, "", preparer, &buildLog{}, br, tc, ar, fc, sl, false, 32, 0)
+	sm := newStreamManager(runtime, ew, pc, "", preparer, &buildLog{}, br, tc, fc, sl, false, 32, 0)
 	sm.StreamLauncher = func(ctx context.Context, sm *StreamManager, s *stream) {
 		if err := sm.ew.Send(&pb.Event{
 			StreamId: s.id,
@@ -1050,11 +1050,11 @@ func TestStreamManager_CleanupStreamResources_Idempotent(t *testing.T) {
 		t.Fatalf("seeding preparer cache: %v", err)
 	}
 
-	_, tc, _, fc, sl := nopRunners()
+	_, tc, fc, sl := nopRunners()
 	runtime := newFakeSimRuntimeManager()
-	sm := NewRuntimeStreamManager(runtime, ew, pc, "", preparer, &buildLog{}, br, tc, &cleanupCountingAppRunner{}, fc, sl, false, 32, 0)
+	sm := newStreamManager(runtime, ew, pc, "", preparer, &buildLog{}, br, tc, fc, sl, false, 32, 0)
 
-	app := sm.app.(*cleanupCountingAppRunner)
+	app := &cleanupCountingAppRunner{}
 
 	socketPath := filepath.Join(t.TempDir(), "loader.sock")
 	if err := os.WriteFile(socketPath, []byte("x"), 0o644); err != nil {
@@ -1064,6 +1064,7 @@ func TestStreamManager_CleanupStreamResources_Idempotent(t *testing.T) {
 	s := &stream{
 		id:               "stream-cleanup",
 		deviceUDID:       "FAKE-1",
+		appRunner:        app,
 		runtimeSessionID: "session-cleanup",
 		dirs:             previewDirs{Socket: socketPath},
 	}
