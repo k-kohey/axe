@@ -75,6 +75,7 @@ func TestRunServeWithDepsUsesRuntimeManagerAndShutsItDown(t *testing.T) {
 // With --build-info, `preview build` has nothing to build and must say so instead of
 // reporting a successful build.
 func TestRunBuildRejectsBuildInfo(t *testing.T) {
+	t.Parallel()
 	err := RunBuild(ProjectConfig{BuildInfoPath: filepath.Join(t.TempDir(), "build-info.json")})
 	if !errors.Is(err, build.ErrRebuildUnsupported) {
 		t.Fatalf("expected ErrRebuildUnsupported, got %v", err)
@@ -100,6 +101,7 @@ func (r *editingBuildRunner) Build(context.Context, []string) ([]byte, error) {
 // Serve has to record its first build. Otherwise an edit during that build passes for the code of
 // the app, which is newer than the edit, and is not reloaded.
 func TestServe_RecordsFirstBuild(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	pc, _, copier := setupSimRuntimeStreamTestProject(t, dir)
 	removeProjectCache(t, pc)

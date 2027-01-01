@@ -879,6 +879,7 @@ func TestWatch_ReusedAppLacksEditOfOtherPreview(t *testing.T) {
 // Another stream builds the app that this one starts with. An edit during that build may have come
 // too late for the compiler, no matter whether this stream was already waiting for the app.
 func TestCompileLaunchThunk_EditDuringBuildOfOtherStream(t *testing.T) {
+	t.Parallel()
 	save := func(f *watchFixture, source string) {
 		writeFixtureFile(f.t, f.dirs.Root, "FugaView.swift", source)
 		time.Sleep(time.Millisecond)

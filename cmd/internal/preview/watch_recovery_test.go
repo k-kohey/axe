@@ -449,6 +449,7 @@ var ambiguousTitle = strings.NewReplacer(
 ).Replace(hogeSource)
 
 func TestCompileLaunchThunk(t *testing.T) {
+	t.Parallel()
 	errBuild := errors.New("broken project")
 	errThunk := func(string) string { return "error: something is wrong\n" }
 	tests := []struct {
@@ -591,6 +592,7 @@ func TestCompileLaunchThunk(t *testing.T) {
 
 // The app shows a dependency as it was built, until an edit brings it into a thunk.
 func TestCompileLaunchThunk_ReusedAppLacksEditOfDependency(t *testing.T) {
+	t.Parallel()
 	f := newWatchFixture(t)
 	f.refer(f.hogePath, "FugaView")
 	f.appBuiltNow()
@@ -606,6 +608,7 @@ func TestCompileLaunchThunk_ReusedAppLacksEditOfDependency(t *testing.T) {
 
 // Members that are left out have to be named, or the user cannot know why editing them rebuilds.
 func TestCompileLaunchThunk_ReportsAmbiguousMembers(t *testing.T) {
+	t.Parallel()
 	f := newWatchFixture(t)
 	writeFixtureFile(t, f.dirs.Root, "HogeView.swift", ambiguousTitle)
 	stderr, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
@@ -749,6 +752,7 @@ func TestSwitchFile_RebuildsForNewFile(t *testing.T) {
 // The rebuild that follows a failed hot reload does not report a phase with --build-info, so
 // the reload itself must not leave clients in the compiling phase.
 func TestReload_FailureEndsCompilingPhase(t *testing.T) {
+	t.Parallel()
 	f := newWatchFixture(t)
 	thunk, err := compileLaunchThunk(t.Context(), f.launchConfig(true))
 	if err != nil {

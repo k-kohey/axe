@@ -16,6 +16,7 @@ func moveInput(x float64) *pb.Input {
 }
 
 func TestQueueInput_KeepsRoomForTouchUp(t *testing.T) {
+	t.Parallel()
 	queue := make(chan *pb.Input, inputQueueSize)
 	queueInput(queue, &pb.Input{Event: &pb.Input_TouchDown{TouchDown: &pb.TouchEvent{}}})
 	for range 10 * inputQueueSize {
@@ -41,6 +42,7 @@ type recordingInputHandler struct {
 func (h *recordingInputHandler) HandleInput(_ context.Context, input *pb.Input) { h.inputs <- input }
 
 func TestForwardInput_KeepsOrderAndStops(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	queue := make(chan *pb.Input, 3)
 	hid := &recordingInputHandler{inputs: make(chan *pb.Input, 3)}
@@ -85,6 +87,7 @@ func (b *blockingBuild) Build(ctx context.Context, _ []string) ([]byte, error) {
 }
 
 func TestStreamLoop_ForwardsInputDuringRebuild(t *testing.T) {
+	t.Parallel()
 	pc, _, _ := setupSimRuntimeStreamTestProject(t, t.TempDir())
 	dirs, err := newPreviewDirs(pc.PrimaryPath(), "SIMRUNTIME-UDID")
 	if err != nil {

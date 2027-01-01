@@ -178,6 +178,7 @@ func (m *fakeSimRuntimeManager) Shutdown(context.Context) {
 }
 
 func TestStreamManagerWithSimRuntimeRoutesLifecycleVideoInputAndStop(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 	pc, bs, _ := setupSimRuntimeStreamTestProject(t, tmpDir)
 	br := &fakeBuildRunner{}
@@ -272,6 +273,7 @@ func TestStreamManagerWithSimRuntimeRoutesLifecycleVideoInputAndStop(t *testing.
 }
 
 func TestSimRuntimeInputHandlerTapAndSwipeUseRuntimeEvents(t *testing.T) {
+	t.Parallel()
 	runtime := newFakeSimRuntimeManager()
 	handler := newSimRuntimeInputHandler(runtime, "session-1")
 
@@ -292,6 +294,7 @@ func TestSimRuntimeInputHandlerTapAndSwipeUseRuntimeEvents(t *testing.T) {
 }
 
 func TestStreamManagerWithSimRuntimeStopsOnRuntimeErrorEvent(t *testing.T) {
+	t.Parallel()
 	runtime, buf, sm, sourceFile := newSimRuntimeStreamManagerFixture(t)
 
 	ctx := t.Context()
@@ -333,6 +336,7 @@ func TestStreamManagerWithSimRuntimeStopsOnRuntimeErrorEvent(t *testing.T) {
 }
 
 func TestStreamManagerWithSimRuntimeStopsWhenWatchVideoFails(t *testing.T) {
+	t.Parallel()
 	runtime, buf, sm, sourceFile := newSimRuntimeStreamManagerFixture(t)
 	runtime.watchVideoErr = errors.New("video unavailable")
 
@@ -368,6 +372,7 @@ func TestStreamManagerWithSimRuntimeStopsWhenWatchVideoFails(t *testing.T) {
 }
 
 func TestStreamManagerWithSimRuntimeStopsWhenVideoStreamEndsUnexpectedly(t *testing.T) {
+	t.Parallel()
 	runtime, buf, sm, sourceFile := newSimRuntimeStreamManagerFixture(t)
 
 	ctx := t.Context()
@@ -393,6 +398,7 @@ func TestStreamManagerWithSimRuntimeStopsWhenVideoStreamEndsUnexpectedly(t *test
 }
 
 func TestStreamManagerWithSimRuntimeStopsWhenEventStreamEndsUnexpectedly(t *testing.T) {
+	t.Parallel()
 	runtime, buf, sm, sourceFile := newSimRuntimeStreamManagerFixture(t)
 
 	ctx := t.Context()
@@ -418,6 +424,7 @@ func TestStreamManagerWithSimRuntimeStopsWhenEventStreamEndsUnexpectedly(t *test
 }
 
 func TestStreamManagerWithSimRuntimeStopsSessionAfterInstallFailure(t *testing.T) {
+	t.Parallel()
 	runtime, buf, sm, sourceFile := newSimRuntimeStreamManagerFixture(t)
 	runtime.installErr = errors.New("install failed")
 
@@ -454,6 +461,7 @@ func TestStreamManagerWithSimRuntimeStopsSessionAfterInstallFailure(t *testing.T
 }
 
 func TestStreamManagerWithSimRuntimeStopAllShutsDownRuntime(t *testing.T) {
+	t.Parallel()
 	runtime := newFakeSimRuntimeManager()
 	var buf syncBuffer
 	br, tc, ar, fc, sl := nopRunners()
@@ -470,6 +478,7 @@ func TestStreamManagerWithSimRuntimeStopAllShutsDownRuntime(t *testing.T) {
 }
 
 func TestInputToRuntimeEventConvertsTouchAndText(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name  string
 		input *pb.Input
@@ -600,6 +609,7 @@ func useFastSimRuntimeLauncher(t *testing.T, sm *StreamManager, bs *build.Settin
 }
 
 func TestStream_RemovedWhilePreviewStarts(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 	pc, bs, copier := setupSimRuntimeStreamTestProject(t, tmpDir)
 	source := filepath.Join(tmpDir, "ContentView.swift")

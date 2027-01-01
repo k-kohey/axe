@@ -27,6 +27,7 @@ func newTestStream(id string) *stream {
 }
 
 func TestStreamLoop_Cancellation(t *testing.T) {
+	t.Parallel()
 	s := newTestStream("test-cancel")
 	var buf syncBuffer
 	ew := protocol.NewEventWriter(&buf)
@@ -53,6 +54,7 @@ func TestStreamLoop_Cancellation(t *testing.T) {
 }
 
 func TestStreamLoop_SwitchFile(t *testing.T) {
+	t.Parallel()
 	s := newTestStream("test-switch")
 	var buf syncBuffer
 	ew := protocol.NewEventWriter(&buf)
@@ -82,6 +84,7 @@ func TestStreamLoop_SwitchFile(t *testing.T) {
 }
 
 func TestStreamLoop_NextPreview(t *testing.T) {
+	t.Parallel()
 	s := newTestStream("test-next")
 	var buf syncBuffer
 	ew := protocol.NewEventWriter(&buf)
@@ -118,6 +121,7 @@ func TestStreamLoop_NextPreview(t *testing.T) {
 }
 
 func TestStreamLoop_IDBError(t *testing.T) {
+	t.Parallel()
 	s := newTestStream("test-idb-err")
 	var buf syncBuffer
 	ew := protocol.NewEventWriter(&buf)

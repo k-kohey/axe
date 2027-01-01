@@ -8,6 +8,7 @@ import (
 )
 
 func TestCaptureStill(t *testing.T) {
+	t.Parallel()
 	// frames returns one picture per call; the last one repeats.
 	frames := func(pictures ...string) func(context.Context) ([]byte, error) {
 		return func(context.Context) ([]byte, error) {

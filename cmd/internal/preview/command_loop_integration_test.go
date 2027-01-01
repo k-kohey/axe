@@ -12,6 +12,7 @@ import (
 )
 
 func TestRunCommandLoop_DispatchesToStreamManager(t *testing.T) {
+	t.Parallel()
 	var buf syncBuffer
 	ew := protocol.NewEventWriter(&buf)
 
@@ -46,6 +47,7 @@ func TestRunCommandLoop_DispatchesToStreamManager(t *testing.T) {
 }
 
 func TestRunCommandLoop_MultipleCommands(t *testing.T) {
+	t.Parallel()
 	var buf syncBuffer
 	ew := protocol.NewEventWriter(&buf)
 
@@ -102,6 +104,7 @@ func TestRunCommandLoop_MultipleCommands(t *testing.T) {
 }
 
 func TestRunCommandLoop_SkipsInvalidJSON(t *testing.T) {
+	t.Parallel()
 	var buf syncBuffer
 	ew := protocol.NewEventWriter(&buf)
 
@@ -136,6 +139,7 @@ func TestRunCommandLoop_SkipsInvalidJSON(t *testing.T) {
 }
 
 func TestRunCommandLoop_SendsProtocolErrorForInvalidJSON(t *testing.T) {
+	t.Parallel()
 	var eventBuf syncBuffer
 	ew := protocol.NewEventWriter(&eventBuf)
 

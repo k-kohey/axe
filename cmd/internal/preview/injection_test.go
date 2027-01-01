@@ -116,6 +116,7 @@ func injectionCases(t *testing.T, live bool, test func(t *testing.T, rules *neth
 }
 
 func TestSessionLaunchInjectsNetworkRules(t *testing.T) {
+	t.Parallel()
 	injectionCases(t, false, func(t *testing.T, rules *nethook.Rules, check func(*testing.T, map[string]string)) {
 		dir := t.TempDir()
 		pc, bs, copier := setupSimRuntimeStreamTestProject(t, dir)
@@ -154,12 +155,14 @@ func TestSessionLaunchInjectsNetworkRules(t *testing.T) {
 }
 
 func TestServeLaunchInjectsNetworkRules(t *testing.T) {
+	t.Parallel()
 	injectionCases(t, true, func(t *testing.T, rules *nethook.Rules, check func(*testing.T, map[string]string)) {
 		check(t, serveOneStream(t, hooks{rules: rules})[0].env)
 	})
 }
 
 func TestServeStartsAStreamWithTheRulesOfThatMoment(t *testing.T) {
+	t.Parallel()
 	path, rules := writeTestRules(t, "https://hoge.invalid/at-start")
 	rewriteTestRules(t, path, "https://hoge.invalid/later")
 
@@ -169,6 +172,7 @@ func TestServeStartsAStreamWithTheRulesOfThatMoment(t *testing.T) {
 }
 
 func TestServeKeepsTheThunkWhenTheRulesChange(t *testing.T) {
+	t.Parallel()
 	path, rules := writeTestRules(t, "https://hoge.invalid/one")
 	launches := serveOneStream(t, hooks{rules: rules}, func() { rewriteTestRules(t, path, "https://hoge.invalid/two") })
 
@@ -264,6 +268,7 @@ func loadTestValues(t *testing.T, value string) (string, *storehook.Values) {
 }
 
 func TestSessionStoresValuesAtEveryLaunch(t *testing.T) {
+	t.Parallel()
 	_, values := loadTestValues(t, "signed in")
 	dir := t.TempDir()
 	pc, bs, copier := setupSimRuntimeStreamTestProject(t, dir)
@@ -310,6 +315,7 @@ func TestSessionStoresValuesAtEveryLaunch(t *testing.T) {
 }
 
 func TestCheckValues(t *testing.T) {
+	t.Parallel()
 	answer := func(content string) func(net.Conn) {
 		return func(conn net.Conn) {
 			_, _ = io.Copy(io.Discard, conn)
@@ -372,6 +378,7 @@ func assertNoCopyOfValues(t *testing.T, launch runtimeLaunchCall) {
 
 // A relaunch must not undo what the user has changed in the meantime.
 func TestServeStoresValuesOnlyAtTheFirstLaunch(t *testing.T) {
+	t.Parallel()
 	rulesPath, rules := writeTestRules(t, "https://hoge.invalid/one")
 	valuesPath, values := loadTestValues(t, "at the start of serve")
 	writeTestValues(t, valuesPath, "at the start of the stream")
@@ -392,6 +399,7 @@ func TestServeStoresValuesOnlyAtTheFirstLaunch(t *testing.T) {
 }
 
 func TestServeShowsAPreviewDespiteAMistakeInTheValues(t *testing.T) {
+	t.Parallel()
 	path, values := loadTestValues(t, "valid")
 	if err := os.WriteFile(path, []byte(`{"defaults": [{}]}`), 0o600); err != nil {
 		t.Fatal(err)
@@ -403,6 +411,7 @@ func TestServeShowsAPreviewDespiteAMistakeInTheValues(t *testing.T) {
 
 // The stream loop is entered directly, because only the relaunch matters here.
 func TestRelaunchAfterRebuildInjectsNetworkRules(t *testing.T) {
+	t.Parallel()
 	injectionCases(t, true, func(t *testing.T, rules *nethook.Rules, check func(*testing.T, map[string]string)) {
 		s, sm, bs, runtime := launchedStream(t, rules)
 		startFakeWatchSocket(t, s.dirs.Socket)
@@ -421,6 +430,7 @@ func TestRelaunchAfterRebuildInjectsNetworkRules(t *testing.T) {
 
 // Each loop follows the file by itself, so all are run.
 func TestChangedRulesRelaunchThePreview(t *testing.T) {
+	t.Parallel()
 	loops := map[string]func(ctx context.Context, s *stream, sm *StreamManager, bs *build.Settings) error{
 		"serve": func(ctx context.Context, s *stream, sm *StreamManager, bs *build.Settings) error {
 			return runStreamLoop(ctx, s, sm, bs, nil)
@@ -479,6 +489,7 @@ func TestChangedRulesRelaunchThePreview(t *testing.T) {
 }
 
 func TestChangedRulesKeepTheThunkOfTheLastRebuild(t *testing.T) {
+	t.Parallel()
 	path, rules := writeTestRules(t, "https://hoge.invalid/one")
 	s, sm, bs, runtime := launchedStream(t, rules)
 	startFakeWatchSocket(t, s.dirs.Socket)
@@ -502,6 +513,7 @@ func TestChangedRulesKeepTheThunkOfTheLastRebuild(t *testing.T) {
 }
 
 func TestChangedRulesAfterARebuildThatCouldNotLaunch(t *testing.T) {
+	t.Parallel()
 	path, rules := writeTestRules(t, "https://hoge.invalid/one")
 	s, sm, bs, runtime := launchedStream(t, rules)
 	startFakeWatchSocket(t, s.dirs.Socket)
@@ -536,6 +548,7 @@ func TestChangedRulesAfterARebuildThatCouldNotLaunch(t *testing.T) {
 
 // The installed app is still the old one, so the thunk from before still fits it.
 func TestThunkAfterAFailedDeploy(t *testing.T) {
+	t.Parallel()
 	s, _, bs, runtime := launchedStream(t, nil)
 	before := s.ws.thunkDylib
 	runtime.failLaunches = 1
@@ -550,6 +563,7 @@ func TestThunkAfterAFailedDeploy(t *testing.T) {
 }
 
 func TestChangedRulesSurviveAFailedLaunch(t *testing.T) {
+	t.Parallel()
 	path, rules := writeTestRules(t, "https://hoge.invalid/one")
 	s, sm, bs, runtime := launchedStream(t, rules)
 	startFakeWatchSocket(t, s.dirs.Socket)

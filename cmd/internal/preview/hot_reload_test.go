@@ -15,6 +15,7 @@ import (
 )
 
 func TestSendWatchStatus_StreamScoped(t *testing.T) {
+	t.Parallel()
 	var buf syncBuffer
 	ew := protocol.NewEventWriter(&buf)
 
@@ -41,6 +42,7 @@ func TestSendWatchStatus_StreamScoped(t *testing.T) {
 }
 
 func TestSendWatchStatus_NoServeNoEvent(t *testing.T) {
+	t.Parallel()
 	var buf syncBuffer
 	ew := protocol.NewEventWriter(&buf)
 
@@ -58,6 +60,7 @@ func TestSendWatchStatus_NoServeNoEvent(t *testing.T) {
 }
 
 func TestReload_SendsCompilingStatusInServeMode(t *testing.T) {
+	t.Parallel()
 	var buf syncBuffer
 	wctx := watchContext{
 		serve:    true,
@@ -88,6 +91,7 @@ func newTestWatchState(indexCache *sharedIndexCache) *watchState {
 }
 
 func TestSwitchFile_NonexistentPath(t *testing.T) {
+	t.Parallel()
 	ws := newTestWatchState(nil)
 	pc, _ := NewProjectConfig("dummy.xcodeproj", "", "Scheme", "")
 	bs := &build.Settings{}
@@ -149,6 +153,7 @@ func (e *errToolchainRunner) Codesign(ctx context.Context, _ string) error {
 }
 
 func TestSwitchFile_CancelledContext(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 
 	// Create a valid source file so os.Stat passes.
@@ -191,6 +196,7 @@ struct V: View {
 }
 
 func TestReadStdinCommands_JSONServeMode(t *testing.T) {
+	t.Parallel()
 	// Create a pipe to simulate stdin.
 	r, w, err := os.Pipe()
 	if err != nil {
@@ -262,6 +268,7 @@ func TestReadStdinCommands_JSONServeMode(t *testing.T) {
 }
 
 func TestReadStdinCommands_LegacyServeMode(t *testing.T) {
+	t.Parallel()
 	// Test that non-JSON lines in serve mode fallback to switchFile.
 	r, w, err := os.Pipe()
 	if err != nil {
@@ -287,6 +294,7 @@ func TestReadStdinCommands_LegacyServeMode(t *testing.T) {
 }
 
 func TestReadStdinCommands_NonServeMode(t *testing.T) {
+	t.Parallel()
 	r, w, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
@@ -311,6 +319,7 @@ func TestReadStdinCommands_NonServeMode(t *testing.T) {
 }
 
 func TestEvictLRU(t *testing.T) {
+	t.Parallel()
 	t.Run("no eviction needed", func(t *testing.T) {
 		tracked := []string{"/src/Target.swift", "/src/A.swift", "/src/B.swift"}
 		lastUsed := map[string]int64{"/src/Target.swift": 3, "/src/A.swift": 1, "/src/B.swift": 2}
@@ -398,6 +407,7 @@ func TestEvictLRU(t *testing.T) {
 }
 
 func TestStdinCommand_JSONRoundtrip(t *testing.T) {
+	t.Parallel()
 	tests := []stdinCommand{
 		{Type: "switchFile", Path: "/path/to/file.swift"},
 		{Type: "nextPreview"},
@@ -440,6 +450,7 @@ struct V: View {
 // With --build-info, a thunk compile failure must surface as-is: xcodebuild cannot rebuild
 // the app, so the build Runner is never called and the original compile error is returned.
 func TestSwitchFile_BuildInfoCompileFailureKeepsOriginalError(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	sourcePath := writeFixtureFile(t, dir, "V.swift", buildInfoFixtureV)
 	analysis.ResetCache()
@@ -478,6 +489,7 @@ func TestSwitchFile_BuildInfoCompileFailureKeepsOriginalError(t *testing.T) {
 // With --build-info, a dependency change cannot be rebuilt; the error must come back before
 // any "building" status is sent, or serve clients would stay stuck in that phase.
 func TestRebuildPreview_BuildInfoFailsBeforeBuildingStatus(t *testing.T) {
+	t.Parallel()
 	var buf syncBuffer
 	br := &fakeBuildRunner{}
 	wctx := watchContext{serve: true, streamID: "s", ew: protocol.NewEventWriter(&buf), build: br}

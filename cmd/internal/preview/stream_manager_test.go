@@ -140,6 +140,7 @@ func startTestRuntimeSession(ctx context.Context, sm *StreamManager, s *stream) 
 }
 
 func TestStreamManager_AddStream_Events(t *testing.T) {
+	t.Parallel()
 	var buf syncBuffer
 	ew := protocol.NewEventWriter(&buf)
 
@@ -170,6 +171,7 @@ func TestStreamManager_AddStream_Events(t *testing.T) {
 }
 
 func TestStreamManager_RemoveStream(t *testing.T) {
+	t.Parallel()
 	var buf syncBuffer
 	ew := protocol.NewEventWriter(&buf)
 
@@ -219,6 +221,7 @@ func TestStreamManager_RemoveStream(t *testing.T) {
 }
 
 func TestStreamManager_NonexistentRemove(t *testing.T) {
+	t.Parallel()
 	var buf syncBuffer
 	ew := protocol.NewEventWriter(&buf)
 
@@ -236,6 +239,7 @@ func TestStreamManager_NonexistentRemove(t *testing.T) {
 }
 
 func TestStreamManager_TwoStreams(t *testing.T) {
+	t.Parallel()
 	var buf syncBuffer
 	ew := protocol.NewEventWriter(&buf)
 
@@ -270,6 +274,7 @@ func TestStreamManager_TwoStreams(t *testing.T) {
 }
 
 func TestStreamManager_StopAll_ShutdownsRuntime(t *testing.T) {
+	t.Parallel()
 	var buf syncBuffer
 	ew := protocol.NewEventWriter(&buf)
 
@@ -295,6 +300,7 @@ func TestStreamManager_StopAll_ShutdownsRuntime(t *testing.T) {
 }
 
 func TestStreamManager_CreateSessionError(t *testing.T) {
+	t.Parallel()
 	var buf syncBuffer
 	ew := protocol.NewEventWriter(&buf)
 
@@ -328,6 +334,7 @@ func TestStreamManager_CreateSessionError(t *testing.T) {
 }
 
 func TestStreamManager_DuplicateStreamID(t *testing.T) {
+	t.Parallel()
 	var buf syncBuffer
 	ew := protocol.NewEventWriter(&buf)
 
@@ -353,6 +360,7 @@ func TestStreamManager_DuplicateStreamID(t *testing.T) {
 }
 
 func TestStreamManager_EmptyCommand(t *testing.T) {
+	t.Parallel()
 	var buf syncBuffer
 	ew := protocol.NewEventWriter(&buf)
 
@@ -366,6 +374,7 @@ func TestStreamManager_EmptyCommand(t *testing.T) {
 // TestStreamManager_FullLifecycle verifies the fake launcher sends StreamStarted
 // and Frame events, and RemoveStream produces StreamStopped{removed}.
 func TestStreamManager_FullLifecycle(t *testing.T) {
+	t.Parallel()
 	var buf syncBuffer
 	ew := protocol.NewEventWriter(&buf)
 
@@ -439,6 +448,7 @@ func TestStreamManager_FullLifecycle(t *testing.T) {
 // TestStreamManager_TwoStreamsWithFrames verifies that two streams receive
 // independent Frame events with correct streamIds.
 func TestStreamManager_TwoStreamsWithFrames(t *testing.T) {
+	t.Parallel()
 	var buf syncBuffer
 	ew := protocol.NewEventWriter(&buf)
 
@@ -486,6 +496,7 @@ func TestStreamManager_TwoStreamsWithFrames(t *testing.T) {
 // sends StreamStopped due to error, and RemoveStream is then called, only one
 // StreamStopped event is produced.
 func TestStreamManager_LauncherError_NoDoubleStopped(t *testing.T) {
+	t.Parallel()
 	var buf syncBuffer
 	ew := protocol.NewEventWriter(&buf)
 
@@ -541,6 +552,7 @@ func TestStreamManager_LauncherError_NoDoubleStopped(t *testing.T) {
 // TestStreamManager_SwitchFileRouting verifies that SwitchFile commands are
 // delivered to the stream's switchFileCh.
 func TestStreamManager_SwitchFileRouting(t *testing.T) {
+	t.Parallel()
 	var buf syncBuffer
 	ew := protocol.NewEventWriter(&buf)
 
@@ -592,6 +604,7 @@ func TestStreamManager_SwitchFileRouting(t *testing.T) {
 // TestStreamManager_InputRouting verifies that Input commands are delivered
 // to the stream's inputCh.
 func TestStreamManager_InputRouting(t *testing.T) {
+	t.Parallel()
 	var buf syncBuffer
 	ew := protocol.NewEventWriter(&buf)
 
@@ -643,6 +656,7 @@ func TestStreamManager_InputRouting(t *testing.T) {
 // TestStreamManager_CleanupOnError verifies that when the launcher exits with
 // error, the runtime session is stopped and the stream is removed from the map.
 func TestStreamManager_CleanupOnError(t *testing.T) {
+	t.Parallel()
 	var buf syncBuffer
 	ew := protocol.NewEventWriter(&buf)
 
@@ -691,6 +705,7 @@ func TestStreamManager_CleanupOnError(t *testing.T) {
 // TestStreamManager_NextPreviewRouting verifies that NextPreview commands are
 // delivered to the stream's nextPreviewCh.
 func TestStreamManager_NextPreviewRouting(t *testing.T) {
+	t.Parallel()
 	var buf syncBuffer
 	ew := protocol.NewEventWriter(&buf)
 
@@ -740,6 +755,7 @@ func TestStreamManager_NextPreviewRouting(t *testing.T) {
 // TestStreamManager_ForceRebuildRouting verifies that ForceRebuild commands are
 // delivered to the stream's forceRebuildCh.
 func TestStreamManager_ForceRebuildRouting(t *testing.T) {
+	t.Parallel()
 	var buf syncBuffer
 	ew := protocol.NewEventWriter(&buf)
 
@@ -790,6 +806,7 @@ func TestStreamManager_ForceRebuildRouting(t *testing.T) {
 // sharedIndexCache instance from StreamManager. When one stream updates the
 // cache (simulating a rebuild), other streams see the new value.
 func TestStreamManager_SharedIndexCache(t *testing.T) {
+	t.Parallel()
 	var buf syncBuffer
 	ew := protocol.NewEventWriter(&buf)
 
@@ -1055,6 +1072,7 @@ func TestStreamManager_CleanupStreamResources_Idempotent(t *testing.T) {
 }
 
 func TestStreamManager_StreamsShareBuildLog(t *testing.T) {
+	t.Parallel()
 	sm := newTestStreamManagerWithRunners(protocol.NewEventWriter(&syncBuffer{}))
 	config := func() launchThunkConfig {
 		return sm.launchThunkConfig(&stream{}, &build.Settings{}, true, func(string) {})
