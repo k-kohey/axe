@@ -1,33 +1,8 @@
 import * as assert from "node:assert";
-import { EventEmitter } from "node:events";
-import { PassThrough } from "node:stream";
 import { mock } from "node:test";
 import type { AxeConfig } from "../config";
 import { PreviewManager, type PreviewManagerDeps } from "../previewManager";
-
-/** Behaves like a ChildProcess of Node. It runs until the test calls exit(). */
-class FakeProcess extends EventEmitter {
-	pid: number | undefined = 1;
-	signals: string[] = [];
-	stdin = new PassThrough();
-	stdout = new PassThrough();
-	stderr = new PassThrough();
-
-	kill(signal = "SIGTERM"): boolean {
-		this.signals.push(signal);
-		return true;
-	}
-
-	exit(code: number | null, signal: string | null = null): void {
-		this.emit("exit", code, signal);
-	}
-
-	commands(): unknown[] {
-		const lines = String(this.stdin.read() ?? "").split("\n");
-		assert.strictEqual(lines.pop(), "", "a command ends with a newline");
-		return lines.map((line) => JSON.parse(line));
-	}
-}
+import { FakeProcess } from "./fakeProcess";
 
 const config: AxeConfig = {
 	executablePath: "axe",

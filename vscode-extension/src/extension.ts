@@ -4,7 +4,7 @@ import * as path from "node:path";
 import * as vscode from "vscode";
 import { BinaryResolver, UserActionPendingError } from "./binaryResolver";
 import { containsPreview } from "./previewDetector";
-import { PreviewManager } from "./previewManager";
+import { PreviewManager, type SpawnFn } from "./previewManager";
 import {
 	isFrame,
 	isHello,
@@ -34,7 +34,11 @@ function generateStreamId(): string {
 	return crypto.randomUUID();
 }
 
-export function activate(context: vscode.ExtensionContext): void {
+/** VS Code passes only the context. Tests replace the process of axe. */
+export function activate(
+	context: vscode.ExtensionContext,
+	spawn?: SpawnFn,
+): void {
 	const outputChannel = vscode.window.createOutputChannel(
 		"SwiftUI Preview with axe",
 	);
@@ -51,6 +55,7 @@ export function activate(context: vscode.ExtensionContext): void {
 	});
 
 	previewManager = new PreviewManager(outputChannel, statusBar, {
+		spawn,
 		resolveExecutablePath: () => resolver.resolve(),
 		onStdoutLine: (line) => {
 			const event = parseEvent(line);
