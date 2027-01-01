@@ -35,7 +35,6 @@ func TestQueueInput_KeepsRoomForTouchUp(t *testing.T) {
 
 // recordingInputHandler reports each input it is given.
 type recordingInputHandler struct {
-	inputHandler
 	inputs chan *pb.Input
 }
 
