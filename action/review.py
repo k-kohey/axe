@@ -87,7 +87,7 @@ def capture(pr, directory, compare):
 def anchor_line(patch, preview):
     added = []
     line = None
-    for row in patch.splitlines():
+    for row in patch.split("\n"):  # splitlines() would also split at characters inside a line.
         match = re.match(r"^@@ -[\d,]+ \+(\d+)", row)
         if match:
             line = int(match[1])

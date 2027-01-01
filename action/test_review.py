@@ -94,6 +94,11 @@ class AnchorTest(unittest.TestCase):
         self.assertIsNone(review.anchor_line("@@ -1 +0,0 @@\n-old", 20))
         self.assertIsNone(review.anchor_line("", 20))
 
+    def test_lines_end_only_where_git_ends_them(self):
+        diff = "@@ -1,0 +1,3 @@\n+let a = \"\u2028 \x0c b\"\n+\n+#Preview\n\\ No newline at end of file"
+        self.assertEqual(review.anchor_line(diff, 3), 3)
+        self.assertEqual(review.anchor_line(diff, 9), 3)
+
 
 class CommentTest(unittest.TestCase):
     def setUp(self):
