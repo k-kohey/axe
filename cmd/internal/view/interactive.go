@@ -7,7 +7,6 @@ import (
 	"math"
 	"os/exec"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/gdamore/tcell/v2"
@@ -32,346 +31,311 @@ func RunInteractive(appName string, device string) error {
 	})))
 	defer slog.SetDefault(prev)
 
-	app := tview.NewApplication()
+	b := newBrowser(newInspector(appName, device), supportsInlineImage())
+	if _, err := exec.LookPath("fzf"); err == nil {
+		b.pick = runFzfFilter
+	}
+	b.open = func(path string) error { return exec.Command("open", path).Start() }
+	return b.run()
+}
 
-	pages := tview.NewPages()
+// browser is the TUI. It first shows that it is loading, then the tree of views, and for a
+// selected view the detail. Only the event loop of app may use its fields.
+type browser struct {
+	inspector *inspector
+	pick      func(lines []string) (address string, err error) // nil if there is no fzf
+	open      func(path string) error
 
-	// Loading screen
-	loadingView := tview.NewTextView().
-		SetTextAlign(tview.AlignLeft).
-		SetDynamicColors(true)
-	loadingView.SetBorder(false)
+	app          *tview.Application
+	pages        *tview.Pages
+	loadingView  *tview.TextView
+	treeView     *tview.TreeView
+	detailView   *tview.TextView
+	detailFooter *tview.TextView
+	snapshotView *tview.Image // nil if the terminal cannot show images
 
-	// Tree screen
-	treeView := tview.NewTreeView()
-	treeView.SetBorder(true).SetTitle(" View Hierarchy ")
+	classmap  map[string]string
+	demangled map[string]string
+	classes   map[string]string // by address
 
-	// Detail screen
-	detailView := tview.NewTextView().
-		SetDynamicColors(true)
-	detailView.SetBorder(true)
-	detailView.SetScrollable(true)
+	// What the detail page shows.
+	current       UIKitView
+	swiftMode     swiftUIMode
+	swiftJSON     []byte // nil before it was fetched
+	swiftFetching bool
+}
 
-	// Footer for tree screen
+func newBrowser(i *inspector, showImages bool) *browser {
+	b := &browser{
+		inspector:    i,
+		app:          tview.NewApplication(),
+		pages:        tview.NewPages(),
+		loadingView:  tview.NewTextView().SetDynamicColors(true),
+		treeView:     tview.NewTreeView(),
+		detailView:   tview.NewTextView().SetDynamicColors(true).SetScrollable(true),
+		detailFooter: tview.NewTextView(),
+	}
+	b.treeView.SetBorder(true).SetTitle(" View Hierarchy ")
+	b.treeView.SetInputCapture(b.handleTreeKey)
+	b.detailView.SetBorder(true)
+	b.detailView.SetInputCapture(b.handleDetailKey)
+
 	treeFooter := tview.NewTextView().
-		SetTextAlign(tview.AlignLeft).
 		SetText(" ↑↓ navigate  → expand  ← collapse  Enter detail  f filter  q quit")
-	treeWithFooter := tview.NewFlex().SetDirection(tview.FlexRow).
-		AddItem(treeView, 0, 1, true).
+	treePage := tview.NewFlex().SetDirection(tview.FlexRow).
+		AddItem(b.treeView, 0, 1, true).
 		AddItem(treeFooter, 1, 0, false)
 
-	// Snapshot preview panel (right side, only for inline-image-capable terminals)
-	canShowInline := supportsInlineImage()
-	var snapshotView *tview.Image
-	if canShowInline {
-		snapshotView = tview.NewImage()
-		snapshotView.SetBorder(true).SetTitle(" Snapshot ")
+	detailContent := tview.NewFlex().AddItem(b.detailView, 0, 7, true)
+	if showImages {
+		b.snapshotView = tview.NewImage()
+		b.snapshotView.SetBorder(true)
+		detailContent.AddItem(b.snapshotView, 0, 3, false)
 	}
+	detailPage := tview.NewFlex().SetDirection(tview.FlexRow).
+		AddItem(detailContent, 0, 1, true).
+		AddItem(b.detailFooter, 1, 0, false)
 
-	// Footer for detail screen
-	detailFooter := tview.NewTextView().
-		SetTextAlign(tview.AlignLeft).
-		SetText(" Esc back  q quit")
+	b.pages.AddPage("loading", b.loadingView, true, true)
+	b.pages.AddPage("tree", treePage, true, false)
+	b.pages.AddPage("detail", detailPage, true, false)
+	b.app.SetRoot(b.pages, true)
+	return b
+}
 
-	var detailWithFooter *tview.Flex
-	if canShowInline {
-		detailContentFlex := tview.NewFlex().SetDirection(tview.FlexColumn).
-			AddItem(detailView, 0, 7, true).
-			AddItem(snapshotView, 0, 3, false)
-		detailWithFooter = tview.NewFlex().SetDirection(tview.FlexRow).
-			AddItem(detailContentFlex, 0, 1, true).
-			AddItem(detailFooter, 1, 0, false)
-	} else {
-		detailWithFooter = tview.NewFlex().SetDirection(tview.FlexRow).
-			AddItem(detailView, 0, 1, true).
-			AddItem(detailFooter, 1, 0, false)
-	}
+func (b *browser) run() error {
+	go b.load()
+	return b.app.Run()
+}
 
-	pages.AddPage("loading", loadingView, true, true)
-	pages.AddPage("tree", treeWithFooter, true, false)
-	pages.AddPage("detail", detailWithFooter, true, false)
-
-	// Start spinner
+// spin shows an animation until stop is called, and nothing after that.
+func (b *browser) spin(show func(frame rune)) (stop func()) {
 	done := make(chan struct{})
-	startSpinner(app, loadingView, done)
-
-	// classmap, demangled, and addressClassMap are captured by the closures below after fetch completes.
-	var classmap map[string]string
-	var demangled map[string]string
-	var addressClassMap map[string]string
-
-	// Detail view state
-	var currentUIKit UIKitView
-	var swiftMode swiftUIMode
-	var swiftRawJSON []byte // cached raw JSON from LLDB
-	var swiftFetching bool  // true while goroutine is fetching
-	var swiftMu sync.Mutex
-
-	// updateDetailFooter rebuilds the detail footer based on current state.
-	updateDetailFooter := func() {
-		var parts []string
-		parts = append(parts, " Esc back", " j/k scroll")
-		if currentUIKit.IsHostingView {
-			swiftMu.Lock()
-			mode := swiftMode
-			swiftMu.Unlock()
-			switch mode {
-			case swiftUIOff:
-				parts = append(parts, " s swiftui")
-			case swiftUICompact:
-				parts = append(parts, " s swiftui:compact")
-			case swiftUIFull:
-				parts = append(parts, " s swiftui:full")
-			}
-		}
-		if currentUIKit.Snapshot != "" {
-			parts = append(parts, " o open snapshot")
-		}
-		parts = append(parts, " q quit")
-		detailFooter.SetText(strings.Join(parts, " "))
-	}
-
-	// updateDetailView rebuilds the detail text with optional SwiftUI tree appended.
-	updateDetailView := func() {
-		text := renderDetailText(currentUIKit, addressClassMap)
-		swiftMu.Lock()
-		mode := swiftMode
-		raw := swiftRawJSON
-		swiftMu.Unlock()
-
-		if mode != swiftUIOff && raw != nil {
-			compact := mode == swiftUICompact
-			nodes, err := ParseSwiftUIJSON(raw, compact)
-			if err == nil && len(nodes) > 0 {
-				modeLabel := "compact"
-				if !compact {
-					modeLabel = "full"
-				}
-				text += fmt.Sprintf("\n[cyan]SwiftUI Tree (%s):[white]\n", modeLabel)
-				yamlBytes, yamlErr := yaml.Marshal(SwiftUIOutput{Tree: nodes})
-				if yamlErr == nil {
-					text += highlightYAML(string(yamlBytes))
-				}
-			}
-		}
-		detailView.SetText(text)
-
-		if canShowInline && snapshotView != nil {
-			if currentUIKit.Snapshot != "" {
-				snapshotView.SetImage(loadSnapshotImage(currentUIKit.Snapshot))
-				snapshotView.SetTitle(" Snapshot (o: open) ")
-			} else {
-				snapshotView.SetImage(nil)
-				snapshotView.SetTitle(" Snapshot ")
-			}
-		}
-	}
-
-	// Key bindings for tree view
-	treeView.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
-		switch event.Key() {
-		case tcell.KeyEnter:
-			node := treeView.GetCurrentNode()
-			if node == nil {
-				return event
-			}
-			ref, ok := node.GetReference().(*rawViewNode)
-			if !ok || ref == nil {
-				return event
-			}
-			currentUIKit = buildDetailWithSnapshot(*ref, classmap, demangled)
-			swiftMu.Lock()
-			swiftMode = swiftUIOff
-			swiftRawJSON = nil
-			swiftFetching = false
-			swiftMu.Unlock()
-
-			updateDetailView()
-			detailView.SetTitle(fmt.Sprintf(" Detail: %s ", demangleClass(ref.Class, demangled)))
-			detailView.ScrollToBeginning()
-			updateDetailFooter()
-			pages.SwitchToPage("detail")
-			return nil
-		case tcell.KeyRune:
-			switch event.Rune() {
-			case 'q':
-				app.Stop()
-				return nil
-			case 'f':
-				if _, err := exec.LookPath("fzf"); err != nil {
-					return nil
-				}
-				root := treeView.GetRoot()
-				if root == nil {
-					return nil
-				}
-				lines := flattenTreeNodes(root, 0)
-				if len(lines) == 0 {
-					return nil
-				}
-				app.Suspend(func() {
-					addr, err := runFzfFilter(lines)
-					if err != nil || addr == "" {
-						return
-					}
-					if target := findTreeNodeByAddress(root, addr); target != nil {
-						treeView.SetCurrentNode(target)
-					}
-				})
-				return nil
-			}
-		default:
-			return event
-		}
-		return event
-	})
-
-	// Key bindings for detail view
-	detailView.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
-		switch event.Key() {
-		case tcell.KeyEscape:
-			pages.SwitchToPage("tree")
-			return nil
-		case tcell.KeyRune:
-			switch event.Rune() {
-			case 'q':
-				app.Stop()
-				return nil
-			case 'j':
-				row, col := detailView.GetScrollOffset()
-				detailView.ScrollTo(row+1, col)
-				return nil
-			case 'k':
-				row, col := detailView.GetScrollOffset()
-				if row > 0 {
-					detailView.ScrollTo(row-1, col)
-				}
-				return nil
-			case 's':
-				if !currentUIKit.IsHostingView {
-					return nil
-				}
-				swiftMu.Lock()
-				fetching := swiftFetching
-				hasCache := swiftRawJSON != nil
-				swiftMu.Unlock()
-
-				if fetching {
-					return nil
-				}
-
-				if hasCache {
-					// Cycle mode: compact -> full -> off
-					swiftMu.Lock()
-					switch swiftMode {
-					case swiftUIOff:
-						swiftMode = swiftUICompact
-					case swiftUICompact:
-						swiftMode = swiftUIFull
-					case swiftUIFull:
-						swiftMode = swiftUIOff
-					}
-					swiftMu.Unlock()
-					updateDetailView()
-					updateDetailFooter()
-					return nil
-				}
-
-				// First time: fetch SwiftUI tree
-				swiftMu.Lock()
-				swiftFetching = true
-				swiftMu.Unlock()
-
-				address := currentUIKit.Address
-
-				// Show spinner in footer
-				fetchDone := make(chan struct{})
-				go func() {
-					i := 0
-					for {
-						select {
-						case <-fetchDone:
-							return
-						default:
-						}
-						ch := spinChars[i%len(spinChars)]
-						app.QueueUpdateDraw(func() {
-							detailFooter.SetText(fmt.Sprintf(" %c Fetching SwiftUI tree...", ch))
-						})
-						i++
-						time.Sleep(100 * time.Millisecond)
-					}
-				}()
-
-				go func() {
-					_, rawJSON, err := fetchSwiftUITree(appName, address, true, device)
-					close(fetchDone)
-
-					swiftMu.Lock()
-					swiftFetching = false
-					if err == nil && rawJSON != nil {
-						swiftRawJSON = rawJSON
-						swiftMode = swiftUICompact
-					}
-					swiftMu.Unlock()
-
-					app.QueueUpdateDraw(func() {
-						if err != nil {
-							detailFooter.SetText(fmt.Sprintf(" Error: %v", err))
-							go func() {
-								time.Sleep(3 * time.Second)
-								app.QueueUpdateDraw(func() {
-									updateDetailFooter()
-								})
-							}()
-							return
-						}
-						updateDetailView()
-						updateDetailFooter()
-					})
-				}()
-				return nil
-			case 'o':
-				if currentUIKit.Snapshot == "" {
-					return nil
-				}
-				if err := exec.Command("open", currentUIKit.Snapshot).Start(); err != nil {
-					slog.Debug("Failed to open snapshot", "path", currentUIKit.Snapshot, "err", err)
-				}
-				return nil
-			}
-		default:
-			return event
-		}
-		return event
-	})
-
-	// Fetch data in background
 	go func() {
-		data, err := fetchHierarchy(appName, device)
-		close(done)
-		if err != nil {
-			app.QueueUpdateDraw(func() {
-				loadingView.SetText(fmt.Sprintf("\n   Error: %v", err))
+		for i := 0; ; i++ {
+			b.app.QueueUpdateDraw(func() {
+				select {
+				case <-done:
+				default:
+					show(spinChars[i%len(spinChars)])
+				}
 			})
+			select {
+			case <-done:
+				return
+			case <-time.After(100 * time.Millisecond):
+			}
+		}
+	}()
+	return func() { close(done) }
+}
+
+func (b *browser) load() {
+	stop := b.spin(func(frame rune) {
+		b.loadingView.SetText(fmt.Sprintf("\n   %c Fetching view hierarchy...", frame))
+	})
+	data, err := b.inspector.fetchHierarchy()
+	if err != nil {
+		stop()
+		b.app.QueueUpdateDraw(func() {
+			b.loadingView.SetText(fmt.Sprintf("\n   Error: %v", err))
+		})
+		return
+	}
+	demangled := b.inspector.demangle(collectClassNames(data))
+	stop()
+	b.app.QueueUpdateDraw(func() { b.showTree(data, demangled) })
+}
+
+func (b *browser) showTree(data *rawBplistData, demangled map[string]string) {
+	b.classmap = data.Classmap
+	b.demangled = demangled
+	b.classes = buildAddressClassMap(data.Views, demangled)
+
+	root := tview.NewTreeNode("Root").SetSelectable(false)
+	for _, child := range buildTreeNodes(data.Views, data.Classmap, demangled) {
+		root.AddChild(child)
+	}
+	b.treeView.SetRoot(root).SetCurrentNode(root.GetChildren()[0])
+	b.pages.SwitchToPage("tree")
+}
+
+func (b *browser) handleTreeKey(event *tcell.EventKey) *tcell.EventKey {
+	switch event.Key() {
+	case tcell.KeyEnter:
+		node := b.treeView.GetCurrentNode()
+		if node == nil {
+			return event
+		}
+		view, ok := node.GetReference().(*rawViewNode)
+		if !ok {
+			return event
+		}
+		b.showDetail(*view)
+		return nil
+	case tcell.KeyRune:
+		switch event.Rune() {
+		case 'q':
+			b.app.Stop()
+			return nil
+		case 'f':
+			b.filter()
+			return nil
+		}
+	}
+	return event
+}
+
+// filter lets the user search for a view with fzf and selects it in the tree.
+func (b *browser) filter() {
+	if b.pick == nil {
+		return
+	}
+	root := b.treeView.GetRoot()
+	lines := flattenTreeNodes(root, 0)
+	b.app.Suspend(func() {
+		address, err := b.pick(lines)
+		if err != nil || address == "" {
 			return
 		}
-
-		classmap = data.Classmap
-		demangled = demangleNames(collectClassNames(data))
-		addressClassMap = buildAddressClassMap(data.Views, demangled)
-
-		root := tview.NewTreeNode("Root").SetSelectable(false)
-		for _, child := range buildTreeNodes(data.Views, data.Classmap, demangled) {
-			root.AddChild(child)
+		if target := findTreeNodeByAddress(root, address); target != nil {
+			b.treeView.SetCurrentNode(target)
 		}
+	})
+}
 
-		app.QueueUpdateDraw(func() {
-			treeView.SetRoot(root).SetCurrentNode(root.GetChildren()[0])
-			pages.SwitchToPage("tree")
+func (b *browser) showDetail(view rawViewNode) {
+	b.current = b.inspector.detailOf(view, b.classmap, b.demangled)
+	b.swiftMode = swiftUIOff
+	b.swiftJSON = nil
+	b.swiftFetching = false
+
+	b.updateDetail()
+	b.detailView.SetTitle(fmt.Sprintf(" Detail: %s ", b.current.Class))
+	b.detailView.ScrollToBeginning()
+	b.pages.SwitchToPage("detail")
+}
+
+// updateDetail shows the current view and, depending on the mode, its SwiftUI tree.
+func (b *browser) updateDetail() {
+	b.detailView.SetText(renderDetailText(b.current, b.classes) + b.renderSwiftUI())
+	b.updateDetailFooter()
+	if b.snapshotView == nil {
+		return
+	}
+	if b.current.Snapshot != "" {
+		b.snapshotView.SetImage(loadSnapshotImage(b.current.Snapshot))
+		b.snapshotView.SetTitle(" Snapshot (o: open) ")
+	} else {
+		b.snapshotView.SetImage(nil)
+		b.snapshotView.SetTitle(" Snapshot ")
+	}
+}
+
+func (b *browser) renderSwiftUI() string {
+	if b.swiftMode == swiftUIOff {
+		return ""
+	}
+	label := "full"
+	if b.swiftMode == swiftUICompact {
+		label = "compact"
+	}
+	nodes, err := ParseSwiftUIJSON(b.swiftJSON, b.swiftMode == swiftUICompact)
+	if err != nil || len(nodes) == 0 {
+		return ""
+	}
+	text, err := yaml.Marshal(SwiftUIOutput{Tree: nodes})
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("\n[cyan]SwiftUI Tree (%s):[white]\n", label) + highlightYAML(string(text))
+}
+
+func (b *browser) updateDetailFooter() {
+	parts := []string{" Esc back", " j/k scroll"}
+	if b.current.IsHostingView {
+		switch b.swiftMode {
+		case swiftUIOff:
+			parts = append(parts, " s swiftui")
+		case swiftUICompact:
+			parts = append(parts, " s swiftui:compact")
+		case swiftUIFull:
+			parts = append(parts, " s swiftui:full")
+		}
+	}
+	if b.current.Snapshot != "" {
+		parts = append(parts, " o open snapshot")
+	}
+	parts = append(parts, " q quit")
+	b.detailFooter.SetText(strings.Join(parts, " "))
+}
+
+func (b *browser) handleDetailKey(event *tcell.EventKey) *tcell.EventKey {
+	switch event.Key() {
+	case tcell.KeyEscape:
+		b.pages.SwitchToPage("tree")
+		return nil
+	case tcell.KeyRune:
+		switch event.Rune() {
+		case 'q':
+			b.app.Stop()
+			return nil
+		case 's':
+			b.cycleSwiftUI()
+			return nil
+		case 'o':
+			if b.current.Snapshot != "" {
+				if err := b.open(b.current.Snapshot); err != nil {
+					slog.Debug("Failed to open snapshot", "path", b.current.Snapshot, "err", err)
+				}
+			}
+			return nil
+		}
+	}
+	return event
+}
+
+// cycleSwiftUI goes from no SwiftUI tree to a compact one, a full one, and back.
+func (b *browser) cycleSwiftUI() {
+	if !b.current.IsHostingView || b.swiftFetching {
+		return
+	}
+	if b.swiftJSON == nil {
+		b.fetchSwiftUI()
+		return
+	}
+	switch b.swiftMode {
+	case swiftUIOff:
+		b.swiftMode = swiftUICompact
+	case swiftUICompact:
+		b.swiftMode = swiftUIFull
+	case swiftUIFull:
+		b.swiftMode = swiftUIOff
+	}
+	b.updateDetail()
+}
+
+func (b *browser) fetchSwiftUI() {
+	b.swiftFetching = true
+	address := b.current.Address
+	stop := b.spin(func(frame rune) {
+		b.detailFooter.SetText(fmt.Sprintf(" %c Fetching SwiftUI tree...", frame))
+	})
+	go func() {
+		data, err := b.inspector.fetchSwiftUI(address)
+		stop()
+		b.app.QueueUpdateDraw(func() {
+			b.swiftFetching = false
+			if err != nil {
+				b.detailFooter.SetText(fmt.Sprintf(" Error: %v", err))
+				time.AfterFunc(3*time.Second, func() {
+					b.app.QueueUpdateDraw(b.updateDetailFooter)
+				})
+				return
+			}
+			b.swiftJSON = data
+			b.swiftMode = swiftUICompact
+			b.updateDetail()
 		})
 	}()
-
-	app.SetRoot(pages, true)
-	return app.Run()
 }

@@ -8,7 +8,6 @@ import (
 	"os/exec"
 	"regexp"
 	"strings"
-	"time"
 
 	"github.com/rivo/tview"
 )
@@ -46,26 +45,6 @@ func buildTreeNodes(nodes []rawViewNode, classmap map[string]string, demangled m
 		result[i] = tn
 	}
 	return result
-}
-
-// startSpinner runs a spinner animation on the given TextView until done is closed.
-func startSpinner(app *tview.Application, tv *tview.TextView, done <-chan struct{}) {
-	go func() {
-		i := 0
-		for {
-			select {
-			case <-done:
-				return
-			default:
-			}
-			ch := spinChars[i%len(spinChars)]
-			app.QueueUpdateDraw(func() {
-				tv.SetText(fmt.Sprintf("\n   %c Fetching view hierarchy...", ch))
-			})
-			i++
-			time.Sleep(100 * time.Millisecond)
-		}
-	}()
 }
 
 // resolveAddress returns the class name for an address from addrMap,
@@ -193,41 +172,6 @@ func renderDetailText(detail UIKitView, addrMap map[string]string) string {
 		}
 	}
 
-	return b.String()
-}
-
-// renderSwiftUIText renders SwiftUINode trees as a tree with box-drawing characters.
-// prefix is the inherited line prefix from parent nodes (e.g. "  │   ").
-func renderSwiftUIText(nodes []SwiftUINode, prefix string) string {
-	var b strings.Builder
-	for i, node := range nodes {
-		isLast := i == len(nodes)-1
-
-		// Branch connector
-		connector := "├── "
-		if isLast {
-			connector = "└── "
-		}
-
-		b.WriteString(prefix)
-		b.WriteString(connector)
-		b.WriteString(node.Name)
-		if node.Value != "" {
-			fmt.Fprintf(&b, " %q", node.Value)
-		}
-		if node.Size != nil {
-			fmt.Fprintf(&b, "  %.0fx%.0f", node.Size.Width, node.Size.Height)
-		}
-		b.WriteString("\n")
-
-		if len(node.Children) > 0 {
-			childPrefix := prefix + "│   "
-			if isLast {
-				childPrefix = prefix + "    "
-			}
-			b.WriteString(renderSwiftUIText(node.Children, childPrefix))
-		}
-	}
 	return b.String()
 }
 

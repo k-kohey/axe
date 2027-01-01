@@ -54,10 +54,6 @@ func extractShortName(fullType string) string {
 	return fullType
 }
 
-func getNodeName(node rawSwiftUINode) string {
-	return extractShortName(node.Type)
-}
-
 func getNodeSize(node rawSwiftUINode) *Size {
 	w, h, ok := parseTuple(node.Size)
 	if !ok {
@@ -66,24 +62,12 @@ func getNodeSize(node rawSwiftUINode) *Size {
 	return &Size{Width: w, Height: h}
 }
 
-func getNodeType(node rawSwiftUINode) string {
-	return node.Type
-}
-
 func getNodePosition(node rawSwiftUINode) *Point {
 	x, y, ok := parseTuple(node.Position)
 	if !ok {
 		return nil
 	}
 	return &Point{X: x, Y: y}
-}
-
-func getNodeValue(node rawSwiftUINode) string {
-	return node.Value
-}
-
-func getNodeTransform(node rawSwiftUINode) string {
-	return node.Transform
 }
 
 func isIntermediate(node rawSwiftUINode) bool {
@@ -106,8 +90,8 @@ func collectChildren(node rawSwiftUINode, compact bool) []rawSwiftUINode {
 }
 
 func buildSwiftUINode(node rawSwiftUINode, compact bool) SwiftUINode {
-	name := getNodeName(node)
-	fullType := getNodeType(node)
+	name := extractShortName(node.Type)
+	fullType := node.Type
 	if fullType == name {
 		fullType = ""
 	}
@@ -116,8 +100,8 @@ func buildSwiftUINode(node rawSwiftUINode, compact bool) SwiftUINode {
 		Type:      fullType,
 		Position:  getNodePosition(node),
 		Size:      getNodeSize(node),
-		Value:     getNodeValue(node),
-		Transform: getNodeTransform(node),
+		Value:     node.Value,
+		Transform: node.Transform,
 	}
 
 	children := collectChildren(node, compact)
