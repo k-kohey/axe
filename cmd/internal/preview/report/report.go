@@ -103,6 +103,10 @@ func pluralizeWord(count int, singular, plural string) string {
 
 // RunReport captures previews and writes them in the requested output format.
 func RunReport(opts ReportOptions) error {
+	return run(opts, outside{simulators: prepareSimulators, show: showInBrowser})
+}
+
+func run(opts ReportOptions, out outside) error {
 	format, err := normalizeReportFormat(opts.Format)
 	if err != nil {
 		return err
@@ -147,13 +151,20 @@ func RunReport(opts ReportOptions) error {
 			return nil
 		}
 	}
+	ctx, stop := procgroup.NotifyContext(context.Background())
+	defer stop()
+	return writeReport(ctx, opts, blocks, causes, preparer, out)
+}
+
+// writeReport captures the previews of blocks and writes them in opts.Format.
+func writeReport(ctx context.Context, opts ReportOptions, blocks []fileBlocks, causes map[string][]string, preparer *build.Preparer, out outside) error {
 	useParallel := len(blocks) > 1 && opts.Concurrency != 1
 	if useParallel && opts.Device != "" {
 		slog.Warn("--device is ignored in parallel mode")
 		opts.Device = ""
 	}
 
-	switch format {
+	switch opts.Format {
 	case reportFormatJSON:
 		render := jsonRenderer(causes, opts.Baseline)
 		if len(blocks) == 0 {
@@ -164,31 +175,31 @@ func RunReport(opts ReportOptions) error {
 			return os.WriteFile(path, []byte("[]\n"), 0644)
 		}
 		if useParallel {
-			return runReportDocumentParallel(opts, blocks, manifestFile, render, preparer)
+			return runReportDocumentParallel(ctx, opts, blocks, manifestFile, render, preparer, out)
 		}
-		return runReportDocument(opts, blocks, manifestFile, render, preparer)
+		return runReportDocument(ctx, opts, blocks, manifestFile, render, preparer, out)
 	case reportFormatPNG:
 		if useParallel {
-			return runReportPNGParallel(opts, blocks, preparer)
+			return runReportPNGParallel(ctx, opts, blocks, preparer, out)
 		}
-		return runReportPNG(opts, blocks, preparer)
+		return runReportPNG(ctx, opts, blocks, preparer, out)
 	case reportFormatMD:
 		if useParallel {
-			return runReportDocumentParallel(opts, blocks, markdownReportFileName, renderMarkdownReport, preparer)
+			return runReportDocumentParallel(ctx, opts, blocks, markdownReportFileName, renderMarkdownReport, preparer, out)
 		}
-		return runReportDocument(opts, blocks, markdownReportFileName, renderMarkdownReport, preparer)
+		return runReportDocument(ctx, opts, blocks, markdownReportFileName, renderMarkdownReport, preparer, out)
 	case reportFormatHTML:
 		if useParallel {
-			return runReportDocumentParallel(opts, blocks, htmlReportFileName, renderHTMLReport, preparer)
+			return runReportDocumentParallel(ctx, opts, blocks, htmlReportFileName, renderHTMLReport, preparer, out)
 		}
-		return runReportDocument(opts, blocks, htmlReportFileName, renderHTMLReport, preparer)
+		return runReportDocument(ctx, opts, blocks, htmlReportFileName, renderHTMLReport, preparer, out)
 	default:
 		// defensive: normalizeReportFormat should have caught this
-		return fmt.Errorf("unsupported format: %s", format)
+		return fmt.Errorf("unsupported format: %s", opts.Format)
 	}
 }
 
-func runReportPNG(opts ReportOptions, blocks []fileBlocks, preparer *build.Preparer) error {
+func runReportPNG(ctx context.Context, opts ReportOptions, blocks []fileBlocks, preparer *build.Preparer, out outside) error {
 	outputIsDir, err := resolveOutputMode(opts.Output, blocks)
 	if err != nil {
 		return err
@@ -210,18 +221,20 @@ func runReportPNG(opts ReportOptions, blocks []fileBlocks, preparer *build.Prepa
 		}
 	}
 
-	return captureLoop(opts, blocks, preparer, func(file string, index int, _ analysis.PreviewBlock, png []byte) error {
+	return captureLoop(ctx, opts, blocks, preparer, out, func(file string, index int, _ analysis.PreviewBlock, png []byte) error {
 		outputPath := computeOutputPath(opts.Output, file, index, outputIsDir)
 		return os.WriteFile(outputPath, png, 0o644)
 	})
 }
 
 func runReportDocument(
+	ctx context.Context,
 	opts ReportOptions,
 	blocks []fileBlocks,
 	reportFileName string,
 	render func([]reportCapture, []captureFailure, string, string) (string, error),
 	preparer *build.Preparer,
+	out outside,
 ) error {
 	reportPath, assetsDir, err := prepareReportOutputPaths(opts.Output, reportFileName)
 	if err != nil {
@@ -230,7 +243,7 @@ func runReportDocument(
 
 	slog.Info("preview report capture begin", "format", reportFileName, "fileCount", len(blocks))
 
-	result := captureLoopPartial(opts, blocks, preparer)
+	result := captureLoopPartial(ctx, opts, blocks, preparer, out)
 
 	slog.Info("preview report capture done",
 		"captureCount", len(result.captures), "failureCount", len(result.failures))
@@ -256,10 +269,8 @@ func runReportDocument(
 	}
 	slog.Info("preview report written", "destination", reportPath, "bytes", len(content))
 
-	if opener, err := exec.LookPath("open"); err == nil && reportFileName != manifestFile {
-		if err := exec.Command(opener, reportPath).Start(); err != nil {
-			slog.Warn("failed to open report", "err", err)
-		}
+	if reportFileName != manifestFile {
+		out.show(reportPath)
 	}
 
 	if len(result.failures) > 0 {
@@ -269,36 +280,9 @@ func runReportDocument(
 	return nil
 }
 
-// createReportSession creates a PreviewSession for sequential report capture.
-// It resolves the simulator, then delegates to NewPreviewSession which runs
-// Build and Boot in parallel.
-func createReportSession(ctx context.Context, opts ReportOptions, preparer *build.Preparer) (*preview.PreviewSession, error) {
-	simctl := &platform.RealSimctlRunner{}
-	device, setPath, isExternal, err := platform.ResolveAxeSimulator(ctx, simctl, opts.Device)
-	if err != nil {
-		return nil, fmt.Errorf("resolving simulator: %w", err)
-	}
-	br, tc, ar, fc := preview.DefaultSessionRunners()
-	return preview.NewPreviewSession(ctx, preview.SessionConfig{
-		PC:               opts.PC,
-		DeviceUDID:       device,
-		DeviceSetPath:    setPath,
-		IsExternalDevice: isExternal,
-		Preparer:         preparer,
-		ReuseBuild:       opts.ReuseBuild,
-		NetworkRules:     opts.NetworkRules,
-		StoredValues:     opts.StoredValues,
-		Reuse:            opts.Reuse,
-		BuildRunner:      br,
-		Toolchain:        tc,
-		AppRunner:        ar,
-		Copier:           fc,
-	})
-}
-
 // captureWithSession captures a single preview within an existing session
 // and returns the PNG data.
-func captureWithSession(ctx context.Context, sess *preview.PreviewSession,
+func captureWithSession(ctx context.Context, sess session,
 	file string, previewIndex int, opts ReportOptions) ([]byte, error) {
 	var png []byte
 	err := sess.CapturePreview(ctx, preview.CaptureRequest{
@@ -350,11 +334,13 @@ func captureWithSession(ctx context.Context, sess *preview.PreviewSession,
 
 // captureLoop creates a single session and iterates all preview blocks,
 // capturing screenshots and calling onCapture with the resulting PNG data.
-func captureLoop(opts ReportOptions, blocks []fileBlocks, preparer *build.Preparer, onCapture func(file string, index int, pb analysis.PreviewBlock, png []byte) error) error {
-	ctx, stop := procgroup.NotifyContext(context.Background())
-	defer stop()
-
-	sess, err := createReportSession(ctx, opts, preparer)
+func captureLoop(ctx context.Context, opts ReportOptions, blocks []fileBlocks, preparer *build.Preparer, out outside, onCapture func(file string, index int, pb analysis.PreviewBlock, png []byte) error) error {
+	open, done, err := out.simulators(ctx, opts, preparer, 1)
+	if err != nil {
+		return err
+	}
+	defer done()
+	sess, err := open(ctx)
 	if err != nil {
 		return err
 	}
@@ -387,11 +373,13 @@ func isPermanent(err error) bool {
 // captureLoopPartial creates a single session and iterates all preview blocks,
 // capturing screenshots with retries and continuing past individual errors.
 // Used by runReportDocument (MD/HTML) to produce partial reports.
-func captureLoopPartial(opts ReportOptions, blocks []fileBlocks, preparer *build.Preparer) captureResult {
-	ctx, stop := procgroup.NotifyContext(context.Background())
-	defer stop()
-
-	sess, err := createReportSession(ctx, opts, preparer)
+func captureLoopPartial(ctx context.Context, opts ReportOptions, blocks []fileBlocks, preparer *build.Preparer, out outside) captureResult {
+	open, done, err := out.simulators(ctx, opts, preparer, 1)
+	if err != nil {
+		return allFailures(blocks, err)
+	}
+	defer done()
+	sess, err := open(ctx)
 	if err != nil {
 		return allFailures(blocks, err)
 	}

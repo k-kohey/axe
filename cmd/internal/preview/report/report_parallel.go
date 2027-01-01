@@ -5,17 +5,12 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"github.com/k-kohey/axe/internal/platform"
-	"github.com/k-kohey/axe/internal/preview"
 	"github.com/k-kohey/axe/internal/preview/build"
-	"github.com/k-kohey/axe/internal/procgroup"
-	"github.com/k-kohey/axe/internal/simruntime"
 )
 
 // errBox wraps an error so that atomic.Pointer stores a uniform concrete type,
@@ -49,27 +44,6 @@ func effectiveConcurrency(totalFiles, requested int) int {
 	return limit
 }
 
-// setupReportRuntime creates a shared simulator runtime and resolves the default device spec.
-func setupReportRuntime(ctx context.Context, reuse *platform.Reuse) (runtime simruntime.Manager, setPath, deviceType, runtimeID string, err error) {
-	simctl := &platform.RealSimctlRunner{}
-	deviceType, runtimeID, err = platform.FindDefaultDeviceSpec(ctx, simctl)
-	if err != nil {
-		return nil, "", "", "", fmt.Errorf("resolving device spec: %w", err)
-	}
-	setPath, err = platform.AxeDeviceSetPath()
-	if err != nil {
-		return nil, "", "", "", err
-	}
-	if mkErr := os.MkdirAll(setPath, 0o755); mkErr != nil {
-		return nil, "", "", "", fmt.Errorf("creating device set directory: %w", mkErr)
-	}
-	runtime, err = simruntime.New(ctx, simruntime.WithDeviceSetPath(setPath), simruntime.WithReuse(reuse))
-	if err != nil {
-		return nil, "", "", "", err
-	}
-	return runtime, setPath, deviceType, runtimeID, nil
-}
-
 // allFailures builds a captureResult where every preview in every file is failed.
 func allFailures(blocks []fileBlocks, err error) captureResult {
 	var result captureResult
@@ -90,22 +64,15 @@ func allFailures(blocks []fileBlocks, err error) captureResult {
 // runParallelCapture orchestrates multi-simulator capture.
 // It pre-warms the build cache and dispatches file-level jobs to worker goroutines.
 func runParallelCapture(ctx context.Context, opts ReportOptions, blocks []fileBlocks,
-	preparer *build.Preparer, failFast bool) captureResult {
+	preparer *build.Preparer, out outside, failFast bool) captureResult {
 
-	// 1. Runtime setup
-	runtime, setPath, deviceType, runtimeID, err := setupReportRuntime(ctx, opts.Reuse)
+	conc := effectiveConcurrency(len(blocks), opts.Concurrency)
+	slog.Info("parallel capture", "concurrency", conc, "files", len(blocks))
+	open, done, err := out.simulators(ctx, opts, preparer, conc)
 	if err != nil {
 		return allFailures(blocks, err)
 	}
-	defer runtime.Shutdown(context.Background())
-
-	// 2. Build prewarm
-	conc := effectiveConcurrency(len(blocks), opts.Concurrency)
-	slog.Info("parallel capture", "concurrency", conc, "files", len(blocks))
-
-	if _, err := preparer.Prepare(ctx); err != nil {
-		return allFailures(blocks, err)
-	}
+	defer done()
 
 	// 3. Queue creation + job submission
 	queue := newCaptureQueue()
@@ -134,24 +101,7 @@ func runParallelCapture(ctx context.Context, opts ReportOptions, blocks []fileBl
 
 	for workerIdx := range conc {
 		wg.Go(func() {
-			// Create a PreviewSession per worker. Build is cached by Preparer,
-			// so only Boot + Install + injected libraries run per worker.
-			br, tc, ar, fc := preview.DefaultSessionRunners()
-			sess, sessErr := preview.NewPreviewSession(ctx, preview.SessionConfig{
-				PC:             opts.PC,
-				DeviceType:     deviceType,
-				Runtime:        runtimeID,
-				DeviceSetPath:  setPath,
-				Preparer:       preparer,
-				ReuseBuild:     opts.ReuseBuild,
-				NetworkRules:   opts.NetworkRules,
-				StoredValues:   opts.StoredValues,
-				BuildRunner:    br,
-				Toolchain:      tc,
-				AppRunner:      ar,
-				Copier:         fc,
-				RuntimeManager: runtime,
-			})
+			sess, sessErr := open(ctx)
 			if sessErr != nil {
 				slog.Error("worker session creation failed",
 					"worker", workerIdx, "err", sessErr)
@@ -302,7 +252,7 @@ func runParallelCapture(ctx context.Context, opts ReportOptions, blocks []fileBl
 }
 
 // runReportPNGParallel is the parallel variant of runReportPNG.
-func runReportPNGParallel(opts ReportOptions, blocks []fileBlocks, preparer *build.Preparer) error {
+func runReportPNGParallel(ctx context.Context, opts ReportOptions, blocks []fileBlocks, preparer *build.Preparer, out outside) error {
 	outputIsDir, err := resolveOutputMode(opts.Output, blocks)
 	if err != nil {
 		return err
@@ -321,10 +271,7 @@ func runReportPNGParallel(opts ReportOptions, blocks []fileBlocks, preparer *bui
 		}
 	}
 
-	ctx, stop := procgroup.NotifyContext(context.Background())
-	defer stop()
-
-	result := runParallelCapture(ctx, opts, blocks, preparer, true)
+	result := runParallelCapture(ctx, opts, blocks, preparer, out, true)
 	if len(result.failures) > 0 {
 		f := result.failures[0]
 		return fmt.Errorf("capturing %s preview %d: %w", filepath.Base(f.file), f.index, f.err)
@@ -341,11 +288,13 @@ func runReportPNGParallel(opts ReportOptions, blocks []fileBlocks, preparer *bui
 
 // runReportDocumentParallel is the parallel variant of runReportDocument.
 func runReportDocumentParallel(
+	ctx context.Context,
 	opts ReportOptions,
 	blocks []fileBlocks,
 	reportFileName string,
 	render func([]reportCapture, []captureFailure, string, string) (string, error),
 	preparer *build.Preparer,
+	out outside,
 ) error {
 	reportPath, assetsDir, err := prepareReportOutputPaths(opts.Output, reportFileName)
 	if err != nil {
@@ -354,10 +303,7 @@ func runReportDocumentParallel(
 
 	slog.Info("parallel report capture begin", "format", reportFileName, "fileCount", len(blocks))
 
-	ctx, stop := procgroup.NotifyContext(context.Background())
-	defer stop()
-
-	result := runParallelCapture(ctx, opts, blocks, preparer, false)
+	result := runParallelCapture(ctx, opts, blocks, preparer, out, false)
 
 	slog.Info("parallel report capture done",
 		"captureCount", len(result.captures), "failureCount", len(result.failures))
@@ -383,10 +329,8 @@ func runReportDocumentParallel(
 	}
 	slog.Info("parallel report written", "destination", reportPath, "bytes", len(content))
 
-	if opener, lookErr := exec.LookPath("open"); lookErr == nil && reportFileName != manifestFile {
-		if err := exec.Command(opener, reportPath).Start(); err != nil {
-			slog.Warn("failed to open report", "err", err)
-		}
+	if reportFileName != manifestFile {
+		out.show(reportPath)
 	}
 
 	if len(result.failures) > 0 {
