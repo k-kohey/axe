@@ -31,6 +31,9 @@ const (
 	stateShuttingDown = "Shutting Down"
 )
 
+// SimDevice has a name so that other packages can implement SimctlRunner.
+type SimDevice = simDevice
+
 type simDevice struct {
 	Name                 string `json:"name"`
 	UDID                 string `json:"udid"`

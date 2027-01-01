@@ -25,7 +25,7 @@ type Session struct {
 	reusedDevice bool   // the simulator was running already
 	reusedApp    string // path of the app that was not installed because it was there
 
-	idbCompanion *idb.Companion
+	idbCompanion companion
 	client       idb.IDBClient
 
 	subscribers  map[chan Event]struct{}
@@ -97,7 +97,7 @@ func (s *Session) setReusedAppPath(path string) {
 	s.reusedApp = path
 }
 
-func (s *Session) connectIDB(companion *idb.Companion, client idb.IDBClient, width, height int) {
+func (s *Session) connectIDB(companion companion, client idb.IDBClient, width, height int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.idbCompanion = companion
@@ -119,7 +119,7 @@ func (s *Session) disconnectIDB() {
 	}
 }
 
-func (s *Session) isConnectedTo(companion *idb.Companion) bool {
+func (s *Session) isConnectedTo(companion companion) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.idbCompanion == companion

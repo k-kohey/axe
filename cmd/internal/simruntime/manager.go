@@ -10,20 +10,25 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/k-kohey/axe/internal/idb"
 	"github.com/k-kohey/axe/internal/platform"
-	"github.com/k-kohey/axe/internal/procgroup"
 	"golang.org/x/sync/errgroup"
 	"howett.net/plist"
 )
 
-const bootRetryDelay = 2 * time.Second
+const (
+	// bootRetryDelay gives CoreSimulator time to settle after a boot that failed.
+	bootRetryDelay = 2 * time.Second
+
+	shutdownTimeout = 30 * time.Second
+
+	// cleanupTimeout limits the end of a session, whose caller may not wait anymore.
+	cleanupTimeout = 30 * time.Second
+)
 
 // These are shorter in tests.
 var (
@@ -39,8 +44,6 @@ var (
 	// writeDefaultsTimeout limits the wait for the UserDefaults to be on disk.
 	writeDefaultsTimeout = 30 * time.Second
 )
-
-const shutdownTimeout = 30 * time.Second
 
 type Option func(*RuntimeManager)
 
@@ -73,6 +76,8 @@ type RuntimeManager struct {
 	reuse             *platform.Reuse
 	sessions          map[string]*Session
 	skipOrphanCleanup bool
+
+	tools tools
 }
 
 func New(ctx context.Context, opts ...Option) (*RuntimeManager, error) {
@@ -84,6 +89,7 @@ func New(ctx context.Context, opts ...Option) (*RuntimeManager, error) {
 		deviceSetPath: deviceSetPath,
 		simctl:        &platform.RealSimctlRunner{},
 		sessions:      make(map[string]*Session),
+		tools:         macTools,
 	}
 	for _, opt := range opts {
 		opt(m)
@@ -160,7 +166,7 @@ func (m *RuntimeManager) startSession(ctx context.Context, s *Session, req Creat
 	}
 	if req.NoHeadless && m.deviceSetPath != "" {
 		// The window belongs to the session: it closes with ctx, even if the simulator runs on.
-		if err := showWindow(ctx, s.deviceUDID, m.deviceSetPath); err != nil {
+		if err := m.tools.showWindow(ctx, s.deviceUDID, m.deviceSetPath); err != nil {
 			slog.Warn("Preview runs without a window", "reason", err)
 		}
 	}
@@ -260,13 +266,8 @@ func (m *RuntimeManager) checkResponds(ctx context.Context, udid string) error {
 
 func (m *RuntimeManager) connectIDB(ctx context.Context, s *Session) error {
 	s.publish(Event{SessionID: s.id, Time: time.Now(), Status: &StatusEvent{Phase: "starting_idb"}})
-	companion, err := idb.Start(ctx, s.deviceUDID, m.deviceSetPath)
+	companion, client, err := m.tools.connect(ctx, s.deviceUDID, m.deviceSetPath)
 	if err != nil {
-		return fmt.Errorf("starting idb companion: %w", err)
-	}
-	client, err := idb.NewClient(companion.Address())
-	if err != nil {
-		_ = companion.Stop()
 		return err
 	}
 	w, h, err := client.ScreenSize(ctx)
@@ -536,14 +537,14 @@ func (m *RuntimeManager) cleanupSession(ctx context.Context, s *Session) {
 }
 
 func (m *RuntimeManager) cleanupSessionWithTimeout(parent context.Context, s *Session) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), cleanupTimeout)
 	defer cancel()
 	m.cleanupSession(ctx, s)
 }
 
 // watchCompanion reports that idb_companion ended, which it also does when the simulator
 // goes away, unless the session is done with it.
-func (m *RuntimeManager) watchCompanion(s *Session, companion *idb.Companion) {
+func (m *RuntimeManager) watchCompanion(s *Session, companion companion) {
 	<-companion.Done()
 	if !s.isConnectedTo(companion) {
 		return
@@ -610,9 +611,9 @@ func (m *RuntimeManager) installedApp(ctx context.Context, udid, bundleID string
 func (m *RuntimeManager) appContainer(ctx context.Context, udid, bundleID, kind string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, reusedTimeout)
 	defer cancel()
-	out, err := m.simctlCommand(ctx, "get_app_container", udid, bundleID, kind).Output()
+	out, err := m.runSimctl(ctx, nil, "get_app_container", udid, bundleID, kind)
 	if err != nil {
-		return "", fmt.Errorf("simctl get_app_container: %w", err)
+		return "", err
 	}
 	return strings.TrimSpace(string(out)), nil
 }
@@ -681,11 +682,10 @@ func (m *RuntimeManager) exportDefaultsFile(ctx context.Context, udid, container
 	exported := file + ".axe"
 	defer func() { _ = os.Remove(exported) }()
 	domain := strings.TrimSuffix(filepath.Base(file), ".plist")
-	cmd := m.simctlCommand(ctx, "spawn", udid, "defaults", "export", domain, exported)
 	// The home directory decides whose domain it is. Only since iOS 27 is there an option for it.
-	cmd.Env = append(os.Environ(), "SIMCTL_CHILD_CFFIXED_USER_HOME="+container)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("defaults export %s: %w\n%s", domain, err, out)
+	home := map[string]string{"SIMCTL_CHILD_CFFIXED_USER_HOME": container}
+	if _, err := m.runSimctl(ctx, home, "spawn", udid, "defaults", "export", domain, exported); err != nil {
+		return fmt.Errorf("defaults export %s: %w", domain, err)
 	}
 	latest, err := readDefaults(exported)
 	if err != nil {
@@ -710,32 +710,31 @@ func readDefaults(file string) (map[string]any, error) {
 }
 
 func (m *RuntimeManager) simctlInstall(ctx context.Context, udid, path string) error {
-	out, err := m.simctlCommand(ctx, "install", udid, path).CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("simctl install: %w\n%s", err, out)
-	}
-	return nil
+	_, err := m.runSimctl(ctx, nil, "install", udid, path)
+	return err
 }
 
-func (m *RuntimeManager) simctlCommand(ctx context.Context, args ...string) *exec.Cmd {
-	base := []string{"simctl"}
+// runSimctl runs a simctl command on the device set of the manager and returns its standard output.
+func (m *RuntimeManager) runSimctl(ctx context.Context, env map[string]string, command string, args ...string) ([]byte, error) {
+	var full []string
 	if m.deviceSetPath != "" {
-		base = append(base, "--set", m.deviceSetPath)
+		full = append(full, "--set", m.deviceSetPath)
 	}
-	return procgroup.Command(ctx, "xcrun", append(base, args...)...)
+	out, err := m.tools.simctl(ctx, env, append(append(full, command), args...)...)
+	if err != nil && ctx.Err() != nil {
+		err = ctx.Err() // says more than that the process was killed
+	}
+	if err != nil {
+		return nil, fmt.Errorf("simctl %s: %w", command, err)
+	}
+	return out, nil
 }
 
 func (m *RuntimeManager) terminateApp(ctx context.Context, udid, bundleID string, timeout time.Duration) error {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	out, err := m.simctlCommand(ctx, "terminate", udid, bundleID).CombinedOutput()
-	if ctx.Err() != nil {
-		return fmt.Errorf("simctl terminate: %w", ctx.Err())
-	}
-	if err != nil {
-		return fmt.Errorf("simctl terminate: %w\n%s", err, out)
-	}
-	return nil
+	_, err := m.runSimctl(ctx, nil, "terminate", udid, bundleID)
+	return err
 }
 
 func (m *RuntimeManager) launchApp(ctx context.Context, s *Session, bundleID string, env map[string]string, args []string) (int, error) {
@@ -744,14 +743,10 @@ func (m *RuntimeManager) launchApp(ctx context.Context, s *Session, bundleID str
 		ctx, cancel = context.WithTimeout(ctx, reusedTimeout)
 		defer cancel()
 	}
-	cmd := m.simctlCommand(ctx, append(platform.LaunchArgs(s.deviceUDID, bundleID), args...)...)
-	cmd.Env = os.Environ()
-	for k, v := range env {
-		cmd.Env = append(cmd.Env, k+"="+v)
-	}
-	out, err := cmd.CombinedOutput()
+	launch := append(platform.LaunchArgs(s.deviceUDID, bundleID), args...)
+	out, err := m.runSimctl(ctx, env, launch[0], launch[1:]...)
 	if err != nil {
-		return 0, fmt.Errorf("simctl launch: %w\n%s", err, out)
+		return 0, err
 	}
 	s.setBundleID(bundleID)
 	// A simulator that launches an app works. If the app fails now, a restart of the
@@ -764,7 +759,7 @@ func (m *RuntimeManager) bootWithRetry(ctx context.Context, udid string) error {
 	const maxAttempts = 4
 	var lastErr error
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
-		if lastErr = idb.Boot(ctx, udid, m.deviceSetPath); lastErr == nil {
+		if lastErr = m.tools.boot(ctx, udid, m.deviceSetPath); lastErr == nil {
 			return nil
 		}
 		if ctx.Err() != nil {
