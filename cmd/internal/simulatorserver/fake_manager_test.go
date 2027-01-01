@@ -23,8 +23,8 @@ type fakeManager struct {
 
 	// Gets the context of each stream and of each blocked CreateSession.
 	started chan context.Context
-	// Gets the context of Shutdown.
-	shutdown chan context.Context
+	// Gets the error of the context that Shutdown has for its work.
+	shutdown chan error
 }
 
 type (
@@ -74,7 +74,7 @@ func newFakeManager() *fakeManager {
 		events:   make(chan simruntime.Event, 4),
 		frames:   make(chan simruntime.VideoFrame, 4),
 		started:  make(chan context.Context, 4),
-		shutdown: make(chan context.Context, 1),
+		shutdown: make(chan error, 1),
 	}
 }
 
@@ -147,5 +147,5 @@ func (m *fakeManager) WatchVideo(ctx context.Context, id string, fps int) (<-cha
 }
 
 func (m *fakeManager) Shutdown(ctx context.Context) {
-	m.shutdown <- ctx
+	m.shutdown <- ctx.Err()
 }

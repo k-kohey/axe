@@ -68,3 +68,70 @@ func listen(t *testing.T) net.Listener {
 	t.Cleanup(func() { _ = listener.Close() })
 	return listener
 }
+
+func TestShutdownEndsOpenRequests(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name string
+		open func(context.Context, *testing.T, serving)
+	}{
+		{"HTTP stream", func(ctx context.Context, t *testing.T, s serving) {
+			request(ctx, t, "GET", s.url+"/v1/sessions/session-1/events", "")
+		}},
+		{"gRPC stream", func(ctx context.Context, t *testing.T, s serving) {
+			if _, err := s.client.WatchEvents(ctx, &simulatorv1.WatchEventsRequest{SessionId: "session-1"}); err != nil {
+				t.Error(err)
+			}
+		}},
+		{"HTTP session that is being created", func(ctx context.Context, t *testing.T, s serving) {
+			request(ctx, t, "POST", s.url+"/v1/sessions", "{}")
+		}},
+		{"gRPC session that is being created", func(ctx context.Context, t *testing.T, s serving) {
+			go func() { _, _ = s.client.CreateSession(ctx, &simulatorv1.CreateSessionRequest{}) }()
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			manager := newFakeManager()
+			manager.block = true
+			s := startServing(t, manager)
+			tt.open(t.Context(), t, s)
+			requestCtx := receive(t, manager.started)
+
+			s.stop()
+			shutdownErr := receive(t, manager.shutdown)
+			if requestCtx.Err() == nil {
+				t.Error("the runtime shuts down while it still works on a request")
+			}
+			if shutdownErr != nil {
+				t.Errorf("no time is left to stop the simulators: %v", shutdownErr)
+			}
+			if err := receive(t, s.done); err != nil {
+				t.Errorf("Serve = %v", err)
+			}
+		})
+	}
+}
+
+func TestServeFailsWithOneOfItsServers(t *testing.T) {
+	t.Parallel()
+	for name, listenerOf := range map[string]func(serving) net.Listener{
+		"HTTP": func(s serving) net.Listener { return s.http },
+		"gRPC": func(s serving) net.Listener { return s.grpc },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			manager := newFakeManager()
+			s := startServing(t, manager)
+			_ = send(t, s.url, "GET", "/v1/health", "")
+			if _, err := s.client.Health(t.Context(), &simulatorv1.HealthRequest{}); err != nil {
+				t.Fatal(err)
+			}
+			_ = listenerOf(s).Close()
+			receive(t, manager.shutdown)
+			if err := receive(t, s.done); err == nil {
+				t.Error("Serve reports no error")
+			}
+		})
+	}
+}

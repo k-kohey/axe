@@ -2,11 +2,10 @@ package simulatorserver
 
 import (
 	"context"
-	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
-	"sync"
 	"time"
 
 	"github.com/k-kohey/axe/internal/simruntime"
@@ -14,38 +13,45 @@ import (
 	"google.golang.org/grpc"
 )
 
+const shutdownTimeout = 30 * time.Second
+
 // Serve offers the runtime over HTTP and gRPC until ctx ends or one of the servers fails, and then
-// shuts the runtime down.
+// shuts the runtime down. Open requests are canceled, since streams do not end by themselves.
 func Serve(ctx context.Context, httpListener, grpcListener net.Listener, runtime simruntime.Manager, version string) error {
-	ctx, stop := context.WithCancel(ctx)
-	defer stop()
-	grpcServer := grpc.NewServer()
+	// Waiting for the handlers lets a session that is being created clean up its simulator.
+	grpcServer := grpc.NewServer(grpc.WaitForHandlers(true))
 	simulatorv1.RegisterSimulatorServiceServer(grpcServer, NewGRPCServer(runtime, version))
+	requestsCtx, cancelRequests := context.WithCancel(context.Background())
+	defer cancelRequests()
 	httpServer := &http.Server{
 		Handler:           NewHTTPServer(runtime, version).Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
+		BaseContext:       func(net.Listener) context.Context { return requestsCtx },
 	}
 
-	var wg sync.WaitGroup
-	wg.Go(func() {
-		if err := grpcServer.Serve(grpcListener); err != nil {
-			slog.Error("gRPC server stopped", "err", err)
-			stop()
-		}
-	})
-	wg.Go(func() {
-		if err := httpServer.Serve(httpListener); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			slog.Error("HTTP server stopped", "err", err)
-			stop()
-		}
-	})
+	failed := make(chan error, 2)
+	go func() { failed <- fmt.Errorf("gRPC server: %w", grpcServer.Serve(grpcListener)) }()
+	go func() { failed <- fmt.Errorf("HTTP server: %w", httpServer.Serve(httpListener)) }()
+	var err error
+	select {
+	case <-ctx.Done():
+	case err = <-failed:
+	}
 
-	<-ctx.Done()
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	cancelRequests()
+	shutdownHTTP(httpServer)
+	grpcServer.Stop()
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
-	_ = httpServer.Shutdown(shutdownCtx)
-	grpcServer.GracefulStop()
 	runtime.Shutdown(shutdownCtx)
-	wg.Wait()
-	return nil
+	return err
+}
+
+func shutdownHTTP(server *http.Server) {
+	ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	defer cancel()
+	if err := server.Shutdown(ctx); err != nil {
+		slog.Warn("HTTP requests are still running", "err", err)
+		_ = server.Close()
+	}
 }

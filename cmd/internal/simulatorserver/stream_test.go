@@ -198,17 +198,23 @@ func TestStreamEndsWhenTheClientGoesAway(t *testing.T) {
 
 func openHTTP(path string) func(context.Context, *testing.T, *fakeManager) {
 	return func(ctx context.Context, t *testing.T, manager *fakeManager) {
-		req, err := http.NewRequestWithContext(ctx, "GET", serveHTTP(t, manager)+path, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		go func() {
-			if resp, err := http.DefaultClient.Do(req); err == nil {
-				<-ctx.Done()
-				_ = resp.Body.Close()
-			}
-		}()
+		request(ctx, t, "GET", serveHTTP(t, manager)+path, "")
 	}
+}
+
+// request sends a request in the background and stays connected until ctx ends.
+func request(ctx context.Context, t *testing.T, method, url, body string) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(ctx, method, url, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		if resp, err := http.DefaultClient.Do(req); err == nil {
+			<-ctx.Done()
+			_ = resp.Body.Close()
+		}
+	}()
 }
 
 func TestStreamOfAMissingSessionFails(t *testing.T) {
