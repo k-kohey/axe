@@ -188,6 +188,18 @@ func TestInteractiveFetchesOneSwiftUITreeAtATime(t *testing.T) {
 	}
 }
 
+func TestInteractiveExpandsAndCollapses(t *testing.T) {
+	ui := startTUI(t, &fakeLLDB{hierarchy: screen(t)})
+	ui.waitFor("UILabel")
+	ui.press("<down>", "<left>")
+	ui.waitFor("UIButton")
+	ui.expectNot("UILabel")
+	ui.press("<right>")
+	ui.waitFor("UILabel")
+	ui.press("<enter>")
+	ui.waitFor("Detail: App.Root")
+}
+
 func TestInteractiveShowsThatThereAreNoViews(t *testing.T) {
 	ui := startTUI(t, &fakeLLDB{hierarchy: makeBplistMap(nil, nil)})
 	ui.waitFor("no views")
@@ -275,6 +287,16 @@ func TestInteractiveSelectsWhatTheFilterPicks(t *testing.T) {
 			ui.waitFor(tt.want)
 		})
 	}
+	t.Run("view in a collapsed one", func(t *testing.T) {
+		ui := startTUI(t, &fakeLLDB{hierarchy: screen(t)}, func(b *browser) {
+			b.pick = func([]string) (string, error) { return "0x3", nil }
+		})
+		ui.waitFor("UIWindow")
+		ui.press("<left>", "f", "<enter>")
+		ui.waitFor("Detail: UILabel")
+		ui.press("<esc>")
+		ui.waitFor("UILabel")
+	})
 	t.Run("without fzf", func(t *testing.T) {
 		ui := startTUI(t, &fakeLLDB{hierarchy: screen(t)})
 		ui.waitFor("UIWindow")

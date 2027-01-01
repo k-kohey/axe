@@ -186,6 +186,11 @@ func (b *browser) handleTreeKey(event *tcell.EventKey) *tcell.EventKey {
 		}
 		b.showDetail(*view)
 		return nil
+	case tcell.KeyRight, tcell.KeyLeft:
+		if node := b.treeView.GetCurrentNode(); node != nil {
+			node.SetExpanded(event.Key() == tcell.KeyRight)
+		}
+		return nil
 	case tcell.KeyRune:
 		switch event.Rune() {
 		case 'q':
@@ -212,6 +217,9 @@ func (b *browser) filter() {
 			return
 		}
 		if target := findTreeNodeByAddress(root, address); target != nil {
+			for _, node := range b.treeView.GetPath(target) {
+				node.SetExpanded(true)
+			}
 			b.treeView.SetCurrentNode(target)
 		}
 	})
