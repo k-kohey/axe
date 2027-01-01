@@ -140,6 +140,50 @@ suite("PreviewManager", () => {
 		assert.deepStrictEqual(processes[0].commands(), [added("a")]);
 	});
 
+	suite("while the executable is being looked for", () => {
+		// This takes minutes when the user has to install axe first.
+		function createWaiting() {
+			const callers: ((path: string) => void)[] = [];
+			const created = createManager({
+				resolveExecutablePath: () =>
+					new Promise((resolve) => callers.push(resolve)),
+			});
+			const find = () => {
+				for (const resolve of callers) resolve("axe");
+			};
+			return { ...created, find };
+		}
+
+		test("more streams share the process", async () => {
+			const { add, find, processes } = createWaiting();
+			const streams = [add("a"), add("b")];
+			find();
+			await Promise.all(streams);
+			assert.strictEqual(processes.length, 1);
+			assert.deepStrictEqual(processes[0].commands(), [added("a"), added("b")]);
+		});
+
+		for (const stop of ["stopPreview", "dispose"] as const) {
+			test(`${stop} keeps the process from starting`, async () => {
+				const { manager, add, find, processes } = createWaiting();
+				const stream = add("a");
+				manager[stop]();
+				find();
+				await stream;
+				assert.strictEqual(processes.length, 0);
+			});
+		}
+
+		test("a removed stream does not start", async () => {
+			const { manager, add, find, processes } = createWaiting();
+			const streams = [add("a"), add("b")];
+			manager.removeStream("a");
+			find();
+			await Promise.all(streams);
+			assert.deepStrictEqual(processes[0].commands(), [added("b")]);
+		});
+	});
+
 	test("the process ends with the last stream", async () => {
 		const { manager, add, processes, seen } = createManager();
 		await add("a");

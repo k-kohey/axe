@@ -66,6 +66,7 @@ export interface PreviewManagerDeps {
 
 export class PreviewManager {
 	private process: AxeProcess | null = null;
+	private starting: Promise<void> | null = null;
 	private streams: Map<string, StreamInfo> = new Map();
 	private outputChannel: OutputChannel;
 	private statusBar: StatusBarLike;
@@ -101,15 +102,7 @@ export class PreviewManager {
 			return;
 		}
 
-		if (!this.process) {
-			await this.spawnProcess();
-		}
-
-		this.streams.set(streamId, { file, deviceType, runtime });
-		this.sendCommand({ streamId, addStream: { file, deviceType, runtime } });
-
-		const fileName = path.basename(file);
-		this.statusBar.showRunning(fileName);
+		await this.openStream(streamId, { file, deviceType, runtime });
 	}
 
 	/** Remove a preview stream. Stops the process when the last stream is removed. */
@@ -142,17 +135,33 @@ export class PreviewManager {
 		}
 		this.streams.clear();
 
-		// Ensure process is running.
-		if (!this.process) {
-			await this.spawnProcess();
+		await this.openStream(streamId, { file, deviceType, runtime });
+	}
+
+	private async openStream(streamId: string, info: StreamInfo): Promise<void> {
+		this.streams.set(streamId, info);
+		try {
+			await this.ensureProcess();
+		} catch (err) {
+			this.streams.delete(streamId);
+			throw err;
 		}
+		// The user can remove the stream while the process starts.
+		if (!this.streams.has(streamId)) {
+			return;
+		}
+		this.sendCommand({ streamId, addStream: info });
+		this.statusBar.showRunning(path.basename(info.file));
+	}
 
-		// Add the new stream.
-		this.streams.set(streamId, { file, deviceType, runtime });
-		this.sendCommand({ streamId, addStream: { file, deviceType, runtime } });
-
-		const fileName = path.basename(file);
-		this.statusBar.showRunning(fileName);
+	private async ensureProcess(): Promise<void> {
+		if (this.process) {
+			return;
+		}
+		this.starting ??= this.spawnProcess().finally(() => {
+			this.starting = null;
+		});
+		await this.starting;
 	}
 
 	/** Send a nextPreview command for a specific stream. */
@@ -167,12 +176,12 @@ export class PreviewManager {
 
 	/** Stop the axe process and clear all streams. */
 	stopPreview(): void {
+		this.streams.clear();
 		const proc = this.process;
 		if (!proc) {
 			return;
 		}
 		this.process = null;
-		this.streams.clear();
 		this.statusBar.hide();
 		this.onPreviewStop?.();
 
@@ -236,6 +245,9 @@ export class PreviewManager {
 		const executablePath = this.resolveExecutablePath
 			? await this.resolveExecutablePath()
 			: config.executablePath;
+		if (this.streams.size === 0) {
+			return; // Everything was closed in the meantime.
+		}
 		const args = buildArgs(config);
 		const cwd = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
 
