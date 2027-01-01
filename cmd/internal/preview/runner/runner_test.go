@@ -192,7 +192,22 @@ func TestFileCopy_CopyDir(t *testing.T) {
 	}
 }
 
+// clearGitEnv keeps git away from the repository of axe: a hook and git rebase --exec set GIT_DIR,
+// which wins over the directory that git runs in.
+func clearGitEnv(t *testing.T) {
+	t.Helper()
+	for _, variable := range os.Environ() {
+		if name, _, _ := strings.Cut(variable, "="); strings.HasPrefix(name, "GIT_") {
+			t.Setenv(name, "") // restores it after the test
+			if err := os.Unsetenv(name); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
 func TestSourceList(t *testing.T) {
+	clearGitEnv(t)
 	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
 	repo := t.TempDir()
 	git := func(args ...string) {
