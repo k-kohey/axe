@@ -37,6 +37,7 @@ type serveFixture struct {
 	t        *testing.T
 	dir      string
 	source   string
+	other    string // has the same previews for FugaView
 	runtime  *fakeSimRuntimeManager
 	build    *stepBuildRunner
 	swift    *codeKeepingToolchain
@@ -98,6 +99,7 @@ func newServeFixture(t *testing.T, configure func(*serveFixture)) *serveFixture 
 	nothing := func(context.Context) error { return nil }
 	f := &serveFixture{
 		t: t, dir: dir, source: writeFixtureFile(t, dir, "HogeView.swift", serveTestSource),
+		other:   writeFixtureFile(t, dir, "FugaView.swift", strings.ReplaceAll(serveTestSource, "Hoge", "Fuga")),
 		runtime: newFakeSimRuntimeManager(),
 		build: &stepBuildRunner{
 			fakeBuildRunner: fakeBuildRunner{fetchOutput: []byte(testModuleSettings)}, onFetch: nothing, onBuild: nothing,
@@ -173,6 +175,18 @@ func (f *serveFixture) send(streamID, command string) {
 func (f *serveFixture) add(streamID, file string) {
 	f.t.Helper()
 	f.send(streamID, fmt.Sprintf(`"addStream":{"file":%q,"deviceType":"iPhone-16-Pro","runtime":"iOS-18-2"}`, file))
+}
+
+// edit replaces text in the source, as an editor does.
+func (f *serveFixture) edit(text, by string) {
+	f.t.Helper()
+	code, err := os.ReadFile(f.source)
+	if err != nil || !bytes.Contains(code, []byte(text)) {
+		f.t.Fatalf("%q is not in %s, %v", text, code, err)
+	}
+	if err := os.WriteFile(f.source, bytes.Replace(code, []byte(text), []byte(by), 1), 0o644); err != nil {
+		f.t.Fatal(err)
+	}
 }
 
 // wait returns the first event that matches.
@@ -298,12 +312,33 @@ func TestServe_Commands(t *testing.T) {
 			f.shows(".padding(7)")
 		},
 		"an edit of the file": func(_ *testing.T, f *serveFixture) {
-			writeFixtureFile(f.t, f.dir, "HogeView.swift", strings.Replace(serveTestSource, "HogeView() }", "HogeView().opacity(0.5) }", 1))
+			f.edit("HogeView() }", "HogeView().opacity(0.5) }")
 			f.shows(".opacity(0.5)")
 		},
-		"another file": func(_ *testing.T, f *serveFixture) {
-			f.send("a", fmt.Sprintf(`"switchFile":{"file":%q}`, writeFixtureFile(f.t, f.dir, "FugaView.swift", strings.ReplaceAll(serveTestSource, "Hoge", "Fuga"))))
+		"next preview after an edit has added one": func(_ *testing.T, f *serveFixture) {
+			f.edit("HogeView() }", "HogeView().opacity(0.5) }\n#Preview { HogeView().blur(3) }")
+			f.shows(".opacity(0.5)")
+			f.send("a", `"nextPreview":{}`)
+			f.shows(".blur(3)")
+		},
+		"an edit that removes the shown preview": func(_ *testing.T, f *serveFixture) {
+			f.send("a", `"nextPreview":{}`)
+			f.shows(".padding(7)")
+			f.edit("#Preview { HogeView().padding(7) }\n", "")
+			f.shows("HogeView()")
+		},
+		"another file": func(t *testing.T, f *serveFixture) {
+			before := len(f.phases("a"))
+			f.send("a", fmt.Sprintf(`"switchFile":{"file":%q}`, f.other))
 			f.shows("FugaView()")
+			f.send("a", `"nextPreview":{}`)
+			f.shows("FugaView().padding(7)")
+			f.source = f.other
+			f.edit(".padding(7)", ".padding(8)")
+			f.shows("FugaView().padding(8)")
+			if got := f.phases("a")[before:]; slices.Contains(got, "building") {
+				t.Errorf("phases = %q, want no build for code that the app has", got)
+			}
 		},
 		"rebuild": func(t *testing.T, f *serveFixture) {
 			built := make(chan struct{})
