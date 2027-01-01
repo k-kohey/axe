@@ -530,6 +530,39 @@ func TestGarbageCollect(t *testing.T) {
 	}
 }
 
+func TestGarbageCollect_DeletingFails(t *testing.T) {
+	t.Parallel()
+	simctl := newFakeSimctl(t, device("A", stateShutdown))
+	writeLastUsed(t, simctl.setPath, "A", 15*24*time.Hour)
+	pool := NewDevicePool(simctl, simctl.setPath, nil)
+
+	simctl.fail["Delete"] = true
+	pool.GarbageCollect(t.Context())
+	wantLocked(t, simctl.setPath, map[string]bool{"A": false})
+
+	// The next run tries again.
+	simctl.fail["Delete"] = false
+	pool.GarbageCollect(t.Context())
+	simctl.wantStates(t, map[string]string{})
+}
+
+func TestGarbageCollect_UsedInTheMeantime(t *testing.T) {
+	t.Parallel()
+	simctl := newFakeSimctl(t, device("A", stateShutdown), device("B", stateShutdown))
+	for _, udid := range []string{"A", "B"} {
+		writeLastUsed(t, simctl.setPath, udid, 15*24*time.Hour)
+	}
+	// Deleting takes a while, in which another process uses the other device.
+	simctl.after = map[string]func(string){"Delete": func(string) {
+		writeLastUsed(t, simctl.setPath, simctl.devices[0].UDID, 0)
+	}}
+	NewDevicePool(simctl, simctl.setPath, nil).GarbageCollect(t.Context())
+	if len(simctl.devices) != 1 {
+		t.Errorf("simulators = %v, want the one that was used", simctl.devices)
+	}
+	wantLocked(t, simctl.setPath, map[string]bool{"A": false, "B": false})
+}
+
 // Oneshot and watch take the device by its UDID.
 func TestGarbageCollect_AfterAcquireUDID(t *testing.T) {
 	t.Parallel()

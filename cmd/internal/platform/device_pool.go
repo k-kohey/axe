@@ -350,44 +350,70 @@ func (p *DevicePool) GarbageCollect(ctx context.Context) {
 		return
 	}
 
-	now := time.Now()
-	for _, d := range devices {
-		meta, err := p.readMetaFile(d.UDID)
-		if err != nil {
-			continue // No meta file → skip (can't determine age)
-		}
-
-		if now.Sub(meta.LastUsed) > gcMaxAge {
-			// Hold the device's lock while deleting it, so a device in use by
-			// another process (or by a single session in this one) is left alone.
-			if err := p.locks.Lock(d.UDID); err != nil {
-				slog.Debug("Skipping GC of locked device", "udid", d.UDID, "err", err)
-				continue
-			}
-			// The device may have been used and released since the first read.
-			if meta, err = p.readMetaFile(d.UDID); err != nil || now.Sub(meta.LastUsed) <= gcMaxAge {
-				p.locks.Unlock(d.UDID)
-				continue
-			}
-			slog.Info("Garbage collecting expired device", "udid", d.UDID, "name", d.Name, "lastUsed", meta.LastUsed)
-			delCtx, delCancel := context.WithTimeout(ctx, simctlTimeout)
-			if err := p.simctl.Delete(delCtx, d.UDID, p.deviceSetPath); err != nil {
-				slog.Warn("Failed to delete expired device", "udid", d.UDID, "err", err)
-			}
-			delCancel()
-			// Clean up meta and lock files (best-effort, errors are non-fatal).
-			if err := os.Remove(filepath.Join(p.deviceSetPath, d.UDID+".meta.json")); err != nil && !os.IsNotExist(err) {
-				slog.Debug("Failed to remove meta file during GC", "udid", d.UDID, "err", err)
-			}
-			if err := p.leases.revoke(d.UDID); err != nil {
-				slog.Debug("Failed to clean up during GC", "udid", d.UDID, "err", err)
-			}
-			// Removed while the flock is still held. A process that opened the
-			// file before this can only lock it for a device that no longer exists.
-			p.locks.remove(d.UDID)
-			p.locks.Unlock(d.UDID)
+	expired := slices.DeleteFunc(devices, func(d simDevice) bool { return !p.isExpired(d.UDID) })
+	for _, d := range expired {
+		if err := p.deleteExpired(ctx, d); err != nil {
+			slog.Warn("Failed to delete expired device", "udid", d.UDID, "name", d.Name, "err", err)
 		}
 	}
+}
+
+// isExpired is false for a device without a readable meta file, whose age is unknown.
+func (p *DevicePool) isExpired(udid string) bool {
+	meta, err := p.readMetaFile(udid)
+	return err == nil && time.Since(meta.LastUsed) > gcMaxAge
+}
+
+func (p *DevicePool) deleteExpired(ctx context.Context, d simDevice) error {
+	if err := p.locks.Lock(d.UDID); err != nil {
+		slog.Debug("Skipping GC of locked device", "udid", d.UDID, "err", err)
+		return nil
+	}
+	defer p.locks.Unlock(d.UDID)
+	// The device may have been used and released since it was found to be expired.
+	if !p.isExpired(d.UDID) {
+		return nil
+	}
+	slog.Info("Garbage collecting expired device", "udid", d.UDID, "name", d.Name)
+	return p.delete(ctx, d.UDID)
+}
+
+// deleteUnused deletes a device and shuts it down before, if necessary. It fails if the
+// device is in use.
+func (p *DevicePool) deleteUnused(ctx context.Context, d simDevice) error {
+	if err := p.locks.Lock(d.UDID); err != nil {
+		return err
+	}
+	defer p.locks.Unlock(d.UDID)
+	if _, isIdle := p.leases.expiry(d.UDID); isIdle || d.State != stateShutdown {
+		if err := p.shutdown(ctx, d.UDID); err != nil {
+			return err
+		}
+	}
+	return p.delete(ctx, d.UDID)
+}
+
+// delete deletes a locked device and what axe has recorded about it.
+func (p *DevicePool) delete(ctx context.Context, udid string) error {
+	ctx, cancel := context.WithTimeout(ctx, simctlTimeout)
+	defer cancel()
+	if err := p.simctl.Delete(ctx, udid, p.deviceSetPath); err != nil {
+		return err // without the meta file, GarbageCollect would never try again
+	}
+	if err := os.Remove(p.metaPath(udid)); err != nil && !os.IsNotExist(err) {
+		slog.Debug("Failed to remove meta file", "udid", udid, "err", err)
+	}
+	if err := p.leases.revoke(udid); err != nil {
+		slog.Debug("Failed to remove lease", "udid", udid, "err", err)
+	}
+	// Removed while the flock is still held. A process that opened the
+	// file before this can only lock it for a device that no longer exists.
+	p.locks.remove(udid)
+	return nil
+}
+
+func (p *DevicePool) metaPath(udid string) string {
+	return filepath.Join(p.deviceSetPath, udid+".meta.json")
 }
 
 // writeMetaFile writes or updates the meta file for a device.
@@ -398,7 +424,7 @@ func (p *DevicePool) writeMetaFile(udid string) {
 		slog.Debug("Failed to marshal meta", "udid", udid, "err", err)
 		return
 	}
-	metaPath := filepath.Join(p.deviceSetPath, udid+".meta.json")
+	metaPath := p.metaPath(udid)
 	if err := os.MkdirAll(filepath.Dir(metaPath), 0o755); err != nil {
 		slog.Debug("Failed to create meta dir", "err", err)
 		return
@@ -410,8 +436,7 @@ func (p *DevicePool) writeMetaFile(udid string) {
 
 // readMetaFile reads the meta file for a device.
 func (p *DevicePool) readMetaFile(udid string) (deviceMeta, error) {
-	metaPath := filepath.Join(p.deviceSetPath, udid+".meta.json")
-	data, err := os.ReadFile(metaPath)
+	data, err := os.ReadFile(p.metaPath(udid))
 	if err != nil {
 		return deviceMeta{}, err
 	}

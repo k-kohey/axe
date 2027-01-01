@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -203,7 +204,6 @@ func Remove(simctl SimctlRunner, udid string, store *ConfigStore) error {
 		return err
 	}
 
-	// Check if the device exists and its state.
 	listCtx, listCancel := simctlContext()
 	defer listCancel()
 	devices, err := simctl.ListDevices(listCtx, deviceSetPath)
@@ -211,26 +211,15 @@ func Remove(simctl SimctlRunner, udid string, store *ConfigStore) error {
 		return fmt.Errorf("listing devices: %w", err)
 	}
 
-	var found *simDevice
-	for _, d := range devices {
-		if d.UDID == udid {
-			found = &d
-			break
-		}
-	}
-	if found == nil {
+	i := slices.IndexFunc(devices, func(d simDevice) bool { return d.UDID == udid })
+	if i < 0 {
 		return fmt.Errorf("simulator %s not found in axe device set", udid)
 	}
 	deleteCtx, deleteCancel := simctlContext()
 	defer deleteCancel()
-	if found.State != stateShutdown {
-		// A device that was left running for the next preview may go. One in use may not.
-		if err := NewDevicePool(simctl, deviceSetPath, nil).stopUnused(deleteCtx, udid, true); err != nil {
-			return fmt.Errorf("cannot shut down simulator %s (%s): %w", udid, found.Name, err)
-		}
-	}
-	if err := simctl.Delete(deleteCtx, udid, deviceSetPath); err != nil {
-		return err
+	// A device that was left running for the next preview may go. One in use may not.
+	if err := NewDevicePool(simctl, deviceSetPath, nil).deleteUnused(deleteCtx, devices[i]); err != nil {
+		return fmt.Errorf("cannot remove simulator %s (%s): %w", udid, devices[i].Name, err)
 	}
 
 	// Clear default if this was the default.

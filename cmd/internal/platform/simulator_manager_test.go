@@ -2,6 +2,7 @@ package platform
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -170,6 +171,7 @@ func TestRemove(t *testing.T) {
 		{name: "default", state: stateShutdown, defaultUDID: "A"},
 		{name: "left running", state: stateBooted},
 		{name: "in use", state: stateBooted, locked: true, defaultUDID: "A", wantErr: true, wantDefault: "A"},
+		{name: "in use, but not booted yet", state: stateShutdown, locked: true, wantErr: true},
 		{name: "deleting fails", state: stateShutdown, fail: "Delete", defaultUDID: "A", wantErr: true, wantDefault: "A"},
 		{name: "shutdown fails", state: stateBooted, fail: "Shutdown", wantErr: true},
 		{name: "list fails", state: stateShutdown, fail: "ListDevices", wantErr: true},
@@ -194,6 +196,18 @@ func TestRemove(t *testing.T) {
 			wantDefault(t, store, tt.wantDefault)
 			wantLocked(t, simctl.setPath, map[string]bool{"A": tt.locked})
 		})
+	}
+}
+
+func TestRemove_LeavesNoFiles(t *testing.T) {
+	simctl := newFakeSimctlInHome(t, device("A", stateBooted))
+	grantLease(t, simctl.setPath, "A", idleTime)
+	writeLastUsed(t, simctl.setPath, "A", 0)
+	if err := Remove(simctl, "A", newTestStore(t, "")); err != nil {
+		t.Fatal(err)
+	}
+	if left, err := os.ReadDir(simctl.setPath); err != nil || len(left) != 0 {
+		t.Errorf("left behind: %v, %v", left, err)
 	}
 }
 
