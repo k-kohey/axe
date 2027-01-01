@@ -91,6 +91,20 @@ func TestEndsTheWholeGroup(t *testing.T) {
 	}
 }
 
+func TestKillProcess_LeaderHasEnded(t *testing.T) {
+	t.Parallel()
+	cmd := procgroup.Command(t.Context(), "sh", "-c", "(echo ready; exec sleep 300) &")
+	waitForAll := start(t, cmd)
+	if err := cmd.Wait(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := procgroup.KillProcess(cmd.Process); err != nil {
+		t.Fatal(err)
+	}
+	waitForAll()
+}
+
 func TestSignalProcess_ReportsThatItHasEnded(t *testing.T) {
 	t.Parallel()
 	cmd := procgroup.Command(t.Context(), "true")
