@@ -3,238 +3,200 @@ package analysis
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
 
 func TestFindPreinstalledBinaryInDir(t *testing.T) {
 	t.Parallel()
-
-	t.Run("returns empty when binary does not exist", func(t *testing.T) {
-		t.Parallel()
-		dir := t.TempDir()
-		if got := findPreinstalledBinaryInDir(dir, "axe-parser"); got != "" {
-			t.Errorf("expected empty string, got %q", got)
-		}
-	})
-
-	t.Run("returns path when executable binary exists", func(t *testing.T) {
-		t.Parallel()
-		dir := t.TempDir()
-		bin := filepath.Join(dir, "axe-parser")
-		if err := os.WriteFile(bin, []byte("#!/bin/sh\n"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if got := findPreinstalledBinaryInDir(dir, "axe-parser"); got != bin {
-			t.Errorf("expected %q, got %q", bin, got)
-		}
-	})
-
-	t.Run("returns empty when path is a directory", func(t *testing.T) {
-		t.Parallel()
-		dir := t.TempDir()
-		if err := os.Mkdir(filepath.Join(dir, "axe-parser"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if got := findPreinstalledBinaryInDir(dir, "axe-parser"); got != "" {
-			t.Errorf("expected empty string for directory, got %q", got)
-		}
-	})
-
-	t.Run("returns empty when file is not executable", func(t *testing.T) {
-		t.Parallel()
-		dir := t.TempDir()
-		if err := os.WriteFile(filepath.Join(dir, "axe-parser"), []byte("data"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if got := findPreinstalledBinaryInDir(dir, "axe-parser"); got != "" {
-			t.Errorf("expected empty string for non-executable, got %q", got)
-		}
-	})
-}
-
-func TestResolveSwiftBinary_DevUsesPreinstalled(t *testing.T) {
-	t.Parallel()
-
 	dir := t.TempDir()
-	bin := filepath.Join(dir, "axe-parser")
-	if err := os.WriteFile(bin, []byte("#!/bin/sh\n"), 0o755); err != nil {
+	if err := os.Mkdir(filepath.Join(dir, "directory"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-
-	// Dev build should find sibling binary without any version marker
-	if got := findPreinstalledBinaryInDir(dir, "axe-parser"); got != bin {
-		t.Errorf("expected %q, got %q", bin, got)
+	for name, mode := range map[string]os.FileMode{"axe-parser": 0o755, "data": 0o644} {
+		if err := os.WriteFile(filepath.Join(dir, name), nil, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for product, want := range map[string]string{
+		"axe-parser": filepath.Join(dir, "axe-parser"),
+		"data":       "", // not executable
+		"directory":  "",
+		"missing":    "",
+	} {
+		if got := findPreinstalledBinaryInDir(dir, product); got != want {
+			t.Errorf("%s: got %q, want %q", product, got, want)
+		}
 	}
 }
 
 func TestParseChecksumFor(t *testing.T) {
 	t.Parallel()
-
-	checksums := "abc123def456  axe-parser-darwin-arm64\n" +
-		"789abc012def  axe-parser-darwin-amd64\n" +
-		"111222333444  axe-index-reader-darwin-arm64\n"
-
-	t.Run("finds matching binary", func(t *testing.T) {
-		t.Parallel()
-		got, err := parseChecksumFor(strings.NewReader(checksums), "axe-parser-darwin-arm64")
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
+	const checksums = "\nmalformed-line\n" +
+		"abc123  axe-parser-darwin-arm64\n" +
+		"def456  axe-parser-darwin-amd64\n"
+	for name, want := range map[string]string{"axe-parser-darwin-arm64": "abc123", "axe-parser-darwin-amd64": "def456"} {
+		if got, err := parseChecksumFor(strings.NewReader(checksums), name); err != nil || got != want {
+			t.Errorf("checksum of %s = %q, %v, want %q", name, got, err, want)
 		}
-		if got != "abc123def456" {
-			t.Errorf("expected abc123def456, got %q", got)
+	}
+	for _, name := range []string{"axe-parser", "malformed-line"} {
+		if got, err := parseChecksumFor(strings.NewReader(checksums), name); err == nil {
+			t.Errorf("checksum of %s = %q, want an error", name, got)
 		}
-	})
-
-	t.Run("returns error for missing binary", func(t *testing.T) {
-		t.Parallel()
-		_, err := parseChecksumFor(strings.NewReader(checksums), "axe-nonexistent-darwin-arm64")
-		if err == nil {
-			t.Fatal("expected error for missing binary")
-		}
-	})
-
-	t.Run("handles empty input", func(t *testing.T) {
-		t.Parallel()
-		_, err := parseChecksumFor(strings.NewReader(""), "axe-parser-darwin-arm64")
-		if err == nil {
-			t.Fatal("expected error for empty checksums")
-		}
-	})
-
-	t.Run("ignores blank lines", func(t *testing.T) {
-		t.Parallel()
-		input := "\n\nabc123  target-binary\n\n"
-		got, err := parseChecksumFor(strings.NewReader(input), "target-binary")
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if got != "abc123" {
-			t.Errorf("expected abc123, got %q", got)
-		}
-	})
-
-	t.Run("ignores malformed lines", func(t *testing.T) {
-		t.Parallel()
-		input := "malformed-line\nabc123  target-binary\n"
-		got, err := parseChecksumFor(strings.NewReader(input), "target-binary")
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if got != "abc123" {
-			t.Errorf("expected abc123, got %q", got)
-		}
-	})
+	}
 }
 
-func TestVerifyCachedBinaryHash(t *testing.T) {
-	t.Parallel()
+// No release belongs to such a build. It must not even ask GitHub.
+func TestDownloadSwiftBinary_WithoutRelease(t *testing.T) {
+	version := Version
+	t.Cleanup(func() { Version = version })
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:1")
+	for _, Version = range []string{"", "dev"} {
+		if path, err := downloadSwiftBinary("axe-parser"); err == nil || !strings.Contains(err.Error(), "no release") {
+			t.Errorf("version %q: downloadSwiftBinary() = %q, %v, want that there is no release", Version, path, err)
+		}
+	}
+}
 
+// fakeRelease serves files as a release does. It answers with the status that a path has in
+// status, if any.
+type fakeRelease struct {
+	files    map[string]string
+	status   map[string]int
+	requests int
+}
+
+func (r *fakeRelease) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	r.requests++
+	name := filepath.Base(req.URL.Path)
+	content, ok := r.files[name]
+	switch {
+	case r.status[name] != 0:
+		http.Error(w, "broken", r.status[name])
+	case !ok:
+		http.NotFound(w, req)
+	default:
+		_, _ = w.Write([]byte(content))
+	}
+}
+
+func sha(content string) string {
+	hash := sha256.Sum256([]byte(content))
+	return hex.EncodeToString(hash[:])
+}
+
+var releaseBinary = "axe-parser-darwin-" + runtime.GOARCH
+
+func TestDownloadReleaseBinary(t *testing.T) {
+	t.Parallel()
+	const binary = "#!/bin/sh\n"
+	good := sha(binary) + "  " + releaseBinary + "\n"
+	tests := []struct {
+		name    string
+		release fakeRelease
+		wantErr bool
+	}{
+		{name: "verified", release: fakeRelease{files: map[string]string{releaseBinary: binary, "checksums.txt": good}}},
+		{name: "release from before there were checksums", release: fakeRelease{files: map[string]string{releaseBinary: binary}}},
+		{name: "no release", wantErr: true},
+		{name: "other content", release: fakeRelease{files: map[string]string{releaseBinary: "evil", "checksums.txt": good}}, wantErr: true},
+		{name: "checksum missing", release: fakeRelease{files: map[string]string{releaseBinary: binary, "checksums.txt": "\n"}}, wantErr: true},
+		{
+			name: "checksums unavailable", wantErr: true,
+			release: fakeRelease{
+				files:  map[string]string{releaseBinary: binary, "checksums.txt": good},
+				status: map[string]int{"checksums.txt": http.StatusServiceUnavailable},
+			},
+		},
+		{
+			name: "binary unavailable", wantErr: true,
+			release: fakeRelease{
+				files:  map[string]string{releaseBinary: binary, "checksums.txt": sha("broken\n") + "  " + releaseBinary + "\n"},
+				status: map[string]int{releaseBinary: http.StatusServiceUnavailable},
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			server := httptest.NewServer(&tt.release)
+			defer server.Close()
+			dir := filepath.Join(t.TempDir(), "releases", "v1.0.0")
+			path, err := downloadReleaseBinary("axe-parser", server.URL, dir)
+			if tt.wantErr {
+				if err == nil {
+					t.Errorf("downloadReleaseBinary() = %q, want an error", path)
+				}
+				if left, _ := filepath.Glob(filepath.Join(dir, "*")); left != nil {
+					t.Errorf("files left behind: %q", left)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if content, err := os.ReadFile(path); err != nil || string(content) != binary {
+				t.Errorf("binary = %q, %v, want %q", content, err, binary)
+			}
+			if findPreinstalledBinaryInDir(dir, "axe-parser") != path {
+				t.Errorf("%s is no executable", path)
+			}
+		})
+	}
+}
+
+func TestDownloadReleaseBinary_Cache(t *testing.T) {
+	t.Parallel()
+	const binary = "#!/bin/sh\n"
+	release := &fakeRelease{files: map[string]string{releaseBinary: binary, "checksums.txt": sha(binary) + "  " + releaseBinary + "\n"}}
+	server := httptest.NewServer(release)
+	defer server.Close()
 	dir := t.TempDir()
-	binPath := filepath.Join(dir, "axe-parser")
-	binData := []byte("cached-binary")
-	if err := os.WriteFile(binPath, binData, 0o755); err != nil {
+	download := func(state string, wantRequests int) string {
+		t.Helper()
+		release.requests = 0
+		path, err := downloadReleaseBinary("axe-parser", server.URL, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if release.requests != wantRequests {
+			t.Errorf("%s: %d requests, want %d", state, release.requests, wantRequests)
+		}
+		if content, err := os.ReadFile(path); err != nil || string(content) != binary {
+			t.Errorf("%s: binary = %q, %v, want %q", state, content, err, binary)
+		}
+		return path
+	}
+
+	path := download("empty cache", 2)
+	download("cached", 0)
+	change := func(path, content string, mode os.FileMode) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(content), mode); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(path, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	change(path, "evil", 0o755)
+	download("changed binary", 2)
+	change(checksumSidecarPath(path), "", 0o600)
+	download("empty checksum", 2)
+	if err := os.Remove(checksumSidecarPath(path)); err != nil {
 		t.Fatal(err)
 	}
-	hash := sha256.Sum256(binData)
-	hashHex := hex.EncodeToString(hash[:])
+	download("no checksum", 2)
+	change(path, binary, 0o644)
+	download("not executable", 2)
 
-	t.Run("matches sidecar hash", func(t *testing.T) {
-		if err := os.WriteFile(checksumSidecarPath(binPath), []byte(hashHex+"\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		ok, err := verifyCachedBinaryHash(binPath)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if !ok {
-			t.Fatal("expected hash match")
-		}
-	})
-
-	t.Run("detects mismatch", func(t *testing.T) {
-		if err := os.WriteFile(checksumSidecarPath(binPath), []byte("deadbeef\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		ok, err := verifyCachedBinaryHash(binPath)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if ok {
-			t.Fatal("expected hash mismatch")
-		}
-	})
-
-	t.Run("errors when sidecar missing", func(t *testing.T) {
-		_ = os.Remove(checksumSidecarPath(binPath))
-		if _, err := verifyCachedBinaryHash(binPath); err == nil {
-			t.Fatal("expected error when sidecar is missing")
-		}
-	})
-}
-
-// TestDownloadSwiftBinary is not parallel because it mutates the global Version variable.
-func TestDownloadSwiftBinary(t *testing.T) {
-	origVersion := Version
-	defer func() { Version = origVersion }()
-
-	t.Run("skips download for dev version", func(t *testing.T) {
-		Version = "dev"
-		_, err := downloadSwiftBinary("axe-parser")
-		if err == nil {
-			t.Fatal("expected error for dev version")
-		}
-	})
-
-	t.Run("skips download for empty version", func(t *testing.T) {
-		Version = ""
-		_, err := downloadSwiftBinary("axe-parser")
-		if err == nil {
-			t.Fatal("expected error for empty version")
-		}
-	})
-
-	t.Run("returns cached binary without network access", func(t *testing.T) {
-		version := fmt.Sprintf("v0.0.0-test-%d", os.Getpid())
-		Version = version
-
-		cacheDir := t.TempDir()
-		t.Setenv("HOME", cacheDir)
-
-		// os.UserCacheDir() returns $HOME/Library/Caches on macOS
-		binDir := filepath.Join(cacheDir, "Library", "Caches", "axe", "swift-analysis", "releases", version)
-		if err := os.MkdirAll(binDir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		binPath := filepath.Join(binDir, "axe-parser")
-		if err := os.WriteFile(binPath, []byte("cached-binary"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		hash := sha256.Sum256([]byte("cached-binary"))
-		hashHex := hex.EncodeToString(hash[:])
-		if err := os.WriteFile(checksumSidecarPath(binPath), []byte(hashHex+"\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-
-		got, err := downloadSwiftBinary("axe-parser")
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if got != binPath {
-			t.Errorf("expected %q, got %q", binPath, got)
-		}
-	})
-
-	t.Run("returns error for non-existent release", func(t *testing.T) {
-		Version = "v99.99.99"
-		t.Setenv("HOME", t.TempDir())
-
-		_, err := downloadSwiftBinary("axe-parser")
-		if err == nil {
-			t.Fatal("expected error for non-existent release")
-		}
-	})
+	server.Close()
+	download("offline", 0)
 }
