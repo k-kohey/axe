@@ -71,6 +71,7 @@ func Start(ctx context.Context, udid, deviceSetPath string) (*Companion, error) 
 	port, err := waitForPort(ctx, stdout)
 	if err != nil {
 		_ = procgroup.KillProcess(cmd.Process)
+		_ = cmd.Wait()
 		return nil, err
 	}
 	c := &Companion{

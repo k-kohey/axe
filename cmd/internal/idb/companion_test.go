@@ -100,16 +100,18 @@ func TestStart_Fails(t *testing.T) {
 		}
 	})
 	t.Run("ends without a port", func(t *testing.T) {
-		fakeIDBCompanion(t, "echo 'no such device'; exit 1")
+		_, pid := fakeIDBCompanion(t, "started; echo 'no such device'; exit 1")
 		if _, err := Start(t.Context(), "ABCD-1234", ""); err == nil {
 			t.Error("no error")
 		}
+		wantGone(t, pid())
 	})
 	t.Run("goes on without a port", func(t *testing.T) {
-		fakeIDBCompanion(t, "exec sleep 60 >&-")
+		_, pid := fakeIDBCompanion(t, "started; exec sleep 60 >&-")
 		if _, err := Start(t.Context(), "ABCD-1234", ""); err == nil {
 			t.Error("no error")
 		}
+		wantGone(t, pid())
 	})
 	t.Run("canceled", func(t *testing.T) {
 		_, pid := fakeIDBCompanion(t, "started; exec sleep 60")
@@ -122,6 +124,7 @@ func TestStart_Fails(t *testing.T) {
 		if _, err := Start(ctx, "ABCD-1234", ""); !errors.Is(err, context.Canceled) {
 			t.Errorf("error = %v, want %v", err, context.Canceled)
 		}
+		wantGone(t, pid())
 	})
 }
 
