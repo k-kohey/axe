@@ -369,7 +369,7 @@ func TestXcodebuildArguments(t *testing.T) {
 			if !slices.Equal(r.fetchArgs, fetch) {
 				t.Errorf("command for the settings = %q, want %q", r.fetchArgs, fetch)
 			}
-			build := slices.Concat([]string{"xcodebuild", "build"}, tt.want, []string{
+			build := slices.Concat([]string{"xcodebuild", "build", "-quiet"}, tt.want, []string{
 				"-destination", "generic/platform=iOS Simulator",
 				"-derivedDataPath", dirs.Build,
 				"ARCHS=arm64",
@@ -489,6 +489,41 @@ func TestPrepare_BuildError(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "xcodebuild build failed") {
 		t.Errorf("error = %q, want to contain build failure message", err.Error())
+	}
+}
+
+// interruptedRunner is xcodebuild while the user stops axe.
+type interruptedRunner struct{ interrupt func() }
+
+func (r interruptedRunner) FetchBuildSettings(context.Context, []string) ([]byte, error) {
+	r.interrupt()
+	return []byte("half of the output"), errors.New("signal: killed")
+}
+
+func (r interruptedRunner) Build(ctx context.Context, args []string) ([]byte, error) {
+	return r.FetchBuildSettings(ctx, args)
+}
+
+// An interrupt is no failure of xcodebuild, whose output would only hide that.
+func TestInterrupted(t *testing.T) {
+	t.Parallel()
+	pc := ProjectConfig{Project: "/tmp/TestProject.xcodeproj", Scheme: "TestScheme"}
+	for name, run := range map[string]func(context.Context, Runner) error{
+		"settings": func(ctx context.Context, r Runner) error {
+			_, err := FetchSettings(ctx, pc, ProjectDirs{}, r)
+			return err
+		},
+		"build": func(ctx context.Context, r Runner) error {
+			return Run(ctx, pc, ProjectDirs{Build: t.TempDir()}, r)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithCancel(t.Context())
+			if err := run(ctx, interruptedRunner{cancel}); err != context.Canceled { //nolint:errorlint // nothing may be added
+				t.Errorf("error = %v, want %v", err, context.Canceled)
+			}
+		})
 	}
 }
 
