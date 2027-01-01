@@ -50,13 +50,12 @@ export function activate(
 
 	resolver = new BinaryResolver();
 
-	webviewPanel = new SimulatorWebviewPanel({
-		getWebviewHtml: () =>
-			fs.readFileSync(
-				path.join(context.extensionPath, "media", "simulator.html"),
-				"utf-8",
-			),
-	});
+	webviewPanel = new SimulatorWebviewPanel(() =>
+		fs.readFileSync(
+			path.join(context.extensionPath, "media", "simulator.html"),
+			"utf-8",
+		),
+	);
 
 	previewManager = new PreviewManager(outputChannel, statusBar, {
 		spawn,
@@ -96,8 +95,9 @@ export function activate(
 					outputChannel.appendLine(event.streamStopped.diagnostic);
 				}
 
+				// Without a card, the user has removed the stream.
 				const card = cards.get(event.streamId);
-				if (event.streamStopped.reason !== "removed" && card) {
+				if (card) {
 					const msg = event.streamStopped.diagnostic
 						? `${event.streamStopped.message}\n${event.streamStopped.diagnostic}`
 						: event.streamStopped.message || event.streamStopped.reason;

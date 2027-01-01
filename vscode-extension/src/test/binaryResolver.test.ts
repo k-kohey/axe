@@ -1,361 +1,171 @@
 import * as assert from "node:assert";
-import * as vscode from "vscode";
-import {
-	BinaryResolver,
-	type BinaryResolverDeps,
-	UserActionPendingError,
-} from "../binaryResolver";
-import { runInstallScript } from "../installScript";
-import type { VersionCheckDeps } from "../versionCheck";
-
-// --- Helpers ---
-
-function createDeps(
-	overrides?: Partial<BinaryResolverDeps>,
-): BinaryResolverDeps {
-	return {
-		which: async () => null,
-		showPrompt: async () => undefined,
-		openSettings: async () => {},
-		createTerminal: () =>
-			({
-				show() {},
-				sendText() {},
-				dispose() {},
-			}) as unknown as vscode.Terminal,
-		waitForTerminalClose: async () => {},
-		...overrides,
-	};
-}
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { mock } from "node:test";
+import { BinaryResolver, UserActionPendingError } from "../binaryResolver";
+import { host } from "./fakeVscode";
 
 suite("BinaryResolver", () => {
-	teardown(async () => {
-		// Reset executablePath to default
-		await vscode.workspace
-			.getConfiguration("axe")
-			.update("executablePath", undefined, vscode.ConfigurationTarget.Global);
-	});
+	/** What "which axe" finds. */
+	let installed: string | null;
+	let lookups: number;
+	let resolver: BinaryResolver;
 
-	suite("resolve()", () => {
-		test("returns explicit setting when not default", async () => {
-			await vscode.workspace
-				.getConfiguration("axe")
-				.update(
-					"executablePath",
-					"/custom/path/axe",
-					vscode.ConfigurationTarget.Global,
-				);
-
-			const resolver = new BinaryResolver(createDeps());
-
-			const result = await resolver.resolve();
-			assert.strictEqual(result, "/custom/path/axe");
-		});
-
-		test("returns which result when found in PATH", async () => {
-			const deps = createDeps({
-				which: async () => "/usr/local/bin/axe",
-			});
-			const resolver = new BinaryResolver(deps);
-
-			const result = await resolver.resolve();
-			assert.strictEqual(result, "/usr/local/bin/axe");
-		});
-
-		test("waits for terminal close and retries which after install", async () => {
-			let whichCallCount = 0;
-			let terminalName = "";
-			let sentText = "";
-			const mockTerminal = {
-				show() {},
-				sendText(text: string) {
-					sentText = text;
-				},
-				dispose() {},
-			} as unknown as vscode.Terminal;
-
-			const deps = createDeps({
-				which: async () => {
-					whichCallCount++;
-					// First call: not found. Second call (retry after install): found.
-					return whichCallCount >= 2 ? "/home/user/.local/bin/axe" : null;
-				},
-				showPrompt: async () => "Run Install Script",
-				createTerminal: (name: string) => {
-					terminalName = name;
-					return mockTerminal;
-				},
-				waitForTerminalClose: async (terminal) => {
-					assert.strictEqual(terminal, mockTerminal);
-				},
-			});
-			const resolver = new BinaryResolver(deps);
-
-			const result = await resolver.resolve();
-			assert.strictEqual(result, "/home/user/.local/bin/axe");
-			assert.strictEqual(terminalName, "axe install");
-			assert.ok(sentText.includes("install.sh"));
-			assert.strictEqual(whichCallCount, 2);
-		});
-
-		test("throws error when binary not found after installation", async () => {
-			const deps = createDeps({
-				showPrompt: async () => "Run Install Script",
-				waitForTerminalClose: async () => {},
-			});
-			const resolver = new BinaryResolver(deps);
-
-			await assert.rejects(
-				() => resolver.resolve(),
-				(err: unknown) =>
-					err instanceof Error &&
-					!(err instanceof UserActionPendingError) &&
-					(err as Error).message.includes("not found after installation"),
-			);
-		});
-
-		test("install script sends ; exit so terminal closes after install", () => {
-			let sentText = "";
-			const terminal = runInstallScript((name) => {
-				assert.strictEqual(name, "axe install");
-				return {
-					show() {},
-					sendText(text: string) {
-						sentText = text;
-					},
-					dispose() {},
-				} as unknown as vscode.Terminal;
-			});
-			assert.ok(terminal);
-			assert.ok(
-				sentText.endsWith("; exit"),
-				`Expected sendText to end with '; exit', got: ${sentText}`,
-			);
-		});
-
-		test("throws when user dismisses prompt", async () => {
-			const deps = createDeps({
-				showPrompt: async () => undefined,
-			});
-			const resolver = new BinaryResolver(deps);
-
-			await assert.rejects(
-				() => resolver.resolve(),
-				(err: unknown) =>
-					err instanceof Error && !(err instanceof UserActionPendingError),
-			);
-		});
-
-		test("opens settings when user chooses Configure Path", async () => {
-			let openedSetting = "";
-			const deps = createDeps({
-				showPrompt: async () => "Configure Path",
-				openSettings: async (id) => {
-					openedSetting = id;
-				},
-			});
-			const resolver = new BinaryResolver(deps);
-
-			await assert.rejects(
-				() => resolver.resolve(),
-				(err: unknown) => err instanceof UserActionPendingError,
-			);
-			assert.strictEqual(openedSetting, "axe.executablePath");
-		});
-
-		test("caches resolved path on subsequent calls", async () => {
-			let whichCallCount = 0;
-			const deps = createDeps({
-				which: async () => {
-					whichCallCount++;
-					return "/usr/local/bin/axe";
-				},
-			});
-			const resolver = new BinaryResolver(deps);
-
-			await resolver.resolve();
-			await resolver.resolve();
-			assert.strictEqual(whichCallCount, 1);
-		});
-
-		test("priority: explicit setting > which", async () => {
-			await vscode.workspace
-				.getConfiguration("axe")
-				.update(
-					"executablePath",
-					"/custom/axe",
-					vscode.ConfigurationTarget.Global,
-				);
-			const deps = createDeps({
-				which: async () => "/usr/local/bin/axe",
-			});
-			const resolver = new BinaryResolver(deps);
-
-			const result = await resolver.resolve();
-			assert.strictEqual(result, "/custom/axe");
+	setup(() => {
+		host.reset();
+		installed = null;
+		lookups = 0;
+		resolver = new BinaryResolver({
+			which: async () => {
+				lookups++;
+				return installed;
+			},
 		});
 	});
 
-	suite("clearCache()", () => {
-		test("forces re-resolution on next resolve call", async () => {
-			let whichCallCount = 0;
-			const deps = createDeps({
-				which: async () => {
-					whichCallCount++;
-					return "/usr/local/bin/axe";
-				},
-			});
-			const resolver = new BinaryResolver(deps);
+	const settle = () => new Promise((resolve) => setImmediate(resolve));
 
-			await resolver.resolve();
-			assert.strictEqual(whichCallCount, 1);
+	async function answer(choice?: string): Promise<void> {
+		await settle();
+		assert.strictEqual(host.questions.length, 1);
+		host.questions.splice(0)[0].answer(choice);
+		await settle();
+	}
 
+	test("the setting comes before the PATH", async () => {
+		installed = "/usr/local/bin/axe";
+		host.settings["axe.executablePath"] = "/my tools/axe";
+		assert.strictEqual(await resolver.resolve(), "/my tools/axe");
+	});
+
+	for (const setting of [undefined, "axe"]) {
+		test(`looks in the PATH if the setting is ${setting}`, async () => {
+			installed = "/usr/local/bin/axe";
+			host.settings["axe.executablePath"] = setting;
+			assert.strictEqual(await resolver.resolve(), installed);
+		});
+	}
+
+	test("looks again only after the setting has changed", async () => {
+		installed = "/old/axe";
+		await resolver.resolve();
+		installed = "/new/axe";
+		assert.strictEqual(await resolver.resolve(), "/old/axe");
+
+		resolver.clearCache();
+		assert.strictEqual(await resolver.resolve(), "/new/axe");
+	});
+
+	test("a change of the setting during the lookup counts", async () => {
+		installed = "/old/axe";
+		const old = resolver.resolve();
+		resolver.clearCache();
+		assert.strictEqual(await old, "/old/axe");
+		installed = "/new/axe";
+		assert.strictEqual(await resolver.resolve(), "/new/axe");
+	});
+
+	test("several callers share one question and its answer", async () => {
+		const callers = [resolver.resolve(), resolver.resolve()];
+		const results = Promise.allSettled(callers);
+		await answer(undefined);
+		for (const { status } of await results) {
+			assert.strictEqual(status, "rejected");
+		}
+
+		installed = "/usr/local/bin/axe";
+		assert.strictEqual(await resolver.resolve(), installed);
+	});
+
+	test("without an answer the caller gets an error to show", async () => {
+		const result = assert.rejects(
+			resolver.resolve(),
+			(err) => !(err instanceof UserActionPendingError),
+		);
+		await answer(undefined);
+		await result;
+	});
+
+	test("Configure Path opens the setting, without an error to show", async () => {
+		const result = assert.rejects(resolver.resolve(), UserActionPendingError);
+		await answer("Configure Path");
+		await result;
+		assert.deepStrictEqual(host.executed, [
+			["workbench.action.openSettings", "axe.executablePath"],
+		]);
+	});
+
+	suite("Run Install Script", () => {
+		setup(() => mock.timers.enable({ apis: ["setTimeout"] }));
+		teardown(() => mock.timers.reset());
+
+		test("continues when the terminal closes", async () => {
+			const result = resolver.resolve();
+			await answer("Run Install Script");
+			assert.strictEqual(lookups, 1);
+			const [terminal] = host.terminals;
+			assert.ok(terminal.visible);
+			assert.match(terminal.sent.join(), /install\.sh \| sh; exit$/);
+
+			installed = "/home/.local/bin/axe";
+			terminal.close();
+			assert.strictEqual(await result, installed);
+		});
+
+		test("finds axe while the terminal stays open", async () => {
+			const result = resolver.resolve();
+			await answer("Run Install Script");
+			mock.timers.tick(90_000);
+			await settle();
+			assert.strictEqual(lookups, 2);
+			installed = "/home/.local/bin/axe";
+			mock.timers.tick(90_000);
+			assert.strictEqual(await result, installed);
+		});
+
+		test("reports an installation that did not work", async () => {
+			const result = assert.rejects(
+				resolver.resolve(),
+				(err) => !(err instanceof UserActionPendingError),
+			);
+			await answer("Run Install Script");
+			host.terminals[0].close();
+			await result;
+		});
+	});
+
+	suite("without a stub", () => {
+		const { PATH, HOME } = process.env;
+		let home: string;
+		setup(() => {
+			home = fs.realpathSync(
+				fs.mkdtempSync(path.join(os.tmpdir(), "my home ")),
+			);
+			process.env.HOME = home;
+			resolver = new BinaryResolver();
+		});
+		teardown(() => {
+			Object.assign(process.env, { PATH, HOME });
+			fs.rmSync(home, { recursive: true });
+		});
+
+		function install(directory: string): string {
+			const executable = path.join(directory, "axe");
+			fs.mkdirSync(directory, { recursive: true });
+			fs.writeFileSync(executable, "", { mode: 0o755 });
+			return executable;
+		}
+
+		test("finds axe in the PATH first, then where install.sh puts it", async () => {
+			const byScript = install(path.join(home, ".local", "bin"));
+			process.env.PATH = "/usr/bin:/bin";
+			assert.strictEqual(await resolver.resolve(), byScript);
+
+			const inPath = install(path.join(home, "other tools"));
+			process.env.PATH = `${path.dirname(inPath)}:/usr/bin:/bin`;
 			resolver.clearCache();
-			await resolver.resolve();
-			assert.strictEqual(whichCallCount, 2);
-		});
-	});
-
-	suite("concurrent resolve()", () => {
-		test("parallel calls show only one prompt and share the same rejection", async () => {
-			let promptCount = 0;
-			const deps = createDeps({
-				showPrompt: async () => {
-					promptCount++;
-					return undefined;
-				},
-			});
-			const resolver = new BinaryResolver(deps);
-
-			const results = await Promise.allSettled([
-				resolver.resolve(),
-				resolver.resolve(),
-				resolver.resolve(),
-			]);
-
-			assert.strictEqual(promptCount, 1);
-			for (const r of results) {
-				assert.strictEqual(r.status, "rejected");
-			}
-			// All callers receive the exact same Error instance
-			const reasons = results.map((r) => (r as PromiseRejectedResult).reason);
-			assert.strictEqual(reasons[0], reasons[1]);
-			assert.strictEqual(reasons[1], reasons[2]);
-		});
-
-		test("parallel calls share install retry result", async () => {
-			let whichCallCount = 0;
-			let promptCount = 0;
-			const deps = createDeps({
-				which: async () => {
-					whichCallCount++;
-					// First call: not found. Second call (retry after install): found.
-					return whichCallCount >= 2 ? "/home/user/.local/bin/axe" : null;
-				},
-				showPrompt: async () => {
-					promptCount++;
-					return "Run Install Script";
-				},
-				waitForTerminalClose: async () => {},
-			});
-			const resolver = new BinaryResolver(deps);
-
-			const [r1, r2] = await Promise.all([
-				resolver.resolve(),
-				resolver.resolve(),
-			]);
-
-			assert.strictEqual(promptCount, 1);
-			assert.strictEqual(r1, "/home/user/.local/bin/axe");
-			assert.strictEqual(r2, "/home/user/.local/bin/axe");
-		});
-
-		test("failure clears inflight so next call retries", async () => {
-			let callCount = 0;
-			const deps = createDeps({
-				which: async () => {
-					callCount++;
-					return callCount >= 2 ? "/usr/local/bin/axe" : null;
-				},
-				showPrompt: async () => undefined, // dismiss prompt → throws
-			});
-			const resolver = new BinaryResolver(deps);
-
-			await assert.rejects(() => resolver.resolve());
-			// After failure, inflight should be cleared; next call starts fresh
-			const result = await resolver.resolve();
-			assert.strictEqual(result, "/usr/local/bin/axe");
-		});
-
-		test("clearCache() during inflight prevents stale cache", async () => {
-			let whichCallCount = 0;
-			const pending: {
-				resolve: (v: string | null) => void;
-			} = { resolve: () => {} };
-			const deps = createDeps({
-				which: () => {
-					whichCallCount++;
-					return new Promise<string | null>((r) => {
-						pending.resolve = r;
-					});
-				},
-			});
-			const resolver = new BinaryResolver(deps);
-
-			const resolvePromise = resolver.resolve();
-			assert.strictEqual(whichCallCount, 1);
-
-			// clearCache() while resolve is in-flight
-			resolver.clearCache();
-
-			// Let the first which() resolve with a path
-			pending.resolve("/usr/local/bin/axe");
-			const result = await resolvePromise;
-
-			assert.strictEqual(result, "/usr/local/bin/axe");
-			// cachedPath should NOT be set because epoch changed.
-			// A second resolve() must trigger a fresh which() call.
-			resolver.resolve(); // starts a new doResolve → new which()
-			assert.strictEqual(whichCallCount, 2);
-		});
-	});
-
-	suite("version check integration", () => {
-		test("skips version check in dev mode (MIN_CLI_VERSION=0.0.0)", async () => {
-			let queriedPath = "";
-			const versionCheckDeps: VersionCheckDeps = {
-				queryCliVersion: async (path) => {
-					queriedPath = path;
-					return "1.0.0";
-				},
-				showWarning: async () => undefined,
-			};
-			const deps = createDeps({
-				which: async () => "/usr/local/bin/axe",
-				versionCheck: versionCheckDeps,
-			});
-			const resolver = new BinaryResolver(deps);
-
-			await resolver.resolve();
-			// MIN_CLI_VERSION is "0.0.0" in dev builds, so checkCliVersion
-			// returns early without calling queryCliVersion.
-			assert.strictEqual(queriedPath, "");
-		});
-
-		test("does not block resolve when version check fails", async () => {
-			const versionCheckDeps: VersionCheckDeps = {
-				queryCliVersion: async () => {
-					throw new Error("version query failed");
-				},
-			};
-			const deps = createDeps({
-				which: async () => "/usr/local/bin/axe",
-				versionCheck: versionCheckDeps,
-			});
-			const resolver = new BinaryResolver(deps);
-
-			const result = await resolver.resolve();
-			assert.strictEqual(result, "/usr/local/bin/axe");
+			assert.strictEqual(await resolver.resolve(), inPath);
 		});
 	});
 });

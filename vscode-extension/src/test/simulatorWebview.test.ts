@@ -207,15 +207,19 @@ suite("SimulatorWebviewPanel", () => {
 	const panelOf = (index: number) => host.panels[index];
 
 	test("show opens one panel with the page", () => {
-		const webview = new SimulatorWebviewPanel({ getWebviewHtml: () => "page" });
+		const webview = new SimulatorWebviewPanel(() => "page");
 		webview.show();
 		webview.show();
 		assert.strictEqual(host.panels.length, 1);
 		assert.strictEqual(panelOf(0).webview.html, "page");
+		assert.deepStrictEqual(panelOf(0).options, {
+			enableScripts: true,
+			retainContextWhenHidden: true, // or the cards are gone when the tab comes back
+		});
 	});
 
 	test("closing it tells the owner, and show opens a new one", () => {
-		const webview = new SimulatorWebviewPanel();
+		const webview = new SimulatorWebviewPanel(() => "");
 		let closed = 0;
 		webview.show(() => closed++);
 		panelOf(0).dispose();
@@ -230,7 +234,7 @@ suite("SimulatorWebviewPanel", () => {
 	});
 
 	test("messages reach the page", () => {
-		const webview = new SimulatorWebviewPanel();
+		const webview = new SimulatorWebviewPanel(() => "");
 		webview.postFrame("a", "before the panel opens");
 		webview.show();
 		webview.addCard("a", "iPhone", "HogeView.swift");
@@ -255,7 +259,7 @@ suite("SimulatorWebviewPanel", () => {
 	});
 
 	test("only messages in the expected form get through", () => {
-		const webview = new SimulatorWebviewPanel();
+		const webview = new SimulatorWebviewPanel(() => "");
 		const received: unknown[] = [];
 		webview.setMessageHandler((message) => received.push(message));
 		webview.show();

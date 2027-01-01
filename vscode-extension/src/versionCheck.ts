@@ -14,6 +14,7 @@ export interface VersionCheckDeps {
 		...items: string[]
 	) => Thenable<string | undefined>;
 	runInstallScript?: () => void;
+	minVersion?: string;
 }
 
 /** Run `axe --version` and return the version string. */
@@ -63,7 +64,8 @@ export async function checkCliVersion(
 	execPath: string,
 	deps?: VersionCheckDeps,
 ): Promise<void> {
-	if (MIN_CLI_VERSION === "0.0.0") {
+	const minVersion = deps?.minVersion ?? MIN_CLI_VERSION;
+	if (minVersion === "0.0.0") {
 		return;
 	}
 
@@ -76,9 +78,9 @@ export async function checkCliVersion(
 
 	try {
 		const cliVersion = await query(execPath);
-		if (compareSemver(cliVersion, MIN_CLI_VERSION) < 0) {
+		if (compareSemver(cliVersion, minVersion) < 0) {
 			const choice = await showWarning(
-				`axe CLI version ${cliVersion} is older than the minimum supported version ${MIN_CLI_VERSION}.`,
+				`axe CLI version ${cliVersion} is older than the minimum supported version ${minVersion}.`,
 				"Run Install Script",
 			);
 			if (choice === "Run Install Script") {

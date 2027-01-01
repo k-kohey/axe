@@ -46,36 +46,11 @@ export function parseMessage(data: unknown): WebViewMessage | undefined {
 	}
 }
 
-export interface SimulatorWebviewDeps {
-	createWebviewPanel?: (
-		viewType: string,
-		title: string,
-		showOptions:
-			| vscode.ViewColumn
-			| { viewColumn: vscode.ViewColumn; preserveFocus?: boolean },
-		options?: vscode.WebviewPanelOptions & vscode.WebviewOptions,
-	) => vscode.WebviewPanel;
-	getWebviewHtml?: () => string;
-}
-
 export class SimulatorWebviewPanel {
 	private panel: vscode.WebviewPanel | null = null;
-	private createPanel: NonNullable<SimulatorWebviewDeps["createWebviewPanel"]>;
-	private getHtml: NonNullable<SimulatorWebviewDeps["getWebviewHtml"]>;
 	private onMessage?: (msg: WebViewMessage) => void;
 
-	constructor(deps?: SimulatorWebviewDeps) {
-		this.createPanel =
-			deps?.createWebviewPanel ??
-			((viewType, title, showOptions, options) =>
-				vscode.window.createWebviewPanel(
-					viewType,
-					title,
-					showOptions,
-					options,
-				));
-		this.getHtml = deps?.getWebviewHtml ?? (() => "");
-	}
+	constructor(private readonly getHtml: () => string) {}
 
 	setMessageHandler(handler: (msg: WebViewMessage) => void): void {
 		this.onMessage = handler;
@@ -85,7 +60,7 @@ export class SimulatorWebviewPanel {
 		if (this.panel) {
 			return;
 		}
-		this.panel = this.createPanel(
+		this.panel = vscode.window.createWebviewPanel(
 			"axe.simulatorPreview",
 			"axe Preview",
 			{ viewColumn: vscode.ViewColumn.Beside, preserveFocus: true },

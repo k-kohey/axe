@@ -30,6 +30,7 @@ export class FakePanel {
 	disposed = false;
 	private readonly messages = new Signal<unknown>();
 	private readonly disposal = new Signal<void>();
+	constructor(readonly options: unknown) {}
 	readonly onDidDispose = this.disposal.event;
 	readonly webview = {
 		html: "",
@@ -55,8 +56,10 @@ export class FakePanel {
 
 export class FakeTerminal {
 	sent: string[] = [];
-	constructor(readonly name: string) {}
-	show(): void {}
+	visible = false;
+	show(): void {
+		this.visible = true;
+	}
 	sendText(text: string): void {
 		this.sent.push(text);
 	}
@@ -169,13 +172,18 @@ export const window = {
 				host.statusBar.visible = false;
 			},
 		}),
-	createWebviewPanel: () => {
-		const panel = new FakePanel();
+	createWebviewPanel: (
+		_type: string,
+		_title: string,
+		_column: unknown,
+		options: unknown,
+	) => {
+		const panel = new FakePanel(options);
 		host.panels.push(panel);
 		return panel;
 	},
-	createTerminal: (name: string) => {
-		const terminal = new FakeTerminal(name);
+	createTerminal: () => {
+		const terminal = new FakeTerminal();
 		host.terminals.push(terminal);
 		return terminal;
 	},
