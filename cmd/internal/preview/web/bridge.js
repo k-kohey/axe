@@ -4,14 +4,13 @@
 (() => {
 	/** What all pages show, see card in server.go. Without a file yet, there is only a device. */
 	let card = {};
-	const fileMenu = createMenu("File to preview");
-	const deviceMenu = createMenu("Device to show the preview on");
+	const fileMenu = createMenu();
+	const deviceMenu = createMenu();
 	let notice;
 
 	/** A menu of the system, which shows what is chosen like a button of the page. */
-	function createMenu(title) {
+	function createMenu() {
 		const menu = document.createElement("select");
-		menu.title = title;
 		const button = document.createElement("span");
 		button.className = "menu";
 		button.innerHTML = `
@@ -21,14 +20,22 @@
 		return menu;
 	}
 
-	/** Shows the choice on the button. The groups of the devices are their iOS versions. */
+	/** Shows the choice on the button, with its group if the name alone does not tell which one it is. */
 	function showChoice(menu) {
-		const option = menu.selectedOptions[0];
-		const { label } = option?.closest("optgroup") ?? { label: "" };
+		const text = menu.selectedOptions[0]?.text ?? "";
+		const group = menu.selectedOptions[0]?.closest("optgroup")?.label ?? "";
+		const isDevice = menu === deviceMenu; // in the group of its iOS version
+		const same = [...menu.options].filter((option) => option.text === text);
 		const button = menu.parentElement;
-		button.querySelector(".choice").textContent = option?.text ?? "";
+		button.querySelector(".choice").textContent = text;
 		button.querySelector(".detail").textContent =
-			menu === deviceMenu ? label : "";
+			isDevice || same.length > 1 ? group : "";
+		// In full, also for a screen reader and when the button has too little room.
+		const title = isDevice
+			? "Device to show the preview on"
+			: "File to preview";
+		const choice = isDevice ? [text, group] : [group, text];
+		menu.title = `${title}: ${choice.filter(Boolean).join(isDevice ? ", " : "/")}`;
 	}
 
 	const tellPage = (message) =>
@@ -224,9 +231,9 @@
 			.menu svg { color: var(--secondary); }
 			.choice { font-weight: 500; }
 			.detail { color: var(--secondary); }
-			.detail:empty { display: none; }
-			.menu select { position: absolute; inset: 0; width: 100%; opacity: 0; font: inherit; }
 			@media (max-width: 460px) { .ready:not(.empty) .detail { display: none; } }
+			.detail:empty { display: none; }
+			.menu select { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; font: inherit; }
 
 			.empty .grid { display: none; }
 			.empty .menus {

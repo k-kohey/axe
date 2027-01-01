@@ -183,7 +183,6 @@ suite("simulator.html", () => {
 		for (const [phase, label] of [
 			["booting", /Starting the simulator/],
 			["building", /Building/],
-			["a_later_one", /Preparing/],
 			["running", /Opening/],
 		] as const) {
 			show(status(phase));
@@ -193,6 +192,21 @@ suite("simulator.html", () => {
 		show(frame());
 		assert.ok(page.isLive);
 		assert.strictEqual(page.problem, "");
+	});
+
+	test("does not wait forever for another version of axe", () => {
+		const { page, show } = openCard();
+		show(status("degraded"));
+		show(frame());
+		assert.ok(page.isLive);
+
+		const withoutDiagnostic = {
+			phase: "build_failed",
+		} as Event["streamStatus"];
+		show({ streamStatus: withoutDiagnostic });
+		assert.strictEqual(page.problem, "Build failed");
+		assert.ok(!page.isVisible(".diagnostic"));
+		assert.ok(page.isLive);
 	});
 
 	test("the picture stays during a reload", () => {
@@ -247,8 +261,11 @@ suite("simulator.html", () => {
 		assert.match(page.find(".problem-text").textContent ?? "", /HogeModel/);
 		assert.ok(!page.isVisible(".diagnostic"), "one line needs no room");
 
-		show(running("HogeModel is missing\nstack"));
-		assert.match(page.find(".diagnostic").textContent ?? "", /HogeModel/);
+		for (const long of ["HogeModel\nis missing", "x".repeat(1000)]) {
+			show(running(long));
+			assert.ok(page.isVisible(".diagnostic"), "can be scrolled");
+			assert.strictEqual(page.find(".diagnostic").textContent, long);
+		}
 	});
 
 	test("the end of a stream replaces the preview for good", () => {
@@ -706,6 +723,24 @@ suite("bridge.js", () => {
 		showCard(hoge);
 		assert.strictEqual(notice(), "");
 		assert.strictEqual(page.document.querySelectorAll(".card").length, 1);
+	});
+
+	test("tells files with the same name apart", async () => {
+		const { page, showCard, settle, chosen } = await open({
+			files: {
+				body: [
+					...files,
+					{ path: "/app/Fuga/PiyoView.swift", name: "Fuga/PiyoView.swift" },
+				],
+			},
+		});
+		showCard(hoge);
+		await settle();
+		assert.strictEqual(chosen(/File/), "HogeView.swift");
+		page.choose(/File/, "PiyoView.swift", "Fuga");
+		assert.strictEqual(chosen(/File/), "PiyoView.swift Fuga");
+		assert.match(page.menu(/File/).title, /: Fuga\/PiyoView.swift$/);
+		assert.match(page.menu(/Device/).title, /: iPhone 17, iOS 26.0$/);
 	});
 
 	test("new files appear when the user comes back", async () => {
