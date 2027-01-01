@@ -335,9 +335,6 @@ func TestReport_TriesAgain(t *testing.T) {
 	eachVariant(t, func(t *testing.T, concurrency int) {
 		blocks := []fileBlocks{swiftFile("A.swift", ""), swiftFile("B.swift", "")}
 		for _, format := range []string{"png", "md"} {
-			if format == "png" && concurrency == 1 {
-				continue
-			}
 			dir := t.TempDir()
 			sims := &fakeSimulators{t: t, show: failing("A.swift#0", 2, errCrash)}
 			opts := ReportOptions{Format: format, Output: dir, Concurrency: concurrency}

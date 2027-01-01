@@ -349,9 +349,7 @@ func captureLoop(ctx context.Context, opts ReportOptions, blocks []fileBlocks, p
 
 	for _, fb := range blocks {
 		for i, pb := range fb.previews {
-			fmt.Fprintf(os.Stderr, "Capturing %s (preview %d)\n", filepath.Base(fb.file), i)
-			slog.Info("preview report capture", "file", fb.file, "previewIndex", i)
-			png, err := captureWithSession(ctx, sess, fb.file, i, opts)
+			png, err := captureWithRetries(ctx, sess, "", fb.file, i, opts)
 			if err != nil {
 				return fmt.Errorf("capturing %s preview %d: %w", filepath.Base(fb.file), i, err)
 			}
