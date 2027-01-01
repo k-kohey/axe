@@ -19,6 +19,11 @@ const gcMaxAge = 14 * 24 * time.Hour // 2 weeks
 // deviceMeta is persisted as <deviceSetPath>/<udid>.meta.json.
 type deviceMeta struct {
 	LastUsed time.Time `json:"lastUsed"`
+
+	// AutoCreated means that axe made the device for a session, so GarbageCollect may delete it. axe up to
+	// 0.0.17 also recorded the use of devices that the user had added, without this field. Nothing tells
+	// those from its own ones, so it deletes neither. The own ones that are left over only take up space.
+	AutoCreated bool `json:"autoCreated"`
 }
 
 // lockWait is how long a session waits for the lock of the device it was told to use.
@@ -175,7 +180,7 @@ func (p *DevicePool) claimNew(ctx context.Context, udid string) (AcquiredDevice,
 		slog.Debug("New device already claimed by concurrent acquire", "udid", udid, "err", err)
 		return AcquiredDevice{}, err
 	}
-	p.writeMetaFile(udid)
+	p.writeMetaFile(udid, deviceMeta{LastUsed: time.Now(), AutoCreated: true})
 	return device, nil
 }
 
@@ -340,7 +345,7 @@ func (p *DevicePool) shutdown(ctx context.Context, udid string) error {
 	return p.simctl.Shutdown(ctx, udid, p.deviceSetPath)
 }
 
-// GarbageCollect deletes devices that haven't been used in gcMaxAge.
+// GarbageCollect deletes devices that axe has made and that haven't been used in gcMaxAge.
 // Called at process exit to prevent disk bloat.
 func (p *DevicePool) GarbageCollect(ctx context.Context) {
 	devices, err := p.listDevices(ctx)
@@ -360,7 +365,7 @@ func (p *DevicePool) GarbageCollect(ctx context.Context) {
 // isExpired is false for a device without a readable meta file, whose age is unknown.
 func (p *DevicePool) isExpired(udid string) bool {
 	meta, err := p.readMetaFile(udid)
-	return err == nil && time.Since(meta.LastUsed) > gcMaxAge
+	return err == nil && meta.AutoCreated && time.Since(meta.LastUsed) > gcMaxAge
 }
 
 func (p *DevicePool) deleteExpired(ctx context.Context, d simDevice) error {
@@ -416,17 +421,17 @@ func (p *DevicePool) metaPath(udid string) string {
 }
 
 // updateMetaFile records that the device was used just now, unless it has no meta file. Only devices
-// that axe has made for itself get one. GarbageCollect never collects others, like those that the user
-// added, whose stored values would be lost.
+// that axe has made for a session get one. Others, like those that the user added, are never collected,
+// because their stored values would be lost.
 func (p *DevicePool) updateMetaFile(udid string) {
-	if _, err := p.readMetaFile(udid); err == nil {
-		p.writeMetaFile(udid)
+	if meta, err := p.readMetaFile(udid); err == nil {
+		meta.LastUsed = time.Now()
+		p.writeMetaFile(udid, meta)
 	}
 }
 
 // writeMetaFile writes or updates the meta file for a device.
-func (p *DevicePool) writeMetaFile(udid string) {
-	meta := deviceMeta{LastUsed: time.Now()}
+func (p *DevicePool) writeMetaFile(udid string, meta deviceMeta) {
 	data, err := json.Marshal(meta)
 	if err != nil {
 		slog.Debug("Failed to marshal meta", "udid", udid, "err", err)

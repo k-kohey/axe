@@ -26,6 +26,15 @@ func grantLease(t *testing.T, setPath, udid string, remaining time.Duration) {
 
 func writeLastUsed(t *testing.T, setPath, udid string, ago time.Duration) {
 	t.Helper()
+	meta := fmt.Sprintf(`{"lastUsed":%q,"autoCreated":true}`, time.Now().Add(-ago).Format(time.RFC3339))
+	if err := os.WriteFile(filepath.Join(setPath, udid+".meta.json"), []byte(meta), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// writeMetaOfV0_0_17 writes what axe 0.0.17 recorded about a device, also if the user had added it.
+func writeMetaOfV0_0_17(t *testing.T, setPath, udid string, ago time.Duration) {
+	t.Helper()
 	meta := fmt.Sprintf(`{"lastUsed":%q}`, time.Now().Add(-ago).Format(time.RFC3339))
 	if err := os.WriteFile(filepath.Join(setPath, udid+".meta.json"), []byte(meta), 0o600); err != nil {
 		t.Fatal(err)
@@ -136,8 +145,8 @@ func TestAcquire(t *testing.T) {
 				t.Error("the device in use is still recorded as idle")
 			}
 			isNew := !slices.ContainsFunc(tt.devices, func(d simDevice) bool { return d.UDID == got.UDID })
-			if meta, err := pool.readMetaFile(got.UDID); (err == nil) != isNew || isNew && time.Since(meta.LastUsed) > time.Minute {
-				t.Errorf("last used %v, %v, want now for a new device and no record for others", meta.LastUsed, err)
+			if meta, err := pool.readMetaFile(got.UDID); (err == nil) != isNew || isNew && (!meta.AutoCreated || time.Since(meta.LastUsed) > time.Minute) {
+				t.Errorf("record = %+v, %v, want one for a new device and none for others", meta, err)
 			}
 		})
 	}
@@ -524,6 +533,7 @@ func TestGarbageCollect(t *testing.T) {
 	simctl := newFakeSimctl(t,
 		device("OLD", stateShutdown), device("RECENT", stateShutdown), device("OLD-IN-USE", stateBooted),
 		device("ADDED-BY-USER", stateShutdown), device("BROKEN-FILE", stateShutdown), device("OLD-TOO", stateShutdown),
+		device("PERHAPS-ADDED-BY-USER", stateShutdown),
 	)
 	set := simctl.setPath
 	for udid, ago := range map[string]time.Duration{
@@ -534,6 +544,7 @@ func TestGarbageCollect(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(set, "BROKEN-FILE.meta.json"), []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	writeMetaOfV0_0_17(t, set, "PERHAPS-ADDED-BY-USER", 15*day)
 	lockElsewhere(t, set, "OLD-IN-USE")
 	grantLease(t, set, "OLD", -day)
 	pool := NewDevicePool(simctl, set, nil)
@@ -542,6 +553,7 @@ func TestGarbageCollect(t *testing.T) {
 
 	simctl.wantStates(t, map[string]string{
 		"RECENT": stateShutdown, "OLD-IN-USE": stateBooted, "ADDED-BY-USER": stateShutdown, "BROKEN-FILE": stateShutdown,
+		"PERHAPS-ADDED-BY-USER": stateShutdown,
 	})
 	if left, err := filepath.Glob(filepath.Join(set, "OLD.*")); err != nil || len(left) != 0 {
 		t.Errorf("files of a deleted device: %v, %v", left, err)
@@ -626,10 +638,11 @@ func TestGarbageCollect_AfterUse(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			simctl := newFakeSimctl(t, device("OLD", stateShutdown), device("ADDED-BY-USER", stateShutdown))
+			simctl := newFakeSimctl(t, device("OLD", stateShutdown), device("ADDED-BY-USER", stateShutdown), device("PERHAPS-ADDED-BY-USER", stateShutdown))
 			writeLastUsed(t, simctl.setPath, "OLD", 15*24*time.Hour)
+			writeMetaOfV0_0_17(t, simctl.setPath, "PERHAPS-ADDED-BY-USER", 15*24*time.Hour)
 			pool := NewDevicePool(simctl, simctl.setPath, nil)
-			udids := []string{"OLD", "ADDED-BY-USER"}
+			udids := []string{"OLD", "ADDED-BY-USER", "PERHAPS-ADDED-BY-USER"}
 			for _, udid := range udids {
 				if got, err := acquire(t.Context(), pool, udid); err != nil || got.UDID != udid {
 					t.Fatalf("acquired %+v, %v, want %s", got, err, udid)
@@ -641,9 +654,12 @@ func TestGarbageCollect_AfterUse(t *testing.T) {
 
 			pool.GarbageCollect(t.Context())
 
-			simctl.wantStates(t, map[string]string{"OLD": stateShutdown, "ADDED-BY-USER": stateShutdown})
-			if _, err := pool.readMetaFile("ADDED-BY-USER"); err == nil {
-				t.Error("a simulator that the user added would be collected one day")
+			simctl.wantStates(t, map[string]string{"OLD": stateShutdown, "ADDED-BY-USER": stateShutdown, "PERHAPS-ADDED-BY-USER": stateShutdown})
+			for _, udid := range udids {
+				meta, err := pool.readMetaFile(udid)
+				if collected := err == nil && meta.AutoCreated; collected != (udid == "OLD") {
+					t.Errorf("%s would be collected one day: %v", udid, collected)
+				}
 			}
 		})
 	}
