@@ -42,7 +42,7 @@ Add the action to a macOS job of a `pull_request` workflow:
     ref: ${{ github.event.pull_request.head.sha }}
     fetch-depth: 0
     persist-credentials: false
-- uses: k-kohey/axe@v0.0.17
+- uses: k-kohey/axe@v0.0.18
   with:
     project: App.xcodeproj # or workspace: App.xcworkspace
     scheme: App
@@ -478,7 +478,7 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: k-kohey/axe@v0.0.17
+      - uses: k-kohey/axe@v0.0.18
         with:
           project: App.xcodeproj
           scheme: App
