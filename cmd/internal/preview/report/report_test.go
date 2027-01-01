@@ -89,7 +89,7 @@ func TestRun_Rejects(t *testing.T) {
 	path := func(name string) string { return filepath.Join(dir, name) }
 	for name, content := range map[string]string{
 		"A.swift": onePreview, "other/A.swift": onePreview, "Two.swift": onePreview + onePreview,
-		"None.swift": "import SwiftUI\n", "A.txt": onePreview, "base/previews.json": "[]",
+		"None.swift": "import SwiftUI\n", "A.txt": onePreview, "base/previews.json": "[]", "out/previews.json": "[]",
 	} {
 		writeFile(t, path(name), content)
 	}
@@ -99,7 +99,7 @@ func TestRun_Rejects(t *testing.T) {
 		t.Fatalf("the options are not valid to begin with: %v", err)
 	}
 	for name, change := range map[string]func(*ReportOptions){
-		"unknown format":                func(o *ReportOptions) { o.Format = "gif" },
+		"unknown format":                func(o *ReportOptions) { o.Format, o.Baseline = "gif", "" },
 		"baseline for md":               func(o *ReportOptions) { o.Format = "md" },
 		"no baseline at the path":       func(o *ReportOptions) { o.Baseline = path("nowhere") },
 		"baseline would be overwritten": func(o *ReportOptions) { o.Output = dir + "/other/../base" },

@@ -114,10 +114,6 @@ func run(opts ReportOptions, out outside) error {
 		if err != nil {
 			return err
 		}
-		if len(blocks) == 0 && format != reportFormatJSON {
-			slog.Info("No affected previews")
-			return nil
-		}
 	}
 	ctx, stop := procgroup.NotifyContext(context.Background())
 	defer stop()
@@ -134,15 +130,19 @@ type report struct {
 }
 
 func (r report) write(ctx context.Context) error {
+	if len(r.blocks) == 0 { // --affected-by found nothing
+		slog.Info("No affected previews")
+		if r.opts.Format != reportFormatJSON {
+			return nil
+		}
+		path, _, err := prepareReportOutputPaths(r.opts.Output, manifestFile)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(path, []byte("[]\n"), 0o644)
+	}
 	switch r.opts.Format {
 	case reportFormatJSON:
-		if len(r.blocks) == 0 { // nothing is affected
-			path, _, err := prepareReportOutputPaths(r.opts.Output, manifestFile)
-			if err != nil {
-				return err
-			}
-			return os.WriteFile(path, []byte("[]\n"), 0o644)
-		}
 		base, err := readBaseline(r.opts.Baseline)
 		if err != nil {
 			return err
