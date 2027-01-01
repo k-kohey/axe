@@ -106,7 +106,6 @@ func TestServe_RecordsFirstBuild(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	pc, _, copier := setupSimRuntimeStreamTestProject(t, dir)
-	removeProjectCache(t, pc)
 	source := writeFixtureFile(t, dir, "HogeView.swift", injectionTestSource)
 	projectDirs, err := build.NewProjectDirs(pc.PrimaryPath())
 	if err != nil {
@@ -150,7 +149,6 @@ func newRunFixture(t *testing.T) *runFixture {
 	t.Helper()
 	dir := t.TempDir()
 	pc, _, copier := setupSimRuntimeStreamTestProject(t, dir)
-	removeProjectCache(t, pc)
 	source := writeFixtureFile(t, dir, "HogeView.swift", twoPreviewsSource)
 	dirs, err := newPreviewDirs(pc.PrimaryPath(), "RUN-UDID")
 	if err != nil {

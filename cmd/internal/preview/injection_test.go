@@ -120,7 +120,6 @@ func TestSessionLaunchInjectsNetworkRules(t *testing.T) {
 	injectionCases(t, false, func(t *testing.T, rules *nethook.Rules, check func(*testing.T, map[string]string)) {
 		dir := t.TempDir()
 		pc, bs, copier := setupSimRuntimeStreamTestProject(t, dir)
-		removeProjectCache(t, pc)
 		runtime := newFakeSimRuntimeManager()
 		sess, err := NewPreviewSession(t.Context(), SessionConfig{
 			PC:             pc,
@@ -186,7 +185,6 @@ func serveOneStream(t *testing.T, h hooks, edits ...func()) []runtimeLaunchCall 
 	t.Helper()
 	dir := t.TempDir()
 	pc, _, copier := setupSimRuntimeStreamTestProject(t, dir)
-	removeProjectCache(t, pc)
 	source := writeFixtureFile(t, dir, "HogeView.swift", injectionTestSource)
 	projectDirs, err := build.NewProjectDirs(pc.PrimaryPath())
 	if err != nil {
@@ -271,7 +269,6 @@ func TestSessionStoresValuesAtEveryLaunch(t *testing.T) {
 	_, values := loadTestValues(t, "signed in")
 	dir := t.TempDir()
 	pc, bs, copier := setupSimRuntimeStreamTestProject(t, dir)
-	removeProjectCache(t, pc)
 	runtime := newFakeSimRuntimeManager()
 	sess, err := NewPreviewSession(t.Context(), SessionConfig{
 		PC:             pc,
@@ -585,7 +582,6 @@ func launchedStream(t *testing.T, rules *nethook.Rules) (*stream, *StreamManager
 	t.Helper()
 	dir := t.TempDir()
 	pc, bs, copier := setupSimRuntimeStreamTestProject(t, dir)
-	removeProjectCache(t, pc)
 	runtime := newFakeSimRuntimeManager()
 	session, err := runtime.CreateSession(t.Context(), simruntime.CreateSessionRequest{})
 	if err != nil {
@@ -609,16 +605,6 @@ func launchedStream(t *testing.T, rules *nethook.Rules) (*stream, *StreamManager
 		t.Fatal(err)
 	}
 	return s, sm, bs, runtime
-}
-
-// removeProjectCache deletes what the test writes to the user's cache directory.
-func removeProjectCache(t *testing.T, pc ProjectConfig) {
-	t.Helper()
-	dirs, err := build.NewProjectDirs(pc.PrimaryPath())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dirs.Root) })
 }
 
 func waitForLaunches(t *testing.T, runtime *fakeSimRuntimeManager, n int) {
