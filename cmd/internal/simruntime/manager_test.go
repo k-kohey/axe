@@ -396,7 +396,7 @@ func TestManager_WaitsLongButNotForever(t *testing.T) {
 					t.Errorf("a slow simulator: %v", err)
 				}
 				mac.hangNext(command)
-				if err := start(mac); !errors.Is(err, context.DeadlineExceeded) ||
+				if err := start(mac); !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, ErrNoAnswer) ||
 					!strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "no answer within") {
 					t.Errorf("a simulator that hangs: %v, want that %q has timed out", err, want)
 				}
@@ -410,8 +410,14 @@ func TestManager_WaitsLongButNotForever(t *testing.T) {
 			defer m.Shutdown(t.Context())
 			id := mac.create(m)
 			mac.client().hangs = true
-			if _, err := m.Screenshot(t.Context(), id); !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "screenshot: no answer within") {
+			if _, err := m.Screenshot(t.Context(), id); !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, ErrNoAnswer) ||
+				!strings.Contains(err.Error(), "screenshot: no answer within") {
 				t.Errorf("a simulator that hangs: %v, want a timeout", err)
+			}
+			impatient, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
+			if _, err := m.Screenshot(impatient, id); !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrNoAnswer) {
+				t.Errorf("a caller that gives up early: %v, want a timeout that does not blame the simulator", err)
 			}
 		})
 	})

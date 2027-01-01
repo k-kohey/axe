@@ -15,6 +15,7 @@ import (
 
 	"github.com/k-kohey/axe/internal/preview/build"
 	"github.com/k-kohey/axe/internal/preview/codegen"
+	"github.com/k-kohey/axe/internal/simruntime"
 )
 
 // sessionToolchainRunner creates output files at the -o path for CompileSwift/CompileC.
@@ -587,6 +588,19 @@ func TestCapturePreview_ReportsCrashAtLaunchAtOnce(t *testing.T) {
 	}
 	if sess.appLaunched {
 		t.Error("the next capture would try to reload an app that is gone")
+	}
+}
+
+// A report stops using such a simulator, so it has to recognize the error.
+func TestCapturePreview_TellsThatTheSimulatorHangs(t *testing.T) {
+	t.Parallel()
+	sess, cfg, sourceFile := newTestSession(t)
+	defer sess.Close()
+	cfg.RuntimeManager.(*fakeSimRuntimeManager).launchErr = fmt.Errorf("simctl launch: %w", simruntime.ErrNoAnswer)
+
+	err := sess.CapturePreview(t.Context(), CaptureRequest{SourceFile: sourceFile, PreviewSelector: "0"})
+	if !errors.Is(err, simruntime.ErrNoAnswer) {
+		t.Errorf("error = %v, want that the simulator does not answer", err)
 	}
 }
 

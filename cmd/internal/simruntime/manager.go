@@ -742,7 +742,7 @@ func (m *RuntimeManager) runSimctl(ctx context.Context, env map[string]string, c
 
 // withLimit returns a context for a step that may wait for a simulator that hangs.
 func withLimit(ctx context.Context, limit time.Duration) (context.Context, context.CancelFunc) {
-	return context.WithTimeoutCause(ctx, limit, fmt.Errorf("no answer within %v: %w", limit, context.DeadlineExceeded))
+	return context.WithTimeoutCause(ctx, limit, fmt.Errorf("%w within %v: %w", ErrNoAnswer, limit, context.DeadlineExceeded))
 }
 
 // reasonOf returns why ctx has ended, if it has. That says more than the error of the step, such

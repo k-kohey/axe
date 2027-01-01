@@ -14,6 +14,10 @@ var ErrSessionNotFound = errors.New("session not found")
 // before it can work.
 var ErrInvalidArgument = errors.New("invalid argument")
 
+// ErrNoAnswer is what the methods of Manager return if the simulator has not answered within the
+// limit of a step. It hangs then, or is so slow that another try would mostly take as long.
+var ErrNoAnswer = errors.New("no answer")
+
 func missing(what string) error {
 	return fmt.Errorf("%w: %s is required", ErrInvalidArgument, what)
 }

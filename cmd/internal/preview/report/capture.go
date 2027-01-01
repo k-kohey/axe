@@ -15,6 +15,7 @@ import (
 
 	"github.com/k-kohey/axe/internal/preview"
 	"github.com/k-kohey/axe/internal/preview/codegen"
+	"github.com/k-kohey/axe/internal/simruntime"
 )
 
 type reportCapture struct {
@@ -42,10 +43,15 @@ type captureResult struct {
 	stopped  error // why the report did not go on, or nil
 }
 
-// outcome of a preview that was tried.
+// outcome of a preview.
 type outcome struct {
 	png []byte
 	err error
+}
+
+// notCaptured is the outcome of a preview that was not tried.
+func notCaptured(reason error) outcome {
+	return outcome{err: fmt.Errorf("not captured: %w", reason)}
 }
 
 const (
@@ -64,6 +70,11 @@ func effectiveConcurrency(totalFiles, requested int) int {
 // capture takes the pictures of all previews. Each simulator captures one file after the other.
 // The report stops if visit, which gets every preview that was tried, returns an error. Several
 // simulators call it at once.
+//
+// A simulator that has stopped answering gets no more previews, because each of them could take as
+// long as the limit of a step again. The others capture the remaining files. It is not restarted:
+// that could end in the same way after another long wait, and the report is correct without it,
+// because it has the reason for every preview that is missing.
 func (r report) capture(ctx context.Context, visit func(file string, index int, o outcome) error) captureResult {
 	n := effectiveConcurrency(len(r.blocks), r.opts.Concurrency)
 	if n > 1 && r.opts.Device != "" {
@@ -73,11 +84,11 @@ func (r report) capture(ctx context.Context, visit func(file string, index int, 
 
 	ctx, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
-	tried := make([][]outcome, len(r.blocks)) // by file; a worker only writes those of its own files
+	outcomes := make([][]outcome, len(r.blocks)) // by file; a worker only writes those of its own files
 
 	open, done, err := r.out.simulators(ctx, r.opts, r.preparer, n)
 	if err != nil {
-		return r.result(tried, err)
+		return r.result(outcomes, err)
 	}
 	defer done()
 
@@ -87,13 +98,13 @@ func (r report) capture(ctx context.Context, visit func(file string, index int, 
 	}
 	close(files)
 
-	startErrs := make([]error, n)
+	lost := make([]error, n) // why a worker has no simulator, or none that works
 	var workers sync.WaitGroup
 	for worker := range n {
 		workers.Go(func() {
 			sess, err := open(ctx)
 			if err != nil {
-				startErrs[worker] = err
+				lost[worker] = err
 				if ctx.Err() == nil {
 					slog.Warn("a simulator did not start", "worker", worker, "err", err)
 				}
@@ -106,16 +117,25 @@ func (r report) capture(ctx context.Context, visit func(file string, index int, 
 				prefix = fmt.Sprintf("[worker %d] ", worker)
 			}
 			for i := range files {
-				file := r.blocks[i].file
-				for index := range r.blocks[i].previews {
+				file, previews := r.blocks[i].file, r.blocks[i].previews
+				for index := range previews {
 					if ctx.Err() != nil {
 						return
 					}
 					png, err := captureWithRetries(ctx, sess, prefix, file, index, r.opts)
 					o := outcome{png, err}
-					tried[i] = append(tried[i], o)
+					outcomes[i] = append(outcomes[i], o)
 					if err := visit(file, index, o); err != nil {
 						stop(err)
+					}
+					if errors.Is(err, simruntime.ErrNoAnswer) {
+						lost[worker] = err
+						rest := previews[index+1:]
+						for range rest {
+							outcomes[i] = append(outcomes[i], notCaptured(err))
+						}
+						slog.Warn("a simulator does not answer and gets no more previews", "worker", worker, "file", filepath.Base(file), "skipped", len(rest))
+						return
 					}
 				}
 			}
@@ -123,20 +143,20 @@ func (r report) capture(ctx context.Context, visit func(file string, index int, 
 	}
 	workers.Wait()
 
-	if !slices.Contains(startErrs, nil) {
-		stop(startErrs[0])
+	if !slices.Contains(lost, nil) {
+		stop(lost[0])
 	}
-	return r.result(tried, context.Cause(ctx))
+	return r.result(outcomes, context.Cause(ctx))
 }
 
-// result sorts what was tried. The other previews were not captured because of stopped.
-func (r report) result(tried [][]outcome, stopped error) captureResult {
+// result sorts the outcomes. Previews without one were not captured because of stopped.
+func (r report) result(outcomes [][]outcome, stopped error) captureResult {
 	result := captureResult{stopped: stopped}
 	for i, fb := range r.blocks {
 		for index, pb := range fb.previews {
-			o := outcome{err: fmt.Errorf("not captured: %w", stopped)}
-			if index < len(tried[i]) {
-				o = tried[i][index]
+			o := notCaptured(stopped)
+			if index < len(outcomes[i]) {
+				o = outcomes[i][index]
 			}
 			if o.err != nil {
 				result.failures = append(result.failures, captureFailure{file: fb.file, index: index, title: pb.Title, startLine: pb.StartLine, err: o.err})
@@ -166,10 +186,10 @@ func captureWithRetries(ctx context.Context, sess session, prefix, file string, 
 	}
 }
 
-// isPermanent reports whether capturing the preview again cannot help.
+// isPermanent reports whether capturing the preview again on the same simulator cannot help.
 func isPermanent(err error) bool {
 	var previewErr *codegen.PreviewError
-	return errors.As(err, &previewErr)
+	return errors.As(err, &previewErr) || errors.Is(err, simruntime.ErrNoAnswer)
 }
 
 // sleepWithContext blocks for at most d, returning early if ctx is cancelled.
