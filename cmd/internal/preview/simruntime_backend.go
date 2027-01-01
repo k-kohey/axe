@@ -130,7 +130,7 @@ func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream
 	}
 	s.dirs = dirs
 
-	code := readBaseline([]string{s.file})
+	sm.builds.expect(s.file)
 	prepared, err := sm.preparer.Prepare(ctx)
 	if err != nil {
 		s.sendStopped(sm.ew, "build_error", "Build failed", err.Error())
@@ -143,7 +143,7 @@ func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream
 		sendStatus("reusing_build")
 	}
 
-	thunk, err := compileLaunchThunk(ctx, sm.launchThunkConfig(s, bs, code, prepared.Built, sendStatus))
+	thunk, err := compileLaunchThunk(ctx, sm.launchThunkConfig(s, bs, prepared.Built, sendStatus))
 	if err != nil {
 		s.sendStopped(sm.ew, "build_error", err.Error(), "")
 		return
@@ -208,7 +208,7 @@ func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream
 // initialSelector is the preview a stream starts with.
 const initialSelector = "0"
 
-func (sm *StreamManager) launchThunkConfig(s *stream, bs *build.Settings, code *baseline, justBuilt bool, onStatus func(string)) launchThunkConfig {
+func (sm *StreamManager) launchThunkConfig(s *stream, bs *build.Settings, justBuilt bool, onStatus func(string)) launchThunkConfig {
 	return launchThunkConfig{
 		sourceFile:    s.file,
 		selector:      initialSelector,
@@ -221,7 +221,6 @@ func (sm *StreamManager) launchThunkConfig(s *stream, bs *build.Settings, code *
 		strict:        sm.strict,
 		build:         sm.build,
 		toolchain:     sm.toolchain,
-		code:          code,
 		justBuilt:     justBuilt,
 		onStatus:      onStatus,
 	}

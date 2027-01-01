@@ -20,14 +20,12 @@ import (
 // baseline is the code of source files at one point in time, usually the start of a build. The
 // zero value knows no file.
 type baseline struct {
+	// start is that point in time. The content of files that were modified later, and not read
+	// before, is not known.
 	start time.Time
-	// appBuilt is when the app was built. That is before start when the app is reused from an
-	// earlier session. The files that the preview depends on match it then (see
-	// compileForReusedApp), or are assumed to if the app is described by build info.
+	// appBuilt is the same, except for an app described by build info. The files that the preview
+	// depends on are assumed to match it, but it may lack other files that were modified later.
 	appBuilt time.Time
-	// unknownSince is the earlier of start and appBuilt, or start for an app described by build
-	// info. The content of files that were modified later, and not read before, is not known.
-	unknownSince time.Time
 
 	mu sync.Mutex // of the fields below, because streams share the code of builds (see buildLog)
 	// files holds the content of the files that were asked for, by clean path. It is nil when it
@@ -39,7 +37,7 @@ type baseline struct {
 // readBaseline reads the given files as they are now.
 func readBaseline(paths []string) *baseline {
 	now := time.Now()
-	b := &baseline{start: now, appBuilt: now, unknownSince: now, files: make(map[string][]byte, len(paths))}
+	b := &baseline{start: now, appBuilt: now, files: make(map[string][]byte, len(paths))}
 	for _, path := range paths {
 		path = filepath.Clean(path)
 		b.files[path] = readSource(path)
@@ -76,7 +74,7 @@ func (b *baseline) content(path string) []byte {
 	}
 	content := readSource(path)
 	// Checked after reading, so that the content cannot be newer.
-	if !modTime(path).Before(b.unknownSince) {
+	if !modTime(path).Before(b.start) {
 		content = nil
 	}
 	b.store(path, content)
@@ -186,18 +184,21 @@ const generatedAfter = 3
 // with a rebuild would write them again, forever. An edit that is undone while the same build is
 // still running goes unnoticed.
 //
-// It also knows which code the modules in the build directory were compiled from.
+// It also knows which code the app and the modules in the build directory were built from, so all
+// builds of this process have to be recorded in it. Those of others only show in the time at which
+// the app was written.
 type buildLog struct {
 	mu       sync.Mutex
 	previews map[string][]string // dependencies of the files that streams have previewed, by clean path
 
-	running bool
+	running *baseline              // code of the build that is running, if any
 	count   int                    // number of finished builds
 	end     time.Time              // of the last one
 	changes map[string]buildChange // by clean path
 
-	succeeded *baseline   // code of the last successful build
-	failed    []*baseline // code of the builds since then
+	succeeded   *baseline   // code of the last successful build
+	succeededAt time.Time   // end of that build
+	failed      []*baseline // code of the builds since then
 }
 
 // buildChange records that a file changed during consecutive builds.
@@ -213,6 +214,11 @@ type loggedBuild struct {
 	code *baseline // read again when the build starts, which can take until another one has finished
 }
 
+// runner returns a BuildRunner that records the builds of br.
+func (l *buildLog) runner(br BuildRunner) BuildRunner {
+	return &loggedBuild{BuildRunner: br, log: l, code: &baseline{}}
+}
+
 func (b *loggedBuild) Build(ctx context.Context, args []string) ([]byte, error) {
 	b.code = b.log.begin(b.code)
 	output, err := b.BuildRunner.Build(ctx, args)
@@ -224,6 +230,20 @@ func (b *loggedBuild) Build(ctx context.Context, args []string) ([]byte, error) 
 func (l *buildLog) preview(path string, dependencies []string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	l.depend(path, dependencies)
+}
+
+// expect records that a stream is going to preview the file at path, before its dependencies are
+// known. An edit of the file during the next build can then be hot-reloaded.
+func (l *buildLog) expect(path string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if _, known := l.previews[filepath.Clean(path)]; !known {
+		l.depend(path, []string{path})
+	}
+}
+
+func (l *buildLog) depend(path string, dependencies []string) {
 	if l.previews == nil {
 		l.previews = make(map[string][]string)
 	}
@@ -240,24 +260,24 @@ func (l *buildLog) begin(code *baseline) *baseline {
 			l.changes[path] = buildChange{} // who saves a file between builds also does so during them
 		}
 	}
-	l.running = true
 	paths := slices.AppendSeq(code.paths(), maps.Keys(l.changes))
 	for _, dependencies := range l.previews {
 		paths = append(paths, dependencies...)
 	}
 	slices.Sort(paths)
-	return readBaseline(slices.Compact(paths))
+	l.running = readBaseline(slices.Compact(paths))
+	return l.running
 }
 
 // finish records the end of the build of code, which returned err.
 func (l *buildLog) finish(code *baseline, err error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.running = false
+	l.running = nil
 	l.count++
 	l.end = time.Now()
 	if err == nil {
-		l.succeeded, l.failed = code, nil
+		l.succeeded, l.succeededAt, l.failed = code, l.end, nil
 	} else {
 		l.failed = append(l.failed, code)
 	}
@@ -276,9 +296,39 @@ func (l *buildLog) finish(code *baseline, err error) {
 	}
 }
 
+// appCode returns the code that the app in the build directory was built from, which was last
+// changed at written (zero = there is none).
+//
+// A build that is running may still replace the app before the stream installs it. That is only
+// noticed for the files that the stream depends on, because they are compared with the source. For
+// others it would take an edit that is undone after that build, and then a switch to such a file.
+func (l *buildLog) appCode(written time.Time) *baseline {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.succeeded != nil && !written.IsZero() && !written.After(l.succeededAt) {
+		return l.succeeded
+	}
+	// An earlier session or another process has built the app, unless a build without success has
+	// changed it. Nothing tells which files that build has compiled, so only the code from before the
+	// last successful one is certain.
+	start := written
+	first := l.running
+	if len(l.failed) > 0 {
+		first = l.failed[0]
+	}
+	if first != nil && first.start.Before(written) {
+		start = first.start
+		if l.succeeded != nil {
+			start = l.succeeded.start
+		}
+	}
+	return &baseline{start: start, appBuilt: start}
+}
+
 // compiled returns the code that a module was compiled from. A successful build brings all modules up
 // to date, but a failed one only some of them, so written is needed, the time when the module was
 // last written (zero = unknown). The result is nil if no build in the log has compiled the module.
+// It is not noticed if another process has compiled it since, which can cost a rebuild.
 func (l *buildLog) compiled(written time.Time) *baseline {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -307,10 +357,17 @@ func (l *buildLog) generated(path string) bool {
 func (l *buildLog) savedSinceBuild(path string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return !l.running && modTime(path).After(l.end)
+	return l.running == nil && modTime(path).After(l.end)
 }
 
-// appBuildTime returns when the app in the build directory was last changed by a build.
+// appBuildTime returns when the app in the build directory was last changed by a build, or the zero
+// time if there is none.
+//
+// Code that was saved while that build was running may have come too late for the compiler. For
+// builds of this session, buildLog knows when they started. For those of earlier sessions and other
+// processes nothing does, so such an edit passes for the code of the app until the file is saved
+// again. Recording the start next to the app would not be enough: what the build itself generates
+// is saved in the same time, and every session would have to build the app once more.
 func appBuildTime(bs *build.Settings, dirs previewDirs) time.Time {
 	app := build.FindAppBundle(bs, dirs.ProjectDirs)
 	if app == "" {

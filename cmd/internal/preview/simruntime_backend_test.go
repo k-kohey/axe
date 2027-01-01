@@ -187,7 +187,7 @@ func TestStreamManagerWithSimRuntimeRoutesLifecycleVideoInputAndStop(t *testing.
 	var buf syncBuffer
 	ew := protocol.NewEventWriter(&buf)
 	sm := NewRuntimeStreamManager(runtime, ew, pc, filepath.Join(tmpDir, "device-set"),
-		preparer, br, &sessionToolchainRunner{sdkPathResult: "/fake/sdk"}, &fakeAppRunner{}, &fakeFileCopier{}, &errSourceLister{}, false, 32, 0)
+		preparer, &buildLog{}, br, &sessionToolchainRunner{sdkPathResult: "/fake/sdk"}, &fakeAppRunner{}, &fakeFileCopier{}, &errSourceLister{}, false, 32, 0)
 	useFastSimRuntimeLauncher(t, sm, bs)
 
 	ctx := t.Context()
@@ -458,7 +458,7 @@ func TestStreamManagerWithSimRuntimeStopAllShutsDownRuntime(t *testing.T) {
 	var buf syncBuffer
 	br, tc, ar, fc, sl := nopRunners()
 	preparer := build.NewPreparer(ProjectConfig{}, build.ProjectDirs{}, false, br)
-	sm := NewRuntimeStreamManager(runtime, protocol.NewEventWriter(&buf), ProjectConfig{}, "", preparer, br, tc, ar, fc, sl, false, 32, 0)
+	sm := NewRuntimeStreamManager(runtime, protocol.NewEventWriter(&buf), ProjectConfig{}, "", preparer, &buildLog{}, br, tc, ar, fc, sl, false, 32, 0)
 
 	sm.StopAll()
 
@@ -536,7 +536,7 @@ func newSimRuntimeStreamManagerFixture(t *testing.T) (*fakeSimRuntimeManager, *s
 	var buf syncBuffer
 	ew := protocol.NewEventWriter(&buf)
 	sm := NewRuntimeStreamManager(runtime, ew, pc, filepath.Join(tmpDir, "device-set"),
-		preparer, br, &sessionToolchainRunner{sdkPathResult: "/fake/sdk"}, &fakeAppRunner{}, copier, &errSourceLister{}, false, 32, 0)
+		preparer, &buildLog{}, br, &sessionToolchainRunner{sdkPathResult: "/fake/sdk"}, &fakeAppRunner{}, copier, &errSourceLister{}, false, 32, 0)
 	useFastSimRuntimeLauncher(t, sm, bs)
 
 	return runtime, &buf, sm, filepath.Join(tmpDir, "ContentView.swift")
@@ -608,7 +608,7 @@ func TestStream_RemovedWhilePreviewStarts(t *testing.T) {
 	}
 	var buf syncBuffer
 	sm := NewRuntimeStreamManager(newFakeSimRuntimeManager(), protocol.NewEventWriter(&buf), pc, filepath.Join(tmpDir, "device-set"),
-		sessionPreparer(t, pc, filepath.Join(tmpDir, "build"), bs), &fakeBuildRunner{}, &sessionToolchainRunner{sdkPathResult: "/fake/sdk"},
+		sessionPreparer(t, pc, filepath.Join(tmpDir, "build"), bs), &buildLog{}, &fakeBuildRunner{}, &sessionToolchainRunner{sdkPathResult: "/fake/sdk"},
 		&fakeAppRunner{}, copier, &errSourceLister{}, false, 32, 0)
 	dirs, err := newPreviewDirs(pc.PrimaryPath(), "SIMRUNTIME-UDID")
 	if err != nil {

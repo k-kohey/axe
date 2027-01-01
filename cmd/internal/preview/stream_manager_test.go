@@ -85,7 +85,7 @@ func newTestStreamManagerWithRunners(ew *protocol.EventWriter) *StreamManager {
 	br, tc, ar, fc, sl := nopRunners()
 	pc := ProjectConfig{}
 	preparer := build.NewPreparer(pc, build.ProjectDirs{}, false, br)
-	return NewRuntimeStreamManager(newFakeSimRuntimeManager(), ew, pc, "", preparer, br, tc, ar, fc, sl, false, 32, 0)
+	return NewRuntimeStreamManager(newFakeSimRuntimeManager(), ew, pc, "", preparer, &buildLog{}, br, tc, ar, fc, sl, false, 32, 0)
 }
 
 // newTestStreamManager creates a StreamManager with a fake launcher that acquires
@@ -94,7 +94,7 @@ func newTestStreamManager(runtime *fakeSimRuntimeManager, ew *protocol.EventWrit
 	br, tc, ar, fc, sl := nopRunners()
 	pc := ProjectConfig{}
 	preparer := build.NewPreparer(pc, build.ProjectDirs{}, false, br)
-	sm := NewRuntimeStreamManager(runtime, ew, pc, "", preparer, br, tc, ar, fc, sl, false, 32, 0)
+	sm := NewRuntimeStreamManager(runtime, ew, pc, "", preparer, &buildLog{}, br, tc, ar, fc, sl, false, 32, 0)
 	sm.StreamLauncher = func(ctx context.Context, sm *StreamManager, s *stream) {
 		if err := sm.ew.Send(&pb.Event{
 			StreamId: s.id,
@@ -1015,7 +1015,7 @@ func TestStreamManager_CleanupStreamResources_Idempotent(t *testing.T) {
 
 	_, tc, _, fc, sl := nopRunners()
 	runtime := newFakeSimRuntimeManager()
-	sm := NewRuntimeStreamManager(runtime, ew, pc, "", preparer, br, tc, &cleanupCountingAppRunner{}, fc, sl, false, 32, 0)
+	sm := NewRuntimeStreamManager(runtime, ew, pc, "", preparer, &buildLog{}, br, tc, &cleanupCountingAppRunner{}, fc, sl, false, 32, 0)
 
 	app := sm.app.(*cleanupCountingAppRunner)
 
@@ -1057,7 +1057,7 @@ func TestStreamManager_CleanupStreamResources_Idempotent(t *testing.T) {
 func TestStreamManager_StreamsShareBuildLog(t *testing.T) {
 	sm := newTestStreamManagerWithRunners(protocol.NewEventWriter(&syncBuffer{}))
 	config := func() launchThunkConfig {
-		return sm.launchThunkConfig(&stream{}, &build.Settings{}, &baseline{}, true, func(string) {})
+		return sm.launchThunkConfig(&stream{}, &build.Settings{}, true, func(string) {})
 	}
 	if first, second := config().builds, config().builds; first == nil || first != second {
 		t.Errorf("build logs = %p and %p, want the same one", first, second)

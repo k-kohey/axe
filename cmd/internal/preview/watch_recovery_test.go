@@ -88,14 +88,15 @@ type watchFixture struct {
 	mu sync.Mutex
 	// buildErr and rejectThunk decide the outcome of builds and of thunk compilations. The
 	// latter gets the sources of the thunk and returns swiftc's output ("" = success).
-	buildErr    error
-	rejectThunk func(thunks string) string
-	duringBuild func(build int) // called while a build is running, with its number
-	builds      int
-	thunk       string   // sources of the last thunk that compiled
-	mountReply  string   // of the loader when it has to show a preview ("" = the app crashes)
-	mounting    bool     // the app was launched, and has not been told to show its preview yet
-	actions     []string // "build", "launch" and "reload", in order
+	buildErr     error
+	rejectThunk  func(thunks string) string
+	duringBuild  func(build int) // called while a build is running, with its number
+	builds       int
+	launchBuilds int      // builds that compileLaunchThunk needed for the last loop
+	thunk        string   // sources of the last thunk that compiled
+	mountReply   string   // of the loader when it has to show a preview ("" = the app crashes)
+	mounting     bool     // the app was launched, and has not been told to show its preview yet
+	actions      []string // "build", "launch" and "reload", in order
 }
 
 func newWatchFixture(t *testing.T) *watchFixture {
@@ -263,10 +264,32 @@ func (f *watchFixture) CompileSwift(_ context.Context, args []string) ([]byte, e
 }
 
 func (f *watchFixture) launchConfig(justBuilt bool) launchThunkConfig {
+	if justBuilt && f.log.succeeded == nil {
+		f.log.expect(f.source)
+		f.log.finish(f.log.begin(&baseline{}), nil)
+	}
 	return launchThunkConfig{
 		sourceFile: f.source, selector: "0", pc: f.pc, bs: f.bs, dirs: f.dirs, indexCache: f.cache,
 		builds: f.log, build: f, toolchain: f, justBuilt: justBuilt, onStatus: func(string) {},
-		code: readBaseline([]string{f.source}),
+	}
+}
+
+// buildApp builds the app like the first stream of a session does. Meanwhile, duringBuild is called.
+func (f *watchFixture) buildApp(duringBuild func()) {
+	f.t.Helper()
+	f.duringBuild = func(int) {
+		duringBuild()
+		time.Sleep(time.Millisecond)
+		f.appBuiltNow()
+	}
+	err := build.Run(f.t.Context(), f.pc, f.dirs.ProjectDirs, f.log.runner(f))
+	f.duringBuild = nil
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.actions = nil
+	f.builds = 0
+	if err != nil && f.buildErr == nil {
+		f.t.Fatal(err)
 	}
 }
 
@@ -280,7 +303,7 @@ func (f *watchFixture) watch(justBuilt bool) (edit func(path, source string, wan
 	}
 	f.mu.Lock()
 	f.actions = nil
-	f.builds = 0
+	f.launchBuilds, f.builds = f.builds, 0
 	f.mu.Unlock()
 
 	ws = newWatchState(thunk, nil, "0", f.cache, f.log, f.maxThunkFiles, 0)

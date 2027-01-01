@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/k-kohey/axe/internal/preview/analysis"
 	"github.com/k-kohey/axe/internal/preview/build"
@@ -25,9 +26,8 @@ type launchThunkConfig struct {
 	build         BuildRunner
 	toolchain     ToolchainRunner
 
-	// code is the source as it was before the app was built or found to be reusable.
-	code *baseline
-	// justBuilt is false when the app is reused from an earlier run and may not match the source.
+	// justBuilt is false when the app is from an earlier run or another stream, and may not match
+	// the source.
 	justBuilt bool
 	// onStatus reports the phase to serve clients.
 	onStatus func(phase string)
@@ -44,15 +44,12 @@ type launchThunk struct {
 // compileLaunchThunk compiles the thunk to launch the app with. When an app from an earlier
 // run does not match the source anymore, it is rebuilt first.
 func compileLaunchThunk(ctx context.Context, cfg launchThunkConfig) (*launchThunk, error) {
+	written := appBuildTime(cfg.bs, cfg.dirs)
+	code := cfg.appCode(written)
 	loadIndexCache(ctx, cfg.pc, cfg.bs, cfg.dirs, cfg.indexCache)
 
 	if !cfg.justBuilt {
-		cfg.code.appBuilt = appBuildTime(cfg.bs, cfg.dirs)
-		// The app can also be newer than start, when another stream has just built it.
-		if cfg.code.appBuilt.Before(cfg.code.start) && !cfg.pc.UsesBuildInfo() {
-			cfg.code.unknownSince = cfg.code.appBuilt
-		}
-		thunk, err := cfg.compileForReusedApp(ctx)
+		thunk, err := cfg.compileForReusedApp(ctx, code, written)
 		if err == nil {
 			return thunk, nil
 		}
@@ -62,13 +59,13 @@ func compileLaunchThunk(ctx context.Context, cfg launchThunkConfig) (*launchThun
 
 		slog.Info("Previous build does not match the source, rebuilding", "err", err)
 		cfg.onStatus("building")
-		cfg.code, err = rebuildApp(ctx, cfg.pc, cfg.bs, cfg.dirs, cfg.indexCache, cfg.builds, []string{cfg.sourceFile}, cfg.build)
+		code, err = rebuildApp(ctx, cfg.pc, cfg.bs, cfg.dirs, cfg.indexCache, cfg.builds, []string{cfg.sourceFile}, cfg.build)
 		// An app described by build info is not xcodebuild's to rebuild; make do with it.
 		if err != nil && !errors.Is(err, build.ErrRebuildUnsupported) {
 			if cfg.strict || ctx.Err() != nil {
 				return nil, err
 			}
-			return cfg.compileForStaleApp(ctx, err)
+			return cfg.compileForStaleApp(ctx, code, err)
 		}
 	}
 
@@ -78,16 +75,28 @@ func compileLaunchThunk(ctx context.Context, cfg launchThunkConfig) (*launchThun
 	if err != nil {
 		return nil, err
 	}
-	dylibPath, err := job.compileForNewApp(ctx, target, cfg.code)
+	dylibPath, err := job.compileForNewApp(ctx, target, code)
 	if err != nil {
 		return nil, err
 	}
-	return &launchThunk{dylibPath: dylibPath, target: target, code: cfg.code}, nil
+	return &launchThunk{dylibPath: dylibPath, target: target, code: code}, nil
 }
 
-// compileForReusedApp returns an error if the app may be outdated. It compiles without excluding
-// members, because errors most likely mean the same.
-func (cfg launchThunkConfig) compileForReusedApp(ctx context.Context) (*launchThunk, error) {
+// appCode returns the code that the app in the build directory was built from, which was last
+// changed at written.
+func (cfg launchThunkConfig) appCode(written time.Time) *baseline {
+	if !cfg.pc.UsesBuildInfo() {
+		return cfg.builds.appCode(written)
+	}
+	code := readBaseline([]string{cfg.sourceFile})
+	code.appBuilt = written
+	return code
+}
+
+// compileForReusedApp returns an error if the app, which was built from code and last changed at
+// written, may be outdated. It compiles without excluding members, because errors most likely mean
+// the same.
+func (cfg launchThunkConfig) compileForReusedApp(ctx context.Context, code *baseline, written time.Time) (*launchThunk, error) {
 	cfg.onStatus("compiling_thunk")
 	job := cfg.job()
 	if job.cache == nil || job.cache.FileData(cfg.sourceFile) == nil {
@@ -97,12 +106,17 @@ func (cfg launchThunkConfig) compileForReusedApp(ctx context.Context) (*launchTh
 	if err != nil {
 		return nil, err
 	}
-	// A thunk only contains bodies, so it also compiles when the app lacks other changes. Nothing
-	// tells which code the app was built from. An app described by build info cannot be rebuilt.
+	// A thunk only contains bodies, so it also compiles when the app lacks other changes. An app
+	// described by build info cannot be rebuilt.
 	if !cfg.pc.UsesBuildInfo() {
+		cfg.builds.preview(cfg.sourceFile, target.sources()) // so that a rebuild reads them when it starts
 		for _, path := range target.sources() {
-			if !modTime(path).Before(cfg.code.appBuilt) {
-				return nil, fmt.Errorf("%s was modified after the build", path)
+			saved := modTime(path)
+			// The code can be the same as before the build again, while the app has what was saved
+			// in between.
+			undone := !saved.Before(code.start) && !saved.Before(written)
+			if (code.changed(path) || undone) && !cfg.builds.generated(path) {
+				return nil, fmt.Errorf("%s was modified after the build had started", path)
 			}
 		}
 	}
@@ -110,12 +124,12 @@ func (cfg launchThunkConfig) compileForReusedApp(ctx context.Context) (*launchTh
 	if err != nil {
 		return nil, err
 	}
-	return &launchThunk{dylibPath: dylibPath, target: target, code: cfg.code}, nil
+	return &launchThunk{dylibPath: dylibPath, target: target, code: code}, nil
 }
 
-// compileForStaleApp previews with the app of the last successful build, after building the
-// current source failed with buildErr. The next change retries the build.
-func (cfg launchThunkConfig) compileForStaleApp(ctx context.Context, buildErr error) (*launchThunk, error) {
+// compileForStaleApp previews with the app of the last successful build, after building code failed
+// with buildErr. The next change retries the build.
+func (cfg launchThunkConfig) compileForStaleApp(ctx context.Context, code *baseline, buildErr error) (*launchThunk, error) {
 	cfg.onStatus("compiling_thunk")
 	// Replacements would mix the broken source into the old app, so only show its #Preview.
 	preview, err := analysis.FindPreview(cfg.sourceFile, cfg.selector)
@@ -133,9 +147,9 @@ func (cfg launchThunkConfig) compileForStaleApp(ctx context.Context, buildErr er
 		target: &previewTarget{
 			sourceFile: cfg.sourceFile,
 			files:      []analysis.FileThunkData{{AbsPath: cfg.sourceFile}},
-			code:       cfg.code,
+			code:       code,
 		},
-		code:     cfg.code,
+		code:     code,
 		appStale: true,
 	}, nil
 }
