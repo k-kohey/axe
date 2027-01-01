@@ -1,0 +1,488 @@
+package report
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/k-kohey/axe/internal/preview"
+	"github.com/k-kohey/axe/internal/preview/analysis"
+	"github.com/k-kohey/axe/internal/preview/build"
+	"github.com/k-kohey/axe/internal/preview/codegen"
+)
+
+// fakeSimulators show previews such as "A.swift#0", the first one of A.swift. The name is also
+// the content of the picture.
+type fakeSimulators struct {
+	t       *testing.T
+	prepare func() error
+	start   func(ctx context.Context, sim int) error                 // simulators count from 1
+	show    func(ctx context.Context, sim int, preview string) error // nil shows every preview
+	picture func(preview string) []byte                              // nil takes the name
+	setPath string                                                   // of the device set that axe manages
+	opened  func(path string)                                        // gets the finished report
+
+	mu      sync.Mutex
+	device  string
+	planned int
+	started int
+	running int
+	shown   []string // every attempt, in order
+	done    bool
+}
+
+func (f *fakeSimulators) outside() outside {
+	return outside{
+		simulators: func(_ context.Context, opts ReportOptions, _ *build.Preparer, n int) (openSession, func(), error) {
+			f.device, f.planned = opts.Device, n
+			if f.prepare != nil {
+				if err := f.prepare(); err != nil {
+					return nil, nil, err
+				}
+			}
+			return f.open, f.finish, nil
+		},
+		show: func(path string) {
+			if f.opened != nil {
+				f.opened(path)
+			}
+		},
+	}
+}
+
+func (f *fakeSimulators) open(ctx context.Context) (session, error) {
+	f.mu.Lock()
+	f.started++
+	sim := f.started
+	f.mu.Unlock()
+	if f.start != nil {
+		if err := f.start(ctx, sim); err != nil {
+			return nil, err
+		}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.running++
+	return &fakeSession{simulators: f, sim: sim}, nil
+}
+
+func (f *fakeSimulators) finish() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.running != 0 {
+		f.t.Errorf("%d simulators still run when the report is done with all of them", f.running)
+	}
+	f.done = true
+}
+
+// checkStopped fails the test if the report leaves a simulator running.
+func (f *fakeSimulators) checkStopped() {
+	f.t.Helper()
+	if !f.done || f.running != 0 {
+		f.t.Errorf("the report left %d simulators running, done = %v", f.running, f.done)
+	}
+}
+
+type fakeSession struct {
+	simulators *fakeSimulators
+	sim        int
+	screen     string
+}
+
+func (s *fakeSession) CapturePreview(ctx context.Context, req preview.CaptureRequest) error {
+	f := s.simulators
+	name := filepath.Base(req.SourceFile) + "#" + req.PreviewSelector
+	f.mu.Lock()
+	f.shown = append(f.shown, name)
+	f.mu.Unlock()
+	if f.show != nil {
+		if err := f.show(ctx, s.sim, name); err != nil {
+			return err
+		}
+	}
+	s.screen = name
+	return req.OnReady(ctx, "DEVICE", f.setPath)
+}
+
+func (s *fakeSession) Screenshot(ctx context.Context) ([]byte, error) {
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if s.simulators.picture != nil {
+		return s.simulators.picture(s.screen), nil
+	}
+	return []byte(s.screen), nil
+}
+
+func (s *fakeSession) Close() {
+	f := s.simulators
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.running--
+}
+
+// swiftFile has as many previews as titles.
+func swiftFile(name string, titles ...string) fileBlocks {
+	fb := fileBlocks{file: "/src/" + name}
+	for i, title := range titles {
+		fb.previews = append(fb.previews, analysis.PreviewBlock{Title: title, StartLine: 10 * (i + 1)})
+	}
+	return fb
+}
+
+// document is what a reader finds in a Markdown report.
+type document struct {
+	captured []string // what the pictures show
+	failed   map[string]string
+}
+
+func readDocument(t *testing.T, dir string) document {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(dir, markdownReportFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := document{failed: map[string]string{}}
+	for _, m := range regexp.MustCompile(`<img src="([^"]+)"`).FindAllStringSubmatch(string(data), -1) {
+		picture, err := os.ReadFile(filepath.Join(dir, m[1]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		doc.captured = append(doc.captured, string(picture))
+	}
+	for _, m := range regexp.MustCompile("(?m)^\\| `(.+)` \\| (\\d+) — .* \\| (.*) \\|$").FindAllStringSubmatch(string(data), -1) {
+		doc.failed[m[1]+"#"+m[2]] = m[3]
+	}
+	return doc
+}
+
+// failedPreviews returns the names of the previews that failed, in order.
+func (d document) failedPreviews() []string {
+	var names []string
+	for name := range d.failed {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return names
+}
+
+func checkList(t *testing.T, what string, got, want []string) {
+	t.Helper()
+	if !slices.Equal(got, want) {
+		t.Errorf("%s = %q, want %q", what, got, want)
+	}
+}
+
+// eachVariant runs test with one simulator and with several.
+func eachVariant(t *testing.T, test func(t *testing.T, concurrency int)) {
+	for _, concurrency := range []int{1, 2} {
+		t.Run(fmt.Sprintf("concurrency %d", concurrency), func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) { test(t, concurrency) })
+		})
+	}
+}
+
+func TestReport_WritesEveryPreview(t *testing.T) {
+	blocks := []fileBlocks{swiftFile("A.swift", "", "Dark"), swiftFile("B.swift", "Hoge"), swiftFile("C.swift", "Fuga")}
+	all := []string{"A.swift#0", "A.swift#1", "B.swift#0", "C.swift#0"}
+	eachVariant(t, func(t *testing.T, concurrency int) {
+		for _, format := range []string{"png", "md", "html", "json"} {
+			dir := filepath.Join(t.TempDir(), "report")
+			var opened []string
+			sims := &fakeSimulators{t: t, opened: func(path string) { opened = append(opened, path) }}
+			sims.show = func(_ context.Context, _ int, preview string) error {
+				if preview == "A.swift#0" {
+					time.Sleep(time.Minute) // the other files are ready first
+				}
+				return nil
+			}
+			opts := ReportOptions{Format: format, Output: dir, Concurrency: concurrency}
+			if err := writeReport(t.Context(), opts, blocks, nil, nil, sims.outside()); err != nil {
+				t.Fatalf("%s: %v", format, err)
+			}
+			sims.checkStopped()
+
+			var pictures, wantOpened []string
+			switch format {
+			case "png":
+				for _, name := range []string{"A--preview-0", "A--preview-1", "B--preview-0", "C--preview-0"} {
+					pictures = append(pictures, readFile(t, filepath.Join(dir, name+".png")))
+				}
+			case "md":
+				pictures = readDocument(t, dir).captured
+				wantOpened = []string{filepath.Join(dir, "axe_swiftui_preview_report.md")}
+			case "html":
+				html := readFile(t, filepath.Join(dir, "axe_swiftui_preview_report.html"))
+				for _, m := range regexp.MustCompile(`<img [^>]*src="(axe_[^"]+)"`).FindAllStringSubmatch(html, -1) {
+					pictures = append(pictures, readFile(t, filepath.Join(dir, m[1])))
+				}
+				wantOpened = []string{filepath.Join(dir, "axe_swiftui_preview_report.html")}
+			case "json":
+				var lines []string
+				for _, entry := range readManifest(t, dir) {
+					pictures = append(pictures, readFile(t, filepath.Join(dir, entry.Image)))
+					lines = append(lines, fmt.Sprintf("%s:%d %s", entry.Source, entry.Line, entry.Title))
+				}
+				checkList(t, "manifest", lines, []string{"A.swift:10 ", "A.swift:20 Dark", "B.swift:10 Hoge", "C.swift:10 Fuga"})
+			}
+			checkList(t, format+" pictures", pictures, all)
+			checkList(t, format+" reports opened", opened, wantOpened)
+		}
+	})
+}
+
+func readFile(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func readManifest(t *testing.T, dir string) []manifestEntry {
+	t.Helper()
+	var entries []manifestEntry
+	if err := json.Unmarshal([]byte(readFile(t, filepath.Join(dir, "previews.json"))), &entries); err != nil {
+		t.Fatal(err)
+	}
+	return entries
+}
+
+func TestReport_NumberOfSimulators(t *testing.T) {
+	for _, tt := range []struct{ files, concurrency, want int }{
+		{files: 1, concurrency: 0, want: 1},
+		{files: 2, concurrency: 0, want: 2},
+		{files: 9, concurrency: 0, want: 4},
+		{files: 9, concurrency: 1, want: 1},
+		{files: 9, concurrency: 6, want: 6},
+		{files: 3, concurrency: 6, want: 3},
+	} {
+		t.Run(fmt.Sprintf("%d files, -j %d", tt.files, tt.concurrency), func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				var blocks []fileBlocks
+				for i := range tt.files {
+					blocks = append(blocks, swiftFile(fmt.Sprintf("%d.swift", i), ""))
+				}
+				busy, most := 0, 0
+				sims := &fakeSimulators{t: t}
+				sims.show = func(context.Context, int, string) error {
+					sims.mu.Lock()
+					busy++
+					most = max(most, busy)
+					sims.mu.Unlock()
+					time.Sleep(time.Second)
+					sims.mu.Lock()
+					busy--
+					sims.mu.Unlock()
+					return nil
+				}
+				opts := ReportOptions{Format: "json", Output: t.TempDir(), Concurrency: tt.concurrency}
+				if err := writeReport(t.Context(), opts, blocks, nil, nil, sims.outside()); err != nil {
+					t.Fatal(err)
+				}
+				if sims.planned != tt.want || sims.started != tt.want || most != tt.want {
+					t.Errorf("prepared %d, started %d and used %d simulators at once, want %d", sims.planned, sims.started, most, tt.want)
+				}
+			})
+		})
+	}
+}
+
+func TestReport_SingleSimulatorIsTheGivenDevice(t *testing.T) {
+	t.Parallel()
+	sims := &fakeSimulators{t: t}
+	opts := ReportOptions{Format: "json", Output: t.TempDir(), Device: "MY-DEVICE", Concurrency: 1}
+	if err := writeReport(t.Context(), opts, []fileBlocks{swiftFile("A.swift", ""), swiftFile("B.swift", "")}, nil, nil, sims.outside()); err != nil {
+		t.Fatal(err)
+	}
+	if sims.device != "MY-DEVICE" {
+		t.Errorf("the report uses the device %q", sims.device)
+	}
+}
+
+// failing returns a fakeSimulators.show that fails for the preview the first times.
+func failing(name string, times int, err error) func(context.Context, int, string) error {
+	return func(_ context.Context, _ int, preview string) error {
+		if preview == name && times > 0 {
+			times--
+			return err
+		}
+		return nil
+	}
+}
+
+func count(list []string, name string) int {
+	return len(list) - len(slices.DeleteFunc(slices.Clone(list), func(s string) bool { return s == name }))
+}
+
+var errCrash = errors.New("no response from loader")
+
+func TestReport_TriesAgain(t *testing.T) {
+	eachVariant(t, func(t *testing.T, concurrency int) {
+		blocks := []fileBlocks{swiftFile("A.swift", ""), swiftFile("B.swift", "")}
+		for _, format := range []string{"png", "md"} {
+			if format == "png" && concurrency == 1 {
+				continue
+			}
+			dir := t.TempDir()
+			sims := &fakeSimulators{t: t, show: failing("A.swift#0", 2, errCrash)}
+			opts := ReportOptions{Format: format, Output: dir, Concurrency: concurrency}
+			if err := writeReport(t.Context(), opts, blocks, nil, nil, sims.outside()); err != nil {
+				t.Errorf("%s: %v", format, err)
+			}
+			if format == "md" {
+				checkList(t, "captured", readDocument(t, dir).captured, []string{"A.swift#0", "B.swift#0"})
+			}
+		}
+	})
+}
+
+func TestReport_GoesOnAfterFailure(t *testing.T) {
+	for name, tt := range map[string]struct {
+		err      error
+		attempts int
+	}{
+		"crash":                        {errCrash, 3},
+		"preview that cannot be shown": {fmt.Errorf("capture: %w", &codegen.PreviewError{Message: "not available"}), 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			eachVariant(t, func(t *testing.T, concurrency int) {
+				dir := t.TempDir()
+				sims := &fakeSimulators{t: t, show: failing("B.swift#0", 99, tt.err)}
+				blocks := []fileBlocks{swiftFile("A.swift", ""), swiftFile("B.swift", ""), swiftFile("C.swift", "")}
+				opts := ReportOptions{Format: "md", Output: dir, Concurrency: concurrency}
+				if err := writeReport(t.Context(), opts, blocks, nil, nil, sims.outside()); err == nil {
+					t.Error("the report hides the failure from its caller")
+				}
+				doc := readDocument(t, dir)
+				checkList(t, "captured", doc.captured, []string{"A.swift#0", "C.swift#0"})
+				checkList(t, "failed", doc.failedPreviews(), []string{"B.swift#0"})
+				if !strings.Contains(doc.failed["B.swift#0"], tt.err.Error()) {
+					t.Errorf("the report explains the failure with %q", doc.failed["B.swift#0"])
+				}
+				if n := count(sims.shown, "B.swift#0"); n != tt.attempts {
+					t.Errorf("tried %d times, want %d", n, tt.attempts)
+				}
+				sims.checkStopped()
+			})
+		})
+	}
+}
+
+func TestReport_PNGStopsAtFirstFailure(t *testing.T) {
+	eachVariant(t, func(t *testing.T, concurrency int) {
+		sims := &fakeSimulators{t: t}
+		sims.show = func(ctx context.Context, _ int, preview string) error {
+			if preview == "B.swift#0" {
+				return &codegen.PreviewError{Message: "not available"}
+			}
+			select {
+			case <-time.After(time.Second):
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		blocks := []fileBlocks{swiftFile("A.swift", "", "", ""), swiftFile("B.swift", ""), swiftFile("C.swift", ""), swiftFile("D.swift", "")}
+		opts := ReportOptions{Format: "png", Output: t.TempDir(), Concurrency: concurrency}
+		err := writeReport(t.Context(), opts, blocks, nil, nil, sims.outside())
+		var previewErr *codegen.PreviewError
+		if !errors.As(err, &previewErr) || !strings.Contains(err.Error(), "B.swift preview 0") {
+			t.Errorf("error = %v, want that of B.swift preview 0", err)
+		}
+		if slices.Contains(sims.shown, "C.swift#0") || slices.Contains(sims.shown, "D.swift#0") {
+			t.Errorf("the report goes on after the failure: %q", sims.shown)
+		}
+		sims.checkStopped()
+	})
+}
+
+func TestReport_WithoutSimulator(t *testing.T) {
+	broken := errors.New("cannot boot")
+	for name, breakThem := range map[string]func(*fakeSimulators){
+		"preparation fails": func(f *fakeSimulators) { f.prepare = func() error { return broken } },
+		"start fails":       func(f *fakeSimulators) { f.start = func(context.Context, int) error { return broken } },
+	} {
+		t.Run(name, func(t *testing.T) {
+			eachVariant(t, func(t *testing.T, concurrency int) {
+				for _, format := range []string{"png", "json", "md"} {
+					dir := t.TempDir()
+					sims := &fakeSimulators{t: t}
+					breakThem(sims)
+					blocks := []fileBlocks{swiftFile("A.swift", "", ""), swiftFile("B.swift", "")}
+					opts := ReportOptions{Format: format, Output: dir, Concurrency: concurrency}
+					if err := writeReport(t.Context(), opts, blocks, nil, nil, sims.outside()); err == nil {
+						t.Errorf("%s: the report hides the failure from its caller", format)
+					}
+					if format == "md" {
+						checkList(t, "failed", readDocument(t, dir).failedPreviews(), []string{"A.swift#0", "A.swift#1", "B.swift#0"})
+					}
+				}
+			})
+		})
+	}
+}
+
+// Not parallel: the signal reaches every report of the process.
+func TestReport_CtrlC(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "A.swift")
+	if err := os.WriteFile(file, []byte("import SwiftUI\n#Preview { Text(\"1\") }\n#Preview { Text(\"2\") }\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sims := &fakeSimulators{t: t}
+	sims.show = func(ctx context.Context, _ int, _ string) error {
+		if err := syscall.Kill(os.Getpid(), syscall.SIGINT); err != nil {
+			t.Error(err)
+		}
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	err := run(ReportOptions{Format: "png", Output: filepath.Join(t.TempDir(), "out"), Files: []string{file}}, sims.outside())
+	if err == nil {
+		t.Error("an interrupted report passes for a complete one")
+	}
+	checkList(t, "shown", sims.shown, []string{"A.swift#0"})
+	sims.checkStopped()
+}
+
+func TestReport_RenderDelay(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var ready, taken time.Time
+		sims := &fakeSimulators{t: t}
+		sims.show = func(context.Context, int, string) error { ready = time.Now(); return nil }
+		sims.picture = func(string) []byte { taken = time.Now(); return []byte("x") }
+		opts := ReportOptions{Format: "json", Output: t.TempDir(), RenderDelay: 10 * time.Second}
+		if err := writeReport(t.Context(), opts, []fileBlocks{swiftFile("A.swift", "")}, nil, nil, sims.outside()); err != nil {
+			t.Fatal(err)
+		}
+		if delay := taken.Sub(ready); delay != 10*time.Second {
+			t.Errorf("the picture is taken %v after the preview is ready, want 10s", delay)
+		}
+	})
+}
+
+func TestReport_EmptyPicture(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		sims := &fakeSimulators{t: t, picture: func(string) []byte { return nil }}
+		opts := ReportOptions{Format: "png", Output: filepath.Join(t.TempDir(), "a.png")}
+		if err := writeReport(t.Context(), opts, []fileBlocks{swiftFile("A.swift", "")}, nil, nil, sims.outside()); err == nil {
+			t.Error("the report passes off an empty file as a picture")
+		}
+	})
+}
