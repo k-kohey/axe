@@ -38,6 +38,17 @@ func TestSendInput(t *testing.T) {
 	}
 }
 
+func TestSendInput_TextWithoutKeys(t *testing.T) {
+	t.Parallel()
+	withFakeMac(t, func(t *testing.T, mac *fakeMac) {
+		m := mac.manager(false)
+		defer m.Shutdown(t.Context())
+		if err := m.SendInput(t.Context(), mac.create(m), InputEvent{Text: textWithoutKeys}); !errors.Is(err, ErrInvalidArgument) {
+			t.Errorf("SendInput() = %v, want ErrInvalidArgument", err)
+		}
+	})
+}
+
 // A simulator that hangs does not confirm the end of a touch. A server that waits for its requests
 // could then never end.
 func TestSendInput_TouchWithoutAnswer(t *testing.T) {

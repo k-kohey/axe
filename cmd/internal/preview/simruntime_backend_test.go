@@ -34,6 +34,7 @@ type fakeSimRuntimeManager struct {
 	createErr     error
 	installErr    error
 	failLaunches  int // number of launches that fail before one succeeds
+	launchErr     error
 	onCreate      func(context.Context) error
 	onStop        func()
 	onLaunch      func(runtimeLaunchCall)
@@ -120,6 +121,9 @@ func (m *fakeSimRuntimeManager) LaunchApp(_ context.Context, id, bundleID string
 	if m.failLaunches > 0 {
 		m.failLaunches--
 		return 0, errors.New("launch failed")
+	}
+	if m.launchErr != nil {
+		return 0, m.launchErr
 	}
 	values, _ := os.ReadFile(env["SIMCTL_CHILD_STOREHOOK_VALUES"])
 	launch := runtimeLaunchCall{

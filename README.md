@@ -292,6 +292,9 @@ For `--format md` or `--format html`, `--output` must be a directory, and axe wr
 - `axe_swiftui_preview_report_assets/*.png`
 The project build is reused automatically after the first capture.
 
+If a preview cannot be captured, the command fails. `png` stops there. The other formats go on with the remaining previews, and `md` and `html` list the reason for each one that is missing.
+A simulator that does not answer for 10 minutes is not used again. If the report goes on, the other simulators capture the remaining files, but not the rest of the file it was busy with.
+
 | Flag | Description |
 |---|---|
 | `-o`, `--output` | Output path. Required. For `--format png`: directory or file. For the other formats: directory only |
@@ -345,6 +348,13 @@ axe view [0xADDRESS] [flags]
 
 The app is the one of `--app` or of `APP_NAME` in `.axerc`. `axe ps` lists the names of the running apps.
 
+The app can also be a preview that `axe preview watch` or `serve` shows. `axe ps` lists previews last, with a bundle ID that starts with `axe.`. If the app runs more than once, `axe view` inspects the one that `axe ps` lists first, so your app takes precedence over its preview. It prints a warning then, except in interactive mode. Choose another simulator with `--simulator`:
+
+```bash
+axe ps
+axe view --app MyApp --simulator <udid>
+```
+
 **Tree mode** (default):
 
 ```bash
@@ -380,7 +390,7 @@ axe view -i
 | `--frontmost` | Show only the frontmost view controller's subtree |
 | `--swiftui` | SwiftUI tree mode: `none`, `compact`, `full` (detail mode only) |
 | `-i`, `--interactive` | Interactive TUI navigation |
-| `--simulator` | Target simulator by UDID or name |
+| `--simulator` | Target simulator by UDID or name, as `axe ps` lists it |
 
 ### Global Flags
 

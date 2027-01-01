@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -14,10 +15,12 @@ import (
 const fakeBinarySize = 32 << 20
 
 // setupFakeSwift points the cache at a temporary HOME and puts a fake `swift`
-// first in PATH, so the build path runs without a real toolchain. The version
-// that the fake reports is part of the cache key: changing
-// FAKE_SWIFT_VERSION stands in for a worktree with different helper sources.
-// A build removes the directory in FAKE_SWIFT_REMOVES, if set.
+// first in PATH, so the build path runs without a real toolchain. The versions
+// of Swift and macOS are part of the cache key: changing FAKE_MACOS_VERSION
+// stands in for an edit of the helper sources, FAKE_SWIFT_VERSION for one that
+// also changes their dependencies.
+// A build first runs the shell code in FAKE_SWIFT_DOES. See fakeSwiftBuilds for
+// what it records.
 // It returns the swift-analysis cache root.
 func setupFakeSwift(t *testing.T) string {
 	t.Helper()
@@ -31,25 +34,46 @@ if [ "$1" = "--version" ]; then
 fi
 while [ $# -gt 0 ]; do
   case "$1" in
+    -c) configuration=$2; shift ;;
     --product) product=$2; shift ;;
     --package-path) pkg=$2; shift ;;
   esac
   shift
 done
-if [ -n "$FAKE_SWIFT_REMOVES" ]; then
-  rm -rf "$FAKE_SWIFT_REMOVES"
-fi
-mkdir -p "$pkg/.build/release"
-exec dd if=/dev/zero of="$pkg/.build/release/$product" bs=1048576 count=32 2>/dev/null
+echo "$configuration $pkg" >> "$FAKE_SWIFT_LOG"
+eval "$FAKE_SWIFT_DOES"
+mkdir -p "$pkg/.build/$configuration"
+exec dd if=/dev/zero of="$pkg/.build/$configuration/$product" bs=1048576 count=32 2>/dev/null
 `
 	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "swift"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
+	for name, content := range map[string]string{"swift": script, "sw_vers": "#!/bin/sh\necho \"$FAKE_MACOS_VERSION\"\n"} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(content), 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("FAKE_SWIFT_VERSION", "current")
-	t.Setenv("FAKE_SWIFT_REMOVES", "")
+	t.Setenv("FAKE_MACOS_VERSION", "current")
+	t.Setenv("FAKE_SWIFT_DOES", "")
+	t.Setenv("FAKE_SWIFT_LOG", filepath.Join(bin, "log"))
 	return filepath.Join(home, "Library", "Caches", "axe", "swift-analysis")
+}
+
+// fakeSwiftBuilds returns "<configuration> <package path>" for each build so far.
+func fakeSwiftBuilds(t *testing.T) []string {
+	t.Helper()
+	log, err := os.ReadFile(os.Getenv("FAKE_SWIFT_LOG"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Split(strings.TrimSpace(string(log)), "\n")
+}
+
+func setVersion(t *testing.T, version string) {
+	t.Helper()
+	old := Version
+	t.Cleanup(func() { Version = old })
+	Version = version
 }
 
 // addCachedVersion creates a cached version, last used at the given time, that
@@ -149,6 +173,7 @@ func TestBuildSwiftAnalysisProduct_CacheHitRecordsUse(t *testing.T) {
 
 func TestBuildSwiftAnalysisProduct_ConcurrentBuildsNeverExposePartialBinary(t *testing.T) {
 	root := setupFakeSwift(t)
+	setVersion(t, "v1.0.0") // Development builds wait for each other.
 
 	var wg sync.WaitGroup
 	for range 4 {
@@ -197,7 +222,8 @@ func TestBuildSwiftAnalysisProduct_ConcurrentBuildsNeverExposePartialBinary(t *t
 // protected like any other version in use.
 func TestBuildSwiftAnalysisProduct_SurvivesRemovalDuringBuild(t *testing.T) {
 	root := setupFakeSwift(t)
-	t.Setenv("FAKE_SWIFT_REMOVES", root)
+	setVersion(t, "v1.0.0") // The others also lose the folder in which swift builds.
+	t.Setenv("FAKE_SWIFT_DOES", "rm -rf '"+root+"'")
 
 	built := mustBuild(t)
 

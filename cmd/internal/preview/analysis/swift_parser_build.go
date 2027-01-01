@@ -10,11 +10,12 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -101,12 +102,17 @@ func findPreinstalledBinaryInDir(dir, product string) string {
 	return candidate
 }
 
+// isDevBuild reports whether this axe is not a released version. Tests have no version at all.
+func isDevBuild() bool {
+	return Version == "" || Version == "dev"
+}
+
 const githubRepo = "k-kohey/axe"
 
 // downloadSwiftBinary downloads a pre-built binary from the GitHub Release
 // matching the current axe version. Skipped for dev builds.
 func downloadSwiftBinary(product string) (string, error) {
-	if Version == "" || Version == "dev" {
+	if isDevBuild() {
 		return "", fmt.Errorf("no release version available")
 	}
 	releaseURL := fmt.Sprintf("https://github.com/%s/releases/download/%s", githubRepo, Version)
@@ -292,33 +298,39 @@ func parseChecksumFor(r io.Reader, binaryName string) (string, error) {
 	return "", fmt.Errorf("no checksum found for %s in checksums.txt", binaryName)
 }
 
-// buildSwiftAnalysisProduct builds a specific product from the SwiftAnalysis package.
-// Products share the same embedded source, cache key, and build directory.
-func buildSwiftAnalysisProduct(product string) (string, error) {
-	// Collect all embedded files dynamically so new source files
-	// are automatically included without editing this list.
-	var entries []string
-	if err := fs.WalkDir(swiftAnalysisFS, ".", func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
+// swiftPackageName is the folder of the package in swiftAnalysisFS.
+const swiftPackageName = "swift-analysis"
+
+// swiftPackageFiles returns the content of each file of the package.
+func swiftPackageFiles() (map[string][]byte, error) {
+	files := map[string][]byte{
+		// SwiftPM wants a source for the test target, and the tests are not embedded.
+		swiftPackageName + "/Tests/AxeParserTests/Placeholder.swift": []byte("// placeholder\n"),
+	}
+	err := fs.WalkDir(swiftAnalysisFS, ".", func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
 			return err
 		}
-		if !d.IsDir() {
-			entries = append(entries, path)
-		}
-		return nil
-	}); err != nil {
-		return "", fmt.Errorf("walking embedded FS: %w", err)
+		files[path], err = swiftAnalysisFS.ReadFile(path)
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("reading embedded sources: %w", err)
 	}
-	sort.Strings(entries) // deterministic hash order
+	return files, nil
+}
 
-	// Compute cache key from embedded sources + swift version + macOS version.
-	h := sha256.New()
-	for _, name := range entries {
-		data, err := swiftAnalysisFS.ReadFile(name)
-		if err != nil {
-			return "", fmt.Errorf("reading embedded %s: %w", name, err)
-		}
-		h.Write(data)
+// buildSwiftAnalysisProduct builds a specific product from the SwiftAnalysis package, unless the
+// cache has it. Products share the same embedded source and cache key.
+func buildSwiftAnalysisProduct(product string) (string, error) {
+	files, err := swiftPackageFiles()
+	if err != nil {
+		return "", err
+	}
+	// A build from zero takes about three times as long with optimization.
+	configuration := "release"
+	if isDevBuild() {
+		configuration = "debug"
 	}
 
 	// swift --version
@@ -328,14 +340,19 @@ func buildSwiftAnalysisProduct(product string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("getting swift version: %w", err)
 	}
-	h.Write(swiftVer)
 
 	// macOS version
 	macVerCtx, macVerCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer macVerCancel()
 	macVer, _ := procgroup.Command(macVerCtx, "sw_vers", "-productVersion").Output()
-	h.Write(macVer)
 
+	h := sha256.New()
+	for _, name := range slices.Sorted(maps.Keys(files)) {
+		h.Write(files[name])
+	}
+	h.Write(swiftVer)
+	h.Write(macVer)
+	h.Write([]byte(configuration))
 	cacheKey := fmt.Sprintf("%x", h.Sum(nil))
 
 	binDir := filepath.Join(swiftCacheRoot(), cacheKey)
@@ -355,52 +372,30 @@ func buildSwiftAnalysisProduct(product string) (string, error) {
 		return binPath, nil
 	}
 
-	// Extract embedded sources to a temp directory and build.
-	tmpDir, err := os.MkdirTemp("", "axe-swift-analysis-build-*")
+	var buildDir *swiftBuildDir
+	if isDevBuild() {
+		buildDir, err = openSharedSwiftBuildDir(files[swiftPackageName+"/Package.swift"], swiftVer, configuration)
+	} else {
+		buildDir, err = newTemporarySwiftBuildDir()
+	}
 	if err != nil {
-		return "", fmt.Errorf("creating temp dir: %w", err)
+		return "", err
 	}
-	defer func() { _ = os.RemoveAll(tmpDir) }()
+	defer buildDir.close()
 
-	for _, name := range entries {
-		data, err := swiftAnalysisFS.ReadFile(name)
-		if err != nil {
-			return "", fmt.Errorf("reading embedded %s: %w", name, err)
-		}
-		dst := filepath.Join(tmpDir, name)
-		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-			return "", fmt.Errorf("creating dir for %s: %w", name, err)
-		}
-		if err := os.WriteFile(dst, data, 0o600); err != nil {
-			return "", fmt.Errorf("writing %s: %w", name, err)
-		}
-	}
-
-	// Create placeholder for the test target directory so SPM doesn't
-	// complain about the missing Tests/AxeParserTests source directory.
-	testDir := filepath.Join(tmpDir, "swift-analysis", "Tests", "AxeParserTests")
-	if err := os.MkdirAll(testDir, 0o755); err != nil {
-		return "", fmt.Errorf("creating test placeholder dir: %w", err)
-	}
-	if err := os.WriteFile(filepath.Join(testDir, "Placeholder.swift"), []byte("// placeholder\n"), 0o600); err != nil {
-		return "", fmt.Errorf("writing test placeholder: %w", err)
+	// The process that had the shared folder before may have built the same.
+	if _, err := os.Stat(binPath); err == nil {
+		slog.Debug("Swift analysis product built by another process", "product", product, "path", binPath)
+		return binPath, nil
 	}
 
 	fmt.Fprintf(os.Stderr, "Building %s (first run, this may take a moment)...\n", product)
-	pkgPath := filepath.Join(tmpDir, "swift-analysis")
-
-	buildCtx, buildCancel := context.WithTimeout(context.Background(), 10*time.Minute)
-	defer buildCancel()
-	cmd := procgroup.Command(buildCtx, "swift", "build", "-c", "release", "--product", product, "--package-path", pkgPath)
-	cmd.Stderr = os.Stderr
-	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("building %s: %w", product, err)
+	if err := buildDir.writeSources(files); err != nil {
+		return "", err
 	}
-
-	// Find the built binary.
-	srcBin := filepath.Join(pkgPath, ".build", "release", product)
-	if _, err := os.Stat(srcBin); err != nil {
-		return "", fmt.Errorf("built binary not found at %s: %w", srcBin, err)
+	srcBin, err := buildDir.build(product, configuration)
+	if err != nil {
+		return "", err
 	}
 
 	// Copy to cache. Processes that build the same version at the same time

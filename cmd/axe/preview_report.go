@@ -34,6 +34,9 @@ var previewReportCmd = &cobra.Command{
 	  - axe_swiftui_preview_report.md (or .html)
 	  - axe_swiftui_preview_report_assets/*.png
 
+	A simulator that does not answer for 10 minutes is not used again. The previews
+	that are missing because of it count as failures.
+
 	Examples:
 	  axe preview report Sources/FooView.swift --output ./screenshots/
 	  axe preview report Sources/FooView.swift --output ./out.png

@@ -30,6 +30,11 @@ const (
 	// for about as long as a restart takes there.
 	reusedTimeout = time.Minute
 
+	// stepTimeout limits each step on any other simulator, where no restart is left to try. It
+	// only has to catch a simulator that hangs: right after the boot an overloaded Mac needs
+	// minutes even for a small app, and a large one takes long to copy.
+	stepTimeout = 10 * time.Minute
+
 	// terminateTimeout limits the attempt to end an app that may not even run.
 	terminateTimeout = 10 * time.Second
 
@@ -122,11 +127,8 @@ func (m *RuntimeManager) ListDevices(ctx context.Context) ([]DeviceType, error) 
 }
 
 func (m *RuntimeManager) CreateSession(ctx context.Context, req CreateSessionRequest) (*SessionInfo, error) {
-	if req.DeviceUDID == "" && req.DeviceType == "" {
-		return nil, fmt.Errorf("device type is required")
-	}
-	if req.DeviceUDID == "" && req.Runtime == "" {
-		return nil, fmt.Errorf("runtime is required")
+	if err := req.validate(); err != nil {
+		return nil, err
 	}
 	id, err := newSessionID()
 	if err != nil {
@@ -249,8 +251,10 @@ func (m *RuntimeManager) shutdownDevice(ctx context.Context, udid string) error 
 
 func (m *RuntimeManager) boot(ctx context.Context, udid string) error {
 	if m.deviceSetPath == "" {
+		ctx, cancel := withLimit(ctx, stepTimeout)
+		defer cancel()
 		// A device of Xcode's own set may run already.
-		return m.simctl.Boot(ctx, udid)
+		return reasonOf(ctx, m.simctl.Boot(ctx, udid))
 	}
 	return m.bootWithRetry(ctx, udid)
 }
@@ -271,11 +275,13 @@ func (m *RuntimeManager) connectIDB(ctx context.Context, s *Session) error {
 	if err != nil {
 		return err
 	}
-	w, h, err := client.ScreenSize(ctx)
+	sizeCtx, cancel := withLimit(ctx, stepTimeout)
+	defer cancel()
+	w, h, err := client.ScreenSize(sizeCtx)
 	if err != nil {
 		_ = client.Close()
 		_ = companion.Stop()
-		return fmt.Errorf("screen size: %w", err)
+		return fmt.Errorf("asking idb_companion for the screen size: %w", reasonOf(sizeCtx, err))
 	}
 	s.connectIDB(companion, client, w, h)
 	go m.watchCompanion(s, companion)
@@ -285,9 +291,6 @@ func (m *RuntimeManager) connectIDB(ctx context.Context, s *Session) error {
 func (m *RuntimeManager) prepareLaunchTarget(ctx context.Context, s *Session, target LaunchTarget) (string, error) {
 	switch {
 	case target.AppBundle != nil:
-		if target.AppBundle.Path == "" {
-			return "", fmt.Errorf("app bundle path is required")
-		}
 		s.publish(Event{SessionID: s.id, Time: time.Now(), Status: &StatusEvent{Phase: "installing"}})
 		if err := m.installApp(ctx, s, target.AppBundle.Path); err != nil {
 			return "", err
@@ -335,7 +338,7 @@ func (m *RuntimeManager) InstallApp(ctx context.Context, id, appPath string) err
 		return err
 	}
 	if appPath == "" {
-		return fmt.Errorf("app path is required")
+		return missing("app path")
 	}
 	s.publish(Event{SessionID: id, Time: time.Now(), Status: &StatusEvent{Phase: "installing"}})
 	return m.installApp(ctx, s, appPath)
@@ -376,7 +379,7 @@ func (m *RuntimeManager) LaunchApp(ctx context.Context, id, bundleID string, env
 		return 0, err
 	}
 	if bundleID == "" {
-		return 0, fmt.Errorf("bundle id is required")
+		return 0, missing("bundle id")
 	}
 	s.publish(Event{SessionID: id, Time: time.Now(), Status: &StatusEvent{Phase: "launching"}})
 	pid, err := m.launchApp(ctx, s, bundleID, env, args)
@@ -393,7 +396,7 @@ func (m *RuntimeManager) TerminateApp(ctx context.Context, id, bundleID string) 
 		return err
 	}
 	if bundleID == "" {
-		return fmt.Errorf("bundle id is required")
+		return missing("bundle id")
 	}
 	return m.terminateApp(ctx, s.deviceUDID, bundleID, terminateTimeout)
 }
@@ -415,7 +418,13 @@ func (m *RuntimeManager) Screenshot(ctx context.Context, id string) ([]byte, err
 	if client == nil {
 		return nil, fmt.Errorf("session is not ready for screenshot")
 	}
-	return client.Screenshot(ctx)
+	ctx, cancel := withLimit(ctx, stepTimeout)
+	defer cancel()
+	png, err := client.Screenshot(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("asking idb_companion for a screenshot: %w", reasonOf(ctx, err))
+	}
+	return png, nil
 }
 
 func (m *RuntimeManager) SubscribeEvents(ctx context.Context, id string) (<-chan Event, error) {
@@ -712,6 +721,8 @@ func readDefaults(file string) (map[string]any, error) {
 }
 
 func (m *RuntimeManager) simctlInstall(ctx context.Context, udid, path string) error {
+	ctx, cancel := withLimit(ctx, stepTimeout)
+	defer cancel()
 	_, err := m.runSimctl(ctx, nil, "install", udid, path)
 	return err
 }
@@ -723,28 +734,40 @@ func (m *RuntimeManager) runSimctl(ctx context.Context, env map[string]string, c
 		full = append(full, "--set", m.deviceSetPath)
 	}
 	out, err := m.tools.simctl(ctx, env, append(append(full, command), args...)...)
-	if err != nil && ctx.Err() != nil {
-		err = ctx.Err() // says more than that the process was killed
-	}
 	if err != nil {
-		return nil, fmt.Errorf("simctl %s: %w", command, err)
+		return nil, fmt.Errorf("simctl %s: %w", command, reasonOf(ctx, err))
 	}
 	return out, nil
 }
 
+// withLimit returns a context for a step that may wait for a simulator that hangs.
+func withLimit(ctx context.Context, limit time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithTimeoutCause(ctx, limit, fmt.Errorf("%w within %v: %w", ErrNoAnswer, limit, context.DeadlineExceeded))
+}
+
+// reasonOf returns why ctx has ended, if it has. That says more than the error of the step, such
+// as that a process was killed.
+func reasonOf(ctx context.Context, err error) error {
+	if err != nil && ctx.Err() != nil {
+		return context.Cause(ctx)
+	}
+	return err
+}
+
 func (m *RuntimeManager) terminateApp(ctx context.Context, udid, bundleID string, timeout time.Duration) error {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	ctx, cancel := withLimit(ctx, timeout)
 	defer cancel()
 	_, err := m.runSimctl(ctx, nil, "terminate", udid, bundleID)
 	return err
 }
 
 func (m *RuntimeManager) launchApp(ctx context.Context, s *Session, bundleID string, env map[string]string, args []string) (int, error) {
+	limit := stepTimeout
 	if s.reusesDevice() {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, reusedTimeout)
-		defer cancel()
+		limit = reusedTimeout
 	}
+	ctx, cancel := withLimit(ctx, limit)
+	defer cancel()
 	launch := append(platform.LaunchArgs(s.deviceUDID, bundleID), args...)
 	out, err := m.runSimctl(ctx, env, launch[0], launch[1:]...)
 	if err != nil {

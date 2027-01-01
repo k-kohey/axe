@@ -250,6 +250,7 @@ func TestErrorsOfTheManagerReachTheClient(t *testing.T) {
 	}{
 		{"failure", errors.New("simctl exploded"), http.StatusInternalServerError, codes.Unknown},
 		{"missing session", fmt.Errorf("%w: session-1", simruntime.ErrSessionNotFound), http.StatusNotFound, codes.NotFound},
+		{"incomplete request", fmt.Errorf("%w: hoge is required", simruntime.ErrInvalidArgument), http.StatusBadRequest, codes.InvalidArgument},
 	} {
 		for _, op := range operations() {
 			t.Run(tt.name+"/"+op.name, func(t *testing.T) {
@@ -270,6 +271,34 @@ func TestErrorsOfTheManagerReachTheClient(t *testing.T) {
 					t.Errorf("gRPC error = %v", err)
 				}
 			})
+		}
+	}
+}
+
+// The manager is a real one here, because it decides what a request needs. It does not get as far
+// as to a simulator.
+func TestIncompleteRequestsAreTheFaultOfTheClient(t *testing.T) {
+	t.Parallel()
+	manager, err := simruntime.New(t.Context(), simruntime.WithDeviceSetPath(t.TempDir()), simruntime.WithSkipOrphanCleanup(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	url, client := serveHTTP(t, manager), dialGRPC(t, manager)
+	for body, want := range map[string]string{
+		`{}`:                 "device type is required",
+		`{"deviceType":"d"}`: "runtime is required",
+		`{"deviceType":"d","runtime":"r","appBundle":{}}`:    "app bundle path is required",
+		`{"deviceType":"d","runtime":"r","installedApp":{}}`: "bundle id of the installed app is required",
+	} {
+		if resp := send(t, url, "POST", "/v1/sessions", body); resp.status != http.StatusBadRequest || !strings.Contains(string(resp.body), want) {
+			t.Errorf("HTTP %s: status = %d, body = %s", body, resp.status, resp.body)
+		}
+		req := &simulatorv1.CreateSessionRequest{}
+		if err := protojson.Unmarshal([]byte(body), req); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := client.CreateSession(t.Context(), req); status.Code(err) != codes.InvalidArgument || !strings.Contains(err.Error(), want) {
+			t.Errorf("gRPC %s: %v", body, err)
 		}
 	}
 }
@@ -341,7 +370,7 @@ func TestSessionStates(t *testing.T) {
 }
 
 // serveHTTP returns the URL of an HTTP server.
-func serveHTTP(t *testing.T, manager *fakeManager) string {
+func serveHTTP(t *testing.T, manager simruntime.Manager) string {
 	t.Helper()
 	server := httptest.NewServer(NewHTTPServer(manager, "test-version").Handler())
 	t.Cleanup(server.Close)
@@ -378,7 +407,7 @@ func do(t *testing.T, req *http.Request) response {
 	return response{resp.StatusCode, resp.Header, body}
 }
 
-func dialGRPC(t *testing.T, manager *fakeManager) simulatorv1.SimulatorServiceClient {
+func dialGRPC(t *testing.T, manager simruntime.Manager) simulatorv1.SimulatorServiceClient {
 	t.Helper()
 	listener := bufconn.Listen(1 << 16)
 	server := grpc.NewServer()

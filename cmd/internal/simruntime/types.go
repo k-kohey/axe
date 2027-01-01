@@ -3,11 +3,24 @@ package simruntime
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 )
 
 // ErrSessionNotFound is what the methods of Manager return for an unknown session id.
 var ErrSessionNotFound = errors.New("session not found")
+
+// ErrInvalidArgument is what the methods of Manager return for a request that has to be changed
+// before it can work.
+var ErrInvalidArgument = errors.New("invalid argument")
+
+// ErrNoAnswer is what the methods of Manager return if the simulator has not answered within the
+// limit of a step. It hangs then, or is so slow that another try would mostly take as long.
+var ErrNoAnswer = errors.New("no answer")
+
+func missing(what string) error {
+	return fmt.Errorf("%w: %s is required", ErrInvalidArgument, what)
+}
 
 type DeviceType struct {
 	Identifier string
@@ -40,6 +53,24 @@ type CreateSessionRequest struct {
 	DeviceUDID string
 	NoHeadless bool
 	Target     LaunchTarget
+}
+
+// validate finds what cannot work before a simulator is booted in vain.
+func (r CreateSessionRequest) validate() error {
+	switch app, installed := r.Target.AppBundle, r.Target.InstalledApp; {
+	case r.DeviceUDID == "" && r.DeviceType == "":
+		return missing("device type")
+	case r.DeviceUDID == "" && r.Runtime == "":
+		return missing("runtime")
+	case app != nil && app.Path == "":
+		return missing("app bundle path")
+	case installed != nil && installed.BundleID == "":
+		return missing("bundle id of the installed app")
+	case app != nil:
+		_, err := bundleIDFromApp(app.Path)
+		return err
+	}
+	return nil
 }
 
 type SessionState string

@@ -198,8 +198,13 @@ var simulatorDefaultCmd = &cobra.Command{
 	Short: "Get or set the default simulator",
 	Long: `Without arguments, shows the current default simulator.
 With a UDID argument, sets it as the default.
-Use --clear to remove the default setting.`,
-	Args: cobra.MaximumNArgs(1),
+Use --clear, without a UDID, to remove the default setting.`,
+	Args: func(cmd *cobra.Command, args []string) error {
+		if simulatorDefaultClear && len(args) > 0 {
+			return fmt.Errorf("--clear cannot be used with a UDID: it removes the default setting, whichever simulator that is")
+		}
+		return cobra.MaximumNArgs(1)(cmd, args)
+	},
 	RunE: runSimulatorDefault,
 }
 

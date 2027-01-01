@@ -135,8 +135,12 @@ func (s *GRPCServer) WatchVideo(req *simulatorv1.WatchVideoRequest, stream simul
 
 // apiError gives the errors that clients can react to a status code.
 func apiError(err error) error {
-	if errors.Is(err, simruntime.ErrSessionNotFound) {
+	switch {
+	case errors.Is(err, simruntime.ErrSessionNotFound):
 		return status.Error(codes.NotFound, err.Error())
+	case errors.Is(err, simruntime.ErrInvalidArgument):
+		return status.Error(codes.InvalidArgument, err.Error())
+	default:
+		return err
 	}
-	return err
 }

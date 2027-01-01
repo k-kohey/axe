@@ -2,6 +2,7 @@ package simruntime
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -213,7 +214,11 @@ func (s *Session) sendInput(ctx context.Context, input InputEvent) error {
 	}
 	switch {
 	case input.Text != "":
-		return client.Text(ctx, input.Text)
+		err := client.Text(ctx, input.Text)
+		if errors.Is(err, idb.ErrNoKey) {
+			return fmt.Errorf("%w: %w", ErrInvalidArgument, err)
+		}
+		return err
 	case input.Tap != nil:
 		return client.Tap(ctx, input.Tap.X*float64(s.screenWidth), input.Tap.Y*float64(s.screenHeight))
 	case input.Swipe != nil:

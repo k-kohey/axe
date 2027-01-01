@@ -3,7 +3,7 @@
 [tools]
 # Define the Go version for the project
 go = "1.26.12"
-# Define node and cobra-cli for the project, as cobra-cli is an npm package
+# Node and pnpm are for the VS Code extension
 nodejs = "24.24.0"
 pnpm = "10.34.10"
 # idb_companion is required for preview (install via: brew install facebook/fb/idb-companion)
@@ -34,11 +34,6 @@ xcrun swift-format format --in-place --recursive $SWIFT_ANALYSIS/Sources $SWIFT_
 # Usage: mise run tidy
 tidy = { run = "go mod tidy -C cmd" }
 
-# Add a new cobra command
-# Usage: mise run add-command -- <command-name>
-# Example: mise run add-command -- new-cmd
-add-command = { run = "cd cmd && cobra-cli add" }
-
 # Clean the binary
 # Usage: mise run clean
 clean = { run = "go clean -C cmd && rm -f .output/axe" }
@@ -47,9 +42,6 @@ clean = { run = "go clean -C cmd && rm -f .output/axe" }
 # Usage: mise run exec -- <subcommand> [args...]
 # Example: mise run exec -- view --frontmost
 exec = { depends = ["build"], run = "./.output/axe -v" }
-
-# Default task when running `mise run`
-default = { depends = ["build"] }
 
 # --- Composite Tasks ---
 # Run all tests: mise run test
