@@ -60,7 +60,7 @@ var simulatorExpireCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		if err := platform.ExpireIdleDevice(context.Background(), &platform.RealSimctlRunner{}, deviceSetPath, args[0]); err != nil {
+		if err := platform.ExpireIdleDevice(context.Background(), backend.simctl, deviceSetPath, args[0]); err != nil {
 			return fmt.Errorf("shutting down idle simulator: %w", err)
 		}
 		return nil

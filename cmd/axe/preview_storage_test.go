@@ -29,8 +29,8 @@ func isolateHome(t *testing.T) {
 	if err := os.MkdirAll(preview.RunningDir(), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	previewDevice = ""
-	t.Cleanup(func() { previewDevice = "" })
+	previewProject.device = ""
+	t.Cleanup(func() { previewProject.device = "" })
 }
 
 func runPreview(t *testing.T, device, file string) *remote.Server {
@@ -125,7 +125,7 @@ func TestChangeAppRelaunchesOnlyWhenTheChangeIsStored(t *testing.T) {
 
 func TestInAppWaitsForARestartingApp(t *testing.T) {
 	attempts := 0
-	err := inApp(t.Context(), remote.Preview{Storage: "/a.app"}, func(_ context.Context, app storehook.App) error {
+	err := inPreview(t.Context(), remote.Preview{Storage: "/a.app"}, func(_ context.Context, app storehook.App) error {
 		if app.Socket != "/a.app" {
 			t.Errorf("socket = %q", app.Socket)
 		}
@@ -158,7 +158,7 @@ func TestInAppStartsACrashedApp(t *testing.T) {
 			}
 			request.Finish(shown)
 		}()
-		return inApp(t.Context(), p, func(context.Context, storehook.App) error {
+		return inPreview(t.Context(), p, func(context.Context, storehook.App) error {
 			if !running.Load() {
 				return storehook.ErrNotRunning
 			}

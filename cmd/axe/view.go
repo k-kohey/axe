@@ -2,7 +2,7 @@ package main
 
 import (
 	"fmt"
-	"os"
+	"io"
 	"strings"
 
 	"github.com/k-kohey/axe/internal/platform"
@@ -27,24 +27,24 @@ With a 0x address argument, shows detailed info for that specific view.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		device := platform.ResolveSimulator(viewSimulator)
 		if viewInteractive {
-			return view.RunInteractive(appName, device)
+			return backend.viewInteractive(appName, device)
 		}
 		if len(args) == 1 {
-			return runDetail(args[0], device)
+			return runDetail(cmd.OutOrStdout(), args[0], device)
 		}
-		return runTree(device)
+		return runTree(cmd.OutOrStdout(), device)
 	},
 }
 
-func runTree(device string) error {
-	tree, err := view.RunTree(appName, viewDepth, viewFrontmost, device)
+func runTree(out io.Writer, device string) error {
+	tree, err := backend.viewTree(appName, viewDepth, viewFrontmost, device)
 	if err != nil {
 		return err
 	}
-	return view.PresentTreeYAML(os.Stdout, tree)
+	return view.PresentTreeYAML(out, tree)
 }
 
-func runDetail(address string, device string) error {
+func runDetail(out io.Writer, address, device string) error {
 	if !strings.HasPrefix(address, "0x") {
 		return fmt.Errorf("address must start with 0x (e.g. 0x10150e5a0)")
 	}
@@ -52,11 +52,11 @@ func runDetail(address string, device string) error {
 		return fmt.Errorf("--swiftui must be one of: none, compact, full")
 	}
 
-	detail, err := view.RunDetail(appName, address, viewSwiftUI, device)
+	detail, err := backend.viewDetail(appName, address, viewSwiftUI, device)
 	if err != nil {
 		return err
 	}
-	return view.PresentDetailYAML(os.Stdout, detail)
+	return view.PresentDetailYAML(out, detail)
 }
 
 func init() {

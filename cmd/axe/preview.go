@@ -3,7 +3,9 @@ package main
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,14 +19,9 @@ import (
 
 // Common flags shared by preview and all its subcommands via PersistentFlags.
 var (
-	previewProject       string
-	previewWorkspace     string
-	previewScheme        string
-	previewConfiguration string
-	previewDevice        string
-	previewBuildInfo     string
-	previewNetworkRules  string
-	previewStoredValues  string
+	previewProject      projectSettings
+	previewNetworkRules string
+	previewStoredValues string
 )
 
 // Oneshot-specific flags.
@@ -95,7 +92,7 @@ var previewCmd = &cobra.Command{
 		if cmd.Flags().Changed("expr") && strings.TrimSpace(previewExpr) == "" {
 			return fmt.Errorf("--expr is blank: pass a Swift expression such as 'HogeView()'")
 		}
-		return runOneshotLogic(args[0])
+		return runOneshotLogic(args[0], cmd.OutOrStdout())
 	},
 }
 
@@ -111,17 +108,15 @@ func resolveSourceFile(sourceArg string) (string, error) {
 	return sourceFile, nil
 }
 
-// previewPreamble resolves project config and checks for idb_companion.
-// Common setup shared by oneshot, watch, and serve modes.
-func previewPreamble() (preview.ProjectConfig, error) {
-	pc, err := resolveProjectConfig()
+// previewPreamble resolves the project and checks for idb_companion.
+// Common setup shared by oneshot, watch, and serve modes. It also returns the simulator to use, if
+// the user wants a certain one.
+func previewPreamble() (pc preview.ProjectConfig, device string, err error) {
+	pc, device, err = resolveProjectConfig()
 	if err != nil {
-		return pc, err
+		return pc, device, err
 	}
-	if err := platform.CheckIDBCompanion(); err != nil {
-		return pc, err
-	}
-	return pc, nil
+	return pc, device, platform.CheckIDBCompanion()
 }
 
 // previewData is what the app of a preview gets from files instead of a server or its user.
@@ -149,9 +144,9 @@ func loadPreviewData() (previewData, error) {
 	return data, nil
 }
 
-// runOneshotLogic executes a single preview capture (PNG to stdout).
-func runOneshotLogic(sourceArg string) error {
-	pc, err := previewPreamble()
+// runOneshotLogic executes a single preview capture and writes the PNG to out.
+func runOneshotLogic(sourceArg string, out io.Writer) error {
+	pc, device, err := previewPreamble()
 	if err != nil {
 		return err
 	}
@@ -169,18 +164,18 @@ func runOneshotLogic(sourceArg string) error {
 		PC:              pc,
 		PreviewSelector: previewSelector,
 		Expr:            previewExpr,
-		PreferredDevice: previewDevice,
+		PreferredDevice: device,
 		ReuseBuild:      previewReuseBuild,
 		NetworkRules:    data.networkRules,
 		StoredValues:    data.storedValues,
 		Reuse:           simulatorReuse(previewFresh),
 	}
 	opts.OnScreenshot = func(_ context.Context, data []byte) error {
-		_, err = os.Stdout.Write(data)
+		_, err := out.Write(data)
 		return err
 	}
 
-	return preview.Run(opts)
+	return backend.run(opts)
 }
 
 // validateThunkFlags checks that incremental thunk flags have valid values.
@@ -200,7 +195,7 @@ func runWatchLogic(sourceArg, selector string, reuseBuild, strict, noHeadless, f
 		return err
 	}
 
-	pc, err := previewPreamble()
+	pc, device, err := previewPreamble()
 	if err != nil {
 		return err
 	}
@@ -213,12 +208,12 @@ func runWatchLogic(sourceArg, selector string, reuseBuild, strict, noHeadless, f
 		return err
 	}
 
-	return preview.Run(preview.RunOptions{
+	return backend.run(preview.RunOptions{
 		SourceFile:      sourceFile,
 		PC:              pc,
 		Watch:           true,
 		PreviewSelector: selector,
-		PreferredDevice: previewDevice,
+		PreferredDevice: device,
 		ReuseBuild:      reuseBuild,
 		Strict:          strict,
 		NoHeadless:      noHeadless,
@@ -235,7 +230,7 @@ func runServeLogic(strict, fresh bool, maxThunkFiles, preThunkDepth int) error {
 	if err := validateThunkFlags(maxThunkFiles, preThunkDepth); err != nil {
 		return err
 	}
-	pc, err := previewPreamble()
+	pc, _, err := previewPreamble() // every stream has its own simulator
 	if err != nil {
 		return err
 	}
@@ -243,105 +238,78 @@ func runServeLogic(strict, fresh bool, maxThunkFiles, preThunkDepth int) error {
 	if err != nil {
 		return err
 	}
-	return preview.RunServe(pc, data.networkRules, data.storedValues, simulatorReuse(fresh), strict, maxThunkFiles, preThunkDepth)
+	return backend.serve(pc, data.networkRules, data.storedValues, simulatorReuse(fresh), strict, maxThunkFiles, preThunkDepth)
 }
 
-// resolveProjectConfig resolves project settings using the following priority:
-//  1. --project / --workspace flags (highest priority)
-//  2. Auto-detection: a single .xcworkspace or .xcodeproj in the current directory
-//  3. PROJECT / WORKSPACE in .axerc
-//
-// Shared by the preview command and its subcommands (e.g. report).
-func resolveProjectConfig() (preview.ProjectConfig, error) {
-	// Use local copies so that global flag variables are not mutated by
-	// auto-detection or .axerc fallback. This prevents side effects between
-	// successive calls (e.g. in tests) and keeps flag state predictable.
-	project := previewProject
-	workspace := previewWorkspace
-	buildInfo := previewBuildInfo
-	scheme := previewScheme
-	configuration := previewConfiguration
-	device := previewDevice
+// projectSettings say what to build and where to show it. An empty one is not set.
+type projectSettings struct {
+	project, workspace    string
+	scheme, configuration string
+	device                string
+	buildInfo             string
+}
 
-	// Priority 2: auto-detect from current directory when flags are not set.
-	if project == "" && workspace == "" {
-		project, workspace = platform.DetectXcodeProject()
+// withDefaults fills in what the flags leave open and checks the result. The values come from
+// .axerc, but for the project, detect comes first. It returns the project or workspace in the
+// current directory, if there is exactly one.
+func (flags projectSettings) withDefaults(rc map[string]string, detect func() (project, workspace string)) (projectSettings, error) {
+	s := projectSettings{
+		project:       flags.project,
+		workspace:     flags.workspace,
+		scheme:        cmp.Or(flags.scheme, rc["SCHEME"]),
+		configuration: cmp.Or(flags.configuration, rc["CONFIGURATION"]),
+		device:        cmp.Or(flags.device, rc["DEVICE"]),
+		buildInfo:     cmp.Or(flags.buildInfo, rc["BUILD_INFO"]),
 	}
-
-	// Priority 3: fall back to .axerc for unset flags.
-	rc := platform.ReadRC()
-
-	// Reject .axerc that declares both PROJECT and WORKSPACE — regardless of
-	// whether CLI flags are set — because the file itself is misconfigured.
-	if rc["PROJECT"] != "" && rc["WORKSPACE"] != "" {
-		// Allow: a CLI flag already resolved the project/workspace, so the
-		// conflicting .axerc values are simply ignored.
-		if previewProject == "" && previewWorkspace == "" {
-			return preview.ProjectConfig{}, fmt.Errorf(
-				"PROJECT and WORKSPACE in .axerc are mutually exclusive; remove one of them")
+	if s.project == "" && s.workspace == "" {
+		if rc["PROJECT"] != "" && rc["WORKSPACE"] != "" {
+			return s, errors.New("PROJECT and WORKSPACE in .axerc are mutually exclusive; remove one of them")
 		}
+		s.project, s.workspace = detect()
+	}
+	if s.project == "" && s.workspace == "" {
+		s.project, s.workspace = rc["PROJECT"], rc["WORKSPACE"]
 	}
 
-	if project == "" && workspace == "" {
-		if rc["WORKSPACE"] != "" {
-			workspace = rc["WORKSPACE"]
-		} else if rc["PROJECT"] != "" {
-			project = rc["PROJECT"]
-		}
+	switch {
+	case s.buildInfo != "":
+		return s, nil // another build system builds the app; no project or scheme is needed
+	case s.project != "" && s.workspace != "":
+		return s, errors.New("--project and --workspace are mutually exclusive")
+	case s.project == "" && s.workspace == "":
+		return s, errors.New("either --project or --workspace is required. Place a single .xcodeproj or .xcworkspace in the current directory, or set PROJECT/WORKSPACE in .axerc")
+	case s.scheme == "":
+		return s, errors.New("--scheme is required. Use the flag or set SCHEME in .axerc")
 	}
-	if scheme == "" && rc["SCHEME"] != "" {
-		scheme = rc["SCHEME"]
-	}
-	if configuration == "" && rc["CONFIGURATION"] != "" {
-		configuration = rc["CONFIGURATION"]
-	}
-	if device == "" && rc["DEVICE"] != "" {
-		device = rc["DEVICE"]
-		// Write back so that subcommand logic can reference previewDevice.
-		previewDevice = device
-	}
-	// Write back scheme so that subcommand logic can reference previewScheme.
-	if previewScheme == "" && scheme != "" {
-		previewScheme = scheme
-	}
+	return s, nil
+}
 
-	if buildInfo == "" && rc["BUILD_INFO"] != "" {
-		buildInfo = rc["BUILD_INFO"]
+// resolveProjectConfig returns the project and the simulator that the flags, the current directory
+// and .axerc ask for. Shared by the preview command and its subcommands (e.g. report).
+func resolveProjectConfig() (pc preview.ProjectConfig, device string, err error) {
+	s, err := previewProject.withDefaults(platform.ReadRC(), platform.DetectXcodeProject)
+	if err != nil {
+		return pc, "", err
 	}
-	if buildInfo != "" {
-		// Build info mode: another build system builds the app; no project or scheme is needed.
-		pc, err := preview.NewProjectConfig(project, workspace, scheme, configuration)
-		if err != nil {
-			return pc, err
-		}
-		if pc.BuildInfoPath, err = filepath.Abs(buildInfo); err != nil {
-			return pc, err
-		}
-		pc.Root, err = os.Getwd()
-		return pc, err
+	pc, err = preview.NewProjectConfig(s.project, s.workspace, s.scheme, s.configuration)
+	if err != nil || s.buildInfo == "" {
+		return pc, s.device, err
 	}
-
-	if project != "" && workspace != "" {
-		return preview.ProjectConfig{}, fmt.Errorf("--project and --workspace are mutually exclusive")
+	if pc.BuildInfoPath, err = filepath.Abs(s.buildInfo); err != nil {
+		return pc, s.device, err
 	}
-	if project == "" && workspace == "" {
-		return preview.ProjectConfig{}, fmt.Errorf("either --project or --workspace is required. Place a single .xcodeproj or .xcworkspace in the current directory, or set PROJECT/WORKSPACE in .axerc")
-	}
-	if scheme == "" {
-		return preview.ProjectConfig{}, fmt.Errorf("--scheme is required. Use the flag or set SCHEME in .axerc")
-	}
-
-	return preview.NewProjectConfig(project, workspace, scheme, configuration)
+	pc.Root, err = os.Getwd()
+	return pc, s.device, err
 }
 
 func init() {
 	// Common flags inherited by all subcommands.
-	previewCmd.PersistentFlags().StringVar(&previewProject, "project", "", "path to .xcodeproj")
-	previewCmd.PersistentFlags().StringVar(&previewWorkspace, "workspace", "", "path to .xcworkspace")
-	previewCmd.PersistentFlags().StringVar(&previewScheme, "scheme", "", "Xcode scheme to build")
-	previewCmd.PersistentFlags().StringVar(&previewConfiguration, "configuration", "", "build configuration (e.g. Debug, Release)")
-	previewCmd.PersistentFlags().StringVar(&previewDevice, "device", "", "simulator UDID to use for preview (overrides .axerc DEVICE and global default)")
-	previewCmd.PersistentFlags().StringVar(&previewBuildInfo, "build-info", "", "BuildInfo JSON describing an already built app; skips xcodebuild (overrides .axerc BUILD_INFO)")
+	previewCmd.PersistentFlags().StringVar(&previewProject.project, "project", "", "path to .xcodeproj")
+	previewCmd.PersistentFlags().StringVar(&previewProject.workspace, "workspace", "", "path to .xcworkspace")
+	previewCmd.PersistentFlags().StringVar(&previewProject.scheme, "scheme", "", "Xcode scheme to build")
+	previewCmd.PersistentFlags().StringVar(&previewProject.configuration, "configuration", "", "build configuration (e.g. Debug, Release)")
+	previewCmd.PersistentFlags().StringVar(&previewProject.device, "device", "", "simulator UDID to use for preview (overrides .axerc DEVICE and global default)")
+	previewCmd.PersistentFlags().StringVar(&previewProject.buildInfo, "build-info", "", "BuildInfo JSON describing an already built app; skips xcodebuild (overrides .axerc BUILD_INFO)")
 	previewCmd.PersistentFlags().StringVar(&previewNetworkRules, "network-rules", "", "JSON file with rules that stub, fail or proxy the app's URLSession requests (overrides .axerc NETWORK_RULES)")
 	previewCmd.PersistentFlags().StringVar(&previewStoredValues, "stored-values", "", "JSON file with UserDefaults and keychain items that the app starts with, such as a login session (overrides .axerc STORED_VALUES)")
 
