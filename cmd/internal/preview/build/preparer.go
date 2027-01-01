@@ -22,11 +22,12 @@ type Preparer struct {
 }
 
 // inFlight represents a Prepare() call that is currently executing.
-// Other goroutines wait on done and then read res/err.
+// Other goroutines wait on done and then read the other fields.
 type inFlight struct {
-	done chan struct{}
-	res  *Result
-	err  error
+	done     chan struct{}
+	res      *Result
+	err      error
+	canceled bool // the caller gave up, which says nothing about the build
 }
 
 // NewPreparer creates a Preparer for the given project configuration.
@@ -45,41 +46,41 @@ func NewPreparer(pc ProjectConfig, dirs ProjectDirs, reuse bool, r Runner) *Prep
 //
 // Errors are never cached: a subsequent call will retry the pipeline.
 func (p *Preparer) Prepare(ctx context.Context) (*Result, error) {
-	p.mu.Lock()
-
-	// Cache hit: return a clone with Built=false (build already happened).
-	if p.cache != nil {
-		r := cloneResult(p.cache)
-		r.Built = false
-		p.mu.Unlock()
-		return r, nil
-	}
-
-	// In-flight: another goroutine is already running Prepare.
-	// Wait for it to finish, but bail out if our own context is cancelled.
-	if p.flight != nil {
+	for {
+		p.mu.Lock()
+		if p.cache != nil {
+			defer p.mu.Unlock()
+			return notBuilt(p.cache), nil
+		}
 		f := p.flight
+		if f == nil {
+			f = &inFlight{done: make(chan struct{})}
+			p.flight = f
+			p.mu.Unlock()
+			return p.run(ctx, f)
+		}
 		p.mu.Unlock()
+
+		// Another goroutine is already running Prepare.
+		// Wait for it to finish, but bail out if our own context is cancelled.
 		select {
 		case <-f.done:
-			if f.err != nil {
-				return nil, f.err
-			}
-			r := cloneResult(f.res)
-			r.Built = false
-			return r, nil
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
+		if f.err == nil {
+			return notBuilt(f.res), nil
+		}
+		if !f.canceled {
+			return nil, f.err
+		}
+		// For example, the other stream was removed. This one still needs the build.
 	}
+}
 
-	// Miss: start a new Prepare.
-	f := &inFlight{done: make(chan struct{})}
-	p.flight = f
-	p.mu.Unlock()
-
+func (p *Preparer) run(ctx context.Context, f *inFlight) (*Result, error) {
 	f.res, f.err = Prepare(ctx, p.pc, p.dirs, p.reuse, p.r)
-	close(f.done)
+	f.canceled = f.err != nil && ctx.Err() != nil
 
 	p.mu.Lock()
 	p.flight = nil
@@ -87,11 +88,19 @@ func (p *Preparer) Prepare(ctx context.Context) (*Result, error) {
 		p.cache = f.res
 	}
 	p.mu.Unlock()
+	close(f.done)
 
 	if f.err != nil {
 		return nil, f.err
 	}
 	return cloneResult(f.res), nil
+}
+
+// notBuilt returns a clone for a caller that did not run the build itself.
+func notBuilt(in *Result) *Result {
+	r := cloneResult(in)
+	r.Built = false
+	return r
 }
 
 // Invalidate clears the cached result so that the next Prepare() call
@@ -116,8 +125,7 @@ func (p *Preparer) Cached() *Result {
 }
 
 // cloneResult returns a shallow copy of the Result with a cloned Settings.
-// Built is preserved from the original — callers that need to mark a clone
-// as "not freshly built" (e.g. cache-hit path) set Built=false explicitly.
+// Built is preserved from the original.
 func cloneResult(in *Result) *Result {
 	return &Result{
 		Settings: in.Settings.Clone(),
