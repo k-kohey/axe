@@ -26,15 +26,19 @@ jobs:
         with:
           path: |
             ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-${{ hashFiles('cmd/go.sum') }}
-          restore-keys: go-
+            ~/Library/Caches/go-build
+          key: go-test-${{ hashFiles('cmd/go.sum') }}
+          restore-keys: go-test-
+
+      # The tests use axe's own cache of its Swift tools. A tool is only good for the same sources,
+      # Swift and macOS, so the key has all three and there is no other one to fall back to.
+      - id: swift
+        run: echo "version=$(swift --version 2>/dev/null | shasum | cut -c1-12)-$(sw_vers -productVersion)" >> "$GITHUB_OUTPUT"
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: cmd/internal/preview/analysis/swift-analysis/.build
-          key: swift-analysis-${{ hashFiles('cmd/internal/preview/analysis/swift-analysis/Package.resolved') }}
-          restore-keys: swift-analysis-
+          path: ~/Library/Caches/axe/swift-analysis
+          key: swift-tools-${{ steps.swift.outputs.version }}-${{ hashFiles('cmd/internal/preview/analysis/swift-analysis/Package.*', 'cmd/internal/preview/analysis/swift-analysis/Sources/**') }}
 
       - run: mise run proto
 
