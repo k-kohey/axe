@@ -8,13 +8,21 @@ on:
       - "action/**"
       - "cmd/**"
       - "vscode-extension/**"
+      - ".mise.toml"
+      - ".mise/**"
       - ".github/workflows/check.yml"
   pull_request:
     paths:
       - "action/**"
       - "cmd/**"
       - "vscode-extension/**"
+      - ".mise.toml"
+      - ".mise/**"
       - ".github/workflows/check.yml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   check:
@@ -32,12 +40,6 @@ jobs:
             ~/Library/Caches/go-build
           key: go-check-${{ hashFiles('cmd/go.sum') }}
           restore-keys: go-check-
-
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.local/share/pnpm/store/v3
-          key: pnpm-${{ hashFiles('vscode-extension/pnpm-lock.yaml') }}
-          restore-keys: pnpm-
 
       - run: mise run proto
 

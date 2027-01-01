@@ -6,11 +6,19 @@ on:
       - main
     paths:
       - "cmd/**"
+      - ".mise.toml"
+      - ".mise/**"
       - ".github/workflows/test-go.yml"
   pull_request:
     paths:
       - "cmd/**"
+      - ".mise.toml"
+      - ".mise/**"
       - ".github/workflows/test-go.yml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
