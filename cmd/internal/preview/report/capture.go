@@ -1,0 +1,230 @@
+package report
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/k-kohey/axe/internal/preview"
+	"github.com/k-kohey/axe/internal/preview/codegen"
+)
+
+type reportCapture struct {
+	file      string
+	index     int
+	title     string
+	startLine int
+	png       []byte
+	imageRef  string
+}
+
+// captureFailure is a preview without a picture.
+type captureFailure struct {
+	file      string
+	index     int
+	title     string
+	startLine int
+	err       error
+}
+
+// captureResult has every preview of the report, in the order of its files.
+type captureResult struct {
+	captures []reportCapture
+	failures []captureFailure
+	stopped  error // why the report did not go on, or nil
+}
+
+// outcome of a preview that was tried.
+type outcome struct {
+	png []byte
+	err error
+}
+
+const (
+	defaultMaxConcurrency = 4
+	captureMaxAttempts    = 3
+)
+
+// effectiveConcurrency returns the number of simulators for a report.
+func effectiveConcurrency(totalFiles, requested int) int {
+	if requested <= 0 {
+		requested = defaultMaxConcurrency
+	}
+	return min(totalFiles, requested)
+}
+
+// capture takes the pictures of all previews. Each simulator captures one file after the other.
+// The report stops if visit, which gets every preview that was tried, returns an error. Several
+// simulators call it at once.
+func (r report) capture(ctx context.Context, visit func(file string, index int, o outcome) error) captureResult {
+	n := effectiveConcurrency(len(r.blocks), r.opts.Concurrency)
+	if n > 1 && r.opts.Device != "" {
+		slog.Warn("--device is ignored in parallel mode")
+	}
+	slog.Info("preview report capture begin", "files", len(r.blocks), "simulators", n)
+
+	ctx, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
+	tried := make([][]outcome, len(r.blocks)) // by file; a worker only writes those of its own files
+
+	open, done, err := r.out.simulators(ctx, r.opts, r.preparer, n)
+	if err != nil {
+		return r.result(tried, err)
+	}
+	defer done()
+
+	files := make(chan int, len(r.blocks))
+	for i := range r.blocks {
+		files <- i
+	}
+	close(files)
+
+	startErrs := make([]error, n)
+	var workers sync.WaitGroup
+	for worker := range n {
+		workers.Go(func() {
+			sess, err := open(ctx)
+			if err != nil {
+				startErrs[worker] = err
+				if ctx.Err() == nil {
+					slog.Warn("a simulator did not start", "worker", worker, "err", err)
+				}
+				return
+			}
+			defer sess.Close()
+
+			prefix := ""
+			if n > 1 {
+				prefix = fmt.Sprintf("[worker %d] ", worker)
+			}
+			for i := range files {
+				file := r.blocks[i].file
+				for index := range r.blocks[i].previews {
+					if ctx.Err() != nil {
+						return
+					}
+					png, err := captureWithRetries(ctx, sess, prefix, file, index, r.opts)
+					o := outcome{png, err}
+					tried[i] = append(tried[i], o)
+					if err := visit(file, index, o); err != nil {
+						stop(err)
+					}
+				}
+			}
+		})
+	}
+	workers.Wait()
+
+	if !slices.Contains(startErrs, nil) {
+		stop(startErrs[0])
+	}
+	return r.result(tried, context.Cause(ctx))
+}
+
+// result sorts what was tried. The other previews were not captured because of stopped.
+func (r report) result(tried [][]outcome, stopped error) captureResult {
+	result := captureResult{stopped: stopped}
+	for i, fb := range r.blocks {
+		for index, pb := range fb.previews {
+			o := outcome{err: fmt.Errorf("not captured: %w", stopped)}
+			if index < len(tried[i]) {
+				o = tried[i][index]
+			}
+			if o.err != nil {
+				result.failures = append(result.failures, captureFailure{file: fb.file, index: index, title: pb.Title, startLine: pb.StartLine, err: o.err})
+			} else {
+				result.captures = append(result.captures, reportCapture{file: fb.file, index: index, title: pb.Title, startLine: pb.StartLine, png: o.png})
+			}
+		}
+	}
+	slog.Info("preview report capture done", "captures", len(result.captures), "failures", len(result.failures))
+	return result
+}
+
+// captureWithRetries captures a preview, and tries again if that can help. Its output starts with prefix.
+func captureWithRetries(ctx context.Context, sess session, prefix, file string, index int, opts ReportOptions) ([]byte, error) {
+	name := fmt.Sprintf("%s (preview %d)", filepath.Base(file), index)
+	for attempt := 1; ; attempt++ {
+		fmt.Fprintf(os.Stderr, "%sCapturing %s\n", prefix, name)
+		png, err := captureWithSession(ctx, sess, file, index, opts)
+		if err == nil {
+			return png, nil
+		}
+		slog.Warn("preview capture failed", "preview", name, "attempt", attempt, "maxAttempts", captureMaxAttempts, "err", err)
+		if attempt == captureMaxAttempts || isPermanent(err) || sleepWithContext(ctx, time.Duration(attempt)*500*time.Millisecond) != nil {
+			fmt.Fprintf(os.Stderr, "%s  Failed after %d attempt(s): %s: %v\n", prefix, attempt, name, err)
+			return nil, err
+		}
+	}
+}
+
+// isPermanent reports whether capturing the preview again cannot help.
+func isPermanent(err error) bool {
+	var previewErr *codegen.PreviewError
+	return errors.As(err, &previewErr)
+}
+
+// sleepWithContext blocks for at most d, returning early if ctx is cancelled.
+func sleepWithContext(ctx context.Context, d time.Duration) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(d):
+		return nil
+	}
+}
+
+// captureWithSession captures a single preview within an existing session
+// and returns the PNG data.
+func captureWithSession(ctx context.Context, sess session,
+	file string, previewIndex int, opts ReportOptions) ([]byte, error) {
+	var png []byte
+	err := sess.CapturePreview(ctx, preview.CaptureRequest{
+		SourceFile:      file,
+		PreviewSelector: strconv.Itoa(previewIndex),
+		OnReady: func(ctx context.Context, device, setPath string) error {
+			// Keep the status clock from producing spurious visual changes on managed devices.
+			if opts.Format == reportFormatJSON && setPath != "" {
+				status := func(ctx context.Context, action ...string) error {
+					args := append([]string{"simctl", "--set", setPath, "status_bar", device}, action...)
+					return exec.CommandContext(ctx, "xcrun", args...).Run()
+				}
+				if err := status(ctx, "override", "--time", "9:41"); err == nil {
+					defer func() {
+						cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+						defer cancel()
+						if err := status(cleanup, "clear"); err != nil {
+							slog.Warn("Cannot clear simulator clock", "err", err)
+						}
+					}()
+				} else {
+					slog.Warn("Cannot freeze simulator clock", "err", err)
+				}
+			}
+			if err := sleepWithContext(ctx, opts.RenderDelay); err != nil {
+				return err
+			}
+			data, err := sess.Screenshot(ctx)
+			if err != nil {
+				return err
+			}
+			png = data
+			return nil
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(png) == 0 {
+		return nil, fmt.Errorf("screenshot data was empty")
+	}
+	return png, nil
+}
