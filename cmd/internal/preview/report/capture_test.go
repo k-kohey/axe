@@ -29,7 +29,7 @@ type fakeSimulators struct {
 	prepare func() error
 	start   func(ctx context.Context, sim int) error                 // simulators count from 1
 	show    func(ctx context.Context, sim int, preview string) error // nil shows every preview
-	picture func(preview string) []byte                              // nil takes the name
+	picture func(preview string) ([]byte, error)                     // nil takes the name
 	setPath string                                                   // of the device set that axe manages
 	opened  func(path string)                                        // gets the finished report
 
@@ -124,7 +124,7 @@ func (s *fakeSession) Screenshot(ctx context.Context) ([]byte, error) {
 		return nil, ctx.Err()
 	}
 	if s.simulators.picture != nil {
-		return s.simulators.picture(s.screen), nil
+		return s.simulators.picture(s.screen)
 	}
 	return []byte(s.screen), nil
 }
@@ -366,8 +366,8 @@ func TestReport_GoesOnAfterFailure(t *testing.T) {
 				sims := &fakeSimulators{t: t, show: failing("A.swift#1", 99, tt.err)}
 				blocks := []fileBlocks{swiftFile("A.swift", "", "", ""), swiftFile("B.swift", "")}
 				opts := ReportOptions{Format: "md", Output: dir, Concurrency: concurrency}
-				if err := sims.write(t.Context(), opts, blocks); err == nil {
-					t.Error("the report hides the failure from its caller")
+				if err := sims.write(t.Context(), opts, blocks); err == nil || strings.Contains(err.Error(), "%!") {
+					t.Errorf("the report ends with %v", err)
 				}
 				doc := readDocument(t, dir)
 				checkList(t, "captured", doc.captured, []string{"A.swift#0", "A.swift#2", "B.swift#0"})
@@ -571,7 +571,7 @@ func TestReport_RenderDelay(t *testing.T) {
 		var ready, taken time.Time
 		sims := &fakeSimulators{t: t}
 		sims.show = func(context.Context, int, string) error { ready = time.Now(); return nil }
-		sims.picture = func(string) []byte { taken = time.Now(); return []byte("x") }
+		sims.picture = func(string) ([]byte, error) { taken = time.Now(); return []byte("x"), nil }
 		opts := ReportOptions{Format: "json", Output: t.TempDir(), RenderDelay: 10 * time.Second}
 		if err := sims.write(t.Context(), opts, []fileBlocks{swiftFile("A.swift", "")}); err != nil {
 			t.Fatal(err)
@@ -582,13 +582,54 @@ func TestReport_RenderDelay(t *testing.T) {
 	})
 }
 
-func TestReport_EmptyPicture(t *testing.T) {
+func TestReport_NoPicture(t *testing.T) {
 	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		sims := &fakeSimulators{t: t, picture: func(string) []byte { return nil }}
-		opts := ReportOptions{Format: "png", Output: filepath.Join(t.TempDir(), "a.png")}
-		if err := sims.write(t.Context(), opts, []fileBlocks{swiftFile("A.swift", "")}); err == nil {
-			t.Error("the report passes off an empty file as a picture")
+	for name, picture := range map[string]func() ([]byte, error){
+		"empty": func() ([]byte, error) { return nil, nil },
+		"error": func() ([]byte, error) { return nil, errCrash },
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			sims := &fakeSimulators{t: t, picture: func(string) ([]byte, error) { return picture() }}
+			opts := ReportOptions{Format: "png", Output: filepath.Join(t.TempDir(), "a.png")}
+			err := sims.write(t.Context(), opts, []fileBlocks{swiftFile("A.swift", "")})
+			if err == nil {
+				t.Errorf("%s: the report passes off an empty file as a picture", name)
+			}
+			if name == "error" && !errors.Is(err, errCrash) {
+				t.Errorf("error = %v, want the reason", err)
+			}
+		})
+	}
+}
+
+// A JSON report compares pictures, so the clock of the simulator must not change them. axe leaves
+// the clock of a device alone that it does not manage.
+func TestReport_FreezesClock(t *testing.T) {
+	bin := t.TempDir()
+	calls := filepath.Join(bin, "calls")
+	writeFile(t, filepath.Join(bin, "xcrun"), "#!/bin/sh\necho \"$@\" >> '"+calls+"'\n")
+	if err := os.Chmod(filepath.Join(bin, "xcrun"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":/usr/bin:/bin")
+	for name, tt := range map[string]struct {
+		format, setPath, want string
+	}{
+		"json":         {"json", "/devices", "simctl --set /devices status_bar DEVICE override --time 9:41\npicture\nsimctl --set /devices status_bar DEVICE clear\n"},
+		"other format": {"md", "/devices", "picture\n"},
+		"other device": {"json", "", "picture\n"},
+	} {
+		writeFile(t, calls, "")
+		sims := &fakeSimulators{t: t, setPath: tt.setPath}
+		sims.picture = func(string) ([]byte, error) {
+			writeFile(t, calls, readFile(t, calls)+"picture\n")
+			return []byte("x"), nil
 		}
-	})
+		if err := sims.write(t.Context(), ReportOptions{Format: tt.format, Output: t.TempDir()}, []fileBlocks{swiftFile("A.swift", "")}); err != nil {
+			t.Fatal(err)
+		}
+		if got := readFile(t, calls); got != tt.want {
+			t.Errorf("%s: calls =\n%s, want\n%s", name, got, tt.want)
+		}
+	}
 }

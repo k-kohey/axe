@@ -39,7 +39,7 @@ func screen(t *testing.T, width, height int, c color.Color, level png.Compressio
 func writeManifest(t *testing.T, dir, baseline string, blocks []fileBlocks, pictures map[string][]byte) (*fakeSimulators, error) {
 	t.Helper()
 	sims := &fakeSimulators{t: t}
-	sims.picture = func(preview string) []byte { return pictures[preview] }
+	sims.picture = func(preview string) ([]byte, error) { return pictures[preview], nil }
 	sims.show = func(_ context.Context, _ int, preview string) error {
 		if pictures[preview] == nil {
 			return &codegen.PreviewError{Message: "not available"}
