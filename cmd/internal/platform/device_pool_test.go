@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sync"
 	"testing"
@@ -238,6 +239,7 @@ func TestAcquire_Concurrent(t *testing.T) {
 		})
 	}
 	wg.Wait()
+	runtime.KeepAlive(pools) // the garbage collector closes their lock files, which unlocks the simulators
 }
 
 func TestAcquireUDID(t *testing.T) {
