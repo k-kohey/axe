@@ -326,13 +326,11 @@ func TestServe_TellsThatTheAppIsBuilding(t *testing.T) {
 		waitForCondition(t, time.Minute, func() bool { return slices.Equal(f.phases(streamID), []string{"booting", "building"}) })
 	}
 	close(built)
-	f.wait("the start of a", func(e parsedEvent) bool { return e.StreamID == "a" && e.StreamStarted != nil })
-	if got, want := f.phases("a"), []string{"booting", "building", "compiling_thunk", "installing", "running"}; !slices.Equal(got, want) {
-		t.Errorf("phases = %q, want %q", got, want)
-	}
-	f.wait("the start of b", func(e parsedEvent) bool { return e.StreamID == "b" && e.StreamStarted != nil })
-	if got := f.phases("b"); got[2] != "compiling_thunk" {
-		t.Errorf("phases = %q, want to compile the thunk after the build", got)
+	for _, streamID := range []string{"a", "b"} {
+		f.wait("the start of "+streamID, func(e parsedEvent) bool { return e.StreamID == streamID && e.StreamStarted != nil })
+		if got := f.phases(streamID); slices.Contains(got, "reusing_build") {
+			t.Errorf("phases = %q, although there was a build", got)
+		}
 	}
 }
 
@@ -480,9 +478,13 @@ func TestServe_Failures(t *testing.T) {
 			configure: func(f *serveFixture) { f.swift.err = failed },
 			want:      [3]string{"build_error", "the output of swiftc", ""}, stopped: []string{"session-1"},
 		},
-		"bug in axe": {
+		"bug in the boot": {
 			configure: func(f *serveFixture) { f.runtime.onCreate = func(context.Context) error { panic("out of order") } },
 			want:      [3]string{"internal_error", "out of order", ""},
+		},
+		"bug in the build": {
+			configure: func(f *serveFixture) { f.build.onFetch = func(context.Context) error { panic("out of order") } },
+			want:      [3]string{"internal_error", "out of order", ""}, stopped: []string{"session-1"},
 		},
 		"install": {
 			configure: func(f *serveFixture) { f.runtime.installErr = failed },
@@ -534,6 +536,127 @@ func TestServe_Failures(t *testing.T) {
 			ends := f.ends("a")
 			if len(ends) != 1 || ends[0][0] != test.want[0] || !strings.Contains(ends[0][1], test.want[1]) || !strings.Contains(ends[0][2], test.want[2]) {
 				t.Errorf("the stream ended with %q, want %q", ends, test.want)
+			}
+		})
+	}
+}
+
+func TestServe_BootsDuringTheBuild(t *testing.T) {
+	t.Parallel()
+	f := newServeFixture(t, func(f *serveFixture) {
+		if err := os.Remove(f.app); err != nil {
+			t.Fatal(err)
+		}
+		boot, build := atTheSameTime()
+		f.runtime.onCreate = boot
+		f.build.onBuild = func(ctx context.Context) error {
+			return errors.Join(build(ctx), os.MkdirAll(f.app, 0o755))
+		}
+	})
+	f.add("a", f.source)
+	f.wait("the start", func(e parsedEvent) bool { return e.StreamStarted != nil || e.StreamStopped != nil })
+	if ends := f.ends("a"); ends != nil {
+		t.Errorf("the stream ended with %q", ends)
+	}
+}
+
+// Whichever part of the start fails also ends the other one. The client learns of it once, and nothing
+// about the stream afterwards, because a phase would replace the error on the screen.
+func TestServe_EndsDuringTheStart(t *testing.T) {
+	t.Parallel()
+	succeeds := func(context.Context) error { return nil }
+	fails := func(context.Context) error { return errors.New("out of order") }
+	untilEnded := func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }
+	for name, tt := range map[string]struct {
+		boot, settings, build func(context.Context) error
+		stop                  func(*serveFixture) // once both parts run
+		ends                  [][3]string
+		stopped               []string
+	}{
+		"build fails during the boot": {
+			boot: untilEnded, settings: succeeds, build: fails,
+			ends: [][3]string{{"build_error", "Build failed", "xcodebuild build failed: out of order\nthe output of xcodebuild"}},
+		},
+		"build fails after the boot": {
+			boot: succeeds, settings: succeeds, build: fails,
+			ends:    [][3]string{{"build_error", "Build failed", "xcodebuild build failed: out of order\nthe output of xcodebuild"}},
+			stopped: []string{"session-1"},
+		},
+		"boot fails during the build": {
+			boot: fails, settings: succeeds, build: untilEnded,
+			ends: [][3]string{{"resource_error", "creating simruntime session: out of order", ""}},
+		},
+		"boot fails right before the build": {
+			boot: fails, settings: func(ctx context.Context) error { <-ctx.Done(); return nil }, build: untilEnded,
+			ends: [][3]string{{"resource_error", "creating simruntime session: out of order", ""}},
+		},
+		"user removes the stream": {
+			boot: untilEnded, settings: succeeds, build: untilEnded,
+			stop: func(f *serveFixture) { f.send("a", `"removeStream":{}`) },
+			ends: [][3]string{{"removed", "", ""}},
+		},
+		"serve ends": {
+			boot: untilEnded, settings: succeeds, build: untilEnded,
+			stop: func(f *serveFixture) { _ = f.end() },
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			bootStarts, buildStarts := atTheSameTime()
+			both := make(chan struct{})
+			reported := make(chan struct{})
+			f := newServeFixture(t, func(f *serveFixture) {
+				if err := os.Remove(f.app); err != nil {
+					t.Fatal(err)
+				}
+				f.runtime.onCreate = func(ctx context.Context) error {
+					if err := bootStarts(ctx); err != nil {
+						return err
+					}
+					close(both)
+					err := tt.boot(ctx)
+					if ctx.Err() != nil && tt.stop == nil { // as a boot that takes a while to end
+						select {
+						case <-reported:
+						case <-time.After(time.Minute):
+							t.Error("the failure was not reported before the boot had ended")
+						}
+					}
+					return err
+				}
+				f.build.onFetch = func(ctx context.Context) error {
+					if err := buildStarts(ctx); err != nil {
+						return err
+					}
+					return tt.settings(ctx)
+				}
+				f.build.onBuild = tt.build
+			})
+			f.add("a", f.source)
+			if tt.stop != nil {
+				select {
+				case <-both:
+				case <-time.After(time.Minute):
+					t.Fatal("one part waits for the other")
+				}
+				tt.stop(f)
+			} else {
+				f.waitForEnd("a")
+			}
+			close(reported)
+			if err := f.end(); err != nil {
+				t.Error(err)
+			}
+
+			if got := f.ends("a"); !slices.Equal(got, tt.ends) {
+				t.Errorf("the stream ended with %q, want %q", got, tt.ends)
+			}
+			events := filterEvents(collectEvents(t, &f.events), "a")
+			if last := events[len(events)-1]; len(tt.ends) > 0 && last.StreamStopped == nil {
+				t.Errorf("after its end, the stream reported %+v", last)
+			}
+			if got := f.stopped(); !slices.Equal(got, tt.stopped) {
+				t.Errorf("stopped %q, want %q", got, tt.stopped)
 			}
 		})
 	}

@@ -18,6 +18,7 @@ type Preparer struct {
 	pc     ProjectConfig
 	dirs   ProjectDirs
 	reuse  bool
+	broken bool // the last build did not succeed, so what it left behind must not be reused
 	r      Runner
 }
 
@@ -93,7 +94,12 @@ func (p *Preparer) Prepare(ctx context.Context, onBuild func()) (*Result, error)
 }
 
 func (p *Preparer) run(ctx context.Context, f *inFlight, onBuild func()) (*Result, error) {
-	f.res, f.err = Prepare(ctx, p.pc, p.dirs, p.reuse, &announcedBuild{Runner: p.r, announce: func() {
+	p.mu.Lock()
+	reuse := p.reuse && !p.broken
+	p.mu.Unlock()
+	started := false
+	f.res, f.err = Prepare(ctx, p.pc, p.dirs, reuse, &announcedBuild{Runner: p.r, announce: func() {
+		started = true
 		close(f.building)
 		onBuild()
 	}})
@@ -103,6 +109,9 @@ func (p *Preparer) run(ctx context.Context, f *inFlight, onBuild func()) (*Resul
 	p.flight = nil
 	if f.err == nil {
 		p.cache = f.res
+	}
+	if started {
+		p.broken = f.err != nil
 	}
 	p.mu.Unlock()
 	close(f.done)

@@ -3,6 +3,8 @@ package build
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"sync"
 	"testing"
@@ -21,7 +23,8 @@ const validOutput = `    FULL_PRODUCT_NAME = TestModule.app
 type slowRunner struct {
 	settings time.Duration // how long it takes to print them
 	err      error
-	builds   int // started
+	app      string // is created at the start of a build, if it is set
+	builds   int    // started
 }
 
 func (r *slowRunner) FetchBuildSettings(context.Context, []string) ([]byte, error) {
@@ -31,6 +34,11 @@ func (r *slowRunner) FetchBuildSettings(context.Context, []string) ([]byte, erro
 
 func (r *slowRunner) Build(ctx context.Context, _ []string) ([]byte, error) {
 	r.builds++
+	if r.app != "" {
+		if err := os.MkdirAll(r.app, 0o755); err != nil {
+			return nil, err
+		}
+	}
 	select {
 	case <-time.After(time.Minute):
 		return nil, r.err
@@ -96,6 +104,42 @@ func TestPreparer_TriesAgainAfterAnError(t *testing.T) {
 			t.Errorf("Prepare() = %v, %v, want another build", result, err)
 		}
 	})
+}
+
+// A build that fails or is canceled can leave an incomplete app behind.
+func TestPreparer_DoesNotReuseABrokenBuild(t *testing.T) {
+	t.Parallel()
+	for name, tt := range map[string]struct {
+		err     error
+		timeout time.Duration
+	}{
+		"failed":   {err: errors.New("exit status 65"), timeout: time.Hour},
+		"canceled": {timeout: time.Second},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := &slowRunner{err: tt.err}
+				p := newTestPreparer(t, r)
+				p.reuse = true
+				r.app = filepath.Join(p.dirs.Build, "Build/Products/Debug-iphonesimulator/TestModule.app")
+
+				ctx, cancel := context.WithTimeout(t.Context(), tt.timeout)
+				defer cancel()
+				if _, err := p.Prepare(ctx, nil); err == nil {
+					t.Fatal("the first build did not fail")
+				}
+				r.err = nil
+				if result, err := p.Prepare(t.Context(), nil); err != nil || !result.Built {
+					t.Fatalf("Prepare() = %+v, %v, want another build", result, err)
+				}
+				p.Invalidate()
+				if result, err := p.Prepare(t.Context(), nil); err != nil || result.Built {
+					t.Errorf("Prepare() = %+v, %v, want the app of the second build", result, err)
+				}
+			})
+		})
+	}
 }
 
 func TestPreparer_TellsWhenTheBuildStarts(t *testing.T) {

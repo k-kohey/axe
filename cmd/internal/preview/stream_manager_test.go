@@ -3,10 +3,16 @@ package preview
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/k-kohey/axe/internal/preview/build"
 	"github.com/k-kohey/axe/internal/preview/protocol"
@@ -108,5 +114,51 @@ func TestStreamManager_StreamsShareTheirBuilds(t *testing.T) {
 	}
 	if first.indexCache == nil || first.indexCache != second.indexCache {
 		t.Errorf("index caches = %p and %p, want the same one", first.indexCache, second.indexCache)
+	}
+}
+
+func TestStreamManager_TellsWhatTheStartWaitsFor(t *testing.T) {
+	t.Parallel()
+	for name, tt := range map[string]struct {
+		boot, build time.Duration // 0 for no build
+		want        []string
+	}{
+		"build takes longer": {time.Second, time.Minute, []string{"booting", "building"}},
+		"boot takes longer":  {2 * time.Minute, time.Minute, []string{"booting", "building", "booting"}},
+		"nothing to build":   {time.Minute, 0, []string{"booting", "reusing_build"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				takes := func(d time.Duration) func(context.Context) error {
+					return func(context.Context) error { time.Sleep(d); return nil }
+				}
+				pc := ProjectConfig{Project: "/src/Hoge.xcodeproj"}
+				dirs := build.ProjectDirs{Build: t.TempDir()}
+				if tt.build == 0 {
+					if err := os.MkdirAll(filepath.Join(dirs.Build, "Build", "Products", "Debug-iphonesimulator", "TestModule.app"), 0o755); err != nil {
+						t.Fatal(err)
+					}
+				}
+				runtime := newFakeSimRuntimeManager()
+				runtime.onCreate = takes(tt.boot)
+				preparer := build.NewPreparer(pc, dirs, true, &stepBuildRunner{
+					fakeBuildRunner: fakeBuildRunner{fetchOutput: []byte(testModuleSettings)}, onFetch: nothing, onBuild: takes(tt.build),
+				})
+				var events syncBuffer
+				ew := protocol.NewEventWriter(&events)
+				sm := newStreamManager(runtime, ew, Options{PC: pc}, nopRunners(), preparer, &buildLog{}, nil)
+				if _, _, err := sm.bootAndBuild(t.Context(), &stream{streamClient: streamClient{streamID: "a", ew: ew}}); err != nil {
+					t.Fatal(err)
+				}
+				var phases []string
+				for _, e := range collectEvents(t, &events) {
+					phases = append(phases, fmt.Sprint(e.StreamStatus["phase"]))
+				}
+				if !slices.Equal(phases, tt.want) {
+					t.Errorf("phases = %q, want %q", phases, tt.want)
+				}
+			})
+		})
 	}
 }
