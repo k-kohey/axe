@@ -82,7 +82,7 @@ func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream
 
 	// Fail before the slow boot and build if there is nothing to preview.
 	if _, err := analysis.FindPreview(s.file, initialSelector); err != nil {
-		s.sendStopped(sm.ew, "build_error", err.Error(), "")
+		s.sendFailed(ctx, sm.ew, "build_error", err.Error(), "")
 		return
 	}
 
@@ -92,7 +92,7 @@ func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream
 		Runtime:    s.runtime,
 	})
 	if err != nil {
-		s.sendStopped(sm.ew, "resource_error", fmt.Sprintf("creating simruntime session: %v", err), "")
+		s.sendFailed(ctx, sm.ew, "resource_error", fmt.Sprintf("creating simruntime session: %v", err), "")
 		return
 	}
 	s.runtimeSessionID = info.ID
@@ -102,7 +102,7 @@ func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream
 
 	dirs, err := newPreviewDirs(sm.pc.PrimaryPath(), info.DeviceUDID)
 	if err != nil {
-		s.sendStopped(sm.ew, "resource_error", err.Error(), "")
+		s.sendFailed(ctx, sm.ew, "resource_error", err.Error(), "")
 		return
 	}
 	s.dirs = dirs
@@ -110,7 +110,7 @@ func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream
 	sm.builds.expect(s.file)
 	prepared, err := sm.preparer.Prepare(ctx)
 	if err != nil {
-		s.sendStopped(sm.ew, "build_error", "Build failed", err.Error())
+		s.sendFailed(ctx, sm.ew, "build_error", "Build failed", err.Error())
 		return
 	}
 	bs := prepared.Settings.Clone()
@@ -122,14 +122,14 @@ func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream
 
 	thunk, err := compileLaunchThunk(ctx, sm.launchThunkConfig(s, bs, prepared.Built, sendStatus))
 	if err != nil {
-		s.sendStopped(sm.ew, "build_error", err.Error(), "")
+		s.sendFailed(ctx, sm.ew, "build_error", err.Error(), "")
 		return
 	}
 
 	sendStatus("installing")
 	terminateApp(ctx, bs, info.DeviceUDID, sm.deviceSetPath, s.appRunner)
 	if _, err := installApp(ctx, bs, s.dirs, info.DeviceUDID, sm.deviceSetPath, s.appRunner, sm.copier); err != nil {
-		s.sendStopped(sm.ew, "install_error", err.Error(), "")
+		s.sendFailed(ctx, sm.ew, "install_error", err.Error(), "")
 		return
 	}
 
@@ -148,7 +148,7 @@ func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream
 	}
 	s.injection, err = prepareInjection(ctx, s.dirs, bs.DeploymentTarget, hooks{rules: s.networkRules, values: values, live: true}, sm.toolchain)
 	if err != nil {
-		s.sendStopped(sm.ew, "build_error", err.Error(), "")
+		s.sendFailed(ctx, sm.ew, "build_error", err.Error(), "")
 		return
 	}
 
@@ -156,7 +156,7 @@ func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream
 	launched, previewErr := showPreview(ctx, bs, s.injection, thunk.dylibPath, s.dirs.Socket, info.DeviceUDID, sm.deviceSetPath, s.appRunner)
 	s.injection = s.injection.withoutValues() // a relaunch keeps what the user or the app has stored since
 	if !launched {
-		s.sendStopped(sm.ew, "runtime_error", previewErr.Error(), "")
+		s.sendFailed(ctx, sm.ew, "runtime_error", previewErr.Error(), "")
 		return
 	}
 	reportPreviewFailure(ctx, previewErr)

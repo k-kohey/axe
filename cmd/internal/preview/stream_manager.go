@@ -67,6 +67,14 @@ func (s *stream) sendStopped(ew *protocol.EventWriter, reason, message, diagnost
 	})
 }
 
+// sendFailed reports why the stream ends by itself. Once ctx is canceled, whatever the stream does
+// fails as well, but that is not why it ends. Whoever canceled it reports the end, if needed.
+func (s *stream) sendFailed(ctx context.Context, ew *protocol.EventWriter, reason, message, diagnostic string) {
+	if ctx.Err() == nil {
+		s.sendStopped(ew, reason, message, diagnostic)
+	}
+}
+
 // StreamManager manages multiple preview streams.
 // It routes commands to the appropriate stream and coordinates shared resources.
 type StreamManager struct {

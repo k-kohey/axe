@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -38,6 +39,7 @@ type fakeSimRuntimeManager struct {
 	createErr     error
 	installErr    error
 	failLaunches  int // number of launches that fail before one succeeds
+	onCreate      func(context.Context) error
 	onStop        func()
 	launchPID     int // 0: unknown, so only the socket tells that the app launched
 }
@@ -61,7 +63,12 @@ func (m *fakeSimRuntimeManager) ListDevices(context.Context) ([]simruntime.Devic
 	return nil, nil
 }
 
-func (m *fakeSimRuntimeManager) CreateSession(_ context.Context, req simruntime.CreateSessionRequest) (*simruntime.SessionInfo, error) {
+func (m *fakeSimRuntimeManager) CreateSession(ctx context.Context, req simruntime.CreateSessionRequest) (*simruntime.SessionInfo, error) {
+	if m.onCreate != nil {
+		if err := m.onCreate(ctx); err != nil {
+			return nil, err
+		}
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.createErr != nil {
@@ -144,7 +151,12 @@ func (m *fakeSimRuntimeManager) Screenshot(context.Context, string) ([]byte, err
 	return m.screen.png(), nil
 }
 
-func (m *fakeSimRuntimeManager) SubscribeEvents(context.Context, string) (<-chan simruntime.Event, error) {
+func (m *fakeSimRuntimeManager) SubscribeEvents(ctx context.Context, _ string) (<-chan simruntime.Event, error) {
+	if ctx.Err() != nil {
+		ended := make(chan simruntime.Event)
+		close(ended)
+		return ended, nil
+	}
 	return m.events, nil
 }
 
@@ -153,6 +165,10 @@ func (m *fakeSimRuntimeManager) WatchVideo(ctx context.Context, id string, _ int
 		return nil, m.watchVideoErr
 	}
 	out := make(chan simruntime.VideoFrame)
+	if ctx.Err() != nil {
+		close(out)
+		return out, nil
+	}
 	go func() {
 		defer close(out)
 		for {
@@ -593,42 +609,90 @@ func useFastSimRuntimeLauncher(t *testing.T, sm *StreamManager, bs *build.Settin
 	}
 }
 
-func TestStream_RemovedWhilePreviewStarts(t *testing.T) {
+// Whatever the stream is doing, its end is no failure if the user has removed it.
+func TestStream_RemovedWhileItStarts(t *testing.T) {
 	t.Parallel()
-	tmpDir := t.TempDir()
-	pc, bs, copier := setupSimRuntimeStreamTestProject(t, tmpDir)
-	source := filepath.Join(tmpDir, "ContentView.swift")
-	if err := os.WriteFile(source, []byte("import SwiftUI\nstruct ContentView: View { var body: some View { Text(\"Hi\") } }\n#Preview { ContentView() }\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	var buf syncBuffer
-	sm := newStreamManager(newFakeSimRuntimeManager(), protocol.NewEventWriter(&buf), pc, filepath.Join(tmpDir, "device-set"),
-		sessionPreparer(t, pc, filepath.Join(tmpDir, "build"), bs), &buildLog{}, &fakeBuildRunner{}, &sessionToolchainRunner{sdkPathResult: "/fake/sdk"},
-		copier, &errSourceLister{}, false, 32, 0)
-	dirs, err := newPreviewDirs(pc.PrimaryPath(), "SIMRUNTIME-UDID")
-	if err != nil {
-		t.Fatal(err)
-	}
-	asked, release := make(chan struct{}, 8), make(chan struct{})
-	defer close(release)
-	startFakeSocketCustom(t, dirs.Socket, func(conn net.Conn) {
-		if scanner := bufio.NewScanner(conn); scanner.Scan() {
-			asked <- struct{}{}
-			<-release // the preview never finishes loading
-		}
-	})
+	// The end of the stream races with the end of its video and events, so one try is not enough.
+	for _, phase := range append([]string{"boot", "build"}, slices.Repeat([]string{"load"}, 20)...) {
+		t.Run(phase, func(t *testing.T) {
+			t.Parallel()
+			tmpDir := t.TempDir()
+			pc, bs, copier := setupSimRuntimeStreamTestProject(t, tmpDir)
+			source := filepath.Join(tmpDir, "ContentView.swift")
+			if err := os.WriteFile(source, []byte("import SwiftUI\nstruct ContentView: View { var body: some View { Text(\"Hi\") } }\n#Preview { ContentView() }\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			reached := make(chan struct{}, 8)
+			untilRemoved := func(ctx context.Context) error {
+				reached <- struct{}{}
+				<-ctx.Done()
+				return ctx.Err()
+			}
+			runtime, runner := newFakeSimRuntimeManager(), &blockingBuildRunner{}
+			preparer := sessionPreparer(t, pc, filepath.Join(tmpDir, "build"), bs)
+			switch phase {
+			case "boot":
+				runtime.onCreate = untilRemoved
+			case "build":
+				runner.fetch = untilRemoved
+				dirs, err := build.NewProjectDirs(filepath.Join(tmpDir, "unbuilt"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				preparer = build.NewPreparer(pc, dirs, false, runner)
+			case "load":
+				dirs, err := newPreviewDirs(pc.PrimaryPath(), "SIMRUNTIME-UDID")
+				if err != nil {
+					t.Fatal(err)
+				}
+				startFakeSocketCustom(t, dirs.Socket, func(conn net.Conn) {
+					if scanner := bufio.NewScanner(conn); scanner.Scan() {
+						_ = untilRemoved(t.Context()) // the preview never finishes loading
+					}
+				})
+			}
+			var buf syncBuffer
+			sm := newStreamManager(runtime, protocol.NewEventWriter(&buf), pc, filepath.Join(tmpDir, "device-set"),
+				preparer, &buildLog{}, runner, &sessionToolchainRunner{sdkPathResult: "/fake/sdk"},
+				copier, &errSourceLister{}, false, 32, 0)
 
-	sm.HandleCommand(t.Context(), &pb.Command{StreamId: "a", Payload: &pb.Command_AddStream{AddStream: &pb.AddStream{File: source, DeviceType: "d", Runtime: "r"}}})
-	select {
-	case <-asked:
-	// Without prebuilt helpers, as on CI, the stream first builds the index reader.
-	case <-time.After(5 * time.Minute):
-		t.Fatalf("the preview was not requested: %s", buf.Bytes())
+			sm.HandleCommand(t.Context(), &pb.Command{StreamId: "a", Payload: &pb.Command_AddStream{AddStream: &pb.AddStream{File: source, DeviceType: "d", Runtime: "r"}}})
+			select {
+			case <-reached:
+			// Without prebuilt helpers, as on CI, the stream first builds the index reader.
+			case <-time.After(5 * time.Minute):
+				t.Fatalf("the stream did not get there: %s", buf.Bytes())
+			}
+			sm.HandleCommand(t.Context(), &pb.Command{StreamId: "a", Payload: &pb.Command_RemoveStream{RemoveStream: &pb.RemoveStream{}}})
+			expectRemoved(t, &buf)
+		})
 	}
-	sm.HandleCommand(t.Context(), &pb.Command{StreamId: "a", Payload: &pb.Command_RemoveStream{RemoveStream: &pb.RemoveStream{}}})
-	if out := string(buf.Bytes()); !strings.Contains(out, "removed") || strings.Contains(out, "runtime_error") {
-		t.Errorf("removing the stream was reported as an error: %s", out)
+}
+
+func expectRemoved(t *testing.T, buf *syncBuffer) {
+	t.Helper()
+	var ends []string
+	for _, e := range collectEvents(t, buf) {
+		if e.StreamStopped != nil {
+			ends = append(ends, fmt.Sprintf("%v: %v", e.StreamStopped["reason"], e.StreamStopped["message"]))
+		}
 	}
+	if !slices.Equal(ends, []string{"removed: "}) {
+		t.Fatalf("the stream ended with %q, want only that it was removed", ends)
+	}
+}
+
+// blockingBuildRunner calls fetch before it reads the build settings.
+type blockingBuildRunner struct {
+	fakeBuildRunner
+	fetch func(context.Context) error
+}
+
+func (r *blockingBuildRunner) FetchBuildSettings(ctx context.Context, args []string) ([]byte, error) {
+	if err := r.fetch(ctx); err != nil {
+		return nil, err
+	}
+	return r.fakeBuildRunner.FetchBuildSettings(ctx, args)
 }
 
 func setupSimRuntimeStreamTestProject(t *testing.T, tmpDir string) (ProjectConfig, *build.Settings, FileCopier) {

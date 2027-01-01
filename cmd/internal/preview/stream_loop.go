@@ -206,7 +206,7 @@ func runStreamLoop(ctx context.Context, s *stream, sm *StreamManager,
 		rulesCh:        watchRules(ctx, s.networkRules),
 		runtimeErrCh:   runtimeErrCh,
 		onFatal: func(reason, message string) {
-			s.sendStopped(sm.ew, reason, message, "")
+			s.sendFailed(ctx, sm.ew, reason, message, "")
 		},
 	}
 
