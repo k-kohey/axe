@@ -13,6 +13,7 @@ import (
 	"github.com/k-kohey/axe/internal/nethook"
 	"github.com/k-kohey/axe/internal/platform"
 	"github.com/k-kohey/axe/internal/preview"
+	"github.com/k-kohey/axe/internal/preview/web"
 	"github.com/k-kohey/axe/internal/storehook"
 	"github.com/spf13/cobra"
 )
@@ -80,6 +81,7 @@ var previewCmd = &cobra.Command{
 	  build     — build the project (xcodebuild phase only)
 	  watch     — watch a source file and hot-reload on changes
 	  serve     — run as multi-stream IDE backend (JSON Lines protocol)
+	  web       — show a preview with hot reload in the browser (experimental)
 	  report    — capture screenshots of all #Preview blocks
 	  defaults  — read and write the UserDefaults of a running preview
 	  keychain  — read and write the keychain items of a running preview
@@ -229,20 +231,20 @@ func runWatchLogic(sourceArg, selector string, reuseBuild, strict, noHeadless, f
 	})
 }
 
-// runServeLogic starts preview in multi-stream serve mode.
-func runServeLogic(strict, fresh bool, maxThunkFiles, preThunkDepth int) error {
+// streamOptions returns the options of the commands that show streams: serve and web.
+func streamOptions(strict, fresh bool, maxThunkFiles, preThunkDepth int) (preview.Options, error) {
 	if err := validateThunkFlags(maxThunkFiles, preThunkDepth); err != nil {
-		return err
+		return preview.Options{}, err
 	}
 	pc, _, err := previewPreamble() // every stream has its own simulator
 	if err != nil {
-		return err
+		return preview.Options{}, err
 	}
 	data, err := loadPreviewData()
 	if err != nil {
-		return err
+		return preview.Options{}, err
 	}
-	return backend.serve(preview.Options{
+	return preview.Options{
 		PC:            pc,
 		Strict:        strict,
 		MaxThunkFiles: maxThunkFiles,
@@ -250,7 +252,29 @@ func runServeLogic(strict, fresh bool, maxThunkFiles, preThunkDepth int) error {
 		NetworkRules:  data.networkRules,
 		StoredValues:  data.storedValues,
 		Reuse:         simulatorReuse(fresh),
-	})
+	}, nil
+}
+
+// runServeLogic starts preview in multi-stream serve mode.
+func runServeLogic(strict, fresh bool, maxThunkFiles, preThunkDepth int) error {
+	opts, err := streamOptions(strict, fresh, maxThunkFiles, preThunkDepth)
+	if err != nil {
+		return err
+	}
+	return backend.serve(opts)
+}
+
+// runWebLogic shows a preview in the browser.
+func runWebLogic(sourceArg string, port int, strict, fresh bool, maxThunkFiles, preThunkDepth int) error {
+	opts, err := streamOptions(strict, fresh, maxThunkFiles, preThunkDepth)
+	if err != nil {
+		return err
+	}
+	sourceFile, err := resolveSourceFile(sourceArg)
+	if err != nil {
+		return err
+	}
+	return backend.web(web.Options{Options: opts, SourceFile: sourceFile, Port: port})
 }
 
 // projectSettings say what to build and where to show it. An empty one is not set.

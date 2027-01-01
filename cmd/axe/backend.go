@@ -4,6 +4,7 @@ import (
 	"github.com/k-kohey/axe/internal/platform"
 	"github.com/k-kohey/axe/internal/preview"
 	"github.com/k-kohey/axe/internal/preview/report"
+	"github.com/k-kohey/axe/internal/preview/web"
 	"github.com/k-kohey/axe/internal/view"
 )
 
@@ -11,6 +12,7 @@ import (
 var backend = struct {
 	run    func(preview.RunOptions) error
 	serve  func(preview.Options) error
+	web    func(web.Options) error
 	build  func(preview.ProjectConfig) error
 	report func(report.ReportOptions) error
 
@@ -21,7 +23,7 @@ var backend = struct {
 	simctl    platform.SimctlRunner
 	processes platform.ProcessLister
 }{
-	preview.Run, preview.RunServe, preview.RunBuild, report.RunReport,
+	preview.Run, preview.RunServe, web.Run, preview.RunBuild, report.RunReport,
 	view.RunTree, view.RunDetail, view.RunInteractive,
 	&platform.RealSimctlRunner{}, &platform.RealProcessLister{},
 }

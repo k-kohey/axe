@@ -121,6 +121,13 @@ func TestUnmarshalCommand(t *testing.T) {
 		if got, err := UnmarshalCommand([]byte(tt.json)); err != nil || !proto.Equal(got, tt.want) {
 			t.Errorf("UnmarshalCommand(%s) = %v, %v, want %v", tt.json, got, err, tt.want)
 		}
+		data, err := MarshalCommand(tt.want)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := UnmarshalCommand(data); err != nil || !proto.Equal(got, tt.want) {
+			t.Errorf("UnmarshalCommand(MarshalCommand(%v)) = %v, %v", tt.want, got, err)
+		}
 	}
 	for _, invalid := range []string{"", "hello", `{"streamId":"a"`} {
 		if got, err := UnmarshalCommand([]byte(invalid)); err == nil {

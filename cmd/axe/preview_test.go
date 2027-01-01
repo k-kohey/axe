@@ -15,6 +15,7 @@ import (
 	"github.com/k-kohey/axe/internal/platform"
 	"github.com/k-kohey/axe/internal/preview"
 	"github.com/k-kohey/axe/internal/preview/report"
+	"github.com/k-kohey/axe/internal/preview/web"
 	"github.com/k-kohey/axe/internal/storehook"
 )
 
@@ -113,6 +114,7 @@ type invocation struct {
 	run    preview.RunOptions
 	report report.ReportOptions
 	serve  preview.Options
+	web    web.Options
 	build  preview.ProjectConfig
 
 	reuse         bool
@@ -145,6 +147,12 @@ func invoke(t *testing.T, args ...string) invocation {
 		note(o.NetworkRules, o.StoredValues, o.Reuse)
 		o.NetworkRules, o.StoredValues, o.Reuse = nil, nil, nil
 		got.serve = o
+		return nil
+	}
+	backend.web = func(o web.Options) error {
+		note(o.NetworkRules, o.StoredValues, o.Reuse)
+		o.NetworkRules, o.StoredValues, o.Reuse = nil, nil, nil
+		got.web = o
 		return nil
 	}
 	backend.build = func(pc preview.ProjectConfig) error {
@@ -188,6 +196,11 @@ func TestPreviewFlagsReachTheBackend(t *testing.T) {
 		"serve with flags": {"serve --strict --max-thunk-files 5 --pre-thunk-depth 1 --fresh",
 			invocation{serve: preview.Options{PC: pc, Strict: true, MaxThunkFiles: 5, PreThunkDepth: 1}}},
 
+		"web": {"web HogeView.swift --fresh=false", invocation{reuse: true,
+			web: web.Options{Options: preview.Options{PC: pc, MaxThunkFiles: 32}, SourceFile: source}}},
+		"web with flags": {"web HogeView.swift --port 8123 --strict --max-thunk-files 5 --pre-thunk-depth 1 --fresh",
+			invocation{web: web.Options{Options: preview.Options{PC: pc, Strict: true, MaxThunkFiles: 5, PreThunkDepth: 1}, SourceFile: source, Port: 8123}}},
+
 		// Screenshots are compared with each other, so a report starts afresh everywhere.
 		"report": {"report HogeView.swift FugaView.swift -o out", invocation{
 			report: report.ReportOptions{Files: []string{"HogeView.swift", "FugaView.swift"}, Output: "out", RenderDelay: 10 * time.Second,
@@ -215,6 +228,7 @@ var commandsWithData = map[string][]string{
 	"oneshot": {"preview", "HogeView.swift"},
 	"watch":   {"preview", "watch", "HogeView.swift"},
 	"serve":   {"preview", "serve"},
+	"web":     {"preview", "web", "HogeView.swift"},
 	"report":  {"preview", "report", "HogeView.swift", "--output", "out"},
 }
 
@@ -251,6 +265,7 @@ func TestPreviewCommandsReject(t *testing.T) {
 	backend.report = func(report.ReportOptions) error { return called }
 	backend.build = func(preview.ProjectConfig) error { return called }
 	backend.serve = func(preview.Options) error { return called }
+	backend.web = func(web.Options) error { return called }
 
 	reject := func(t *testing.T, wantErr string, args ...string) {
 		t.Helper()
@@ -285,6 +300,7 @@ func TestPreviewCommandsReject(t *testing.T) {
 	}
 	for name, args := range map[string][]string{
 		"oneshot": {"preview", "HogeView.swift"}, "watch": {"preview", "watch", "HogeView.swift"}, "serve": {"preview", "serve"},
+		"web":    {"preview", "web", "HogeView.swift"},
 		"report": {"preview", "report", "HogeView.swift", "-o", "out"}, "build": {"preview", "build"},
 	} {
 		t.Run(name+" without a project", func(t *testing.T) {
@@ -300,6 +316,8 @@ func TestPreviewCommandsReject(t *testing.T) {
 	}{
 		{"source file not found", []string{"Missing.swift"}},
 		{"source file not found", []string{"watch", "Missing.swift"}},
+		{"source file not found", []string{"web", "Missing.swift"}},
+		{"does not support --device", []string{"web", "HogeView.swift", "--device", "UDID"}},
 		{"--expr is blank", []string{"HogeView.swift", "--expr", ""}}, // as from an unset shell variable
 		{"--expr is blank", []string{"HogeView.swift", "--expr", " \n"}},
 		{"[expr preview]", []string{"HogeView.swift", "--expr", "HogeView()", "--preview", "1"}},
@@ -307,6 +325,7 @@ func TestPreviewCommandsReject(t *testing.T) {
 		{"--pre-thunk-depth", []string{"watch", "HogeView.swift", "--pre-thunk-depth", "-1"}},
 		{"--max-thunk-files", []string{"serve", "--max-thunk-files", "-1"}},
 		{"--pre-thunk-depth", []string{"serve", "--pre-thunk-depth", "-1"}},
+		{"--max-thunk-files", []string{"web", "HogeView.swift", "--max-thunk-files", "-1"}},
 		{"--output is required", []string{"report", "HogeView.swift"}},
 		{"requires at least 1 arg", []string{"report", "-o", "out"}},
 		{"HogeView.swift", []string{"report", "HogeView.swift", "-o", "out", "--affected-by", "main"}},

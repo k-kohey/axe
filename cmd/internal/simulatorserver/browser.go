@@ -7,9 +7,9 @@ import (
 	"strings"
 )
 
-// rejectWebsites keeps websites that the user visits from using the server through the browser.
+// RejectWebsites keeps websites that the user visits from using the server through the browser.
 // Other programs are not affected. The rest of the API relies on this, as it has no authentication.
-func rejectWebsites(next http.Handler) http.Handler {
+func RejectWebsites(next http.Handler) http.Handler {
 	crossOrigin := http.NewCrossOriginProtection()
 	crossOrigin.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusForbidden, errors.New("requests of other websites are not allowed"))

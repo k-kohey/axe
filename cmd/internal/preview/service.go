@@ -288,14 +288,21 @@ func runOneshot(ctx context.Context, opts RunOptions, deps serviceDeps) error {
 	return err
 }
 
-// RunServe is the multi-stream entry point for serve mode.
-// It reads AddStream/RemoveStream commands from stdin and manages
-// multiple preview streams concurrently via StreamManager.
+// RunServe is the entry point for serve mode, whose client is the parent process.
 func RunServe(opts Options) error {
 	ctx, stop := procgroup.NotifyContext(context.Background())
 	defer stop()
 
-	return runServeWithDeps(ctx, opts, defaultServiceDeps(opts.Reuse))
+	return Serve(ctx, opts, os.Stdin, os.Stdout)
+}
+
+// Serve shows previews to a client until ctx is done or in ends. It reads AddStream/RemoveStream
+// commands from in, manages multiple preview streams concurrently via StreamManager, and writes
+// one event per call to out.
+func Serve(ctx context.Context, opts Options, in io.Reader, out io.Writer) error {
+	deps := defaultServiceDeps(opts.Reuse)
+	deps.in, deps.out = in, out
+	return runServeWithDeps(ctx, opts, deps)
 }
 
 func runServeWithDeps(ctx context.Context, opts Options, deps serviceDeps) error {
