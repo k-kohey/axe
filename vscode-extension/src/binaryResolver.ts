@@ -105,7 +105,7 @@ export class BinaryResolver {
 	private async doResolve(): Promise<string> {
 		// 1. Check explicit setting
 		const cfg = vscode.workspace.getConfiguration("axe");
-		const configured = cfg.get<string>("executablePath", "axe");
+		const configured = cfg.get<string>("executablePath") || "axe";
 		if (configured !== "axe") {
 			// Fire-and-forget: version check runs in the background so it never
 			// blocks binary resolution. Warnings are shown asynchronously.

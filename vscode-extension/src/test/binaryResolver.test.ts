@@ -39,7 +39,7 @@ suite("BinaryResolver", () => {
 		assert.strictEqual(await resolver.resolve(), "/my tools/axe");
 	});
 
-	for (const setting of [undefined, "axe"]) {
+	for (const setting of [undefined, "axe", ""]) {
 		test(`looks in the PATH if the setting is ${setting}`, async () => {
 			installed = "/usr/local/bin/axe";
 			host.settings["axe.executablePath"] = setting;
