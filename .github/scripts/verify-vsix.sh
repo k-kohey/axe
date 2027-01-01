@@ -7,6 +7,9 @@ trap 'rm -rf "$tmp"' EXIT
 unzip -q "$2" -d "$tmp"
 cd "$tmp/extension"
 
+# In git it is a link to a file outside the extension, which would lead nowhere for users.
+[[ -s media/simulator.html && ! -L media/simulator.html ]] || { echo "The page is missing in the VSIX" >&2; exit 1; }
+
 # The VS Code host supplies this module. Use injected callbacks for the UI.
 mkdir -p node_modules/vscode
 echo 'module.exports = {};' > node_modules/vscode/index.js
