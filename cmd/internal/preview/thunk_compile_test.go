@@ -2,10 +2,14 @@ package preview
 
 import (
 	"context"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -21,17 +25,152 @@ const (
 
 // --- Test helpers ---
 
+// thunkCase is a target file, with the files it depends on, whose thunks have to compile.
+type thunkCase struct {
+	name    string
+	dir     string            // folder of the sources when the thunks are generated
+	sources map[string]string // by file name
+	target  string
+	// Every member that the thunks replace, as sorted "Type.selector". A thunk without
+	// replacements compiles too, but takes hot reload away.
+	replaced string
+	shows    string // part of the one #Preview in the main thunk
+}
+
+// testThunks compiles the sources of all cases into one module, because building a module takes
+// most of the time of a case. File and type names have to be unique among the cases.
+func testThunks(t *testing.T, cases []thunkCase) {
+	t.Helper()
+	t.Parallel()
+	all := make(map[string]string)
+	for _, c := range cases {
+		for name, source := range c.sources {
+			if _, ok := all[name]; ok {
+				t.Fatalf("%s: another case has a file with the name %s", c.name, name)
+			}
+			all[name] = source
+		}
+	}
+	module := buildSources(t, all)
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			module.test(t, c)
+		})
+	}
+}
+
+// fixtureModule is a compiled module that thunks can refer to.
+type fixtureModule struct {
+	dir     string // of the .swiftmodule
+	sources string // the folder of the sources that it was built from
+	index   *analysis.IndexStoreCache
+}
+
+func buildSources(t *testing.T, sources map[string]string) fixtureModule {
+	t.Helper()
+	dir := t.TempDir()
+	var paths []string
+	for name, source := range sources {
+		paths = append(paths, writeFixtureFile(t, dir, name, stripPreviewBlocks(source)))
+	}
+	moduleDir, index := buildFixtureModule(t, paths, compileTestModuleName, simulatorSDKPath(t))
+	return fixtureModule{dir: moduleDir, sources: dir, index: index}
+}
+
+func (m fixtureModule) test(t *testing.T, c thunkCase) {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), c.dir)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	index := make(map[string]*pb.IndexFileData)
+	for name, source := range c.sources {
+		path := writeFixtureFile(t, dir, name, source)
+		if data := m.index.FileData(filepath.Join(m.sources, name)); data != nil {
+			index[path] = data
+		}
+	}
+	cache := analysis.NewIndexStoreCache(index, map[string][]string{})
+
+	var files []analysis.FileThunkData
+	for _, name := range slices.Sorted(maps.Keys(c.sources)) {
+		parse := analysis.DependencyFile
+		if name == c.target {
+			parse = analysis.SourceFile
+		}
+		file, err := parse(filepath.Join(dir, name), cache, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, file)
+	}
+	paths := generateTestThunks(t, files, filepath.Join(t.TempDir(), "thunk"), filepath.Join(dir, c.target))
+
+	if out, err := typecheckThunks(t, paths, m.dir); err != nil {
+		t.Errorf("thunks do not compile: %v\n%s\n%s", err, out, readAll(t, paths))
+	}
+	if got := replacedMembers(t, paths); got != c.replaced {
+		t.Errorf("replaced members:\n got %s\nwant %s", got, c.replaced)
+	}
+	main := readAll(t, slices.DeleteFunc(slices.Clone(paths), func(p string) bool { return !strings.HasSuffix(p, "__main.swift") }))
+	if strings.Count(main, "#Preview") != 1 || !strings.Contains(main, c.shows) {
+		t.Errorf("the main thunk has to show one #Preview with %q:\n%s", c.shows, main)
+	}
+}
+
+var replacementPattern = regexp.MustCompile(`(?m)^extension (\S+) |@_dynamicReplacement\(for: (.+?)\) (?:.* )?private (?:var|func) `)
+
+// replacedMembers lists the members that the per-file thunks replace.
+func replacedMembers(t *testing.T, thunkPaths []string) string {
+	t.Helper()
+	var members []string
+	for _, path := range thunkPaths {
+		if !isPerFileThunk(path) {
+			continue
+		}
+		typeName := ""
+		for _, match := range replacementPattern.FindAllStringSubmatch(readAll(t, []string{path}), -1) {
+			if match[1] != "" {
+				typeName = match[1]
+			} else {
+				members = append(members, typeName+"."+match[2])
+			}
+		}
+	}
+	slices.Sort(members)
+	return strings.Join(members, " ")
+}
+
+func readAll(t *testing.T, paths []string) string {
+	t.Helper()
+	var all strings.Builder
+	for _, path := range paths {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		all.Write(data)
+	}
+	return all.String()
+}
+
+var sdkPath = sync.OnceValues(func() (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "xcrun", "--sdk", "iphonesimulator", "--show-sdk-path").Output()
+	return strings.TrimSpace(string(out)), err
+})
+
 // simulatorSDKPath returns the iOS simulator SDK path via xcrun.
 // Skips the test if Xcode is not available.
 func simulatorSDKPath(t *testing.T) string {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, "xcrun", "--sdk", "iphonesimulator", "--show-sdk-path").Output()
+	path, err := sdkPath()
 	if err != nil {
 		t.Skipf("Xcode not available: %v", err)
 	}
-	return strings.TrimSpace(string(out))
+	return path
 }
 
 // writeFixtureFile writes Swift source to a file and returns its path.
@@ -95,37 +234,24 @@ func buildFixtureModuleFor(t *testing.T, srcFiles []string, moduleName, sdk, tar
 	return outDir, cache
 }
 
-// typecheckGeneratedThunks runs swiftc -typecheck on the generated thunk files
-// against the fixture module to verify they are valid Swift.
-func typecheckGeneratedThunks(t *testing.T, thunkPaths []string, moduleDir, moduleName, sdk string) {
+// typecheckThunks runs swiftc -typecheck on the generated thunks against a fixture module.
+func typecheckThunks(t *testing.T, thunkPaths []string, moduleDir string) ([]byte, error) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
-
 	args := []string{
-		"xcrun", "swiftc",
+		"swiftc",
 		"-typecheck",
-		"-sdk", sdk,
+		"-sdk", simulatorSDKPath(t),
 		"-target", compileTestTarget,
 		"-enable-testing",
 		"-I", moduleDir,
-		"-module-name", moduleName + "_PreviewReplacement_Test_0",
+		"-module-name", compileTestModuleName + "_PreviewReplacement_Test_0",
 		"-parse-as-library",
 		"-Xfrontend", "-disable-previous-implementation-calls-in-dynamic-replacements",
 		"-Xfrontend", "-enable-private-imports",
 	}
-	args = append(args, thunkPaths...)
-
-	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		var thunkSources []string
-		for _, p := range thunkPaths {
-			src, _ := os.ReadFile(p)
-			thunkSources = append(thunkSources, "--- "+filepath.Base(p)+" ---\n"+string(src))
-		}
-		t.Errorf("thunk typecheck failed:\n%s\n\nThunk sources:\n%s", out, strings.Join(thunkSources, "\n"))
-	}
+	return exec.CommandContext(ctx, "xcrun", append(args, thunkPaths...)...).CombinedOutput()
 }
 
 // generateTestThunks generates the thunks of a target file. A fixture that is not about
@@ -183,79 +309,6 @@ func stripPreviewBlocks(src string) string {
 		result = append(result, line)
 	}
 	return strings.Join(result, "\n")
-}
-
-// collectAndBuildSharedModule collects all fixture sources from multiple test
-// entries into a single directory and builds one shared module. This avoids
-// the expensive swiftc + axe-index-reader invocation per subtest.
-// All file names across sourceSets must be unique.
-func collectAndBuildSharedModule(t *testing.T, sdk string, sourceSets []map[string]string,
-) (moduleDir string, cache *analysis.IndexStoreCache, srcDir string) {
-	t.Helper()
-	srcDir = t.TempDir()
-	seen := make(map[string]bool)
-	var srcPaths []string
-	for _, sources := range sourceSets {
-		for name, src := range sources {
-			if seen[name] {
-				t.Fatalf("duplicate fixture file name across test entries: %s", name)
-			}
-			seen[name] = true
-			stripped := stripPreviewBlocks(src)
-			srcPaths = append(srcPaths, writeFixtureFile(t, srcDir, name, stripped))
-		}
-	}
-	moduleDir, cache = buildFixtureModule(t, srcPaths, compileTestModuleName, sdk)
-	return moduleDir, cache, srcDir
-}
-
-// runThunkTestWithSharedModule generates and typechecks thunks for a single
-// subtest using a pre-built shared module. The shared module's cache is
-// remapped from sharedSrcDir paths to the subtest's own parseDir paths.
-func runThunkTestWithSharedModule(t *testing.T, sdk string,
-	sources map[string]string, target string,
-	sharedModuleDir string, sharedCache *analysis.IndexStoreCache, sharedSrcDir string,
-) (thunkPaths []string, thunkDir string) {
-	t.Helper()
-
-	parseDir := t.TempDir()
-	for name, src := range sources {
-		writeFixtureFile(t, parseDir, name, src)
-	}
-
-	// Remap cache: sharedSrcDir paths → parseDir paths.
-	remappedFiles := make(map[string]*pb.IndexFileData)
-	for name := range sources {
-		parsePath := filepath.Join(parseDir, name)
-		sharedPath := filepath.Join(sharedSrcDir, name)
-		data := sharedCache.FileData(sharedPath)
-		if data == nil {
-			t.Fatalf("shared cache missing index data for %s", sharedPath)
-		}
-		remappedFiles[parsePath] = data
-	}
-	remappedCache := analysis.NewIndexStoreCache(remappedFiles, map[string][]string{})
-
-	targetPath := filepath.Join(parseDir, target)
-	thunkDir = filepath.Join(t.TempDir(), "thunk")
-
-	var files []analysis.FileThunkData
-	for name := range sources {
-		path := filepath.Join(parseDir, name)
-		parse := analysis.DependencyFile
-		if name == target {
-			parse = analysis.SourceFile
-		}
-		file, err := parse(path, remappedCache, "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		files = append(files, file)
-	}
-	thunkPaths = generateTestThunks(t, files, thunkDir, targetPath)
-
-	typecheckGeneratedThunks(t, thunkPaths, sharedModuleDir, compileTestModuleName, sdk)
-	return thunkPaths, thunkDir
 }
 
 // --- Fixture Swift sources ---
@@ -892,53 +945,55 @@ struct WrapperView: View {
 // This is a compilation integration test (category A in the design doc):
 // it catches template bugs (syntax errors, selector mismatches, missing
 // imports) that string-matching tests cannot detect.
-func TestThunkCompilation(t *testing.T) {
-	sdk := simulatorSDKPath(t)
-
-	tests := []struct {
-		name    string
-		sources map[string]string // fileName -> Swift source
-		target  string            // target fileName for thunk generation
-	}{
+func TestThunks(t *testing.T) {
+	testThunks(t, []thunkCase{
 		{
-			name:    "SimpleView_NoPreview",
-			sources: map[string]string{"SimpleView.swift": fixtureSimpleView},
-			target:  "SimpleView.swift",
+			name:     "SimpleView_NoPreview",
+			sources:  map[string]string{"SimpleView.swift": fixtureSimpleView},
+			target:   "SimpleView.swift",
+			replaced: "SimpleView.body",
 		},
 		{
-			name:    "MultipleProperties",
-			sources: map[string]string{"FooView.swift": fixtureMultipleProperties},
-			target:  "FooView.swift",
+			name:     "MultipleProperties",
+			sources:  map[string]string{"FooView.swift": fixtureMultipleProperties},
+			target:   "FooView.swift",
+			replaced: "FooView.backgroundColor FooView.body",
 		},
 		{
-			name:    "WithMethod",
-			sources: map[string]string{"GreetView.swift": fixtureWithMethod},
-			target:  "GreetView.swift",
+			name:     "WithMethod",
+			sources:  map[string]string{"GreetView.swift": fixtureWithMethod},
+			target:   "GreetView.swift",
+			replaced: "GreetView.body GreetView.greet(name:)",
 		},
 		{
-			name:    "NestedType",
-			sources: map[string]string{"OuterView.swift": fixtureNestedType},
-			target:  "OuterView.swift",
+			name:     "NestedType",
+			sources:  map[string]string{"OuterView.swift": fixtureNestedType},
+			target:   "OuterView.swift",
+			replaced: "OuterView.InnerView.body OuterView.body",
 		},
 		{
-			name:    "WithPreview",
-			sources: map[string]string{"PreviewableView.swift": fixtureWithPreview},
-			target:  "PreviewableView.swift",
+			name:     "WithPreview",
+			sources:  map[string]string{"PreviewableView.swift": fixtureWithPreview},
+			target:   "PreviewableView.swift",
+			replaced: "PreviewableView.body",
 		},
 		{
-			name:    "PreviewableState",
-			sources: map[string]string{"StatefulView.swift": fixturePreviewableState},
-			target:  "StatefulView.swift",
+			name:     "PreviewableState",
+			sources:  map[string]string{"StatefulView.swift": fixturePreviewableState},
+			target:   "StatefulView.swift",
+			replaced: "StatefulView.body",
 		},
 		{
-			name:    "PreviewableBinding",
-			sources: map[string]string{"BindingView.swift": fixturePreviewableBinding},
-			target:  "BindingView.swift",
+			name:     "PreviewableBinding",
+			sources:  map[string]string{"BindingView.swift": fixturePreviewableBinding},
+			target:   "BindingView.swift",
+			replaced: "BindingView.body",
 		},
 		{
-			name:    "ExternalImport",
-			sources: map[string]string{"MapView.swift": fixtureExternalImport},
-			target:  "MapView.swift",
+			name:     "ExternalImport",
+			sources:  map[string]string{"MapView.swift": fixtureExternalImport},
+			target:   "MapView.swift",
+			replaced: "MapView.body",
 		},
 		{
 			name: "MultiFile",
@@ -946,7 +1001,8 @@ func TestThunkCompilation(t *testing.T) {
 				"ParentView.swift": fixtureParentView,
 				"ChildView.swift":  fixtureChildView,
 			},
-			target: "ParentView.swift",
+			target:   "ParentView.swift",
+			replaced: "ChildView.body ParentView.body",
 		},
 		{
 			name: "MultiFile_ThreeFiles",
@@ -955,7 +1011,8 @@ func TestThunkCompilation(t *testing.T) {
 				"HeaderView.swift": fixtureHeaderView,
 				"RowView.swift":    fixtureRowView,
 			},
-			target: "ListView.swift",
+			target:   "ListView.swift",
+			replaced: "HeaderView.body HeaderView.title ListView.body RowView.body",
 		},
 		{
 			name: "MultiFile_DepWithMethod",
@@ -963,7 +1020,8 @@ func TestThunkCompilation(t *testing.T) {
 				"CallerView.swift": fixtureCallerView,
 				"HelperView.swift": fixtureHelperWithMethod,
 			},
-			target: "CallerView.swift",
+			target:   "CallerView.swift",
+			replaced: "CallerView.body HelperView.body HelperView.format(value:)",
 		},
 		{
 			name: "MultiFile_DepWithExternalImport",
@@ -971,7 +1029,8 @@ func TestThunkCompilation(t *testing.T) {
 				"MainView.swift":      fixtureMainView,
 				"MapDetailView.swift": fixtureMapDetailView,
 			},
-			target: "MainView.swift",
+			target:   "MainView.swift",
+			replaced: "MainView.body MapDetailView.body",
 		},
 		{
 			name: "MultiFile_NonViewDep",
@@ -979,32 +1038,38 @@ func TestThunkCompilation(t *testing.T) {
 				"DisplayView.swift": fixtureDisplayView,
 				"Formatter.swift":   fixtureFormatter,
 			},
-			target: "DisplayView.swift",
+			target:   "DisplayView.swift",
+			replaced: "DisplayView.body Formatter.formatted",
 		},
 		{
-			name:    "MethodNoParams",
-			sources: map[string]string{"RefreshView.swift": fixtureMethodNoParams},
-			target:  "RefreshView.swift",
+			name:     "MethodNoParams",
+			sources:  map[string]string{"RefreshView.swift": fixtureMethodNoParams},
+			target:   "RefreshView.swift",
+			replaced: "RefreshView.body RefreshView.refresh()",
 		},
 		{
-			name:    "MethodUnderscoreLabel",
-			sources: map[string]string{"CalcView.swift": fixtureMethodUnderscoreLabel},
-			target:  "CalcView.swift",
+			name:     "MethodUnderscoreLabel",
+			sources:  map[string]string{"CalcView.swift": fixtureMethodUnderscoreLabel},
+			target:   "CalcView.swift",
+			replaced: "CalcView.add(_:_:) CalcView.body",
 		},
 		{
-			name:    "MultipleViewsWithPreview",
-			sources: map[string]string{"Views.swift": fixtureMultipleViewsWithPreview},
-			target:  "Views.swift",
+			name:     "MultipleViewsWithPreview",
+			sources:  map[string]string{"Views.swift": fixtureMultipleViewsWithPreview},
+			target:   "Views.swift",
+			replaced: "AlphaView.body BetaView.body",
 		},
 		{
-			name:    "MultiplePreviewables",
-			sources: map[string]string{"MultiPropView.swift": fixtureMultiplePreviewables},
-			target:  "MultiPropView.swift",
+			name:     "MultiplePreviewables",
+			sources:  map[string]string{"MultiPropView.swift": fixtureMultiplePreviewables},
+			target:   "MultiPropView.swift",
+			replaced: "MultiPropView.body",
 		},
 		{
-			name:    "NonViewType",
-			sources: map[string]string{"DataView.swift": fixtureNonViewType},
-			target:  "DataView.swift",
+			name:     "NonViewType",
+			sources:  map[string]string{"DataView.swift": fixtureNonViewType},
+			target:   "DataView.swift",
+			replaced: "DataHelper.formatted DataView.body",
 		},
 		{
 			name: "PrivateTypeCollision",
@@ -1012,12 +1077,14 @@ func TestThunkCompilation(t *testing.T) {
 				"CollisionViewA.swift": fixtureCollisionFileA,
 				"CollisionViewB.swift": fixtureCollisionFileB,
 			},
-			target: "CollisionViewA.swift",
+			target:   "CollisionViewA.swift",
+			replaced: "CollisionViewA.body CollisionViewB.body DataFormatter.text DataFormatter.text",
 		},
 		{
-			name:    "PreviewWithPrivateType",
-			sources: map[string]string{"WrapperView.swift": fixturePreviewWithPrivateType},
-			target:  "WrapperView.swift",
+			name:     "PreviewWithPrivateType",
+			sources:  map[string]string{"WrapperView.swift": fixturePreviewWithPrivateType},
+			target:   "WrapperView.swift",
+			replaced: "PrivateContent.body WrapperView.body",
 		},
 		{
 			name: "DelegateMethodInExtension",
@@ -1025,27 +1092,32 @@ func TestThunkCompilation(t *testing.T) {
 				"ErrorHandler.swift": fixtureDelegateProtocol,
 				"DelegateView.swift": fixtureDelegateView,
 			},
-			target: "DelegateView.swift",
+			target:   "DelegateView.swift",
+			replaced: "DelegateView.body DelegateViewModel.handleError(error:)",
 		},
 		{
-			name:    "ErrorCatchPattern",
-			sources: map[string]string{"CatchPatternView.swift": fixtureErrorCatchPattern},
-			target:  "CatchPatternView.swift",
+			name:     "ErrorCatchPattern",
+			sources:  map[string]string{"CatchPatternView.swift": fixtureErrorCatchPattern},
+			target:   "CatchPatternView.swift",
+			replaced: "CatchPatternView.body CatchPatternView.loadData()",
 		},
 		{
-			name:    "ErrorIfCasePattern",
-			sources: map[string]string{"IfCaseErrorView.swift": fixtureErrorIfCasePattern},
-			target:  "IfCaseErrorView.swift",
+			name:     "ErrorIfCasePattern",
+			sources:  map[string]string{"IfCaseErrorView.swift": fixtureErrorIfCasePattern},
+			target:   "IfCaseErrorView.swift",
+			replaced: "IfCaseErrorView.body IfCaseErrorView.describeError(error:)",
 		},
 		{
-			name:    "ErrorSwitchPattern",
-			sources: map[string]string{"SwitchErrorView.swift": fixtureErrorSwitchPattern},
-			target:  "SwitchErrorView.swift",
+			name:     "ErrorSwitchPattern",
+			sources:  map[string]string{"SwitchErrorView.swift": fixtureErrorSwitchPattern},
+			target:   "SwitchErrorView.swift",
+			replaced: "SwitchErrorView.body SwitchErrorView.errorMessage(for:)",
 		},
 		{
-			name:    "EquatablePatternMatching",
-			sources: map[string]string{"StatusView.swift": fixtureEquatablePatternMatching},
-			target:  "StatusView.swift",
+			name:     "EquatablePatternMatching",
+			sources:  map[string]string{"StatusView.swift": fixtureEquatablePatternMatching},
+			target:   "StatusView.swift",
+			replaced: "StatusView.body StatusView.isActive(status:)",
 		},
 		{
 			name: "CrossFileErrorPattern",
@@ -1053,69 +1125,21 @@ func TestThunkCompilation(t *testing.T) {
 				"ErrorTypes.swift":         fixtureErrorTypesCrossFile,
 				"CrossFileErrorView.swift": fixtureCrossFileErrorView,
 			},
-			target: "CrossFileErrorView.swift",
+			target:   "CrossFileErrorView.swift",
+			replaced: "CrossFileErrorView.body CrossFileErrorView.describeError(error:)",
 		},
 		{
-			name:    "ExplicitTildeEqWithImplicitError",
-			sources: map[string]string{"TildeEqView.swift": fixtureExplicitTildeEqWithImplicitError},
-			target:  "TildeEqView.swift",
+			name:     "ExplicitTildeEqWithImplicitError",
+			sources:  map[string]string{"TildeEqView.swift": fixtureExplicitTildeEqWithImplicitError},
+			target:   "TildeEqView.swift",
+			replaced: "TildeEqView.body TildeEqView.doWork()",
 		},
-	}
-
-	// Build a single shared module from all test fixtures to avoid
-	// repeated swiftc + axe-index-reader invocations per subtest.
-	allSourceSets := make([]map[string]string, len(tests))
-	for i, tt := range tests {
-		allSourceSets[i] = tt.sources
-	}
-	moduleDir, cache, srcDir := collectAndBuildSharedModule(t, sdk, allSourceSets)
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			runThunkTestWithSharedModule(t, sdk, tt.sources, tt.target, moduleDir, cache, srcDir)
-		})
-	}
-}
-
-// TestThunkCompilation_PathEscaping verifies that escapeSwiftString produces
-// valid Swift string literals when the source file path contains quotes and
-// backslashes. This is a separate test because it requires a directory with
-// special characters that cannot be expressed via the table-driven approach.
-func TestThunkCompilation_PathEscaping(t *testing.T) {
-	sdk := simulatorSDKPath(t)
-
-	// Create a directory whose name contains characters needing Swift escaping.
-	base := t.TempDir()
-	weirdDir := filepath.Join(base, `path with "quotes"`)
-	if err := os.MkdirAll(weirdDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	// Module is built from a normal directory (module source path doesn't matter).
-	moduleSrcDir := t.TempDir()
-	moduleSrc := stripPreviewBlocks(fixturePathEscaping)
-	moduleSrcPath := writeFixtureFile(t, moduleSrcDir, "EscapeView.swift", moduleSrc)
-	moduleDir, cache := buildFixtureModule(t, []string{moduleSrcPath}, compileTestModuleName, sdk)
-
-	// Write the parse source to the weird directory.
-	srcPath := writeFixtureFile(t, weirdDir, `My\View.swift`, fixturePathEscaping)
-
-	// Remap cache from module source path to parse source path.
-	remappedFiles := make(map[string]*pb.IndexFileData)
-	if data := cache.FileData(moduleSrcPath); data != nil {
-		remappedFiles[srcPath] = data
-	}
-	remappedCache := analysis.NewIndexStoreCache(remappedFiles, map[string][]string{})
-
-	file, err := analysis.SourceFile(srcPath, remappedCache, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	dirs := previewDirs{Thunk: filepath.Join(t.TempDir(), "thunk")}
-	files := []analysis.FileThunkData{file}
-	thunkPaths := generateTestThunks(t, files, dirs.Thunk, srcPath)
-
-	typecheckGeneratedThunks(t, thunkPaths, moduleDir, compileTestModuleName, sdk)
+		{
+			name:     "PathEscaping",
+			dir:      `path with "quotes"`,
+			sources:  map[string]string{`My\View.swift`: fixturePathEscaping},
+			target:   `My\View.swift`,
+			replaced: "EscapeView.body",
+		},
+	})
 }

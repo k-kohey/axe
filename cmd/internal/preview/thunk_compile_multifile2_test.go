@@ -6,13 +6,7 @@ package preview
 // same type extended in multiple files, transitive imports, etc.
 
 import (
-	"os"
-	"path/filepath"
-	"strings"
 	"testing"
-
-	"github.com/k-kohey/axe/internal/preview/analysis"
-	pb "github.com/k-kohey/axe/internal/preview/analysisproto"
 )
 
 // ============================================================
@@ -26,9 +20,6 @@ import (
 
 // Multi2-1: Preview body references type from dependency's import.
 // Coverage moved to thunk_compile_regression_test.go (TestRegression_DepOnlyImport).
-func TestMultiFile2_PreviewUsesDepOnlyImport(t *testing.T) {
-	t.Skip("Covered in TestRegression_DepOnlyImport")
-}
 
 // ============================================================
 // Multi2-2: Same type extended in multiple dependency files
@@ -73,42 +64,6 @@ extension MultiExtView {
 }
 `
 
-func TestMultiFile2_SameTypeExtendedInMultipleFiles(t *testing.T) {
-	sdk := simulatorSDKPath(t)
-
-	thunkPaths, _ := runThunkCompileTestWithPaths(t, sdk,
-		map[string]string{
-			"MultiExtView.swift": fixtureMulti2MultiExtBase,
-			"ExtA.swift":         fixtureMulti2MultiExtA,
-			"ExtB.swift":         fixtureMulti2MultiExtB,
-		},
-		"MultiExtView.swift",
-	)
-
-	// Both labelA and labelB should appear in thunks (in different per-file thunks)
-	foundA := false
-	foundB := false
-	for _, p := range thunkPaths {
-		if !isPerFileThunk(p) {
-			continue
-		}
-		data, _ := os.ReadFile(p)
-		content := string(data)
-		if strings.Contains(content, "__preview__labelA") {
-			foundA = true
-		}
-		if strings.Contains(content, "__preview__labelB") {
-			foundB = true
-		}
-	}
-	if !foundA {
-		t.Error("labelA from ExtA.swift extension is missing from thunks")
-	}
-	if !foundB {
-		t.Error("labelB from ExtB.swift extension is missing from thunks")
-	}
-}
-
 // ============================================================
 // Multi2-3: Dependency file with #Preview block
 //
@@ -149,49 +104,6 @@ struct DepPreviewChild: View {
     DepPreviewChild()
 }
 `
-
-func TestMultiFile2_DependencyAlsoHasPreview(t *testing.T) {
-	sdk := simulatorSDKPath(t)
-
-	thunkPaths, _ := runThunkCompileTestWithPaths(t, sdk,
-		map[string]string{
-			"DepPreviewHost.swift":  fixtureMulti2DepWithPreviewTarget,
-			"DepPreviewChild.swift": fixtureMulti2DepWithPreviewDep,
-		},
-		"DepPreviewHost.swift",
-	)
-
-	// The dependency's title property should be in its thunk.
-	foundTitle := false
-	for _, p := range thunkPaths {
-		if !isPerFileThunk(p) {
-			continue
-		}
-		data, _ := os.ReadFile(p)
-		content := string(data)
-		if strings.Contains(content, "__preview__title") {
-			foundTitle = true
-		}
-	}
-	if !foundTitle {
-		t.Error("dependency's 'title' property missing — #Preview stripping in dependency may have caused line number shift")
-	}
-
-	// Main thunk should have host's preview, NOT child's
-	for _, p := range thunkPaths {
-		if !strings.Contains(filepath.Base(p), "_main") {
-			continue
-		}
-		data, _ := os.ReadFile(p)
-		content := string(data)
-		if !strings.Contains(content, "DepPreviewHost()") {
-			t.Error("main thunk should contain host's preview body")
-		}
-		if strings.Contains(content, "DepPreviewChild()") && !strings.Contains(content, "DepPreviewHost()") {
-			t.Error("main thunk should NOT use dependency's #Preview")
-		}
-	}
-}
 
 // ============================================================
 // Multi2-4: Dependency with #Preview BEFORE computed properties
@@ -240,42 +152,6 @@ extension MidPreviewChild {
 }
 `
 
-func TestMultiFile2_DepPreviewBeforeExtensionProperties(t *testing.T) {
-	sdk := simulatorSDKPath(t)
-
-	thunkPaths, _ := runThunkCompileTestWithPaths(t, sdk,
-		map[string]string{
-			"MidPreviewHost.swift":  fixtureMulti2DepPreviewMidTarget,
-			"MidPreviewChild.swift": fixtureMulti2DepPreviewMidDep,
-		},
-		"MidPreviewHost.swift",
-	)
-
-	// The extension properties after #Preview should be in the thunk
-	// despite the line number shift from stripping.
-	foundTop := false
-	foundBottom := false
-	for _, p := range thunkPaths {
-		if !isPerFileThunk(p) {
-			continue
-		}
-		data, _ := os.ReadFile(p)
-		content := string(data)
-		if strings.Contains(content, "__preview__topLabel") {
-			foundTop = true
-		}
-		if strings.Contains(content, "__preview__bottomLabel") {
-			foundBottom = true
-		}
-	}
-	if !foundTop {
-		t.Error("'topLabel' missing — line shift from #Preview stripping before extension caused mismatch")
-	}
-	if !foundBottom {
-		t.Error("'bottomLabel' missing — line shift from #Preview stripping before extension caused mismatch")
-	}
-}
-
 // ============================================================
 // Multi2-5: Dependency has conditional compilation changing members
 //
@@ -320,56 +196,9 @@ struct ConditionalChild: View {
 }
 `
 
-func TestMultiFile2_ConditionalCompilationMembers(t *testing.T) {
-	sdk := simulatorSDKPath(t)
-
-	// Note: swiftc builds with default flags (no -DDEBUG explicitly).
-	// The parser (swift-syntax) always sees both branches.
-	// This may cause a mismatch between Index Store members and parser members.
-	thunkPaths, _ := runThunkCompileTestWithPaths(t, sdk,
-		map[string]string{
-			"ConditionalHost.swift":  fixtureMulti2ConditionalTarget,
-			"ConditionalChild.swift": fixtureMulti2ConditionalDep,
-		},
-		"ConditionalHost.swift",
-	)
-
-	foundTitle := false
-	foundDebug := false
-	for _, p := range thunkPaths {
-		if !isPerFileThunk(p) {
-			continue
-		}
-		data, _ := os.ReadFile(p)
-		content := string(data)
-		if strings.Contains(content, "__preview__title") {
-			foundTitle = true
-		}
-		if strings.Contains(content, "__preview__debugInfo") {
-			foundDebug = true
-		}
-	}
-	if !foundTitle {
-		t.Error("'title' missing from thunk")
-	}
-	// debugInfo may or may not appear depending on build flags
-	t.Logf("debugInfo in thunk: %v (depends on #if DEBUG evaluation during module build)", foundDebug)
-}
-
-// ============================================================
-// Multi2-6: Missing Index Store data for dependency
-//
-// What happens when the Index Store doesn't have data for a dep file?
-// DependencyFile falls back to parser-only output (no types).
-// ============================================================
-
-func TestMultiFile2_MissingIndexStoreForDep(t *testing.T) {
-	sdk := simulatorSDKPath(t)
-
-	parseDir := t.TempDir()
-	moduleSrcDir := t.TempDir()
-
-	targetSrc := `import SwiftUI
+func TestThunks_MissingIndexStoreForDep(t *testing.T) {
+	t.Parallel()
+	const target = `import SwiftUI
 
 struct MissingIndexHost: View {
     var body: some View {
@@ -381,7 +210,7 @@ struct MissingIndexHost: View {
     MissingIndexHost()
 }
 `
-	depSrc := `import SwiftUI
+	const dependency = `import SwiftUI
 
 struct MissingIndexDep {
     var info: String {
@@ -389,48 +218,12 @@ struct MissingIndexDep {
     }
 }
 `
-
-	writeFixtureFile(t, parseDir, "MissingIndexHost.swift", targetSrc)
-	writeFixtureFile(t, parseDir, "MissingIndexDep.swift", depSrc)
-
-	// Build module from ONLY the target file (dep is not compiled into module)
-	modTarget := writeFixtureFile(t, moduleSrcDir, "MissingIndexHost.swift", stripPreviewBlocks(targetSrc))
-	// Intentionally do NOT compile the dep file into the module
-	moduleDir, cache := buildFixtureModule(t, []string{modTarget}, compileTestModuleName, sdk)
-
-	// Remap only target
-	targetPath := filepath.Join(parseDir, "MissingIndexHost.swift")
-	depPath := filepath.Join(parseDir, "MissingIndexDep.swift")
-	remappedFiles := make(map[string]*pb.IndexFileData)
-	if d := cache.FileData(modTarget); d != nil {
-		remappedFiles[targetPath] = d
-	}
-	// No remapping for dep — Index Store has no data
-	remappedCache := analysis.NewIndexStoreCache(remappedFiles, map[string][]string{})
-
-	fileTarget, err := analysis.SourceFile(targetPath, remappedCache, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// DependencyFile with no Index Store data → should return empty types
-	fileDep, err := analysis.DependencyFile(depPath, remappedCache, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	t.Logf("Dep types count: %d (expected 0 — no Index Store data)", len(fileDep.Types))
-	if len(fileDep.Types) > 0 {
-		t.Log("Dependency returned types without Index Store data — unexpected")
-	}
-
-	files := []analysis.FileThunkData{fileTarget, fileDep}
-
-	thunkDir := filepath.Join(t.TempDir(), "thunk")
-	thunkPaths := generateTestThunks(t, files, thunkDir, targetPath)
-
-	// Should still compile (dep thunk just has no extensions)
-	typecheckGeneratedThunks(t, thunkPaths, moduleDir, compileTestModuleName, sdk)
+	module := buildSources(t, map[string]string{"MissingIndexHost.swift": target})
+	module.test(t, thunkCase{
+		sources:  map[string]string{"MissingIndexHost.swift": target, "MissingIndexDep.swift": dependency},
+		target:   "MissingIndexHost.swift",
+		replaced: "MissingIndexHost.body",
+	})
 }
 
 // ============================================================
@@ -482,36 +275,6 @@ extension ManyPrevChild {
 }
 `
 
-func TestMultiFile2_DepWithManyPreviewsBeforeExtension(t *testing.T) {
-	sdk := simulatorSDKPath(t)
-
-	thunkPaths, _ := runThunkCompileTestWithPaths(t, sdk,
-		map[string]string{
-			"ManyPrevHost.swift":  fixtureMulti2ManyPreviewsTarget,
-			"ManyPrevChild.swift": fixtureMulti2ManyPreviewsDep,
-		},
-		"ManyPrevHost.swift",
-	)
-
-	// 3 #Preview blocks stripped = ~12 lines offset
-	// label's Index Store line is ~15 but parser line is ~27
-	// exact match fails → fallback should work (unique name "label" in type)
-	foundLabel := false
-	for _, p := range thunkPaths {
-		if !isPerFileThunk(p) {
-			continue
-		}
-		data, _ := os.ReadFile(p)
-		content := string(data)
-		if strings.Contains(content, "__preview__label") {
-			foundLabel = true
-		}
-	}
-	if !foundLabel {
-		t.Error("'label' missing — large line offset from stripping 3 #Preview blocks caused mismatch even in fallback")
-	}
-}
-
 // ============================================================
 // Multi2-8: Two dep files extend same type with same property name
 //
@@ -551,39 +314,6 @@ extension SharedView {
     }
 }
 `
-
-func TestMultiFile2_TwoExtFilesSameType(t *testing.T) {
-	sdk := simulatorSDKPath(t)
-
-	// Both extensions add different properties.
-	// Per-file thunks: each gets its own @_dynamicReplacement.
-	// Both are "extension SharedView { ... }" but with different properties.
-	// This should compile fine since the property names are different.
-	thunkPaths, _ := runThunkCompileTestWithPaths(t, sdk,
-		map[string]string{
-			"SharedView.swift": fixtureMulti2DupExtBase,
-			"ExtA.swift":       fixtureMulti2DupExtA,
-			"ExtB.swift":       fixtureMulti2DupExtB,
-		},
-		"SharedView.swift",
-	)
-
-	foundA := false
-	foundB := false
-	for _, p := range thunkPaths {
-		data, _ := os.ReadFile(p)
-		content := string(data)
-		if strings.Contains(content, "__preview__badgeA") {
-			foundA = true
-		}
-		if strings.Contains(content, "__preview__badgeB") {
-			foundB = true
-		}
-	}
-	if !foundA || !foundB {
-		t.Errorf("expected both badgeA and badgeB in thunks, got A=%v B=%v", foundA, foundB)
-	}
-}
 
 // ============================================================
 // Multi2-9: Dep file has same property name as target's property
@@ -625,31 +355,6 @@ struct SamePropChild: View {
 }
 `
 
-func TestMultiFile2_SamePropertyNameAcrossFiles(t *testing.T) {
-	sdk := simulatorSDKPath(t)
-
-	thunkPaths, _ := runThunkCompileTestWithPaths(t, sdk,
-		map[string]string{
-			"SamePropHost.swift":  fixtureMulti2SamePropTarget,
-			"SamePropChild.swift": fixtureMulti2SamePropDep,
-		},
-		"SamePropHost.swift",
-	)
-
-	// Each file's thunk should have its own __preview__title
-	titleCount := 0
-	for _, p := range thunkPaths {
-		if !isPerFileThunk(p) {
-			continue
-		}
-		data, _ := os.ReadFile(p)
-		titleCount += strings.Count(string(data), "__preview__title")
-	}
-	if titleCount != 2 {
-		t.Errorf("expected 2 __preview__title (one per file), got %d", titleCount)
-	}
-}
-
 // ============================================================
 // Multi2-10: Target imports dependency's module-level type alias
 //
@@ -677,14 +382,84 @@ struct TypeAliasHost: View {
 }
 `
 
-func TestMultiFile2_TypeAliasInDependency(t *testing.T) {
-	sdk := simulatorSDKPath(t)
-
-	runThunkCompileTest(t, sdk,
-		map[string]string{
-			"TypeAlias.swift":     fixtureMulti2TypeAliasDep,
-			"TypeAliasHost.swift": fixtureMulti2TypeAliasTarget,
+func TestThunks_MultiFile2(t *testing.T) {
+	testThunks(t, []thunkCase{
+		{
+			name: "SameTypeExtendedInMultipleFiles",
+			sources: map[string]string{
+				"MultiExtView.swift": fixtureMulti2MultiExtBase,
+				"ExtA.swift":         fixtureMulti2MultiExtA,
+				"ExtB.swift":         fixtureMulti2MultiExtB,
+			},
+			target:   "MultiExtView.swift",
+			replaced: "MultiExtView.body MultiExtView.labelA MultiExtView.labelB",
 		},
-		"TypeAliasHost.swift",
-	)
+		{
+			name: "DependencyAlsoHasPreview",
+			sources: map[string]string{
+				"DepPreviewHost.swift":  fixtureMulti2DepWithPreviewTarget,
+				"DepPreviewChild.swift": fixtureMulti2DepWithPreviewDep,
+			},
+			target:   "DepPreviewHost.swift",
+			replaced: "DepPreviewChild.body DepPreviewChild.title DepPreviewHost.body",
+			shows:    "DepPreviewHost()",
+		},
+		{
+			name: "DepPreviewBeforeExtensionProperties",
+			sources: map[string]string{
+				"MidPreviewHost.swift":  fixtureMulti2DepPreviewMidTarget,
+				"MidPreviewChild.swift": fixtureMulti2DepPreviewMidDep,
+			},
+			target:   "MidPreviewHost.swift",
+			replaced: "MidPreviewChild.body MidPreviewChild.bottomLabel MidPreviewChild.topLabel MidPreviewHost.body",
+		},
+		{
+			// The module is built without DEBUG, so debugInfo does not exist in it, although the
+			// parser sees it.
+			name: "ConditionalCompilationMembers",
+			sources: map[string]string{
+				"ConditionalHost.swift":  fixtureMulti2ConditionalTarget,
+				"ConditionalChild.swift": fixtureMulti2ConditionalDep,
+			},
+			target:   "ConditionalHost.swift",
+			replaced: "ConditionalChild.body ConditionalChild.title ConditionalHost.body",
+		},
+		{
+			name: "DepWithManyPreviewsBeforeExtension",
+			sources: map[string]string{
+				"ManyPrevHost.swift":  fixtureMulti2ManyPreviewsTarget,
+				"ManyPrevChild.swift": fixtureMulti2ManyPreviewsDep,
+			},
+			target:   "ManyPrevHost.swift",
+			replaced: "ManyPrevChild.body ManyPrevChild.label ManyPrevHost.body",
+		},
+		{
+			name: "TwoExtFilesSameType",
+			sources: map[string]string{
+				"SharedView.swift":   fixtureMulti2DupExtBase,
+				"SharedView+A.swift": fixtureMulti2DupExtA,
+				"SharedView+B.swift": fixtureMulti2DupExtB,
+			},
+			target:   "SharedView.swift",
+			replaced: "SharedView.badgeA SharedView.badgeB SharedView.body",
+		},
+		{
+			name: "SamePropertyNameAcrossFiles",
+			sources: map[string]string{
+				"SamePropHost.swift":  fixtureMulti2SamePropTarget,
+				"SamePropChild.swift": fixtureMulti2SamePropDep,
+			},
+			target:   "SamePropHost.swift",
+			replaced: "SamePropChild.body SamePropChild.title SamePropHost.body SamePropHost.title",
+		},
+		{
+			name: "TypeAliasInDependency",
+			sources: map[string]string{
+				"TypeAlias.swift":     fixtureMulti2TypeAliasDep,
+				"TypeAliasHost.swift": fixtureMulti2TypeAliasTarget,
+			},
+			target:   "TypeAliasHost.swift",
+			replaced: "TypeAliasHost.body TypeAliasHost.label",
+		},
+	})
 }

@@ -8,13 +8,7 @@ package preview
 // even when thunk generation cannot produce a dynamic replacement.
 
 import (
-	"os"
-	"path/filepath"
-	"strings"
 	"testing"
-
-	"github.com/k-kohey/axe/internal/preview/analysis"
-	pb "github.com/k-kohey/axe/internal/preview/analysisproto"
 )
 
 // ============================================================
@@ -199,23 +193,6 @@ struct VoidReturnView: View {
 
     func doWork() -> Void {
         print("working")
-    }
-}
-`
-
-// Edge 14: method with where clause (non-generic but constrained extension)
-// Note: This is NOT a generic method. The generic constraint is on the extension.
-const fixtureWhereClauseExtension = `import SwiftUI
-
-struct WhereView: View {
-    var body: some View {
-        Text("Hello")
-    }
-}
-
-extension WhereView {
-    func detail() -> String {
-        "detail"
     }
 }
 `
@@ -565,148 +542,132 @@ struct GenericTypeView: View {
 }
 `
 
-// ============================================================
-// Test: compilation of edge cases
-// ============================================================
-
-func TestThunkCompilation_EdgeCases(t *testing.T) {
-	sdk := simulatorSDKPath(t)
-
-	tests := []struct {
-		name    string
-		sources map[string]string
-		target  string
-	}{
+func TestThunks_EdgeCases(t *testing.T) {
+	testThunks(t, []thunkCase{
 		{
-			name:    "AsyncMethod",
-			sources: map[string]string{"AsyncView.swift": fixtureAsyncMethod},
-			target:  "AsyncView.swift",
+			name:     "AsyncMethod",
+			sources:  map[string]string{"AsyncView.swift": fixtureAsyncMethod},
+			target:   "AsyncView.swift",
+			replaced: "AsyncView.body AsyncView.fetchData()",
 		},
 		{
-			name:    "ThrowingMethod",
-			sources: map[string]string{"ThrowingView.swift": fixtureThrowingMethod},
-			target:  "ThrowingView.swift",
+			name:     "ThrowingMethod",
+			sources:  map[string]string{"ThrowingView.swift": fixtureThrowingMethod},
+			target:   "ThrowingView.swift",
+			replaced: "ThrowingView.body ThrowingView.loadData()",
 		},
 		{
-			name:    "AsyncThrowsMethod",
-			sources: map[string]string{"AsyncThrowsView.swift": fixtureAsyncThrowsMethod},
-			target:  "AsyncThrowsView.swift",
+			name:     "AsyncThrowsMethod",
+			sources:  map[string]string{"AsyncThrowsView.swift": fixtureAsyncThrowsMethod},
+			target:   "AsyncThrowsView.swift",
+			replaced: "AsyncThrowsView.body AsyncThrowsView.fetchOrFail()",
 		},
 		{
-			name:    "DefaultParam",
-			sources: map[string]string{"DefaultParamView.swift": fixtureDefaultParam},
-			target:  "DefaultParamView.swift",
+			name:     "DefaultParam",
+			sources:  map[string]string{"DefaultParamView.swift": fixtureDefaultParam},
+			target:   "DefaultParamView.swift",
+			replaced: "DefaultParamView.body DefaultParamView.configure(animated:delay:)",
 		},
 		{
-			name:    "ClosureParam",
-			sources: map[string]string{"ClosureParamView.swift": fixtureClosureParam},
-			target:  "ClosureParamView.swift",
+			name:     "ClosureParam",
+			sources:  map[string]string{"ClosureParamView.swift": fixtureClosureParam},
+			target:   "ClosureParamView.swift",
+			replaced: "ClosureParamView.body ClosureParamView.onTap(action:)",
 		},
 		{
-			name:    "InoutParam",
-			sources: map[string]string{"InoutView.swift": fixtureInoutParam},
-			target:  "InoutView.swift",
+			name:     "InoutParam",
+			sources:  map[string]string{"InoutView.swift": fixtureInoutParam},
+			target:   "InoutView.swift",
+			replaced: "InoutView.body InoutView.increment(value:)",
 		},
 		{
-			name:    "DeeplyNestedTypes",
-			sources: map[string]string{"Level1.swift": fixtureDeeplyNested},
-			target:  "Level1.swift",
+			name:     "DeeplyNestedTypes",
+			sources:  map[string]string{"Level1.swift": fixtureDeeplyNested},
+			target:   "Level1.swift",
+			replaced: "Level1.Level2.Level3.body Level1.Level2.body Level1.body",
 		},
 		{
-			name:    "MultiProtocol",
-			sources: map[string]string{"MultiProtoView.swift": fixtureMultiProtocol},
-			target:  "MultiProtoView.swift",
+			name:     "MultiProtocol",
+			sources:  map[string]string{"MultiProtoView.swift": fixtureMultiProtocol},
+			target:   "MultiProtoView.swift",
+			replaced: "MultiProtoView.body",
 		},
 		{
-			name:    "FileprivateProperty",
-			sources: map[string]string{"FileprivateView.swift": fixtureFileprivateProperty},
-			target:  "FileprivateView.swift",
+			name:     "FileprivateProperty",
+			sources:  map[string]string{"FileprivateView.swift": fixtureFileprivateProperty},
+			target:   "FileprivateView.swift",
+			replaced: "FileprivateView.body FileprivateView.theme",
 		},
 		{
-			name:    "OptionalProperty",
-			sources: map[string]string{"OptionalView.swift": fixtureOptionalProperty},
-			target:  "OptionalView.swift",
+			name:     "OptionalProperty",
+			sources:  map[string]string{"OptionalView.swift": fixtureOptionalProperty},
+			target:   "OptionalView.swift",
+			replaced: "OptionalView.body OptionalView.optionalText",
 		},
 		{
-			name:    "VariadicParam",
-			sources: map[string]string{"VariadicView.swift": fixtureVariadicParam},
-			target:  "VariadicView.swift",
+			name:     "VariadicParam",
+			sources:  map[string]string{"VariadicView.swift": fixtureVariadicParam},
+			target:   "VariadicView.swift",
+			replaced: "VariadicView.body VariadicView.log(messages:)",
 		},
 		{
-			name:    "ExplicitVoidReturn",
-			sources: map[string]string{"VoidReturnView.swift": fixtureExplicitVoid},
-			target:  "VoidReturnView.swift",
+			name:     "ExplicitVoidReturn",
+			sources:  map[string]string{"VoidReturnView.swift": fixtureExplicitVoid},
+			target:   "VoidReturnView.swift",
+			replaced: "VoidReturnView.body VoidReturnView.doWork()",
 		},
 		{
-			name:    "WhereClauseExtension",
-			sources: map[string]string{"WhereView.swift": fixtureWhereClauseExtension},
-			target:  "WhereView.swift",
+			name:     "MixedReturnTypes",
+			sources:  map[string]string{"MixedView.swift": fixtureMixedReturnTypes},
+			target:   "MixedView.swift",
+			replaced: "MixedView.body MixedView.color MixedView.count MixedView.label",
 		},
 		{
-			name:    "MixedReturnTypes",
-			sources: map[string]string{"MixedView.swift": fixtureMixedReturnTypes},
-			target:  "MixedView.swift",
+			name:     "PreviewNavigation",
+			sources:  map[string]string{"NavView.swift": fixturePreviewNavigation},
+			target:   "NavView.swift",
+			replaced: "NavView.body",
 		},
 		{
-			name:    "PreviewNavigation",
-			sources: map[string]string{"NavView.swift": fixturePreviewNavigation},
-			target:  "NavView.swift",
+			name:     "PreviewEnvironment",
+			sources:  map[string]string{"EnvView.swift": fixturePreviewEnvironment},
+			target:   "EnvView.swift",
+			replaced: "EnvView.body",
 		},
 		{
-			name:    "PreviewEnvironment",
-			sources: map[string]string{"EnvView.swift": fixturePreviewEnvironment},
-			target:  "EnvView.swift",
+			name:     "TupleReturn",
+			sources:  map[string]string{"TupleView.swift": fixtureTupleReturn},
+			target:   "TupleView.swift",
+			replaced: "TupleView.body TupleView.pair()",
 		},
 		{
-			name:    "TupleReturn",
-			sources: map[string]string{"TupleView.swift": fixtureTupleReturn},
-			target:  "TupleView.swift",
+			name:     "DiscardableResult",
+			sources:  map[string]string{"DiscardableView.swift": fixtureDiscardableResult},
+			target:   "DiscardableView.swift",
+			replaced: "DiscardableView.body DiscardableView.perform()",
 		},
 		{
-			name:    "DiscardableResult",
-			sources: map[string]string{"DiscardableView.swift": fixtureDiscardableResult},
-			target:  "DiscardableView.swift",
+			name:     "PreviewMixedPreviewable",
+			sources:  map[string]string{"MixedPreviewableView.swift": fixturePreviewMixedPreviewable},
+			target:   "MixedPreviewableView.swift",
+			replaced: "MixedPreviewableView.body",
 		},
 		{
-			name:    "PreviewMixedPreviewable",
-			sources: map[string]string{"MixedPreviewableView.swift": fixturePreviewMixedPreviewable},
-			target:  "MixedPreviewableView.swift",
+			name:     "GenericReturnType",
+			sources:  map[string]string{"GenericReturnView.swift": fixtureGenericReturnType},
+			target:   "GenericReturnView.swift",
+			replaced: "GenericReturnView.body GenericReturnView.items",
 		},
 		{
-			name:    "GenericReturnType",
-			sources: map[string]string{"GenericReturnView.swift": fixtureGenericReturnType},
-			target:  "GenericReturnView.swift",
+			name:     "LabeledTupleParam",
+			sources:  map[string]string{"LabeledTupleView.swift": fixtureLabeledTupleParam},
+			target:   "LabeledTupleView.swift",
+			replaced: "LabeledTupleView.body LabeledTupleView.process(point:)",
 		},
-		{
-			name:    "LabeledTupleParam",
-			sources: map[string]string{"LabeledTupleView.swift": fixtureLabeledTupleParam},
-			target:  "LabeledTupleView.swift",
-		},
-	}
-
-	// Build a single shared module from all edge-case fixtures.
-	allSourceSets := make([]map[string]string, len(tests))
-	for i, tt := range tests {
-		allSourceSets[i] = tt.sources
-	}
-	moduleDir, cache, srcDir := collectAndBuildSharedModule(t, sdk, allSourceSets)
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			runThunkTestWithSharedModule(t, sdk, tt.sources, tt.target, moduleDir, cache, srcDir)
-		})
-	}
+	})
 }
 
-// ============================================================
-// Test: known limitations — verify graceful handling
-// ============================================================
-
-func TestThunkCompilation_Limitations(t *testing.T) {
-	sdk := simulatorSDKPath(t)
-
-	classViewMain := `import SwiftUI
+const fixtureClassUserView = `import SwiftUI
 
 struct ClassUserView: View {
     @StateObject var model = ClassBasedView()
@@ -720,365 +681,96 @@ struct ClassUserView: View {
 }
 `
 
-	// Build a single shared module from all limitation fixtures.
-	allSourceSets := []map[string]string{
-		{"GetSetView.swift": fixtureLimitGetSet},
-		{"GenericMethodView.swift": fixtureLimitGenericMethod},
-		{"SubscriptView.swift": fixtureLimitSubscript},
-		{"StaticPropView.swift": fixtureLimitStaticProperty},
-		{"ObserverView.swift": fixtureLimitWillSetDidSet},
-		{"OverloadView.swift": fixtureLimitOverloadedMethods},
-		{"ViewBuilderView.swift": fixtureLimitViewBuilder},
-		{"GenericInitView.swift": fixtureLimitGenericInit},
-		{"FreeFuncView.swift": fixtureLimitFreeFunction},
-		{"MultiPreviewView.swift": fixtureLimitMultipleUnnamedPreviews},
-		{"GenericTypeView.swift": fixtureLimitGenericTypeAnnotation},
-		{"ClassUserView.swift": classViewMain, "ClassBasedView.swift": fixtureClassView},
-		{"ActorView.swift": fixtureLimitActorView, "DataStore.swift": fixtureLimitActorStore},
-	}
-	moduleDir, cache, srcDir := collectAndBuildSharedModule(t, sdk, allSourceSets)
-
-	t.Run("GetSetProperty_SkipsAccessor", func(t *testing.T) {
-		t.Parallel()
-		// get/set properties are skipped by the parser. The body property
-		// still gets a thunk, but the get/set 'title' property does not.
-		thunkPaths, _ := runThunkTestWithSharedModule(t, sdk,
-			map[string]string{"GetSetView.swift": fixtureLimitGetSet},
-			"GetSetView.swift",
-			moduleDir, cache, srcDir,
-		)
-		for _, p := range thunkPaths {
-			if !isPerFileThunk(p) {
-				continue
-			}
-			data, err := os.ReadFile(p)
-			if err != nil {
-				t.Fatal(err)
-			}
-			content := string(data)
-			if strings.Contains(content, "__preview__title") {
-				t.Error("get/set property 'title' should NOT be in thunk (known limitation)")
-			}
-			if !strings.Contains(content, "__preview__body") {
-				t.Error("body property should still be in thunk")
-			}
-		}
-	})
-
-	t.Run("GenericMethod_Skipped", func(t *testing.T) {
-		t.Parallel()
-		// Generic methods are skipped because @_dynamicReplacement
-		// does not support generic parameters.
-		thunkPaths, _ := runThunkTestWithSharedModule(t, sdk,
-			map[string]string{"GenericMethodView.swift": fixtureLimitGenericMethod},
-			"GenericMethodView.swift",
-			moduleDir, cache, srcDir,
-		)
-		for _, p := range thunkPaths {
-			if !isPerFileThunk(p) {
-				continue
-			}
-			data, err := os.ReadFile(p)
-			if err != nil {
-				t.Fatal(err)
-			}
-			content := string(data)
-			if strings.Contains(content, "__preview__transform") {
-				t.Error("generic method 'transform' should NOT be in thunk (known limitation)")
-			}
-		}
-	})
-
-	t.Run("Subscript_NotExtracted", func(t *testing.T) {
-		t.Parallel()
-		// Subscripts are never extracted by MemberSourceExtractor.
-		thunkPaths, _ := runThunkTestWithSharedModule(t, sdk,
-			map[string]string{"SubscriptView.swift": fixtureLimitSubscript},
-			"SubscriptView.swift",
-			moduleDir, cache, srcDir,
-		)
-		for _, p := range thunkPaths {
-			if !isPerFileThunk(p) {
-				continue
-			}
-			data, err := os.ReadFile(p)
-			if err != nil {
-				t.Fatal(err)
-			}
-			content := string(data)
-			if strings.Contains(content, "subscript") {
-				t.Error("subscripts should NOT be in thunk (known limitation)")
-			}
-		}
-	})
-
-	t.Run("StaticProperty_FilteredOut", func(t *testing.T) {
-		t.Parallel()
-		// The parser does not report static members
-		// (their code belongs to the skeleton).
-		thunkPaths, _ := runThunkTestWithSharedModule(t, sdk,
-			map[string]string{"StaticPropView.swift": fixtureLimitStaticProperty},
-			"StaticPropView.swift",
-			moduleDir, cache, srcDir,
-		)
-		for _, p := range thunkPaths {
-			if !isPerFileThunk(p) {
-				continue
-			}
-			data, err := os.ReadFile(p)
-			if err != nil {
-				t.Fatal(err)
-			}
-			content := string(data)
-			if strings.Contains(content, "__preview__defaultTitle") {
-				t.Error("static property 'defaultTitle' should NOT be in thunk (known limitation)")
-			}
-		}
-	})
-
-	t.Run("WillSetDidSet_NotComputed", func(t *testing.T) {
-		t.Parallel()
-		// willSet/didSet are stored property observers, not computed properties.
-		// Index Store reports isComputed=false, so they are filtered out.
-		thunkPaths, _ := runThunkTestWithSharedModule(t, sdk,
-			map[string]string{"ObserverView.swift": fixtureLimitWillSetDidSet},
-			"ObserverView.swift",
-			moduleDir, cache, srcDir,
-		)
-		for _, p := range thunkPaths {
-			if !isPerFileThunk(p) {
-				continue
-			}
-			data, err := os.ReadFile(p)
-			if err != nil {
-				t.Fatal(err)
-			}
-			content := string(data)
-			if strings.Contains(content, "__preview__count") {
-				t.Error("willSet/didSet property should NOT be in thunk (known limitation)")
-			}
-		}
-	})
-
-	t.Run("OverloadedMethods_BothPresent", func(t *testing.T) {
-		t.Parallel()
-		// Overloaded methods with the same argument label (value:) may cause
-		// the Index Store to report them as a single member, or the fallback
-		// map may collapse them. This test documents the current behavior.
-		thunkPaths, _ := runThunkTestWithSharedModule(t, sdk,
-			map[string]string{"OverloadView.swift": fixtureLimitOverloadedMethods},
-			"OverloadView.swift",
-			moduleDir, cache, srcDir,
-		)
-		foundProcess := 0
-		for _, p := range thunkPaths {
-			if !isPerFileThunk(p) {
-				continue
-			}
-			data, err := os.ReadFile(p)
-			if err != nil {
-				t.Fatal(err)
-			}
-			content := string(data)
-			foundProcess += strings.Count(content, "__preview__process")
-			t.Logf("Thunk content:\n%s", content)
-		}
-		// Known limitation: overloaded methods with the same argument labels
-		// may not all get thunks. Log the count for documentation.
-		t.Logf("Found %d __preview__process occurrences (2 expected for full support, 0-1 is known limitation)", foundProcess)
-	})
-
-	t.Run("ViewBuilder_Compiles", func(t *testing.T) {
-		t.Parallel()
-		// @ViewBuilder properties may or may not compile as thunks depending on
-		// whether the replacement preserves the builder attribute.
-		// This test documents the current behavior.
-		runThunkTestWithSharedModule(t, sdk,
-			map[string]string{"ViewBuilderView.swift": fixtureLimitViewBuilder},
-			"ViewBuilderView.swift",
-			moduleDir, cache, srcDir,
-		)
-	})
-
-	t.Run("GenericInit_Skipped", func(t *testing.T) {
-		t.Parallel()
-		thunkPaths, _ := runThunkTestWithSharedModule(t, sdk,
-			map[string]string{"GenericInitView.swift": fixtureLimitGenericInit},
-			"GenericInitView.swift",
-			moduleDir, cache, srcDir,
-		)
-		for _, p := range thunkPaths {
-			if !isPerFileThunk(p) {
-				continue
-			}
-			data, err := os.ReadFile(p)
-			if err != nil {
-				t.Fatal(err)
-			}
-			content := string(data)
-			if strings.Contains(content, "__preview__init") {
-				t.Error("generic init should NOT be in thunk (known limitation)")
-			}
-		}
-	})
-
-	t.Run("FreeFunction_NotExtracted", func(t *testing.T) {
-		t.Parallel()
-		// Free functions are outside type context and not extracted.
-		thunkPaths, _ := runThunkTestWithSharedModule(t, sdk,
-			map[string]string{"FreeFuncView.swift": fixtureLimitFreeFunction},
-			"FreeFuncView.swift",
-			moduleDir, cache, srcDir,
-		)
-		for _, p := range thunkPaths {
-			if !isPerFileThunk(p) {
-				continue
-			}
-			data, err := os.ReadFile(p)
-			if err != nil {
-				t.Fatal(err)
-			}
-			content := string(data)
-			if strings.Contains(content, "__preview__globalHelper") {
-				t.Error("free function should NOT be in thunk (known limitation)")
-			}
-		}
-	})
-
-	t.Run("MultipleUnnamedPreviews_FirstSelected", func(t *testing.T) {
-		t.Parallel()
-		// When multiple unnamed #Preview blocks exist, only the first is used.
-		thunkPaths, _ := runThunkTestWithSharedModule(t, sdk,
-			map[string]string{"MultiPreviewView.swift": fixtureLimitMultipleUnnamedPreviews},
-			"MultiPreviewView.swift",
-			moduleDir, cache, srcDir,
-		)
-		for _, p := range thunkPaths {
-			if !strings.Contains(filepath.Base(p), "_main") {
-				continue
-			}
-			data, err := os.ReadFile(p)
-			if err != nil {
-				t.Fatal(err)
-			}
-			content := string(data)
-			// First preview uses .padding(), second uses .background(Color.red).
-			// Verify first was selected.
-			if !strings.Contains(content, ".padding()") {
-				t.Error("first #Preview block should be selected by default")
-			}
-			if strings.Contains(content, "Color.red") {
-				t.Error("second #Preview block should NOT be in main thunk")
-			}
-		}
-	})
-
-	t.Run("GenericTypeAnnotation_Compiles", func(t *testing.T) {
-		t.Parallel()
-		// Properties with generic type annotations like Array<String>
-		// should compile correctly.
-		runThunkTestWithSharedModule(t, sdk,
-			map[string]string{"GenericTypeView.swift": fixtureLimitGenericTypeAnnotation},
-			"GenericTypeView.swift",
-			moduleDir, cache, srcDir,
-		)
-	})
-
-	t.Run("ClassView_DependencyCompiles", func(t *testing.T) {
-		t.Parallel()
-		// Class-based observable objects as dependency files should
-		// produce valid thunks (computed properties are still replaceable).
-		runThunkTestWithSharedModule(t, sdk,
-			map[string]string{
-				"ClassUserView.swift":  classViewMain,
+// Code that thunks leave alone, and code that looks as if they would.
+func TestThunks_Limitations(t *testing.T) {
+	testThunks(t, []thunkCase{
+		{
+			name:     "GetSetProperty_SkipsAccessor",
+			sources:  map[string]string{"GetSetView.swift": fixtureLimitGetSet},
+			target:   "GetSetView.swift",
+			replaced: "GetSetView.body",
+		},
+		{
+			// @_dynamicReplacement does not support generic parameters.
+			name:     "GenericMethod_Skipped",
+			sources:  map[string]string{"GenericMethodView.swift": fixtureLimitGenericMethod},
+			target:   "GenericMethodView.swift",
+			replaced: "GenericMethodView.body",
+		},
+		{
+			name:     "Subscript_NotExtracted",
+			sources:  map[string]string{"SubscriptView.swift": fixtureLimitSubscript},
+			target:   "SubscriptView.swift",
+			replaced: "SubscriptView.body",
+		},
+		{
+			// The code of static members belongs to the skeleton.
+			name:     "StaticProperty_FilteredOut",
+			sources:  map[string]string{"StaticPropView.swift": fixtureLimitStaticProperty},
+			target:   "StaticPropView.swift",
+			replaced: "StaticPropView.body",
+		},
+		{
+			// A property with observers is stored, not computed.
+			name:     "WillSetDidSet_NotComputed",
+			sources:  map[string]string{"ObserverView.swift": fixtureLimitWillSetDidSet},
+			target:   "ObserverView.swift",
+			replaced: "ObserverView.body",
+		},
+		{
+			name:     "OverloadedMethods_BothReplaced",
+			sources:  map[string]string{"OverloadView.swift": fixtureLimitOverloadedMethods},
+			target:   "OverloadView.swift",
+			replaced: "OverloadView.body OverloadView.process(value:) OverloadView.process(value:)",
+		},
+		{
+			name:     "ViewBuilder",
+			sources:  map[string]string{"ViewBuilderView.swift": fixtureLimitViewBuilder},
+			target:   "ViewBuilderView.swift",
+			replaced: "ViewBuilderView.body ViewBuilderView.content",
+		},
+		{
+			name:     "GenericInit_Skipped",
+			sources:  map[string]string{"GenericInitView.swift": fixtureLimitGenericInit},
+			target:   "GenericInitView.swift",
+			replaced: "GenericInitView.body",
+		},
+		{
+			name:     "FreeFunction_NotExtracted",
+			sources:  map[string]string{"FreeFuncView.swift": fixtureLimitFreeFunction},
+			target:   "FreeFuncView.swift",
+			replaced: "FreeFuncView.body",
+		},
+		{
+			name:     "MultipleUnnamedPreviews_FirstSelected",
+			sources:  map[string]string{"MultiPreviewView.swift": fixtureLimitMultipleUnnamedPreviews},
+			target:   "MultiPreviewView.swift",
+			replaced: "MultiPreviewView.body",
+			shows:    ".padding()",
+		},
+		{
+			name:     "GenericTypeAnnotation",
+			sources:  map[string]string{"GenericTypeView.swift": fixtureLimitGenericTypeAnnotation},
+			target:   "GenericTypeView.swift",
+			replaced: "GenericTypeView.body GenericTypeView.items",
+		},
+		{
+			name: "ClassView_Dependency",
+			sources: map[string]string{
+				"ClassUserView.swift":  fixtureClassUserView,
 				"ClassBasedView.swift": fixtureClassView,
 			},
-			"ClassUserView.swift",
-			moduleDir, cache, srcDir,
-		)
-	})
-
-	t.Run("Actor_DependencyCompiles", func(t *testing.T) {
-		t.Parallel()
-		// Actor types as dependencies: the thunk should compile
-		// even though runtime behavior with actor isolation is uncertain.
-		runThunkTestWithSharedModule(t, sdk,
-			map[string]string{
+			target:   "ClassUserView.swift",
+			replaced: "ClassBasedView.formatted ClassUserView.body",
+		},
+		{
+			name: "Actor_Dependency",
+			sources: map[string]string{
 				"ActorView.swift": fixtureLimitActorView,
 				"DataStore.swift": fixtureLimitActorStore,
 			},
-			"ActorView.swift",
-			moduleDir, cache, srcDir,
-		)
+			target:   "ActorView.swift",
+			replaced: "ActorView.body DataStore.fetch() DataStore.formatted",
+		},
 	})
-}
-
-// ============================================================
-// Test helpers
-// ============================================================
-
-// runThunkCompileTest generates and typechecks thunks for the given sources.
-// Panics on failure. Reuses the pattern from TestThunkCompilation.
-func runThunkCompileTest(t *testing.T, sdk string, sources map[string]string, target string) {
-	t.Helper()
-	runThunkCompileTestWithPaths(t, sdk, sources, target)
-}
-
-// runThunkCompileTestWithPaths generates and typechecks thunks, returning
-// the thunk paths and thunk directory for further inspection.
-func runThunkCompileTestWithPaths(t *testing.T, sdk string, sources map[string]string, target string) (thunkPaths []string, thunkDir string) {
-	t.Helper()
-
-	parseDir := t.TempDir()
-	moduleSrcDir := t.TempDir()
-
-	// Write full sources to parseDir (for axe-parser).
-	for name, src := range sources {
-		writeFixtureFile(t, parseDir, name, src)
-	}
-
-	// Write stripped sources (no #Preview) to moduleSrcDir and build module.
-	var moduleSrcPaths []string
-	for name, src := range sources {
-		stripped := stripPreviewBlocks(src)
-		moduleSrcPaths = append(moduleSrcPaths, writeFixtureFile(t, moduleSrcDir, name, stripped))
-	}
-	moduleDir, cache := buildFixtureModule(t, moduleSrcPaths, compileTestModuleName, sdk)
-
-	// Generate thunks.
-	targetPath := filepath.Join(parseDir, target)
-	thunkDir = filepath.Join(t.TempDir(), "thunk")
-	dirs := previewDirs{Thunk: thunkDir}
-	_ = dirs
-
-	// Build a remapped cache: moduleSrcDir paths → parseDir paths.
-	remappedFiles := make(map[string]*pb.IndexFileData)
-	for name := range sources {
-		parsePath := filepath.Join(parseDir, name)
-		modulePath := filepath.Join(moduleSrcDir, name)
-		if data := cache.FileData(modulePath); data != nil {
-			remappedFiles[parsePath] = data
-		}
-	}
-	remappedCache := analysis.NewIndexStoreCache(remappedFiles, map[string][]string{})
-
-	var files []analysis.FileThunkData
-	for name := range sources {
-		path := filepath.Join(parseDir, name)
-		parse := analysis.DependencyFile
-		if name == target {
-			parse = analysis.SourceFile
-		}
-		file, err := parse(path, remappedCache, "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		files = append(files, file)
-	}
-	thunkPaths = generateTestThunks(t, files, thunkDir, targetPath)
-
-	// Typecheck the generated thunks against the fixture module.
-	typecheckGeneratedThunks(t, thunkPaths, moduleDir, compileTestModuleName, sdk)
-
-	return thunkPaths, thunkDir
 }

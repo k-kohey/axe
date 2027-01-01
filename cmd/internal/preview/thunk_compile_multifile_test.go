@@ -7,9 +7,6 @@ package preview
 // same basenames, cross-file extensions, etc.
 
 import (
-	"os"
-	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -24,9 +21,6 @@ import (
 
 // Multi 1: Same basename files from different directories — known bug.
 // Fixtures and test moved to thunk_compile_known_bugs_test.go (TestKnownBug_SameBasenameDifferentDirs).
-func TestMultiFile_SameBasenameDifferentDirs(t *testing.T) {
-	t.Skip("Known bug: moved to TestKnownBug_SameBasenameDifferentDirs")
-}
 
 // ============================================================
 // Multi 2: Same type name in different dependency files
@@ -82,21 +76,6 @@ struct SameTypeHost: View {
 }
 `
 
-func TestMultiFile_SameTypeNameInDeps(t *testing.T) {
-	sdk := simulatorSDKPath(t)
-
-	// Each file has its own per-file thunk with @_private scope.
-	// Helper type appears only in FileA's thunk scope.
-	runThunkCompileTest(t, sdk,
-		map[string]string{
-			"HelperA.swift":      fixtureMultiSameTypeA,
-			"HelperB.swift":      fixtureMultiSameTypeB,
-			"SameTypeHost.swift": fixtureMultiSameTypeTarget,
-		},
-		"SameTypeHost.swift",
-	)
-}
-
 // ============================================================
 // Multi 3: Cross-file extension — dependency extends target's type
 //
@@ -126,35 +105,6 @@ extension ExtendedView {
     }
 }
 `
-
-func TestMultiFile_CrossFileExtension(t *testing.T) {
-	sdk := simulatorSDKPath(t)
-
-	thunkPaths, _ := runThunkCompileTestWithPaths(t, sdk,
-		map[string]string{
-			"ExtendedView.swift":     fixtureMultiCrossExtTarget,
-			"ExtendedView+Ext.swift": fixtureMultiCrossExtDep,
-		},
-		"ExtendedView.swift",
-	)
-
-	// Check that subtitle appears in one of the thunks
-	foundSubtitle := false
-	for _, p := range thunkPaths {
-		if !isPerFileThunk(p) {
-			continue
-		}
-		data, _ := os.ReadFile(p)
-		content := string(data)
-		t.Logf("Thunk %s:\n%s", filepath.Base(p), content)
-		if strings.Contains(content, "__preview__subtitle") {
-			foundSubtitle = true
-		}
-	}
-	if !foundSubtitle {
-		t.Error("computed property 'subtitle' from cross-file extension is not in any thunk")
-	}
-}
 
 // ============================================================
 // Multi 4: Dependency has nested type with same short name as target's nested type
@@ -204,99 +154,6 @@ struct DataGroupView: View {
 }
 `
 
-func TestMultiFile_CrossFileNestedSameShortName(t *testing.T) {
-	sdk := simulatorSDKPath(t)
-
-	runThunkCompileTest(t, sdk,
-		map[string]string{
-			"CrossNestHost.swift": fixtureMultiCrossNestTarget,
-			"DataGroupView.swift": fixtureMultiCrossNestDep,
-		},
-		"CrossNestHost.swift",
-	)
-}
-
-// ============================================================
-// Multi 5: Many dependency files (8 files)
-//
-// Simulate a realistic project with many dependencies.
-// ============================================================
-
-func TestMultiFile_ManyDependencies(t *testing.T) {
-	sdk := simulatorSDKPath(t)
-
-	sources := map[string]string{
-		"CompA.swift": `import SwiftUI
-struct CompA: View {
-    var label: String { "A" }
-    var body: some View { Text(label) }
-}
-`,
-		"CompB.swift": `import SwiftUI
-struct CompB: View {
-    var label: String { "B" }
-    var body: some View { Text(label) }
-}
-`,
-		"CompC.swift": `import SwiftUI
-struct CompC: View {
-    var label: String { "C" }
-    var body: some View { Text(label) }
-}
-`,
-		"CompD.swift": `import SwiftUI
-struct CompD: View {
-    var label: String { "D" }
-    var body: some View { Text(label) }
-}
-`,
-		"CompE.swift": `import SwiftUI
-struct CompE: View {
-    var label: String { "E" }
-    var body: some View { Text(label) }
-}
-`,
-		"CompF.swift": `import SwiftUI
-struct CompF: View {
-    var label: String { "F" }
-    var body: some View { Text(label) }
-}
-`,
-		"CompG.swift": `import SwiftUI
-struct CompG: View {
-    var label: String { "G" }
-    var body: some View { Text(label) }
-}
-`,
-		"ManyDepsHost.swift": `import SwiftUI
-struct ManyDepsHost: View {
-    var body: some View {
-        VStack {
-            CompA()
-            CompB()
-            CompC()
-            CompD()
-            CompE()
-            CompF()
-            CompG()
-        }
-    }
-}
-
-#Preview {
-    ManyDepsHost()
-}
-`,
-	}
-
-	thunkPaths, _ := runThunkCompileTestWithPaths(t, sdk, sources, "ManyDepsHost.swift")
-
-	// Should have 8 per-file thunks + 1 main thunk = 9 total
-	if len(thunkPaths) != 10 {
-		t.Errorf("expected 10 thunk files (8 per-file + main + support), got %d", len(thunkPaths))
-	}
-}
-
 // ============================================================
 // Multi 6: Dependency file has no computed properties (stored only)
 //
@@ -326,32 +183,6 @@ struct StoredDepHost: View {
 }
 `
 
-func TestMultiFile_DepWithNoComputedProperties(t *testing.T) {
-	sdk := simulatorSDKPath(t)
-
-	// Config has no computed properties, so its thunk should have no extensions.
-	// The thunk should still compile.
-	thunkPaths, _ := runThunkCompileTestWithPaths(t, sdk,
-		map[string]string{
-			"Config.swift":        fixtureMultiStoredOnlyDep,
-			"StoredDepHost.swift": fixtureMultiStoredOnlyTarget,
-		},
-		"StoredDepHost.swift",
-	)
-
-	// Config.swift's per-file thunk should exist but have no extension blocks
-	for _, p := range thunkPaths {
-		base := filepath.Base(p)
-		if strings.Contains(base, "Config") {
-			data, _ := os.ReadFile(p)
-			content := string(data)
-			if strings.Contains(content, "extension") {
-				t.Log("Config thunk has extensions (unexpected for stored-only type):\n" + content)
-			}
-		}
-	}
-}
-
 // ============================================================
 // Multi 7: Target file is extension-only (no struct declaration)
 //
@@ -361,9 +192,6 @@ func TestMultiFile_DepWithNoComputedProperties(t *testing.T) {
 
 // Multi 7: Target file is extension-only.
 // Coverage moved to thunk_compile_regression_test.go (TestRegression_ExtensionOnlyTarget).
-func TestMultiFile_TargetIsExtensionOnly(t *testing.T) {
-	t.Skip("Covered in TestRegression_ExtensionOnlyTarget")
-}
 
 // ============================================================
 // Multi 8: Two dependency files with same private type name
@@ -417,20 +245,6 @@ struct PrivCollisionHost: View {
 }
 `
 
-func TestMultiFile_PrivateTypeCollisionAcrossFiles(t *testing.T) {
-	sdk := simulatorSDKPath(t)
-
-	// Per-file thunks isolate private types, so this should compile.
-	runThunkCompileTest(t, sdk,
-		map[string]string{
-			"StyledViewA.swift":       fixtureMultiPrivateCollisionA,
-			"StyledViewB.swift":       fixtureMultiPrivateCollisionB,
-			"PrivCollisionHost.swift": fixtureMultiPrivateCollisionTarget,
-		},
-		"PrivCollisionHost.swift",
-	)
-}
-
 // ============================================================
 // Multi 9: Dependency uses a different module (import Foundation only)
 //
@@ -459,18 +273,6 @@ struct FormatterHost: View {
     FormatterHost()
 }
 `
-
-func TestMultiFile_DepWithoutSwiftUIImport(t *testing.T) {
-	sdk := simulatorSDKPath(t)
-
-	runThunkCompileTest(t, sdk,
-		map[string]string{
-			"DataFormatter.swift": fixtureMultiNonSwiftUIDep,
-			"FormatterHost.swift": fixtureMultiNonSwiftUITarget,
-		},
-		"FormatterHost.swift",
-	)
-}
 
 // ============================================================
 // Multi 10: Dependency file has same short name nested type as target
@@ -520,20 +322,6 @@ struct Panel {
 }
 `
 
-func TestMultiFile_CrossFileShortNameNoCollision(t *testing.T) {
-	sdk := simulatorSDKPath(t)
-
-	// When the two "Header" types are in DIFFERENT files,
-	// per-file qualifiedNames isolation should prevent collision.
-	runThunkCompileTest(t, sdk,
-		map[string]string{
-			"CrossShortHost.swift": fixtureMultiCrossShortTarget,
-			"PanelHeader.swift":    fixtureMultiCrossShortDep,
-		},
-		"CrossShortHost.swift",
-	)
-}
-
 // ============================================================
 // Multi 11: Dependency chain (A -> B -> C)
 //
@@ -577,20 +365,150 @@ struct ChainC: View {
 }
 `
 
-func TestMultiFile_DependencyChain(t *testing.T) {
-	sdk := simulatorSDKPath(t)
-
-	thunkPaths, _ := runThunkCompileTestWithPaths(t, sdk,
-		map[string]string{
-			"ChainHost.swift": fixtureChainA,
-			"ChainB.swift":    fixtureChainB,
-			"ChainC.swift":    fixtureChainC,
+func TestThunks_MultiFile(t *testing.T) {
+	testThunks(t, []thunkCase{
+		{
+			name: "SameTypeNameInDeps",
+			sources: map[string]string{
+				"HelperA.swift":      fixtureMultiSameTypeA,
+				"HelperB.swift":      fixtureMultiSameTypeB,
+				"SameTypeHost.swift": fixtureMultiSameTypeTarget,
+			},
+			target:   "SameTypeHost.swift",
+			replaced: "AnotherHelper.label Helper.label HelperViewA.body HelperViewB.body SameTypeHost.body",
 		},
-		"ChainHost.swift",
-	)
+		{
+			name: "CrossFileExtension",
+			sources: map[string]string{
+				"ExtendedView.swift":     fixtureMultiCrossExtTarget,
+				"ExtendedView+Ext.swift": fixtureMultiCrossExtDep,
+			},
+			target:   "ExtendedView.swift",
+			replaced: "ExtendedView.body ExtendedView.subtitle",
+		},
+		{
+			name: "CrossFileNestedSameShortName",
+			sources: map[string]string{
+				"CrossNestHost.swift": fixtureMultiCrossNestTarget,
+				"DataGroupView.swift": fixtureMultiCrossNestDep,
+			},
+			target:   "CrossNestHost.swift",
+			replaced: "CrossNestHostView.body DataGroup.Row.text DataGroupView.body Host.Row.body",
+		},
+		{
+			name: "ManyDependencies",
+			sources: map[string]string{
+				"CompA.swift": `import SwiftUI
+struct CompA: View {
+    var label: String { "A" }
+    var body: some View { Text(label) }
+}
+`,
+				"CompB.swift": `import SwiftUI
+struct CompB: View {
+    var label: String { "B" }
+    var body: some View { Text(label) }
+}
+`,
+				"CompC.swift": `import SwiftUI
+struct CompC: View {
+    var label: String { "C" }
+    var body: some View { Text(label) }
+}
+`,
+				"CompD.swift": `import SwiftUI
+struct CompD: View {
+    var label: String { "D" }
+    var body: some View { Text(label) }
+}
+`,
+				"CompE.swift": `import SwiftUI
+struct CompE: View {
+    var label: String { "E" }
+    var body: some View { Text(label) }
+}
+`,
+				"CompF.swift": `import SwiftUI
+struct CompF: View {
+    var label: String { "F" }
+    var body: some View { Text(label) }
+}
+`,
+				"CompG.swift": `import SwiftUI
+struct CompG: View {
+    var label: String { "G" }
+    var body: some View { Text(label) }
+}
+`,
+				"ManyDepsHost.swift": `import SwiftUI
+struct ManyDepsHost: View {
+    var body: some View {
+        VStack {
+            CompA()
+            CompB()
+            CompC()
+            CompD()
+            CompE()
+            CompF()
+            CompG()
+        }
+    }
+}
 
-	// Verify all three files got thunks and they compile
-	if len(thunkPaths) != 5 { // 3 per-file + main + support
-		t.Errorf("expected 5 thunk files, got %d", len(thunkPaths))
-	}
+#Preview {
+    ManyDepsHost()
+}
+`,
+			},
+			target:   "ManyDepsHost.swift",
+			replaced: "CompA.body CompA.label CompB.body CompB.label CompC.body CompC.label CompD.body CompD.label CompE.body CompE.label CompF.body CompF.label CompG.body CompG.label ManyDepsHost.body",
+		},
+		{
+			name: "DepWithNoComputedProperties",
+			sources: map[string]string{
+				"Config.swift":        fixtureMultiStoredOnlyDep,
+				"StoredDepHost.swift": fixtureMultiStoredOnlyTarget,
+			},
+			target:   "StoredDepHost.swift",
+			replaced: "StoredDepHost.body",
+		},
+		{
+			name: "PrivateTypeCollisionAcrossFiles",
+			sources: map[string]string{
+				"StyledViewA.swift":       fixtureMultiPrivateCollisionA,
+				"StyledViewB.swift":       fixtureMultiPrivateCollisionB,
+				"PrivCollisionHost.swift": fixtureMultiPrivateCollisionTarget,
+			},
+			target:   "PrivCollisionHost.swift",
+			replaced: "PrivCollisionHost.body StyledViewA.body StyledViewA.color StyledViewB.body StyledViewB.color Styles.primary Styles.primary",
+		},
+		{
+			name: "DepWithoutSwiftUIImport",
+			sources: map[string]string{
+				"DataFormatter.swift": fixtureMultiNonSwiftUIDep,
+				"FormatterHost.swift": fixtureMultiNonSwiftUITarget,
+			},
+			target:   "FormatterHost.swift",
+			replaced: "DataFormatter.formatted FormatterHost.body",
+		},
+		{
+			name: "CrossFileShortNameNoCollision",
+			sources: map[string]string{
+				"CrossShortHost.swift": fixtureMultiCrossShortTarget,
+				"PanelHeader.swift":    fixtureMultiCrossShortDep,
+			},
+			target:   "CrossShortHost.swift",
+			replaced: "CrossShortHost.body Panel.Header.body Screen.Header.body",
+		},
+		{
+			name: "DependencyChain",
+			sources: map[string]string{
+				"ChainHost.swift": fixtureChainA,
+				"ChainB.swift":    fixtureChainB,
+				"ChainC.swift":    fixtureChainC,
+			},
+			target:   "ChainHost.swift",
+			replaced: "ChainB.body ChainB.label ChainC.body ChainC.detail ChainHost.body",
+		},
+	})
 }

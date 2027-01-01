@@ -38,6 +38,7 @@ func bodiesByMember(files []analysis.FileThunkData) map[string]string {
 // An edit moves the lines that the Index Store of the last build refers to. Every body still has
 // to end up in the member it belongs to.
 func TestHotReload_KeepsBodiesInTheirMembers(t *testing.T) {
+	t.Parallel()
 	const pad = "\n\n\n\n\n"
 	tests := []struct {
 		name, source, edited string
