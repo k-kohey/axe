@@ -128,7 +128,6 @@ func TestSessionLaunchInjectsNetworkRules(t *testing.T) {
 			Preparer:       sessionPreparer(t, pc, filepath.Join(dir, "build"), bs),
 			NetworkRules:   rules,
 			Toolchain:      &sessionToolchainRunner{sdkPathResult: "/fake/sdk"},
-			AppRunner:      &fakeAppRunner{},
 			Copier:         copier,
 			RuntimeManager: runtime,
 		})
@@ -280,7 +279,6 @@ func TestSessionStoresValuesAtEveryLaunch(t *testing.T) {
 		Preparer:       sessionPreparer(t, pc, filepath.Join(dir, "build"), bs),
 		StoredValues:   values,
 		Toolchain:      &sessionToolchainRunner{sdkPathResult: "/fake/sdk"},
-		AppRunner:      &fakeAppRunner{},
 		Copier:         copier,
 		RuntimeManager: runtime,
 	})

@@ -220,7 +220,7 @@ func runWatch(ctx context.Context, opts RunOptions, deps serviceDeps) error {
 // PreviewSession. Build and Boot run in parallel, then a single
 // CapturePreview captures the preview.
 func runOneshot(ctx context.Context, opts RunOptions, deps serviceDeps) error {
-	br, tc, ar, fc, _ := deps.runners()
+	br, tc, _, fc, _ := deps.runners()
 	step := &stepper{total: 3}
 
 	done := step.begin("Resolving simulator...")
@@ -252,7 +252,6 @@ func runOneshot(ctx context.Context, opts RunOptions, deps serviceDeps) error {
 		StoredValues:     opts.StoredValues,
 		BuildRunner:      br,
 		Toolchain:        tc,
-		AppRunner:        ar,
 		Copier:           fc,
 		RuntimeManager:   runtime,
 	})

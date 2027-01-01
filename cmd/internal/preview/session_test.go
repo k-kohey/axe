@@ -115,7 +115,6 @@ func setupSessionTest(t *testing.T) SessionConfig {
 		DeviceSetPath:  filepath.Join(tmpDir, "device-set"),
 		BuildRunner:    br,
 		Toolchain:      &sessionToolchainRunner{sdkPathResult: "/fake/sdk"},
-		AppRunner:      &fakeAppRunner{},
 		RuntimeManager: newFakeSimRuntimeManager(),
 		Copier: &sessionFileCopier{
 			bs:  bs,

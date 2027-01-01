@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"time"
 
 	"github.com/k-kohey/axe/internal/platform"
 	"github.com/k-kohey/axe/internal/preview"
@@ -34,59 +35,54 @@ type outside struct {
 
 // prepareSimulators builds the app once for several simulators. A single simulator can boot
 // while the app is built, and it is the only one that --device can choose.
-func prepareSimulators(ctx context.Context, opts ReportOptions, preparer *build.Preparer, n int) (openSession, func(), error) {
+func prepareSimulators(ctx context.Context, opts ReportOptions, preparer *build.Preparer, n int) (_ openSession, done func(), err error) {
 	cfg := preview.SessionConfig{
 		PC:           opts.PC,
 		Preparer:     preparer,
 		ReuseBuild:   opts.ReuseBuild,
 		NetworkRules: opts.NetworkRules,
 		StoredValues: opts.StoredValues,
-		Reuse:        opts.Reuse,
 	}
-	cfg.BuildRunner, cfg.Toolchain, cfg.AppRunner, cfg.Copier = preview.DefaultSessionRunners()
-	open := func(ctx context.Context) (session, error) { return preview.NewPreviewSession(ctx, cfg) }
+	cfg.BuildRunner, cfg.Toolchain, cfg.Copier = preview.DefaultSessionRunners()
 
+	simctl := &platform.RealSimctlRunner{}
 	if n == 1 {
-		var err error
-		cfg.DeviceUDID, cfg.DeviceSetPath, cfg.IsExternalDevice, err = platform.ResolveAxeSimulator(ctx, &platform.RealSimctlRunner{}, opts.Device)
+		cfg.DeviceUDID, cfg.DeviceSetPath, cfg.IsExternalDevice, err = platform.ResolveAxeSimulator(ctx, simctl, opts.Device)
 		if err != nil {
 			return nil, nil, fmt.Errorf("resolving simulator: %w", err)
 		}
-		return open, func() {}, nil
+	} else {
+		cfg.DeviceType, cfg.Runtime, err = platform.FindDefaultDeviceSpec(ctx, simctl)
+		if err != nil {
+			return nil, nil, fmt.Errorf("resolving device spec: %w", err)
+		}
+		if cfg.DeviceSetPath, err = platform.AxeDeviceSetPath(); err != nil {
+			return nil, nil, err
+		}
+		if err := os.MkdirAll(cfg.DeviceSetPath, 0o755); err != nil {
+			return nil, nil, fmt.Errorf("creating device set directory: %w", err)
+		}
+		if _, err := preparer.Prepare(ctx); err != nil {
+			return nil, nil, err
+		}
 	}
 
-	runtime, setPath, deviceType, runtimeID, err := setupReportRuntime(ctx, opts.Reuse)
+	cfg.RuntimeManager, err = simruntime.New(
+		ctx,
+		simruntime.WithDeviceSetPath(cfg.DeviceSetPath),
+		simruntime.WithSkipOrphanCleanup(cfg.DeviceSetPath == ""),
+		simruntime.WithReuse(opts.Reuse),
+	)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("creating simulator runtime: %w", err)
 	}
-	cfg.RuntimeManager, cfg.DeviceSetPath, cfg.DeviceType, cfg.Runtime = runtime, setPath, deviceType, runtimeID
-	done := func() { runtime.Shutdown(context.Background()) }
-	if _, err := preparer.Prepare(ctx); err != nil {
-		done()
-		return nil, nil, err
+	open := func(ctx context.Context) (session, error) { return preview.NewPreviewSession(ctx, cfg) }
+	done = func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		cfg.RuntimeManager.Shutdown(ctx)
 	}
 	return open, done, nil
-}
-
-// setupReportRuntime creates a shared simulator runtime and resolves the default device spec.
-func setupReportRuntime(ctx context.Context, reuse *platform.Reuse) (runtime simruntime.Manager, setPath, deviceType, runtimeID string, err error) {
-	simctl := &platform.RealSimctlRunner{}
-	deviceType, runtimeID, err = platform.FindDefaultDeviceSpec(ctx, simctl)
-	if err != nil {
-		return nil, "", "", "", fmt.Errorf("resolving device spec: %w", err)
-	}
-	setPath, err = platform.AxeDeviceSetPath()
-	if err != nil {
-		return nil, "", "", "", err
-	}
-	if mkErr := os.MkdirAll(setPath, 0o755); mkErr != nil {
-		return nil, "", "", "", fmt.Errorf("creating device set directory: %w", mkErr)
-	}
-	runtime, err = simruntime.New(ctx, simruntime.WithDeviceSetPath(setPath), simruntime.WithReuse(reuse))
-	if err != nil {
-		return nil, "", "", "", err
-	}
-	return runtime, setPath, deviceType, runtimeID, nil
 }
 
 // showInBrowser opens the report with the application that the user has chosen for its type.
