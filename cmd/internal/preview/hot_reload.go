@@ -48,8 +48,9 @@ func runWatcher(ctx context.Context, p *livePreview, in io.Reader, newWatcher ne
 const hotReloadedMessage = "Preview hot-reloaded."
 
 // showCurrentCode brings the current code of all files that the preview depends on into the
-// running app, by hot reload if that is possible.
-func (p *livePreview) showCurrentCode(ctx context.Context) {
+// running app, by hot reload if that is possible. If not, it asks postpone before it rebuilds the app,
+// and leaves that to the next call if the answer is true.
+func (p *livePreview) showCurrentCode(ctx context.Context, postpone func() bool) {
 	ws := p.ws
 	ws.updatePreviewCount()
 	ws.seen = ws.readCode(ws.target)
@@ -72,6 +73,9 @@ func (p *livePreview) showCurrentCode(ctx context.Context) {
 		plan.missing = fmt.Errorf("the dependencies may be outdated after %d incremental reloads", ws.incrementalCount)
 	}
 	if plan.missing != nil && !p.pc.UsesBuildInfo() {
+		if postpone() {
+			return
+		}
 		slog.Info("Change is not hot-reloadable, performing full rebuild", "reason", plan.missing)
 		p.rebuildAndRelaunch(ctx)
 		return

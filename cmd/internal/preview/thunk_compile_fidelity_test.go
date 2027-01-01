@@ -303,6 +303,61 @@ struct S: View {
 	}
 }
 
+// The errors of all files have to come at once, because there are more files than rounds.
+func TestCompileExcludingFailures_InManyFiles(t *testing.T) {
+	t.Parallel()
+	const files = maxExclusionRounds + 2
+	sources := func(title string) map[string]string {
+		var children strings.Builder
+		byName := make(map[string]string)
+		for i := range files {
+			name := fmt.Sprintf("Child%d", i)
+			children.WriteString("            " + name + "()\n")
+			byName[name+".swift"] = "import SwiftUI\nstruct " + name + ": View {\n    var body: some View {\n        Text(title)\n    }\n" +
+				"    var title: String {\n        " + title + "\n    }\n}\n"
+		}
+		byName["Parent.swift"] = "import SwiftUI\nstruct Parent: View {\n    var body: some View {\n        VStack {\n" + children.String() + "        }\n    }\n}\n"
+		return byName
+	}
+	dir := t.TempDir()
+	var paths []string
+	for name, source := range sources(`"a"`) {
+		paths = append(paths, writeFixtureFile(t, dir, name, source))
+	}
+	products, cache := buildFixtureModule(t, paths, compileTestModuleName, simulatorSDKPath(t))
+	for name, source := range sources("notInTheModule") {
+		writeFixtureFile(t, dir, name, source)
+	}
+	parent := filepath.Join(dir, "Parent.swift")
+	writeFixtureFile(t, dir, "Parent.swift", sources("")["Parent.swift"]+fixturePreview)
+	job := thunkJob{
+		sourceFile: parent, selector: "0", cache: cache,
+		bs:        &build.Settings{ModuleName: compileTestModuleName, BuiltProductsDir: products, DeploymentTarget: "17.0"},
+		dirs:      previewDirs{ProjectDirs: build.ProjectDirs{Build: filepath.Join(products, "build")}, Thunk: filepath.Join(products, "thunk")},
+		toolchain: defaultRunners().toolchain,
+	}
+	target, err := job.resolveTarget(t.Context(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(target.files) != files+1 {
+		t.Fatalf("%d files, want the parent and %d children", len(target.files), files)
+	}
+
+	_, kept, err := job.compileExcludingFailures(t.Context(), target.files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(kept) != files+1 {
+		t.Errorf("%d files are left, want all %d", len(kept), files+1)
+	}
+	for _, f := range kept {
+		if names := memberNames(f); !slices.Equal(names, []string{"body"}) {
+			t.Errorf("%s: kept members = %v, want body", f.FileName, names)
+		}
+	}
+}
+
 // Some features are part of the type of a symbol. A replacement for a property of another type
 // compiles, but swiftc drops it without a word.
 func TestThunkUsesLanguageFeaturesOfModule(t *testing.T) {

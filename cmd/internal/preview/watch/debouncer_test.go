@@ -26,8 +26,9 @@ func busyBefore(do func(*Debouncer)) func(*Debouncer) {
 	}
 }
 
-// runLoop runs an event loop like that of a preview and returns the signals it receives.
-func runLoop(steps []step) []string {
+// runLoop runs an event loop like that of a preview and returns the signals it receives. Tracked
+// changes need a rebuild if rebuild is true.
+func runLoop(steps []step, rebuild bool) []string {
 	d := NewDebouncer()
 	defer d.Stop()
 	start := time.Now()
@@ -42,10 +43,16 @@ func runLoop(steps []step) []string {
 			steps[0].do(d)
 			steps = steps[1:]
 		case <-d.TrackedCh:
-			signals = append(signals, "reload at "+time.Since(start).String())
+			if !rebuild {
+				signals = append(signals, "reload at "+time.Since(start).String())
+			} else if !d.PostponeRebuild() {
+				signals = append(signals, "rebuild at "+time.Since(start).String())
+			}
 		case <-d.DepCh:
 			d.ClearDepTimer()
-			signals = append(signals, "rebuild at "+time.Since(start).String())
+			if !d.PostponeRebuild() {
+				signals = append(signals, "rebuild at "+time.Since(start).String())
+			}
 		case <-time.After(24 * time.Hour):
 			return signals
 		}
@@ -62,12 +69,12 @@ func TestDebouncer(t *testing.T) {
 		want  []string
 	}{
 		{"no change", nil, nil},
-		{"tracked file", []step{{0, tracked}}, []string{"reload at 200ms"}},
+		{"tracked file", []step{{0, tracked}}, []string{"reload at 50ms"}},
 		{"untracked file", []step{{0, untracked}}, []string{"rebuild at 500ms"}},
 		{
 			"tracked files that keep changing",
-			[]step{{0, tracked}, {150 * time.Millisecond, otherTracked}, {300 * time.Millisecond, tracked}},
-			[]string{"reload at 500ms"},
+			[]step{{0, tracked}, {40 * time.Millisecond, otherTracked}, {80 * time.Millisecond, tracked}},
+			[]string{"reload at 130ms"},
 		},
 		{
 			"untracked file that keeps changing",
@@ -76,8 +83,8 @@ func TestDebouncer(t *testing.T) {
 		},
 		{
 			"rebuild replaces a pending reload",
-			[]step{{0, tracked}, {100 * time.Millisecond, untracked}},
-			[]string{"rebuild at 600ms"},
+			[]step{{0, tracked}, {40 * time.Millisecond, untracked}},
+			[]string{"rebuild at 540ms"},
 		},
 		{
 			"pending rebuild includes a tracked change",
@@ -87,13 +94,13 @@ func TestDebouncer(t *testing.T) {
 		{
 			"tracked change after a rebuild",
 			[]step{{0, untracked}, {600 * time.Millisecond, tracked}},
-			[]string{"rebuild at 500ms", "reload at 800ms"},
+			[]string{"rebuild at 500ms", "reload at 650ms"},
 		},
-		{"reset drops a pending reload", []step{{0, tracked}, {100 * time.Millisecond, (*Debouncer).Reset}}, nil},
+		{"reset drops a pending reload", []step{{0, tracked}, {40 * time.Millisecond, (*Debouncer).Reset}}, nil},
 		{
 			"reset drops a pending rebuild",
 			[]step{{0, untracked}, {100 * time.Millisecond, (*Debouncer).Reset}, {200 * time.Millisecond, tracked}},
-			[]string{"reload at 400ms"},
+			[]string{"reload at 250ms"},
 		},
 		{"stop", []step{{0, untracked}, {0, (*Debouncer).Stop}}, nil},
 
@@ -101,7 +108,7 @@ func TestDebouncer(t *testing.T) {
 		{
 			"busy, then another tracked change",
 			[]step{{0, tracked}, {0, busyBefore(tracked)}},
-			[]string{"reload at 1.2s"},
+			[]string{"reload at 1.05s"},
 		},
 		{
 			"busy, then an untracked change",
@@ -120,7 +127,37 @@ func TestDebouncer(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
-				if got := runLoop(tt.steps); !slices.Equal(got, tt.want) {
+				if got := runLoop(tt.steps, false); !slices.Equal(got, tt.want) {
+					t.Errorf("signals = %q, want %q", got, tt.want)
+				}
+			})
+		})
+	}
+}
+
+// Files that are saved one after another should not cause one rebuild each.
+func TestDebouncer_PostponeRebuild(t *testing.T) {
+	t.Parallel()
+
+	const ms = time.Millisecond
+	tracked, otherTracked, untracked := change("/src/HogeView.swift"), change("/src/Child.swift"), change("/src/Model.swift")
+	tests := []struct {
+		name  string
+		steps []step
+		want  []string
+	}{
+		{"one file", []step{{0, tracked}}, []string{"rebuild at 200ms"}},
+		{"another tracked file", []step{{0, tracked}, {100 * ms, otherTracked}}, []string{"rebuild at 300ms"}},
+		{"another untracked file", []step{{0, tracked}, {100 * ms, untracked}}, []string{"rebuild at 600ms"}},
+		{"an untracked file first", []step{{0, untracked}, {100 * ms, tracked}}, []string{"rebuild at 500ms"}},
+		{"a file after the rebuild", []step{{0, tracked}, {300 * ms, tracked}}, []string{"rebuild at 200ms", "rebuild at 500ms"}},
+		{"reset in the meantime", []step{{0, tracked}, {100 * ms, (*Debouncer).Reset}}, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				if got := runLoop(tt.steps, true); !slices.Equal(got, tt.want) {
 					t.Errorf("signals = %q, want %q", got, tt.want)
 				}
 			})

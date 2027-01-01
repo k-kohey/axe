@@ -763,6 +763,23 @@ func TestSwitchFile_RebuiltAppDoesNotStart(t *testing.T) {
 
 // The rebuild that follows a failed hot reload does not report a phase with --build-info, so
 // the reload itself must not leave clients in the compiling phase.
+func TestShowCurrentCode_PostponesRebuilds(t *testing.T) {
+	t.Parallel()
+	f := newWatchFixture(t)
+	_, p := f.watch(true)
+	f.stop()
+	writeFixtureFile(t, filepath.Dir(f.hogePath), filepath.Base(f.hogePath), strings.Replace(hogeSource, "var title", "let added = 1\n    var title", 1))
+
+	p.showCurrentCode(t.Context(), func() bool { return true })
+	if f.taken("build") || p.ws.upToDate() {
+		t.Error("the postponed rebuild took place or was forgotten")
+	}
+	p.showCurrentCode(t.Context(), func() bool { return false })
+	if !f.taken("build") || !p.ws.upToDate() {
+		t.Error("the app was not rebuilt")
+	}
+}
+
 func TestReload_FailureEndsCompilingPhase(t *testing.T) {
 	t.Parallel()
 	f := newWatchFixture(t)

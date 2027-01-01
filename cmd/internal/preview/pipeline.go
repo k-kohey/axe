@@ -52,8 +52,6 @@ type thunkJob struct {
 	dirs       previewDirs
 	toolchain  ToolchainRunner
 	strict     bool // fail instead of excluding members
-
-	reportAllErrors bool
 }
 
 // resolveTarget collects the source file and its dependencies up to depth.
@@ -122,7 +120,6 @@ func (j thunkJob) compile(ctx context.Context, files []analysis.FileThunkData) (
 
 	cfg := compileConfigFromSettings(j.bs)
 	cfg.ModuleName = moduleName
-	cfg.ReportAllErrors = j.reportAllErrors
 	dylibPath, err := codegen.CompileThunk(ctx, thunkPaths, cfg, j.dirs.Thunk, j.dirs.Build, j.counter, j.sourceFile, j.toolchain)
 	if err != nil {
 		return "", fmt.Errorf("compile: %w", err)
@@ -131,7 +128,7 @@ func (j thunkJob) compile(ctx context.Context, files []analysis.FileThunkData) (
 }
 
 // maxExclusionRounds limits how often compileExcludingFailures retries. One round is not
-// enough because swiftc only runs its later checks once a file type-checks.
+// enough because swiftc only runs its later checks once all files type-check.
 const maxExclusionRounds = 3
 
 // compileExcludingFailures compiles like compile, but leaves out ambiguous members and those the
@@ -147,7 +144,6 @@ func (j thunkJob) compileExcludingFailures(ctx context.Context, files []analysis
 		return dylibPath, files, err
 	}
 
-	j.reportAllErrors = true
 	kept := excludeMembers(files, nil, j.sourceFile)
 	dylibPath, err := j.compile(ctx, kept)
 	if err == nil {
