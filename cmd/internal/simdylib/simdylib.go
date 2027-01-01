@@ -69,6 +69,10 @@ func Build(ctx context.Context, src Source, dir, deploymentTarget string, tc Too
 		}
 	}
 
+	// The old key must not vouch for what a failed build leaves behind.
+	if err := os.Remove(keyPath); err != nil && !os.IsNotExist(err) {
+		return "", fmt.Errorf("removing the old key of %s: %w", src.Name, err)
+	}
 	if err := os.WriteFile(sourcePath, []byte(src.Code), 0o600); err != nil {
 		return "", fmt.Errorf("writing %s source: %w", src.Name, err)
 	}
