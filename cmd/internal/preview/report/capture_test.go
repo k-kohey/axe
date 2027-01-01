@@ -437,6 +437,47 @@ func TestReport_WithoutSimulator(t *testing.T) {
 	}
 }
 
+func TestReport_Interrupted(t *testing.T) {
+	blocks := []fileBlocks{swiftFile("A.swift", "", "", ""), swiftFile("B.swift", "", ""), swiftFile("C.swift", "")}
+	wait := func(ctx context.Context) error {
+		<-ctx.Done()
+		return fmt.Errorf("compile thunk: %w", ctx.Err())
+	}
+	for name, newShow := range map[string]func() func(context.Context, int, string) error{
+		"while it captures": func() func(context.Context, int, string) error {
+			return func(ctx context.Context, _ int, preview string) error {
+				if preview == "A.swift#0" {
+					return nil
+				}
+				return wait(ctx)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			eachVariant(t, func(t *testing.T, concurrency int) {
+				dir := t.TempDir()
+				ctx, interrupt := context.WithCancel(t.Context())
+				sims := &fakeSimulators{t: t, show: newShow()}
+				time.AfterFunc(100*time.Millisecond, interrupt)
+				opts := ReportOptions{Format: "md", Output: dir, Concurrency: concurrency, RenderDelay: 10 * time.Millisecond}
+				if err := writeReport(ctx, opts, blocks, nil, nil, sims.outside()); err == nil {
+					t.Error("an interrupted report passes for a complete one")
+				}
+				sims.checkStopped()
+				doc := readDocument(t, dir)
+				if n := len(doc.captured) + len(doc.failed); n != 6 {
+					t.Errorf("the report says what happened to %d of 6 previews: %+v", n, doc)
+				}
+				for preview, reason := range doc.failed {
+					if reason == "" || strings.Contains(reason, "%!") {
+						t.Errorf("%s failed because of %q", preview, reason)
+					}
+				}
+			})
+		})
+	}
+}
+
 // Not parallel: the signal reaches every report of the process.
 func TestReport_CtrlC(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "A.swift")

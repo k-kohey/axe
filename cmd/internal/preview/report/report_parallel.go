@@ -218,12 +218,12 @@ func runParallelCapture(ctx context.Context, opts ReportOptions, blocks []fileBl
 	wg.Wait()
 
 	// 6. Flatten results in file-order, preview-order.
-	//    In failFast mode, workers may have left some jobs unprocessed.
+	//    Workers leave jobs unprocessed after Ctrl-C and, in failFast mode, after a failure.
 	//    Fill any zero-value outcomes as failures so callers see complete results.
-	var failFastErr error
+	stopErr := context.Cause(ctx)
 	if failFast {
 		if b := firstErr.Load(); b != nil {
-			failFastErr = b.err
+			stopErr = b.err
 		}
 	}
 
@@ -236,14 +236,13 @@ func runParallelCapture(ctx context.Context, opts ReportOptions, blocks []fileBl
 			case o.failure != nil:
 				merged.failures = append(merged.failures, *o.failure)
 			default:
-				// Unprocessed job (failFast aborted before reaching it).
 				pb := blocks[fileIdx].previews[prevIdx]
 				merged.failures = append(merged.failures, captureFailure{
 					file:      blocks[fileIdx].file,
 					index:     prevIdx,
 					title:     pb.Title,
 					startLine: pb.StartLine,
-					err:       fmt.Errorf("skipped due to earlier failure: %w", failFastErr),
+					err:       fmt.Errorf("not captured: %w", stopErr),
 				})
 			}
 		}

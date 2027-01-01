@@ -387,12 +387,16 @@ func captureLoopPartial(ctx context.Context, opts ReportOptions, blocks []fileBl
 
 	var result captureResult
 	for _, fb := range blocks {
-		if ctx.Err() != nil {
-			break
-		}
 		for i, pb := range fb.previews {
 			if ctx.Err() != nil {
-				break
+				result.failures = append(result.failures, captureFailure{
+					file:      fb.file,
+					index:     i,
+					title:     pb.Title,
+					startLine: pb.StartLine,
+					err:       fmt.Errorf("not captured: %w", context.Cause(ctx)),
+				})
+				continue
 			}
 			var png []byte
 			var lastErr error
