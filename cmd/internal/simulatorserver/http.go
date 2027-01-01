@@ -41,7 +41,7 @@ func NewHTTPServer(runtime simruntime.Manager, version string) *HTTPServer {
 }
 
 func (s *HTTPServer) Handler() http.Handler {
-	return s.mux
+	return rejectWebsites(s.mux)
 }
 
 func (s *HTTPServer) routes() {
