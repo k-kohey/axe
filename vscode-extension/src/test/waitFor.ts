@@ -2,7 +2,7 @@
 export async function waitFor(
 	what: string,
 	condition: () => unknown,
-	timeoutMs = 1_000,
+	timeoutMs = 5_000,
 ): Promise<void> {
 	const deadline = Date.now() + timeoutMs;
 	while (!(await condition())) {

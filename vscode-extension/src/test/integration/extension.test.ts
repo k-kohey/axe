@@ -55,9 +55,9 @@ suite("extension in VS Code", () => {
 			runtime: fakeDevices[0].runtimes[0].identifier,
 		});
 
-		await waitFor("the panel", previewTab, 5_000);
+		await waitFor("the panel", previewTab);
 		assert.strictEqual(axe.ended, false);
 		await vscode.window.tabGroups.close(previewTab() as vscode.Tab);
-		await waitFor("the end of the CLI", () => axe.ended, 5_000);
+		await waitFor("the end of the CLI", () => axe.ended);
 	});
 });

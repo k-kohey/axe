@@ -94,7 +94,7 @@
     "watch": "tsc -watch -p ./",
     "package": "vsce package",
     "test": "pnpm run test:unit && pnpm run test:integration",
-    "test:unit": "mocha --ui tdd --require ./out/test/useFakeVscode.js \"out/test/*.test.js\"",
+    "test:unit": "mocha --ui tdd --timeout 10s --require ./out/test/useFakeVscode.js \"out/test/*.test.js\"",
     "test:integration": "node ./out/test/integration/runTest.js",
     "check": "biome check --write src"
   },

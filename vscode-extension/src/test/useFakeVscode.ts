@@ -10,3 +10,8 @@ registerHooks({
 			? { url: fake, format: "commonjs", shortCircuit: true }
 			: next(specifier, context),
 });
+
+// VS Code only logs these, so the user would wait for something that never happens.
+process.on("unhandledRejection", (reason) => {
+	throw reason;
+});

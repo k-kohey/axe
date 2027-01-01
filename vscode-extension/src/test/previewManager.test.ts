@@ -117,8 +117,10 @@ suite("PreviewManager", () => {
 		assert.strictEqual(manager.isRunning, false);
 
 		isInstalled = true;
-		await add("a");
-		assert.deepStrictEqual(processes[0].commands(), [added("a")]);
+		await add("b");
+		assert.deepStrictEqual(processes[0].commands(), [added("b")]);
+		manager.removeStream("b");
+		assert.deepStrictEqual(processes[0].signals, ["SIGTERM"]);
 	});
 
 	suite("while the executable is being looked for", () => {
@@ -287,8 +289,10 @@ suite("PreviewManager", () => {
 		assert.deepStrictEqual(seen.stops, [undefined]);
 		assert.strictEqual(seen.status, "");
 
-		await add("a");
-		assert.deepStrictEqual(processes[1].commands(), [added("a")]);
+		await add("b");
+		assert.deepStrictEqual(processes[1].commands(), [added("b")]);
+		manager.removeStream("b");
+		assert.deepStrictEqual(processes[1].signals, ["SIGTERM"]);
 	});
 
 	const failures: [string, RegExp, (process: FakeProcess) => void][] = [
@@ -308,6 +312,7 @@ suite("PreviewManager", () => {
 			const { manager, add, processes, seen } = createManager();
 			await add("a");
 
+			processes[0].stdin.emit("error", new Error("EPIPE"));
 			fail(processes[0]);
 			assert.strictEqual(seen.status, "error");
 			assert.strictEqual(seen.stops.length, 1);

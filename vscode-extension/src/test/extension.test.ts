@@ -46,19 +46,25 @@ suite("extension", () => {
 		host.settings["axe.executablePath"] = axe.path;
 		processes = [];
 		commandsOfSpawn = [];
+		start();
+	});
+
+	const start = () =>
 		activate(context as unknown as vscode.ExtensionContext, (command) => {
 			commandsOfSpawn.push(command);
 			processes.push(new FakeProcess());
 			return processes[processes.length - 1];
 		});
-	});
-
-	teardown(() => {
+	function stop() {
 		for (const disposable of context.subscriptions.splice(0)) {
 			disposable.dispose();
 		}
-		for (const process of processes) process.exit(0);
 		deactivate();
+	}
+
+	teardown(() => {
+		stop();
+		for (const process of processes) process.exit(0);
 	});
 
 	const settle = () => new Promise((resolve) => setImmediate(resolve));
@@ -127,6 +133,24 @@ suite("extension", () => {
 			},
 		});
 
+	test("starts with the file that is already open, and leaves nothing behind", async () => {
+		stop();
+		open("Hoge");
+		start();
+		(await question(/Hoge\.swift/)).answer("Select Simulator");
+		await pickSimulator();
+		await waitFor("the process", () => current());
+		await settle();
+
+		stop();
+		assert.ok(current().stdin.writableEnded);
+		assert.ok(panel().disposed);
+		assert.strictEqual(host.statusBar.visible, false);
+		open("Fuga");
+		await settle();
+		assert.deepStrictEqual(host.questions, []);
+	});
+
 	suite("opening a file", () => {
 		test("asks for a simulator once, and then uses it for other files", async () => {
 			open("Hoge");
@@ -181,6 +205,7 @@ suite("extension", () => {
 			await preview("Hoge");
 			host.openFile("/app/Text.swift", "struct Text {}");
 			host.openFile("/app/notes.md", "#Preview", "markdown");
+			host.leaveEditor();
 			open("Hoge");
 			await settle();
 			assert.deepStrictEqual(host.questions, []);
@@ -188,13 +213,22 @@ suite("extension", () => {
 
 		test("asks about the newest file when the user moves on", async () => {
 			open("Hoge");
-			const old = await question(/Hoge\.swift/);
+			const hoge = await question(/Hoge\.swift/);
 			open("Fuga");
-			old.answer("Select Simulator");
+			await settle();
+			assert.deepStrictEqual(host.questions, [], "one question at a time");
+			hoge.answer("Select Simulator");
 			(await question(/Fuga\.swift/)).answer("Select Simulator");
 			await pickSimulator();
 			await waitFor("the card", () => card("Fuga"));
-			assert.deepStrictEqual(fileNames(), ["Fuga.swift"]);
+
+			open("Hoge");
+			const again = await question(/Hoge\.swift/);
+			open("Piyo");
+			again.answer("Add");
+			(await question(/Piyo\.swift/)).answer("Add");
+			await settle();
+			assert.deepStrictEqual(fileNames(), ["Fuga.swift", "Piyo.swift"]);
 		});
 
 		test("takes the answer when the user comes back to the file", async () => {
@@ -226,10 +260,14 @@ suite("extension", () => {
 			const fuga = await preview("Fuga");
 
 			panel().send({ type: "removeStream", streamId: hoge });
-			await settle();
+			await emit({
+				streamId: hoge,
+				streamStopped: { reason: "removed", message: "", diagnostic: "" },
+			});
 			assert.deepStrictEqual(fileNames(), ["Fuga.swift"]);
 			assert.strictEqual(panel().disposed, false);
 			assert.strictEqual(host.statusBar.text, "$(eye) axe: Fuga.swift");
+			assert.strictEqual(host.statusBar.visible, true);
 
 			panel().send({ type: "removeStream", streamId: fuga });
 			await settle();
@@ -279,6 +317,23 @@ suite("extension", () => {
 			assert.deepStrictEqual(fileNames(), ["Hoge.swift"]);
 			assert.strictEqual(host.panels.length, 1);
 			assert.strictEqual(processes.length, 1);
+
+			open("Fuga");
+			(await question(/Fuga\.swift/)).answer("Add");
+			await settle();
+			assert.strictEqual(card("Fuga")?.deviceName, "iPad");
+		});
+
+		test("a card that is gone before the choice of a simulator stays gone", async () => {
+			const streamId = await preview("Hoge");
+			panel().send({ type: "changeDevice", streamId });
+			const device = await question(/device type/);
+			panel().dispose();
+			device.answer("iPad");
+			(await question(/runtime/)).answer("iOS 26");
+			await settle();
+			assert.strictEqual(host.panels.length, 1);
+			assert.strictEqual(processes.length, 1);
 		});
 	});
 
@@ -312,9 +367,18 @@ suite("extension", () => {
 				(await question(step)).answer();
 				await settle();
 				assert.strictEqual(processes.length, 0);
+				assert.strictEqual(host.panels.length, 0);
 				assert.deepStrictEqual(errors(), []);
 			});
 		}
+
+		test("showing a preview needs a file", async () => {
+			host.leaveEditor();
+			host.runCommand("axe.showPreview");
+			await settle();
+			assert.deepStrictEqual(host.questions, []);
+			assert.strictEqual(host.panels.length, 0);
+		});
 
 		test("the user learns why there are no simulators", async () => {
 			open("Hoge");

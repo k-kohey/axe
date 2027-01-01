@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { mock } from "node:test";
 import { BinaryResolver, UserActionPendingError } from "../binaryResolver";
 import { host } from "./fakeVscode";
+import { waitFor } from "./waitFor";
 
 suite("BinaryResolver", () => {
 	/** What "which axe" finds. */
@@ -76,6 +77,20 @@ suite("BinaryResolver", () => {
 
 		installed = "/usr/local/bin/axe";
 		assert.strictEqual(await resolver.resolve(), installed);
+	});
+
+	test("warns about an old axe, wherever it was found", async () => {
+		const versionCheck = {
+			queryCliVersion: async () => "1.0.0",
+			minVersion: "1.1.0",
+		};
+		for (const setting of ["/my tools/axe", undefined]) {
+			host.settings["axe.executablePath"] = setting;
+			const which = async () => "/usr/local/bin/axe";
+			await new BinaryResolver({ which, versionCheck }).resolve();
+			await settle();
+			assert.match(host.questions.pop()?.text ?? "", /1\.0\.0 is older/);
+		}
 	});
 
 	test("without an answer the caller gets an error to show", async () => {
@@ -158,8 +173,13 @@ suite("BinaryResolver", () => {
 		}
 
 		test("finds axe in the PATH first, then where install.sh puts it", async () => {
-			const byScript = install(path.join(home, ".local", "bin"));
 			process.env.PATH = "/usr/bin:/bin";
+			const missing = assert.rejects(resolver.resolve());
+			await waitFor("the question", () => host.questions.length > 0);
+			await answer(undefined);
+			await missing;
+
+			const byScript = install(path.join(home, ".local", "bin"));
 			assert.strictEqual(await resolver.resolve(), byScript);
 
 			const inPath = install(path.join(home, "other tools"));

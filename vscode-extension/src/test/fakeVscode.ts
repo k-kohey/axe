@@ -104,6 +104,12 @@ export const host = Object.assign(emptyState(), {
 		activeEditor.fire(window.activeTextEditor);
 	},
 
+	/** Moves the focus away from the editor, for example into the panel. */
+	leaveEditor(): void {
+		window.activeTextEditor = undefined;
+		activeEditor.fire(undefined);
+	},
+
 	runCommand(id: string): unknown {
 		const handler = commandHandlers.get(id);
 		if (!handler) throw new Error(`command '${id}' not found`);
