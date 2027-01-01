@@ -88,56 +88,18 @@ export class PreviewManager {
 		this.onPreviewStop = deps?.onPreviewStop;
 	}
 
-	/** Add a new preview stream. Lazily spawns the axe process on first call. */
+	/**
+	 * Add a preview stream, in place of the streams in replaced. Starts the axe process if none
+	 * runs, and keeps it otherwise.
+	 */
 	async addStream(
 		streamId: string,
-		file: string,
-		deviceType: string,
-		runtime: string,
+		info: StreamInfo,
+		replaced: Iterable<string> = [],
 	): Promise<void> {
-		if (this.streams.has(streamId)) {
-			return;
+		for (const old of replaced) {
+			this.closeStream(old);
 		}
-
-		await this.openStream(streamId, { file, deviceType, runtime });
-	}
-
-	/** Remove a preview stream. Stops the process when the last stream is removed. */
-	removeStream(streamId: string): void {
-		if (!this.streams.has(streamId)) {
-			return;
-		}
-		this.sendCommand({ streamId, removeStream: {} });
-		this.streams.delete(streamId);
-
-		if (this.streams.size === 0) {
-			this.stopPreview();
-		} else {
-			this.showLastFile();
-		}
-	}
-
-	/**
-	 * Replace all existing streams with a single new stream.
-	 * Sends RemoveStream commands for old streams and AddStream for the new one
-	 * without stopping the process (avoids unnecessary restart during auto-switch).
-	 */
-	async replaceAllStreams(
-		streamId: string,
-		file: string,
-		deviceType: string,
-		runtime: string,
-	): Promise<void> {
-		// Send RemoveStream for all existing streams.
-		for (const [sid] of this.streams) {
-			this.sendCommand({ streamId: sid, removeStream: {} });
-		}
-		this.streams.clear();
-
-		await this.openStream(streamId, { file, deviceType, runtime });
-	}
-
-	private async openStream(streamId: string, info: StreamInfo): Promise<void> {
 		this.streams.set(streamId, info);
 		try {
 			await this.ensureProcess();
@@ -151,6 +113,22 @@ export class PreviewManager {
 		}
 		this.sendCommand({ streamId, addStream: info });
 		this.showLastFile();
+	}
+
+	/** Remove a preview stream. Stops the process when the last stream is removed. */
+	removeStream(streamId: string): void {
+		this.closeStream(streamId);
+		if (this.streams.size === 0) {
+			this.stopPreview();
+		} else {
+			this.showLastFile();
+		}
+	}
+
+	private closeStream(streamId: string): void {
+		if (this.streams.delete(streamId)) {
+			this.sendCommand({ streamId, removeStream: {} });
+		}
 	}
 
 	private showLastFile(): void {
@@ -216,10 +194,6 @@ export class PreviewManager {
 
 	get isRunning(): boolean {
 		return this.process !== null;
-	}
-
-	get streamCount(): number {
-		return this.streams.size;
 	}
 
 	dispose(): void {

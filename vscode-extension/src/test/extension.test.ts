@@ -256,6 +256,26 @@ suite("extension", () => {
 			await settle();
 			assert.strictEqual(host.statusBar.text, "$(eye) axe: Hoge.swift");
 		});
+
+		test("another simulator replaces the card, not the panel", async () => {
+			const old = await preview("Hoge");
+			current().commands();
+			panel().send({ type: "changeDevice", streamId: old });
+			await pickSimulator("iPad", "iOS 26");
+			await waitFor("the new card", () => card("Hoge")?.deviceName === "iPad");
+			await settle();
+
+			const [removed, added] = current().commands();
+			assert.deepStrictEqual(removed, { streamId: old, removeStream: {} });
+			assert.deepStrictEqual(added.addStream, {
+				file: fileOf("Hoge"),
+				deviceType: "type.iPad",
+				runtime: "runtime.26",
+			});
+			assert.deepStrictEqual(fileNames(), ["Hoge.swift"]);
+			assert.strictEqual(host.panels.length, 1);
+			assert.strictEqual(processes.length, 1);
+		});
 	});
 
 	suite("commands", () => {
@@ -359,6 +379,41 @@ suite("extension", () => {
 			await emit({ protocolError: { message: "invalid command" } });
 			assert.match(host.output, /panic: oh no/);
 			assert.match(host.output, /invalid command/);
+		});
+
+		test("a failed stream starts again with its file", async () => {
+			await fail(await preview("Hoge"));
+			open("Fuga");
+			await waitFor("the card", () => card("Fuga"));
+			assert.deepStrictEqual(fileNames(), ["Fuga.swift"]);
+
+			await fail(card("Fuga")?.streamId as string);
+			open("Hoge");
+			await waitFor("the card", () => card("Hoge"));
+			assert.deepStrictEqual(fileNames(), ["Hoge.swift"]);
+		});
+
+		test("the buttons of a failed stream start it again", async () => {
+			const failed = await preview("Hoge");
+			await fail(failed);
+			current().commands();
+
+			panel().send({ type: "forceRebuild", streamId: failed });
+			await settle();
+			const again = card("Hoge")?.streamId as string;
+			const [, added] = current().commands();
+			assert.strictEqual(added?.streamId, again);
+			assert.deepStrictEqual(added.addStream, {
+				file: fileOf("Hoge"),
+				deviceType: "type.iPhone",
+				runtime: "runtime.18",
+			});
+
+			await fail(again);
+			panel().send({ type: "changeDevice", streamId: again });
+			await pickSimulator("iPad");
+			await waitFor("the new card", () => card("Hoge")?.deviceName === "iPad");
+			assert.deepStrictEqual(fileNames(), ["Hoge.swift"]);
 		});
 	});
 

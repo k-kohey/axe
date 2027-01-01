@@ -15,6 +15,12 @@ const config: AxeConfig = {
 	additionalArgs: [],
 };
 
+const infoOf = (streamId: string) => ({
+	file: `/src/${streamId}.swift`,
+	deviceType: "type",
+	runtime: "runtime",
+});
+
 function createManager(deps?: PreviewManagerDeps) {
 	const processes: FakeProcess[] = [];
 	const spawned: { command: string; args: string[] }[] = [];
@@ -53,17 +59,13 @@ function createManager(deps?: PreviewManagerDeps) {
 		},
 	);
 	const add = (streamId: string) =>
-		manager.addStream(streamId, `/src/${streamId}.swift`, "type", "runtime");
+		manager.addStream(streamId, infoOf(streamId));
 	return { manager, add, processes, spawned, seen };
 }
 
 const added = (streamId: string) => ({
 	streamId,
-	addStream: {
-		file: `/src/${streamId}.swift`,
-		deviceType: "type",
-		runtime: "runtime",
-	},
+	addStream: infoOf(streamId),
 });
 const removed = (streamId: string) => ({ streamId, removeStream: {} });
 const settle = () => new Promise((resolve) => setImmediate(resolve));
@@ -76,7 +78,6 @@ suite("PreviewManager", () => {
 		const { add, processes, spawned, seen } = createManager();
 
 		await add("a");
-		await add("b");
 		await add("b");
 
 		assert.deepStrictEqual(spawned, [
@@ -182,20 +183,23 @@ suite("PreviewManager", () => {
 		assert.deepStrictEqual(seen.stops, [undefined]);
 	});
 
-	test("replaces all streams without a new process", async () => {
+	test("replaces streams without a new process", async () => {
 		const { manager, add, processes } = createManager();
 		await add("a");
 		await add("b");
 		processes[0].commands();
 
-		await manager.replaceAllStreams("c", "/src/c.swift", "type", "runtime");
+		await manager.addStream("c", infoOf("c"), ["a"]);
+		await manager.addStream("d", infoOf("d"), ["b", "c"]);
 
 		assert.strictEqual(processes.length, 1);
 		assert.deepStrictEqual(processes[0].signals, []);
 		assert.deepStrictEqual(processes[0].commands(), [
 			removed("a"),
-			removed("b"),
 			added("c"),
+			removed("b"),
+			removed("c"),
+			added("d"),
 		]);
 	});
 
