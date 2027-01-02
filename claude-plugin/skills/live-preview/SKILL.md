@@ -89,7 +89,7 @@ Other tools work with the simulator, too: `axe view --app <name> --simulator <de
 
 ## Notes
 
-- If the View shows a spinner or an error because it loads data, start the server with `--network-rules <file.json>`. If it needs a login or other stored state, use `--stored-values <file.json>`. The skill `preview` explains the second one, the axe README both.
+- What the app gets from outside can be changed without touching its code: `axe preview serve --network-rules <file.json>` stubs, fails or proxies its requests, and `--stored-values <file.json>` fills UserDefaults and the keychain, for example with a login session. When the file with the network rules is saved, the app restarts with the new ones, so several states can be shown one after the other. The skill `preview` describes both files.
 - If the server ends at once, read its error output. Common causes: `.axerc` or `--scheme` is missing, or `axe` is not installed.
 
 ## Prerequisites
