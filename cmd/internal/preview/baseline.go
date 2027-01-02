@@ -314,10 +314,16 @@ func (l *buildLog) begin(code *baseline) *baseline {
 		paths = append(paths, dependencies...)
 	}
 	slices.Sort(paths)
-	l.running = readBaseline(slices.Compact(paths))
+	l.running = l.readCode(slices.Compact(paths))
 	l.running.compiled = true
-	l.running.listed = l.existingFiles()
 	return l.running
+}
+
+// readCode reads the given files as they are now, and which files the project has.
+func (l *buildLog) readCode(paths []string) *baseline {
+	code := readBaseline(paths)
+	code.listed = l.existingFiles()
+	return code
 }
 
 // existingFiles returns the clean paths of the Swift files of the project. Git also lists those that were deleted.

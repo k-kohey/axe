@@ -182,10 +182,52 @@ func TestCheck(t *testing.T) {
 				t.Errorf("problem after the switch = %q", problem)
 			}
 			// The app still has the edit of the first file.
-			f.write(f.hogePath, hogeSource)
+			f.write(f.hogePath, change(t, hogeSource, "Text(title)", "Text(title).opacity(0.9)"))
 			f.write(f.fugaPath, change(t, fugaSource, `Text("fuga")`, "HogeView()"))
 			if problem := f.check(3, "reload", "build", "launch"); problem != "" {
 				t.Errorf("problem after using the first file = %q", problem)
+			}
+		},
+		"an edit that is undone after a switch": func(t *testing.T, f *watchFixture) {
+			f.write(f.hogePath, faded)
+			if problem := f.check(1, "reload"); problem != "" {
+				t.Errorf("problem after the edit = %q", problem)
+			}
+			f.switchTo(f.fugaPath, "reload")
+			f.write(f.hogePath, hogeSource)
+			f.write(f.fugaPath, change(t, fugaSource, `Text("fuga")`, "HogeView()"))
+			if problem := f.check(2, "reload", "launch"); problem != "" {
+				t.Errorf("problem after using the first file = %q", problem)
+			}
+		},
+		"a file with a mistake that is deleted": func(t *testing.T, f *watchFixture) {
+			broken := filepath.Join(f.dirs.Root, "Broken.swift")
+			f.write(broken, "struct Broken {\n")
+			f.write(f.hogePath, addProperty(t, hogeSource, "n"))
+			f.fail(errBuild)
+			for number, actions := range [][]string{{"build"}, nil} {
+				if problem := f.check(int64(number+1), actions...); !strings.Contains(problem, errBuild.Error()) {
+					t.Errorf("problem %d = %q, want the error of the build", number+1, problem)
+				}
+			}
+			f.fail(nil)
+			f.remove(broken)
+			if problem := f.check(3, "build", "launch"); problem != "" {
+				t.Errorf("problem without the file = %q", problem)
+			}
+		},
+		"a file with a mistake that is deleted after a rebuild": func(t *testing.T, f *watchFixture) {
+			broken := filepath.Join(f.dirs.Root, "Broken.swift")
+			f.write(broken, "struct Broken {\n")
+			f.fail(errBuild)
+			f.expect(func() { f.rebuilds <- struct{}{} }, "build")
+			if problem := f.check(1); !strings.Contains(problem, errBuild.Error()) {
+				t.Errorf("problem = %q, want the error of the build", problem)
+			}
+			f.fail(nil)
+			f.remove(broken)
+			if problem := f.check(2, "build", "launch"); problem != "" {
+				t.Errorf("problem without the file = %q", problem)
 			}
 		},
 		"an app that is gone": func(t *testing.T, f *watchFixture) {
@@ -293,6 +335,56 @@ func TestCheck_UnknownDependencyDeleted(t *testing.T) {
 	}
 	if problem := f.check(2); problem != "" {
 		t.Errorf("problem when asked again = %q", problem)
+	}
+}
+
+// Streams share the code of the last build, but each one has its own app.
+func TestCheck_UnknownDependencyDeletedForTwoStreams(t *testing.T) {
+	t.Parallel()
+	f := newWatchFixture(t)
+	f.cache.Set(nil)
+	f.watch(true)
+	first := f.checks
+	f.newSession()
+	f.checks = make(chan int64, 1)
+	f.watch(true)
+	second := f.checks
+	f.waitUntilIdle() // otherwise, they can notice it at their start
+	f.remove(f.fugaPath)
+	for i, checks := range []chan int64{first, second} {
+		f.checks = checks
+		if problem := f.check(int64(i+1), "build", "launch"); problem != "" {
+			t.Errorf("problem of stream %d = %q", i+1, problem)
+		}
+	}
+}
+
+func TestCheck_UnknownDependencyDeletedBeforeSwitch(t *testing.T) {
+	t.Parallel()
+	f := newWatchFixture(t)
+	f.cache.Set(nil)
+	f.watch(true)
+	f.waitUntilIdle()
+	f.remove(f.fugaPath)
+	f.switchTo(f.hogePath, "reload", "build", "launch")
+	if problem := f.check(1); problem != "" {
+		t.Errorf("problem = %q", problem)
+	}
+}
+
+// The watcher does not report that the file was deleted, only the last edit before that.
+func TestCheck_UnknownDependencyDeletedAfterEdit(t *testing.T) {
+	t.Parallel()
+	f := newWatchFixture(t)
+	f.cache.Set(nil)
+	f.watch(true)
+	f.remove(f.fugaPath)
+	f.changes[0] <- watch.Change{Path: f.fugaPath, At: time.Now()}
+	for number := range int64(2) {
+		f.checks <- number + 1
+		if problem := f.answer(number + 1).GetProblem(); problem != "" {
+			t.Errorf("problem %d = %q", number+1, problem)
+		}
 	}
 }
 
@@ -513,5 +605,56 @@ func TestCheck_BuildInfoChangeOfOtherPreview(t *testing.T) {
 	f.write(f.hogePath, hogeSource)
 	if problem := f.check(4, "launch"); problem != "" {
 		t.Errorf("problem after the undo = %q", problem)
+	}
+}
+
+func TestCheck_BuildInfoBodyUndoneDuringOtherPreview(t *testing.T) {
+	t.Parallel()
+	f := newWatchFixture(t)
+	f.pc.BuildInfoPath = filepath.Join(f.dirs.Root, "build-info.json")
+	f.appBuiltNow()
+	f.watch(true)
+	f.write(f.hogePath, change(t, hogeSource, "Text(title)", "Text(title).opacity(0.5)"))
+	if problem := f.check(1, "reload"); problem != "" {
+		t.Errorf("problem after the edit = %q", problem)
+	}
+	f.switchTo(f.fugaPath, "reload")
+	f.write(f.hogePath, hogeSource)
+	f.write(f.fugaPath, change(t, fugaSource, `Text("fuga")`, "HogeView()"))
+	if problem := f.check(2, "reload", "launch"); problem != "" {
+		t.Errorf("problem after the undo = %q", problem)
+	}
+}
+
+// axe takes another way to launch the app if it cannot use the app as it is, which then ends at the attempt to build.
+func TestCheck_BuildInfoChangesOfUsedFile(t *testing.T) {
+	t.Parallel()
+	for start, prepare := range map[string]func(f *watchFixture){
+		"all members can be replaced":     func(*watchFixture) {},
+		"one member cannot be replaced":   func(f *watchFixture) { f.set(nil, f.rejectTitle) },
+		"the previewed file has no index": func(f *watchFixture) { f.cache.Set(nil) },
+	} {
+		for name, test := range map[string]struct{ before, after func(f *watchFixture) }{
+			"deleted": {func(*watchFixture) {}, func(f *watchFixture) { f.remove(f.fugaPath) }},
+			"saved after the build": {func(f *watchFixture) {
+				f.write(f.fugaPath, change(t, fugaSource, `Text("fuga")`, `Text("piyo")`))
+			}, func(*watchFixture) {}},
+		} {
+			t.Run(start+", "+name, func(t *testing.T) {
+				t.Parallel()
+				f := newWatchFixture(t)
+				f.pc.BuildInfoPath = filepath.Join(f.dirs.Root, "build-info.json")
+				f.appBuiltNow()
+				test.before(f)
+				prepare(f)
+				f.watch(false)
+				f.write(f.hogePath, change(t, hogeSource, "    HogeView()\n", "    HogeView()\n    FugaView()\n"))
+				f.check(1, "reload")
+				test.after(f)
+				if problem := f.check(2); problem != errNeedsRebuild.Error() {
+					t.Errorf("problem = %q, want %q", problem, errNeedsRebuild)
+				}
+			})
+		}
 	}
 }

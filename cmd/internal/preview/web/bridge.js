@@ -153,7 +153,8 @@
 		shown = previews.find(({ id }) => id === wanted) ?? previews[0];
 		tellPage({ type: "previews", previews: shown ? [shown] : [] });
 		for (const id of frames.keys()) {
-			if (!previews.some((preview) => preview.id === id)) frames.delete(id);
+			// A preview without a simulator starts again, and the next picture is the first one that is right.
+			if (!previews.some((p) => p.id === id && p.deviceUdid)) frames.delete(id);
 		}
 		if (shown?.id !== before && frames.has(shown?.id)) {
 			tellPage(frames.get(shown.id));

@@ -197,7 +197,7 @@ func (ws *watchState) knownFiles(target *previewTarget) []string {
 
 // readCode reads the current code of target.
 func (ws *watchState) readCode(target *previewTarget) *baseline {
-	return readBaseline(ws.knownFiles(target))
+	return ws.builds.readCode(ws.knownFiles(target))
 }
 
 // outdated reports whether the app shows other code of the file at path than it has now.
@@ -266,6 +266,7 @@ func (ws *watchState) noticeChanges(files []string) bool {
 	for _, path := range ws.built.deleted() {
 		if !slices.Contains(known, path) {
 			ws.built.content(path)
+			ws.seen.set(path, nil) // it may have been read after that, but nothing has been tried
 			found = true
 		}
 	}
@@ -280,6 +281,9 @@ func (ws *watchState) changedSinceSeen(path string) bool {
 // watcher drops events while the loop is busy.
 func (ws *watchState) missedChanges() []string {
 	code := ws.readCode(ws.target) // before the comparison, or an edit in between would pass for shown
+	if ws.target.depGraph == nil {
+		ws.noticeChanges(nil) // code no longer has the files that were deleted
+	}
 	if ws.upToDate() {
 		if !ws.failedUnedited {
 			ws.seen = code
@@ -295,9 +299,12 @@ func (ws *watchState) changesSinceTry() []string {
 }
 
 // changedSinceTry reports whether files that the preview depends on, or any of the given ones, have changed
-// since the loop last tried to show them, so that another try can have a better result.
+// since the loop last tried to show them, or others were deleted, so that another try can have a better result.
 func (ws *watchState) changedSinceTry(files []string) bool {
-	return len(ws.changesSinceTry()) > 0 || slices.ContainsFunc(files, func(path string) bool {
+	if len(ws.changesSinceTry()) > 0 || slices.ContainsFunc(ws.seen.deleted(), ws.changedSinceSeen) {
+		return true
+	}
+	return slices.ContainsFunc(files, func(path string) bool {
 		path = filepath.Clean(path)
 		return !modTime(path).Before(ws.seen.start) && ws.changedSinceSeen(path)
 	})
@@ -593,9 +600,19 @@ func (ws *watchState) mayUseOtherFiles() bool {
 	})
 }
 
-// undoneElsewhere returns the paths of those files in unbuilt that are no sources of the preview, and whose
-// code is that of the app again.
-func (ws *watchState) undoneElsewhere() []string {
+// noticeUndone looks for files that the preview may use although they are no sources of it, and whose code is that of
+// the app again. The app has to restart for those that thunks have replaced. It returns whether there are any.
+func (ws *watchState) noticeUndone(flagsModule string) bool {
+	if !ws.mayUseOtherFiles() {
+		return false
+	}
+	found := false
+	for _, path := range ws.replacedElsewhere() {
+		if _, lacks := ws.unbuilt[path]; !lacks && ws.built.matches(path, readSource(path)) {
+			delete(ws.shown, path)
+			ws.mustRestart, found = true, true
+		}
+	}
 	sources := ws.sources(ws.target)
 	var paths []string
 	for path, original := range ws.unbuilt {
@@ -603,7 +620,9 @@ func (ws *watchState) undoneElsewhere() []string {
 			paths = append(paths, path)
 		}
 	}
-	return paths
+	before := len(ws.unbuilt)
+	ws.acceptUnbuiltCode(paths, readBaseline(paths), flagsModule)
+	return found || len(ws.unbuilt) < before
 }
 
 // lacksUnbuiltCode reports whether the app lacks code that the preview uses or may use, and that only a build can
@@ -618,12 +637,12 @@ func (ws *watchState) lacksUnbuiltCode() bool {
 	})
 }
 
-// replacedElsewhere reports whether thunks for an earlier preview have replaced code of files that are no sources of
-// this one, and that the app shows other code of than they have now.
-func (ws *watchState) replacedElsewhere() bool {
+// replacedElsewhere returns the paths of files that are no sources of the preview, that thunks for an earlier one have
+// replaced, and that the app shows other code of than they have now.
+func (ws *watchState) replacedElsewhere() []string {
 	sources := ws.sources(ws.target)
-	return slices.ContainsFunc(slices.Collect(maps.Keys(ws.shown)), func(path string) bool {
-		return !slices.Contains(sources, path) && ws.outdated(path)
+	return slices.DeleteFunc(slices.Collect(maps.Keys(ws.shown)), func(path string) bool {
+		return slices.Contains(sources, path) || !ws.outdated(path)
 	})
 }
 

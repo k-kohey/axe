@@ -871,6 +871,17 @@ suite("bridge.js", () => {
 		assert.ok(named.page.isLive, "its picture came before");
 	});
 
+	test("does not show the old picture of a preview that starts again", async () => {
+		const other = { ...hoge, id: "2", file: piyo };
+		const { page, show, frame } = await openHoge();
+		show(hoge, other);
+		frame("2");
+		const starting = { ...other, deviceUdid: "", phase: "running" };
+		show(hoge, starting);
+		show(starting); // the first one was closed
+		assert.ok(!page.isLive);
+	});
+
 	test("touches and buttons reach axe in order", async () => {
 		const { page, commands, settle } = await openHoge();
 		page.touch();
