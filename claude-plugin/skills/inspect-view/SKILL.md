@@ -1,7 +1,7 @@
 ---
 name: inspect-view
 description: Inspect the view hierarchy of a running simulator app using axe view. Use when debugging layout issues, investigating view structure, or diagnosing UI problems in a running app.
-argument-hint: [--app <name>] [0xADDRESS] [--frontmost] [--depth N]
+argument-hint: '[--app <name>] [0xADDRESS] [--frontmost] [--depth N]'
 allowed-tools: Bash(axe *), Read, Grep
 ---
 
