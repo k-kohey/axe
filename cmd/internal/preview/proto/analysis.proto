@@ -47,18 +47,29 @@ enum MemberSourceKind {
   MEMBER_SOURCE_KIND_UNKNOWN = 0;
   MEMBER_SOURCE_KIND_PROPERTY = 1;
   MEMBER_SOURCE_KIND_METHOD = 2;
+  MEMBER_SOURCE_KIND_SUBSCRIPT = 3;
 }
 
+// Code between the braces of a member or of one of its accessors.
+message MemberBody {
+  // What precedes the brace of an explicit accessor (e.g. "nonmutating set(value)").
+  // Empty for the body of the member itself.
+  string accessor = 1;
+  int32 line = 2;
+  string source = 3;
+  int32 end_line = 4;  // of the closing brace
+}
+
+// A member of a type, or a function or variable at the top level of the file.
 message MemberSource {
-  string type_name = 1;
+  reserved 8, 9;  // replaced by bodies
+  string type_name = 1;  // empty at the top level
   int32 line = 2;
   MemberSourceKind kind = 3;
   string name = 4;
   string type_expr = 5;
   string signature = 6;
   string selector = 7;
-  int32 body_line = 8;
-  string source = 9;
   // Attributes and modifiers a replacement must repeat to match the declaration
   // (e.g. "@available(iOS 18, *) mutating").
   string modifiers = 10;
@@ -68,8 +79,11 @@ message MemberSource {
   // Generic requirements of the enclosing extensions, without the "where" keyword
   // (e.g. "Content == Text").
   string context_requirements = 12;
-  // A thunk cannot replace this member. Its code is part of the skeleton and source is empty.
+  // A thunk cannot replace this member. Its code is part of the skeleton and bodies is empty.
   bool unreplaceable = 13;
+  // That of the member, or those of its accessors.
+  repeated MemberBody bodies = 14;
+  bool is_static = 15;  // static or class
 }
 
 message ParseResult {
@@ -98,6 +112,8 @@ enum MemberKind {
   MEMBER_KIND_STATIC_PROPERTY = 3;
   MEMBER_KIND_STATIC_METHOD = 4;
   MEMBER_KIND_CONSTRUCTOR = 5;
+  MEMBER_KIND_FUNCTION = 6;  // at the top level of a file
+  MEMBER_KIND_VARIABLE = 7;  // at the top level of a file
 }
 
 message IndexMemberInfo {
@@ -131,6 +147,7 @@ message IndexFileData {
   // types from outside of the project, and those that declare what this file uses in an extension,
   // whatever it extends, or at the top level.
   repeated string related_files = 6;
+  repeated IndexMemberInfo globals = 7;  // functions and variables at the top level
 }
 
 message IndexStoreResult {

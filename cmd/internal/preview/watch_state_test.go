@@ -1297,11 +1297,27 @@ struct PiyoView: View {
     #endif
 }
 `
-	f := newWatchFixture(t)
-	piyo := f.addView("PiyoView", source, property("name", 4), property("body", 10))
-	f.refer(f.hogePath, "PiyoView")
-	edit, _ := f.watch(true)
-	edit(piyo, change(t, change(t, source, `"name"`, "\n\"name\""), `"b"`, `"c"`), "build", "launch")
+	movedDown := change(t, source, `"name"`, "\n\"name\"")
+	for name, edits := range map[string][]string{
+		"changed":        {change(t, movedDown, `"b"`, `"c"`)},
+		"changed later":  {movedDown, change(t, movedDown, `"b"`, `"c"`)},
+		"never replaced": {movedDown, change(t, movedDown, `"name"`, `"b"`)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newWatchFixture(t)
+			piyo := f.addView("PiyoView", source, property("name", 4), property("body", 10))
+			f.refer(f.hogePath, "PiyoView")
+			edit, _ := f.watch(true)
+			for _, edited := range edits {
+				if strings.Contains(edited, `"c"`) {
+					edit(piyo, edited, "build", "launch")
+				} else {
+					edit(piyo, edited, "reload")
+				}
+			}
+		})
+	}
 }
 
 // Without the Index Store, every file may be a dependency.

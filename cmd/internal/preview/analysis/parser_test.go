@@ -66,25 +66,26 @@ extension HogeView where Self: Sendable {
 	if err != nil {
 		t.Fatal(err)
 	}
+	const property, method = pb.MemberSourceKind_MEMBER_SOURCE_KIND_PROPERTY, pb.MemberSourceKind_MEMBER_SOURCE_KIND_METHOD
 	available := "@available(iOS 18, *)"
 	// The compiler takes @ViewBuilder from the property that is replaced.
 	want := FileThunkData{
 		FileName: "HogeView.swift", AbsPath: path, Imports: []string{"import HogeKit"}, ModuleName: "Hoge",
 		Types: []TypeInfo{{
 			Name: "HogeView", Kind: "struct", AccessLevel: "internal", InheritedTypes: []string{"Sendable", "View"},
-			Properties: []PropertyInfo{{
-				Name: "body", TypeExpr: "some View", BodyLine: 11, Source: "        Text(title)\n            .bold()",
-				Replacement: Replacement{Member: 0, Line: 10, Modifiers: "@available(iOS 19, *)", Context: ExtensionContext{Attributes: available}},
-			}},
-			Methods: []MethodInfo{
+			Members: []Member{
 				{
-					Name: "rename", Selector: "rename(_:to:)", Signature: "(\n        _ old: String,\n        to new: String\n    ) -> Bool",
-					BodyLine: 19, Source: "        true",
-					Replacement: Replacement{Member: 1, Line: 15, Modifiers: "mutating", Context: ExtensionContext{Attributes: available}},
+					Position: 2, Line: 10, Kind: property, Name: "body", Selector: "body", Modifiers: "@available(iOS 19, *)", Signature: ": some View",
+					Bodies: []Body{{Line: 11, EndLine: 13, Source: "        Text(title)\n            .bold()"}}, Context: ExtensionContext{Attributes: available},
 				},
 				{
-					Name: "old", Selector: "old()", Signature: "()", BodyLine: 24,
-					Replacement: Replacement{Member: 2, Line: 24, Context: ExtensionContext{Requirements: "Self: Sendable"}},
+					Position: 3, Line: 15, Kind: method, Name: "rename", Selector: "rename(_:to:)", Modifiers: "mutating",
+					Signature: "(\n        _ old: String,\n        to new: String\n    ) -> Bool",
+					Bodies:    []Body{{Line: 19, EndLine: 20, Source: "        true"}}, Context: ExtensionContext{Attributes: available},
+				},
+				{
+					Position: 4, Line: 24, Kind: method, Name: "old", Selector: "old()", Signature: "()",
+					Bodies: []Body{{Line: 24, EndLine: 24}}, Context: ExtensionContext{Requirements: "Self: Sendable"},
 				},
 			},
 		}},

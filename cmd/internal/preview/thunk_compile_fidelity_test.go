@@ -187,10 +187,7 @@ func TestThunkRepeatsDeclarations(t *testing.T) {
 func memberNames(file analysis.FileThunkData) []string {
 	var names []string
 	for _, typ := range file.Types {
-		for _, p := range typ.Properties {
-			names = append(names, p.Name)
-		}
-		for _, m := range typ.Methods {
+		for _, m := range typ.Members {
 			names = append(names, m.Name)
 		}
 	}
@@ -426,6 +423,330 @@ func TestThunkUsesLanguageFeaturesOfModule(t *testing.T) {
 				t.Errorf("effective replacements = %q, want %q\nmodule: %q", got, tt.want, module)
 			}
 		})
+	}
+}
+
+// memberKindsFixture has every kind of member that a thunk can replace, in the forms in which Swift
+// code uses them. The code of each one contains a marker.
+const memberKindsFixture = `import SwiftUI
+
+struct HogeView: View {
+    var body: some View { Text("MARK") }
+
+    // accessors
+    @State private var stored = 1
+    var next: Int {
+        get { print("MARK"); return stored + 1 }
+        nonmutating set(value) { stored = value; print("MARK") }
+    }
+    static var shared: Int {
+        set { print("MARK", newValue) }
+        get { print("MARK"); return 1 }
+    }
+    var remote: Int { get async throws { print("MARK"); return 1 } }
+    @ViewBuilder var built: some View { get { if stored > 1 { Text("MARK") } } }
+
+    // generic methods
+    func show<Content: View>(@ViewBuilder _ content: () -> Content) -> some View { VStack { content(); Text("MARK") } }
+    func show<Content>(_ content: Content, with other: some View) -> Int where Content: View { print("MARK"); return 1 }
+    func each<each Item: View>(_ item: repeat each Item) { print("MARK") }
+    func attempt<E: Error>(_ run: () throws(E) -> Void) throws(E) { print("MARK"); try run() }
+
+    // static members
+    static func make() -> HogeView { print("MARK"); return HogeView() }
+    func make() -> Int { print("MARK"); return 1 }
+    @ViewBuilder static func row(_ isLong: Bool) -> some View { if isLong { Text("MARK") } }
+    @available(iOS 18, *) @MainActor static var title: String { "MARK" }
+
+    // subscripts
+    subscript(index: Int) -> String { "MARK" }
+    subscript(index: String) -> String { "MARK" }
+    subscript(key key: Int) -> Int {
+        get { print("MARK"); return 1 }
+        nonmutating set { print("MARK", newValue) }
+    }
+    subscript<K: Hashable>(_ key: K, default value: @autoclosure () -> Int) -> Int { print("MARK"); return value() }
+    subscript<K>(` + "`in`" + ` key: K) -> Int where K: Comparable { print("MARK"); return 1 }
+    static subscript(index: Int) -> String { "MARK" }
+}
+
+class Base {
+    class func name() -> String { "MARK" }
+    class var size: Int { print("MARK"); return 1 }
+    var value: Int {
+        get { print("MARK"); return 1 }
+        set { print("MARK") }
+    }
+    subscript(index: Int) -> Int { print("MARK"); return 1 }
+    static func == (a: Base, b: Base) -> Bool { true }
+}
+final class Derived: Base {
+    override class func name() -> String { super.name() + "MARK" }
+    override static var size: Int { print("MARK"); return super.size }
+    override var value: Int {
+        get { print("MARK"); return super.value }
+        set { print("MARK"); super.value = newValue }
+    }
+    override subscript(index: Int) -> Int { print("MARK"); return 1 }
+}
+
+struct HogeStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View { configuration.label.help("MARK") }
+}
+extension ButtonStyle where Self == HogeStyle {
+    static var hoge: HogeStyle { print("MARK"); return HogeStyle() }
+    static func hoge(_ size: Int) -> HogeStyle { print("MARK"); return HogeStyle() }
+}
+
+private struct HogeKey: EnvironmentKey { static let defaultValue = 1 }
+extension EnvironmentValues {
+    var hoge: Int {
+        get { print("MARK"); return self[HogeKey.self] }
+        set { self[HogeKey.self] = newValue; print("MARK") }
+    }
+}
+
+protocol Named {}
+extension Named {
+    static var kind: String { "MARK" }
+    static func describe<T>(_ value: T) -> String { "MARK" }
+}
+enum Kind<T> {
+    static var count: Int { print("MARK"); return 1 }
+    static func describe(_ value: T) -> String { "MARK" }
+}
+actor Store {
+    static func name() -> String { "MARK" }
+    subscript(index: Int) -> Int { print("MARK"); return 1 }
+}
+
+// the top level
+func label() -> String { "MARK" }
+func label(_ value: Int) -> String { "MARK" }
+private func label<T>(_ value: T) -> Int { print("MARK"); return 1 }
+func load() async throws -> Int { print("MARK"); return 1 }
+@MainActor fileprivate func update(_ value: inout Int) { print("MARK") }
+@ViewBuilder func row(_ isLong: Bool) -> some View {
+    Text("MARK")
+    if isLong { Text("a") }
+}
+@available(iOS 18, *) var titleOfNewSystem: String { "MARK" }
+var counter: Int {
+    get { print("MARK"); return 1 }
+    set { print("MARK") }
+}
+`
+
+// swiftc can drop a replacement without a word, so it is not enough that the thunk compiles.
+func TestThunkReplacesEveryKindOfMember(t *testing.T) {
+	t.Parallel()
+	for _, version := range []string{"5", "6"} {
+		t.Run("swift "+version, func(t *testing.T) {
+			t.Parallel()
+			object := filepath.Join(t.TempDir(), "module.o")
+			job, path := buildEditableFixture(t, memberKindsFixture+fixturePreview, "-swift-version", version, "-c", "-o", object)
+			job.bs.SwiftVersion = version
+			writeFixtureFile(t, filepath.Dir(path), filepath.Base(path), strings.ReplaceAll(memberKindsFixture, "MARK", "edited")+fixturePreview)
+			analysis.ResetCache()
+			target, err := job.resolveTarget(t.Context(), 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			edited := 0
+			for _, typ := range target.files[0].Types {
+				for _, m := range typ.Members {
+					for _, b := range m.Bodies {
+						edited += strings.Count(b.Source, "edited")
+					}
+				}
+			}
+			bodies := strings.Count(memberKindsFixture, "MARK")
+			if edited != bodies {
+				t.Errorf("%d bodies are in the thunk, want all %d", edited, bodies)
+			}
+
+			dylib, err := job.compile(t.Context(), target.files)
+			if err != nil {
+				t.Fatal(err)
+			}
+			module, got := replacementKeys(t, object), replacementKeys(t, "-u", dylib)
+			for _, key := range got {
+				if !slices.Contains(module, key) {
+					t.Errorf("the module does not define %s", key)
+				}
+			}
+			if len(got) != bodies {
+				t.Errorf("%d bodies are replaced, want %d:\n%s", len(got), bodies, strings.Join(got, "\n"))
+			}
+		})
+	}
+}
+
+// The compiler rejects some members only in a thunk, and swiftc drops the replacements of others
+// without a word. Whatever a file contains, every member must either be replaced or be left out.
+func TestThunkLeavesOutWhatItCannotReplace(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name, source string
+		want         []string // members that are replaced besides HogeView.body, by name and line
+		objc         int      // number of their bodies that the Objective-C runtime replaces, without a symbol
+	}{
+		{name: "overloads that differ in generic constraints", source: `
+struct Twins<T> {
+    func describe<V: View>(_ value: V) -> Int { 1 }
+    func describe<V: StringProtocol>(_ value: V) -> Int { 2 }
+    func label(_ value: some View) -> Int { 1 }
+    func label(_ value: some StringProtocol) -> Int { 2 }
+    func other<V: View>(_ value: V) -> Int { 1 }
+    func other<V: StringProtocol>(_ value: V) -> String { "" }
+}
+extension Twins where T == Int {
+    var count: Int { 1 }
+    static var size: Int { 1 }
+    var other: Int { 1 }
+}
+extension Twins where T == String {
+    var count: Int { 2 }
+    static var size: Int { 2 }
+    var other: String { "" }
+}
+extension Sequence where Element: Hashable {
+    static func uniqued() -> Int { 1 }
+    func uniqued<V>(_ value: V) -> Int { 1 }
+}
+extension Sequence where Element: Equatable {
+    static func uniqued() -> Int { 2 }
+    func uniqued<V>(_ value: V) -> Int { 2 }
+}
+`, want: []string{"Twins.other(_:):9", "Twins.other(_:):10", "Twins.other:15", "Twins.other:20"}},
+		{name: "overloads that differ in classes", source: `
+enum Styler {
+    static func style(_ view: UILabel) {}
+    static func style(_ view: UIButton) {}
+    static func path(_ path: KeyPath<HogeView, Int>) {}
+    static func path(_ path: KeyPath<HogeView, String>) {}
+    static func make() -> UILabel { UILabel() }
+    static func make() -> UIButton { UIButton() }
+    static func size(_ size: Int) {}
+    static func size(_ size: String) {}
+    subscript(view: UILabel) -> Int { 1 }
+    subscript(view: UIButton) -> Int { 1 }
+}
+func style(_ view: UILabel) {}
+func style(_ view: UIButton) {}
+`, want: []string{"Styler.size(_:):11", "Styler.size(_:):12", "Styler.subscript(_:):13", "Styler.subscript(_:):14"}},
+		{name: "names of the standard library", source: `
+func print(_ items: Any..., separator: String = " ", terminator: String = "\n") {}
+func max<T: Comparable>(_ a: T, _ b: T) -> T { a }
+func hoge() -> Int { 1 }
+`, want: []string{"hoge():6"}},
+		{name: "names in the enclosing type", source: `
+struct TabBar: View {
+    enum Tab: String {
+        case home
+        static var initial: Tab { .home }
+        static var other: Self { .home }
+        var title: String { rawValue }
+        var color: TabBar.Tab { self }
+    }
+    struct Row: View {
+        var body: some View { Text(Tab.home.title) }
+        static var spacing: Int { defaultSpacing }
+        var size: Size { 1 }
+    }
+    typealias Size = Int
+    static let defaultSpacing = 1
+    var body: some View { Text(Tab.initial.title) }
+}
+`, want: []string{"TabBar.Tab.other:8", "TabBar.Tab.title:9", "TabBar.Tab.color:10", "TabBar.body:19"}},
+		{name: "opaque types in other types", source: `
+struct Mark: ViewModifier { func body(content: Content) -> some View { content } }
+struct Opaque {
+    static var group: Group<some View> { Group { Text("a") } }
+    var group: Group<some View> { Group { Text("a") } }
+    var modified: ModifiedContent<Text, some ViewModifier> { Text("a").modifier(Mark()) }
+    var list: [some View] { [Text("a")] }
+    var item: ToolbarItem<Void, some View> { ToolbarItem { Text("a") } }
+    static func makeItem() -> ToolbarItem<Void, some View> { ToolbarItem { Text("a") } }
+    func makeList() -> [some View] { [Text("a")] }
+    subscript(index: Int) -> [some View] { [Text("a")] }
+    subscript<T: View>(view: T) -> some View { view }
+    subscript(text: String) -> some View { Text("a") }
+    var pair: (some View, Int) { (Text("a"), 1) }
+    var optional: (some View)? { Optional(Text("a")) }
+    var shape: some Shape { Circle() }
+    static var shape: some Shape { Circle() }
+    static func makeShape() -> some Shape { Circle() }
+    func shape<T>(_ value: T) -> some Shape { Circle() }
+    static func makeView() -> some View { Text("a") }
+}
+var group: Group<some View> { Group { Text("a") } }
+func makeShape() -> some Shape { Circle() }
+`, want: []string{"Mark.body(content:):4", "Opaque.subscript(_:):15", "Opaque.pair:16", "Opaque.optional:17", "Opaque.shape:18", "Opaque.makeView():22"}},
+		{name: "requirements of a protocol", source: `
+protocol Titled {
+    var title: String { get }
+    static var kind: String { get }
+    func describe<Item>(_ item: Item) -> Int
+}
+extension Titled where Self: RawRepresentable, RawValue == String {
+    var title: String { rawValue }
+    static var kind: String { "a" }
+}
+extension Titled {
+    func describe<T>(_ value: T) -> Int { 1 }
+}
+`, want: []string{"Titled.title:10", "Titled.kind:11", "Titled.describe(_:):14"}},
+		{name: "overrides in the same file", source: `
+class Cell: UITableViewCell {
+    override var isHighlighted: Bool { get { super.isHighlighted } set { super.isHighlighted = newValue } }
+}
+class SubCell: Cell {
+    override var isHighlighted: Bool { get { super.isHighlighted } set { super.isHighlighted = newValue } }
+    func innocent() -> Int { 1 }
+}
+class Model: NSManagedObject {
+    @nonobjc class func fetchRequest() -> NSFetchRequest<Model> { NSFetchRequest(entityName: "Model") }
+}
+`, want: []string{"Cell.isHighlighted:5", "SubCell.innocent():9"}, objc: 2},
+	}
+	for _, tt := range tests {
+		for _, version := range []string{"5", "6"} {
+			t.Run(tt.name+" in swift "+version, func(t *testing.T) {
+				t.Parallel()
+				object := filepath.Join(t.TempDir(), "module.o")
+				source := "import SwiftUI\nimport CoreData\nstruct HogeView: View { var body: some View { Text(\"a\") } }" + tt.source
+				job, _ := buildEditableFixture(t, source+fixturePreview, "-swift-version", version, "-c", "-o", object)
+				job.bs.SwiftVersion = version
+				target, err := job.resolveTarget(t.Context(), 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				dylib, kept, err := job.compileExcludingFailures(t.Context(), target.files)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				var got []string
+				bodies := 0
+				for _, typ := range kept[0].Types {
+					for _, m := range typ.Members {
+						got = append(got, fmt.Sprintf("%s:%d", typ.FullName(m), m.Line))
+						bodies += len(m.Bodies)
+					}
+				}
+				if want := append([]string{"HogeView.body:3"}, tt.want...); !slices.Equal(got, want) {
+					t.Errorf("replaced members = %q, want %q", got, want)
+				}
+				module, replaced := replacementKeys(t, object), replacementKeys(t, "-u", dylib)
+				replaced = slices.DeleteFunc(replaced, func(key string) bool { return !slices.Contains(module, key) })
+				if len(replaced)+tt.objc != bodies {
+					t.Errorf("%d of %d replacements are effective: %q", len(replaced), bodies, replaced)
+				}
+			})
+		}
 	}
 }
 

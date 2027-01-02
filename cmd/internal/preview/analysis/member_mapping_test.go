@@ -11,7 +11,8 @@ import (
 )
 
 // indexedMember is a member in the Index Store. Names with parentheses are methods, and those
-// with " =" are stored properties.
+// with " =" are stored properties. "static " in front of the name makes it a static member. Without
+// a type, it is a function or variable at the top level.
 type indexedMember struct {
 	typeName, name string
 	line           int32
@@ -19,30 +20,55 @@ type indexedMember struct {
 
 // indexOf returns a cache in which the file at path has the given members.
 func indexOf(path string, members ...indexedMember) *IndexStoreCache {
+	data := &pb.IndexFileData{FilePath: path, ModuleName: "Hoge"}
 	types := make(map[string]*pb.IndexTypeInfo)
 	for _, m := range members {
+		name, static := strings.CutPrefix(m.name, "static ")
+		name, stored := strings.CutSuffix(name, " =")
+		isFunction := strings.Contains(name, "(") && !strings.HasPrefix(name, "subscript(")
+		info := &pb.IndexMemberInfo{Name: name, Line: m.line, IsComputed: !isFunction && !stored}
+		switch {
+		case m.typeName == "" && isFunction:
+			info.Kind = pb.MemberKind_MEMBER_KIND_FUNCTION
+		case m.typeName == "":
+			info.Kind = pb.MemberKind_MEMBER_KIND_VARIABLE
+		case static && isFunction:
+			info.Kind = pb.MemberKind_MEMBER_KIND_STATIC_METHOD
+		case static:
+			info.Kind = pb.MemberKind_MEMBER_KIND_STATIC_PROPERTY
+		case isFunction:
+			info.Kind = pb.MemberKind_MEMBER_KIND_INSTANCE_METHOD
+		default:
+			info.Kind = pb.MemberKind_MEMBER_KIND_INSTANCE_PROPERTY
+		}
+		if m.typeName == "" {
+			data.Globals = append(data.Globals, info)
+			continue
+		}
 		if types[m.typeName] == nil {
 			types[m.typeName] = &pb.IndexTypeInfo{Name: m.typeName, Kind: pb.TypeKind_TYPE_KIND_STRUCT}
-		}
-		info := &pb.IndexMemberInfo{Name: m.name, Kind: pb.MemberKind_MEMBER_KIND_INSTANCE_METHOD, Line: m.line}
-		if name, stored := strings.CutSuffix(m.name, " ="); !strings.Contains(m.name, "(") {
-			info.Name, info.Kind, info.IsComputed = name, pb.MemberKind_MEMBER_KIND_INSTANCE_PROPERTY, !stored
+			data.Types = append(data.Types, types[m.typeName])
 		}
 		types[m.typeName].Members = append(types[m.typeName].Members, info)
 	}
-	data := &pb.IndexFileData{FilePath: path, ModuleName: "Hoge", Types: slices.Collect(maps.Values(types))}
 	return NewIndexStoreCache(map[string]*pb.IndexFileData{path: data}, nil)
 }
 
-// memberBodies returns "Type.member = body" for every member, in source order.
+// memberBodies returns "Type.member = body" for every member, in source order. Bodies of accessors
+// follow their name, as in "Type.member = get 1, set 2".
 func memberBodies(types []TypeInfo) []string {
 	byPosition := make(map[int]string)
 	for _, t := range types {
-		for _, p := range t.Properties {
-			byPosition[p.Member] = t.Name + "." + p.Name + " = " + p.Source
-		}
-		for _, m := range t.Methods {
-			byPosition[m.Member] = t.Name + "." + m.Selector + " = " + m.Source
+		for _, m := range t.Members {
+			var bodies []string
+			for _, b := range m.Bodies {
+				bodies = append(bodies, strings.TrimPrefix(b.Accessor+" "+b.Source, " "))
+			}
+			text := t.FullName(m) + " = " + strings.Join(bodies, ", ")
+			if m.Static {
+				text = "static " + text
+			}
+			byPosition[m.Position] = text
 		}
 	}
 	var bodies []string
@@ -166,9 +192,47 @@ func TestDependencyFile_FindsMembersOfLastBuild(t *testing.T) {
 		},
 		{
 			name:   "members that a thunk cannot replace",
-			source: "struct A {\nvar a: Int { get { 1 } }\n}\nprotocol P {\nvar b: Int { get }\n}\nextension P {\nvar b: Int { 2 }\n}\n",
+			source: "struct A {\nvar a: Int { _read { yield 1 } }\n}\nprotocol P {\nvar b: Int { get }\n}\nextension P {\nvar b: Int { 2 }\n}\n",
 			index:  []indexedMember{{"A", "a", 1}, {"P", "b", 4}, {"P", "b", 7}},
 			want:   []string{"P.b = 2"},
+		},
+		{
+			name:   "static and instance members with the same name",
+			source: "struct A {\n\nstatic var a: Int { 1 }\nvar a: Int { 2 }\nstatic func b() {3}\nfunc b() {4}\n}\n",
+			index:  []indexedMember{{"A", "a", 3}, {"A", "static a", 2}, {"A", "static b()", 4}, {"A", "b()", 5}},
+			want:   []string{"static A.a = 1", "A.a = 2", "static A.b() = 3", "A.b() = 4"},
+		},
+		{
+			name:   "static member that is not built yet",
+			source: "struct A {\nstatic var a: Int { 1 }\nvar a: Int { 2 }\n}\n",
+			index:  []indexedMember{{"A", "a", 2}},
+			want:   []string{"A.a = 2"},
+		},
+		{
+			// The Index Store does not tell that a subscript is static.
+			name:   "subscripts",
+			source: "struct A {\n\nsubscript(a: Int) -> Int { 1 }\nstatic subscript(b b: Int) -> Int { 2 }\nvar `subscript`: Int { 3 }\n}\n",
+			index:  []indexedMember{{"A", "subscript(_:)", 2}, {"A", "subscript(b:)", 3}, {"A", "subscript", 4}},
+			want:   []string{"A.subscript(_:) = 1", "static A.subscript(b:) = 2", "A.`subscript` = 3"},
+		},
+		{
+			name:   "accessors",
+			source: "struct A {\nvar a: Int { get { 1 } set(b) { 2 } }\nsubscript(a: Int) -> Int { get { 3 } nonmutating set { 4 } }\n}\n",
+			index:  []indexedMember{{"A", "a", 1}, {"A", "subscript(_:)", 2}},
+			want:   []string{"A.a = get 1, set(b) 2", "A.subscript(_:) = get 3, nonmutating set 4"},
+		},
+		{
+			name:   "top level",
+			source: "\nfunc a() -> Int { 1 }\nvar b: Int { 2 }\nlet c = 3\nstruct A {\nfunc a() -> Int { 4 }\n}\n",
+			index:  []indexedMember{{"", "a()", 1}, {"", "b", 2}, {"", "c =", 3}, {"A", "a()", 5}},
+			want:   []string{"a() = 1", "b = 2", "A.a() = 4"},
+		},
+		{
+			// Only the type of an extension can have another name in the index.
+			name:      "function at the top level that is not built yet",
+			source:    "\nfunc a() -> Int { 1 }\nextension [Int] {\nfunc a() -> Int { 2 }\n}\n",
+			index:     []indexedMember{{"Array", "a()", 2}},
+			ambiguous: []string{"[Int].a() = 2"},
 		},
 	}
 	for _, tt := range tests {
@@ -196,16 +260,29 @@ func TestDependencyFile_ForeignFlags(t *testing.T) {
 		"var a: Int { 1 }\n" +
 		"var b: Int {\n#if HOGE\n1\n#else\n2\n#endif\n}\n" +
 		"var c: () async -> Void { {} }\n" +
+		"var d: Int { get { 1 } set {\n#if HOGE\n#endif\n} }\n" +
+		"subscript(e: Int) -> Int { 1 }\n" +
+		"subscript(f f: Int) -> () async -> Void { {} }\n" +
+		"subscript(g g: () async -> Void) -> Int { 1 }\n" +
+		"var h: Int { get async { 1 } }\n" +
+		"func i() async -> Int { 1 }\n" +
 		"}\n"
 	path := writeTemp(t, t.TempDir(), "Hoge.swift", source)
-	index := indexOf(path, indexedMember{"A", "a", 2}, indexedMember{"A", "b", 3}, indexedMember{"A", "c", 10})
-	for module, want := range map[string]int{"Hoge": 3, "": 3, "App": 1} {
+	index := indexOf(path, indexedMember{"A", "a", 2}, indexedMember{"A", "b", 3}, indexedMember{"A", "c", 10},
+		indexedMember{"A", "d", 11}, indexedMember{"A", "subscript(_:)", 15}, indexedMember{"A", "subscript(f:)", 16},
+		indexedMember{"A", "subscript(g:)", 17}, indexedMember{"A", "h", 18}, indexedMember{"A", "i()", 19})
+	all := []string{"a", "b", "c", "d", "subscript(_:)", "subscript(f:)", "subscript(g:)", "h", "i()"}
+	for module, want := range map[string][]string{"Hoge": all, "": all, "App": {"a", "subscript(_:)", "h", "i()"}} {
 		file, err := DependencyFile(path, index, module)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := len(file.Members()); got != want {
-			t.Errorf("replaced members with the flags of module %q = %d, want %d", module, got, want)
+		var got []string
+		for _, m := range file.Types[0].Members {
+			got = append(got, m.Selector)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("replaced members with the flags of module %q = %q, want %q", module, got, want)
 		}
 	}
 }
@@ -227,7 +304,10 @@ func TestFileThunkData_Update(t *testing.T) {
 		{name: "removed member", old: "func b() -> Int { 2 }\n", new: ""},
 		{name: "renamed type", old: "struct A", new: "struct B"},
 		{name: "new selector", old: "func b()", new: "func b(c: Int)"},
-		{name: "body that a thunk cannot contain", old: "{ 1 }", new: "{ get { 1 } }"},
+		{name: "member that became static", old: "var a", new: "static var a"},
+		{name: "method that became a property", old: "func b() -> Int", new: "var b: Int"},
+		{name: "explicit accessor", old: "{ 1 }", new: "{ get { 3 } }", want: []string{"A.a = get 3", "A.b() = 2"}},
+		{name: "accessor that a thunk cannot contain", old: "{ 1 }", new: "{ _read { yield 1 } }"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -285,18 +365,19 @@ func TestFileThunkData_Update_Imports(t *testing.T) {
 
 func TestFileThunkData_Restrict(t *testing.T) {
 	t.Parallel()
-	member := func(position int) Replacement { return Replacement{Member: position} }
+	member := func(position int, selector string) Member { return Member{Position: position, Selector: selector} }
+	static := func(m Member) Member {
+		m.Static = true
+		return m
+	}
 	file := FileThunkData{
 		AbsPath: "/src/Hoge.swift",
 		Types: []TypeInfo{
-			{
-				Name:       "A",
-				Properties: []PropertyInfo{{Name: "a", Replacement: member(0)}, {Name: "b", Replacement: member(1)}},
-				Methods:    []MethodInfo{{Name: "c", Selector: "c(d:)", Replacement: member(2)}, {Name: "c", Selector: "c(e:)", Replacement: member(3)}},
-			},
-			{Name: "B", Properties: []PropertyInfo{{Name: "a", Replacement: member(4)}}},
+			{Name: "A", Members: []Member{member(0, "a"), member(1, "b"), member(2, "c(d:)"), member(3, "c(e:)")}},
+			{Name: "B", Members: []Member{member(4, "a"), static(member(7, "a"))}},
+			{Members: []Member{member(8, "a"), member(9, "b()")}},
 		},
-		Ambiguous: []TypeInfo{{Name: "B", Properties: []PropertyInfo{{Name: "b", Replacement: member(5)}, {Name: "c", Replacement: member(6)}}}},
+		Ambiguous: []TypeInfo{{Name: "B", Members: []Member{member(5, "b"), member(6, "c")}}},
 	}
 	all := memberBodies(file.Types)
 
@@ -310,11 +391,12 @@ func TestFileThunkData_Restrict(t *testing.T) {
 
 	// The members had other positions in the old version, which also had more of them.
 	old := FileThunkData{Types: []TypeInfo{
-		{Name: "B", Properties: []PropertyInfo{{Name: "a", Replacement: member(1)}, {Name: "b", Replacement: member(2)}, {Name: "gone", Replacement: member(3)}}},
-		{Name: "A", Methods: []MethodInfo{{Name: "c", Selector: "c(e:)", Replacement: member(0)}}},
+		{Name: "B", Members: []Member{member(1, "a"), member(2, "b"), member(3, "gone")}},
+		{Name: "A", Members: []Member{member(0, "c(e:)")}},
+		{Members: []Member{member(4, "b()")}},
 	}}
 	common := file.RestrictToNamesIn(old)
-	if got, want := memberBodies(common.Types), []string{"A.c(e:) = ", "B.a = "}; !slices.Equal(got, want) {
+	if got, want := memberBodies(common.Types), []string{"A.c(e:) = ", "B.a = ", "b() = "}; !slices.Equal(got, want) {
 		t.Errorf("RestrictToNamesIn() keeps %q, want %q", got, want)
 	}
 	if got, want := memberBodies(common.Ambiguous), []string{"B.b = "}; !slices.Equal(got, want) {
@@ -360,8 +442,8 @@ func TestDependencyFile_WindowsLineEndings(t *testing.T) {
 		t.Fatalf("members = %q, want %q", got, want)
 	}
 	for i, want := range []struct{ line, bodyLine int }{{2, 3}, {5, 6}} {
-		if p := file.Types[0].Properties[i]; p.Line != want.line || p.BodyLine != want.bodyLine {
-			t.Errorf("%s is at line %d with its body at %d, want %d and %d", p.Name, p.Line, p.BodyLine, want.line, want.bodyLine)
+		if m := file.Types[0].Members[i]; m.Line != want.line || m.Bodies[0].Line != want.bodyLine {
+			t.Errorf("%s is at line %d with its body at %d, want %d and %d", m.Name, m.Line, m.Bodies[0].Line, want.line, want.bodyLine)
 		}
 	}
 }

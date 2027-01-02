@@ -95,8 +95,9 @@ func (cfg launchConfig) appCode(written time.Time) *baseline {
 }
 
 // compileForReusedApp returns an error if the app, which was built from code and last changed at
-// written, may be outdated. It compiles without excluding members, because errors most likely mean
-// the same.
+// written, may be outdated. Unless this process has built the app, it compiles without excluding
+// members, because errors most likely mean the same: another version of axe can have built the app
+// with other flags.
 func (cfg launchConfig) compileForReusedApp(ctx context.Context, code *baseline, written time.Time) (*launchThunk, error) {
 	cfg.sendStatus("compiling_thunk")
 	job := cfg.job()
@@ -121,10 +122,17 @@ func (cfg launchConfig) compileForReusedApp(ctx context.Context, code *baseline,
 			}
 		}
 	}
-	dylibPath, err := job.compile(ctx, target.files)
+	spare := allMembersOf(nil)
+	if code.compiled {
+		spare = allMembersOf(target.files)
+	}
+	dylibPath, excluded, err := job.compileExcluding(ctx, target.files, spare)
 	if err != nil {
 		return nil, err
 	}
+	kept := excludeMembers(target.files, excluded, job.sourceFile)
+	reportExcluded(target.files, kept)
+	target.files = kept
 	return &launchThunk{dylibPath: dylibPath, target: target, code: code}, nil
 }
 

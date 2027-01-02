@@ -102,26 +102,61 @@ struct Stored {
     @Wrapper var wrapped = 1
     @Wrapper
     var wrappedBelow = 1
+    static var shared = 1 { didSet {} }
 }
+class Kinds {
+    static var size: Int { 1 }
+    class func make() {}
+    subscript(i: Int) -> Int { 1 }
+    static subscript(key key: Int) -> Int { get { 1 } set {} }
+}
+var computed: Int { get { 1 } set {} }
+var stored = 1 { didSet {} }
+let constant = 1
+func function(_ a: Int) { func local() {} }
 `)
 	cache, err := LoadIndexStore(t.Context(), store, IndexStoreScope{SourceRoot: filepath.Dir(path)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var got []string
-	for _, typ := range cache.FileData(path).GetTypes() {
-		for _, m := range typ.GetMembers() {
+	describe := func(members []*pb.IndexMemberInfo, prefix string) []string {
+		var got []string
+		for _, m := range members {
 			if strings.Contains(m.GetName(), "etter:") || strings.HasPrefix(m.GetName(), "didSet:") {
 				continue // the reader lists accessors as methods of their property
 			}
-			if m.GetIsComputed() || m.GetKind() == pb.MemberKind_MEMBER_KIND_INSTANCE_METHOD {
-				got = append(got, typ.GetName()+"."+m.GetName())
+			kind := strings.ToLower(strings.TrimPrefix(m.GetKind().String(), "MEMBER_KIND_"))
+			if m.GetIsComputed() || strings.HasSuffix(kind, "method") || kind == "function" {
+				got = append(got, kind+" "+prefix+m.GetName())
 			}
 		}
+		return got
+	}
+	file := cache.FileData(path)
+	var got []string
+	for _, typ := range file.GetTypes() {
+		got = append(got, describe(typ.GetMembers(), typ.GetName()+".")...)
 	}
 	slices.Sort(got)
-	if want := []string{"P.name", "X.Card.name", "X.Y.Card.name", "X.Y.Card.rename()"}; !slices.Equal(got, want) {
+	want := []string{
+		"instance_method X.Y.Card.rename()", "instance_property Kinds.subscript(_:)",
+		"instance_property Kinds.subscript(key:)", // although it is static
+		"instance_property P.name", "instance_property X.Card.name", "instance_property X.Y.Card.name",
+		"static_method Kinds.make()", "static_property Kinds.size",
+	}
+	if !slices.Equal(got, want) {
 		t.Errorf("computed properties and methods = %q, want %q", got, want)
+	}
+	var globals []string
+	for _, m := range file.GetGlobals() {
+		globals = append(globals, m.GetName())
+	}
+	slices.Sort(globals)
+	if want := []string{"computed", "constant", "function(_:)", "stored"}; !slices.Equal(globals, want) {
+		t.Errorf("globals = %q, want %q", globals, want)
+	}
+	if got, want := describe(file.GetGlobals(), ""), []string{"variable computed", "function function(_:)"}; !slices.Equal(got, want) {
+		t.Errorf("computed variables and functions = %q, want %q", got, want)
 	}
 }
 

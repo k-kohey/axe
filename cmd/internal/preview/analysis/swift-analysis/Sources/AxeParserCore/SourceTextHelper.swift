@@ -1,7 +1,7 @@
 import SwiftSyntax
 
 /// Shared utility for text extraction from Swift source.
-/// Used by `TypeMemberExtractor` and `PreviewExtractor` to compute
+/// Used by `MemberSourceExtractor` and `PreviewExtractor` to compute
 /// body ranges and extract source lines.
 struct SourceTextHelper {
   private let source: String

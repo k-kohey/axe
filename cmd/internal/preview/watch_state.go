@@ -28,11 +28,14 @@ type watchState struct {
 	// target is the current preview with the members that the thunk replaces. All other code needs
 	// a rebuild to change. The members were found with the Index Store of the last build, which no
 	// longer describes the files once they are edited. From then on their positions identify them
-	// (see Replacement.Member).
+	// (see analysis.Member).
 	target *previewTarget
 
 	// built is the code that the running app was built from.
 	built *baseline
+	// unbuilt holds the clean paths of files for which built has code that the app lacks (see
+	// acceptUnbuiltCode).
+	unbuilt map[string]bool
 	// buildErr is why the last build has failed, if one has since then. It can have replaced modules
 	// that thunks are compiled against.
 	buildErr error
@@ -93,6 +96,7 @@ func newWatchState(thunk *launchThunk, previewErr error, selector string, indexC
 // replaceApp records that an app that was built from code runs now.
 func (ws *watchState) replaceApp(code *baseline) {
 	ws.built = code
+	ws.unbuilt = make(map[string]bool)
 	ws.buildErr = nil
 	ws.shown = make(map[string][]byte)
 	if ws.previewFailed {
@@ -311,7 +315,7 @@ func (ws *watchState) plan(job thunkJob, target *previewTarget, code *baseline, 
 		content := code.content(path)
 		current, err := file.Update()
 		if err == nil {
-			err = ws.built.differsOnlyIn(file.Members(), path, content)
+			err = ws.built.differsOnlyIn(file.Positions(), path, content)
 		}
 		if err != nil {
 			reject(path, err)
@@ -337,7 +341,7 @@ func (ws *watchState) plan(job thunkJob, target *previewTarget, code *baseline, 
 		_, replaced := ws.shown[path]
 		file, err := analysis.DependencyFile(path, job.cache, job.bs.SwiftFlagsModule)
 		if err == nil {
-			err = ws.built.differsOnlyIn(file.Members(), path, content)
+			err = ws.built.differsOnlyIn(file.Positions(), path, content)
 		}
 		if err != nil {
 			reject(path, err)
@@ -345,7 +349,8 @@ func (ws *watchState) plan(job thunkJob, target *previewTarget, code *baseline, 
 		}
 		p.changes[path] = content
 		if len(file.Types) > 0 && (replaced || ws.built.differsOnlyIn(nil, path, content) != nil) {
-			added = append(added, file)
+			// The ambiguous members have not changed since the build, or there would be an error.
+			added = append(added, file.Restrict(file.Positions()))
 		}
 	}
 
@@ -359,6 +364,16 @@ func (ws *watchState) plan(job thunkJob, target *previewTarget, code *baseline, 
 		}
 	}
 	return p
+}
+
+// unreplacedMembers returns the positions of the members of the file at path (see analysis.Member)
+// whose current code the app was built from. No thunk has replaced them, so the app shows that code.
+func (ws *watchState) unreplacedMembers(path string) map[int]bool {
+	path = filepath.Clean(path)
+	if _, replaced := ws.shown[path]; replaced || ws.unbuilt[path] {
+		return nil
+	}
+	return ws.built.sameMembers(path)
 }
 
 // findWrongModule returns an error if a module that target depends on was compiled from code with
@@ -434,6 +449,7 @@ func (ws *watchState) reloaded(p *reloadPlan) {
 func (ws *watchState) acceptUnbuiltCode(paths []string, code *baseline, flagsModule string) {
 	for _, path := range paths {
 		ws.built.set(path, code.content(path))
+		ws.unbuilt[path] = true
 		delete(ws.shown, path)
 	}
 
@@ -449,7 +465,7 @@ func (ws *watchState) acceptUnbuiltCode(paths []string, code *baseline, flagsMod
 		}
 		// The compiler may have rejected the other members when the thunk was first compiled.
 		file = file.RestrictToNamesIn(old)
-		ws.target.files[i] = file.Restrict(file.Members())
+		ws.target.files[i] = file.Restrict(file.Positions())
 		mapped, kept = append(mapped, file), append(kept, ws.target.files[i])
 	}
 	reportExcluded(mapped, kept)

@@ -163,8 +163,9 @@ func (b *baseline) changed(path string) bool {
 }
 
 // differsOnlyIn returns an error unless the file at path, which has the given content now, is the
-// same as in b apart from the bodies of members (Replacement.Member values) and #Preview bodies.
-func (b *baseline) differsOnlyIn(members map[int]bool, path string, content []byte) error {
+// same as in b apart from #Preview bodies and the bodies of the members at the given positions (see
+// analysis.Member).
+func (b *baseline) differsOnlyIn(positions map[int]bool, path string, content []byte) error {
 	if b.matches(path, content) {
 		return nil
 	}
@@ -176,10 +177,24 @@ func (b *baseline) differsOnlyIn(members map[int]bool, path string, content []by
 	if err != nil {
 		return err
 	}
-	if !now.DiffersOnlyIn(members, before) {
+	if !now.DiffersOnlyIn(positions, before) {
 		return fmt.Errorf("%s has changed in more than the bodies that hot reload replaces", path)
 	}
 	return nil
+}
+
+// sameMembers returns the positions of the members of the file at path (see analysis.Member) that
+// have the same code in b as now.
+func (b *baseline) sameMembers(path string) map[int]bool {
+	before, err := b.snapshot(path)
+	if err != nil {
+		return nil
+	}
+	now, err := analysis.TakeSnapshot(path)
+	if err != nil {
+		return nil
+	}
+	return now.SameBodies(before)
 }
 
 // sameLayout reports whether the types in the file at path are known to have the same memory layout

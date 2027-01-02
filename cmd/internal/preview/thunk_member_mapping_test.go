@@ -10,12 +10,12 @@ import (
 	"github.com/k-kohey/axe/internal/preview/analysis"
 )
 
-// bodiesByMember returns the trimmed body of each member the thunk replaces, by "Type.member".
+// bodiesByMember returns the trimmed body of each member the thunk replaces, by "Type.member". The
+// names of accessors and of static members are "set Type.member" and "static Type.member".
 // Members that are replaced more than once get all their bodies, which never compiles.
 func bodiesByMember(files []analysis.FileThunkData) map[string]string {
 	bodies := make(map[string]string)
-	add := func(typeName, name, source string) {
-		key := typeName + "." + name
+	add := func(key, source string) {
 		source = strings.Join(strings.Fields(source), " ")
 		if previous, ok := bodies[key]; ok {
 			source = previous + " AND " + source
@@ -24,11 +24,14 @@ func bodiesByMember(files []analysis.FileThunkData) map[string]string {
 	}
 	for _, f := range files {
 		for _, t := range f.Types {
-			for _, p := range t.Properties {
-				add(t.Name, p.Name, p.Source)
-			}
-			for _, m := range t.Methods {
-				add(t.Name, m.Selector, m.Source)
+			for _, m := range t.Members {
+				name := t.FullName(m)
+				if m.Static {
+					name = "static " + name
+				}
+				for _, b := range m.Bodies {
+					add(strings.TrimSpace(b.Accessor+" "+name), b.Source)
+				}
 			}
 		}
 	}
@@ -61,9 +64,9 @@ func TestHotReload_KeepsBodiesInTheirMembers(t *testing.T) {
 		{
 			name:     "static and instance member",
 			source:   "struct A: View {\nvar body: some View {\nText(\"A\") }\nstatic func label() -> Int { 1 }\nfunc label() -> Int { 2 }\n}\n",
-			edited:   "struct A: View {\nvar body: some View {\n\nText(\"A\") }\nstatic func label() -> Int { 1 }\nfunc label() -> Int { 3 }\n}\n",
-			built:    map[string]string{"A.body": `Text("A")`, "A.label()": "2"},
-			reloaded: map[string]string{"A.body": `Text("A")`, "A.label()": "3"},
+			edited:   "struct A: View {\nvar body: some View {\n\nText(\"A\") }\nstatic func label() -> Int { 4 }\nfunc label() -> Int { 3 }\n}\n",
+			built:    map[string]string{"A.body": `Text("A")`, "static A.label()": "1", "A.label()": "2"},
+			reloaded: map[string]string{"A.body": `Text("A")`, "static A.label()": "4", "A.label()": "3"},
 		},
 		{
 			name:     "conditional member",
@@ -81,10 +84,31 @@ func TestHotReload_KeepsBodiesInTheirMembers(t *testing.T) {
 		},
 		{
 			name:     "namesakes of members that cannot be replaced",
-			source:   "struct A: View {\nvar body: some View {\nText(\"A\") }\nstatic var title: String { \"static\" }\nvar title: String { get { \"instance\" } }\n}\nenum X { struct Card { var name: String { get { \"X\" } } } }\nenum Y { struct Card { var name: String { \"Y\" } } }\n",
-			edited:   "struct A: View {\nvar body: some View {\n\nText(\"A2\") }\nstatic var title: String { \"static\" }\nvar title: String { get { \"instance\" } }\n}\nenum X { struct Card { var name: String { get { \"X\" } } } }\nenum Y { struct Card { var name: String { \"Y\" } } }\n",
-			built:    map[string]string{"A.body": `Text("A")`, "Y.Card.name": `"Y"`},
-			reloaded: map[string]string{"A.body": `Text("A2")`, "Y.Card.name": `"Y"`},
+			source:   "struct A: View {\nvar body: some View {\nText(\"A\") }\nstatic var title: String { \"static\" }\nlet name = \"instance\"\nvar title: String { _read { yield name } }\n}\nenum X { struct Card { let id = \"X\"; var name: String { _read { yield id } } } }\nenum Y { struct Card { var name: String { \"Y\" } } }\n",
+			edited:   "struct A: View {\nvar body: some View {\n\nText(\"A2\") }\nstatic var title: String { \"static\" }\nlet name = \"instance\"\nvar title: String { _read { yield name } }\n}\nenum X { struct Card { let id = \"X\"; var name: String { _read { yield id } } } }\nenum Y { struct Card { var name: String { \"Y\" } } }\n",
+			built:    map[string]string{"A.body": `Text("A")`, "static A.title": `"static"`, "Y.Card.name": `"Y"`},
+			reloaded: map[string]string{"A.body": `Text("A2")`, "static A.title": `"static"`, "Y.Card.name": `"Y"`},
+		},
+		{
+			name:     "accessors",
+			source:   "struct A: View {\n@State var n = 0\nvar body: some View {\nText(\"A\") }\nvar next: Int { get { n + 1 } nonmutating set { n = newValue - 1 } }\n}\n",
+			edited:   "struct A: View {\n@State var n = 0\nvar body: some View {\n\nText(\"A\") }\nvar next: Int { get { n + 1 } nonmutating set { n = newValue - 2 } }\n}\n",
+			built:    map[string]string{"A.body": `Text("A")`, "get A.next": "n + 1", "nonmutating set A.next": "n = newValue - 1"},
+			reloaded: map[string]string{"A.body": `Text("A")`, "get A.next": "n + 1", "nonmutating set A.next": "n = newValue - 2"},
+		},
+		{
+			name:     "subscripts and generic methods",
+			source:   "struct A: View {\nvar body: some View {\nText(\"A\") }\nsubscript(i: Int) -> Int { 1 }\nstatic subscript(i: Int) -> Int { 2 }\nfunc f<T>(_ t: T) -> Int { 3 }\n}\n",
+			edited:   "struct A: View {\nvar body: some View {\n\nText(\"A\") }\nsubscript(i: Int) -> Int { 4 }\nstatic subscript(i: Int) -> Int { 5 }\nfunc f<T>(_ t: T) -> Int { 6 }\n}\n",
+			built:    map[string]string{"A.body": `Text("A")`, "A.subscript(_:)": "1", "static A.subscript(_:)": "2", "A.f(_:)": "3"},
+			reloaded: map[string]string{"A.body": `Text("A")`, "A.subscript(_:)": "4", "static A.subscript(_:)": "5", "A.f(_:)": "6"},
+		},
+		{
+			name:     "top level",
+			source:   "func label() -> Int { 1 }\nvar title: String { \"a\" }\nstruct A: View {\nvar body: some View {\nText(title) }\nfunc label() -> Int { 2 }\n}\n",
+			edited:   "func label() -> Int { 3\n }\nvar title: String { \"b\" }\nstruct A: View {\nvar body: some View {\nText(title) }\nfunc label() -> Int { 2 }\n}\n",
+			built:    map[string]string{"label()": "1", "title": `"a"`, "A.body": "Text(title)", "A.label()": "2"},
+			reloaded: map[string]string{"label()": "3", "title": `"b"`, "A.body": "Text(title)", "A.label()": "2"},
 		},
 		{
 			name:     "protocol with a default implementation",

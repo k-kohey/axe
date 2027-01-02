@@ -13,27 +13,30 @@ import (
 
 func TestFailingMembers(t *testing.T) {
 	t.Parallel()
-	property := func(member, line, bodyLine int, source string) analysis.PropertyInfo {
-		return analysis.PropertyInfo{BodyLine: bodyLine, Source: source, Replacement: analysis.Replacement{Member: member, Line: line}}
+	member := func(position, line, bodyLine, endLine int) analysis.Member {
+		return analysis.Member{Position: position, Line: line, Bodies: []analysis.Body{{Line: bodyLine, EndLine: endLine}}}
 	}
 	files := []analysis.FileThunkData{
 		{AbsPath: "/src/HogeView.swift", Types: []analysis.TypeInfo{{
-			Properties: []analysis.PropertyInfo{
-				property(0, 4, 5, "        Text(a)\n            .bold()"), // closes on line 7
-				property(1, 8, 8, "1"),
-				property(3, 9, 9, "2"),
+			Members: []analysis.Member{
+				member(0, 4, 5, 7),
+				member(1, 8, 8, 9),
+				member(3, 9, 9, 9),
+				member(4, 20, 21, 22),
 			},
-			Methods: []analysis.MethodInfo{
-				{BodyLine: 21, Source: "3", Replacement: analysis.Replacement{Member: 4, Line: 20}},
+		}, {
+			Members: []analysis.Member{ // at the top level
+				{Position: 5, Line: 40, Bodies: []analysis.Body{{Accessor: "get", Line: 42, EndLine: 43}, {Accessor: "set", Line: 45, EndLine: 47}}},
+				{Position: 6, Line: 50, Bodies: []analysis.Body{{Accessor: "set", Line: 54, EndLine: 55}, {Accessor: "get", Line: 51, EndLine: 52}}},
 			},
 		}}},
 		{AbsPath: "/src/PiyoView.swift", Types: []analysis.TypeInfo{
 			// The members of a nested type come first.
-			{Properties: []analysis.PropertyInfo{property(0, 6, 7, "Text(a)")}},
-			{Properties: []analysis.PropertyInfo{property(1, 2, 3, "struct Nested {\n\n"), property(2, 20, 20, "1"), property(3, 20, 20, "2")}},
+			{Members: []analysis.Member{member(0, 6, 7, 8)}},
+			{Members: []analysis.Member{member(1, 2, 3, 6), member(2, 20, 20, 20), member(3, 20, 20, 20)}},
 		}},
 		{AbsPath: "/src/FugaView.swift", Types: []analysis.TypeInfo{{
-			Properties: []analysis.PropertyInfo{property(0, 4, 5, "Text(b)")},
+			Members: []analysis.Member{member(0, 4, 5, 6)},
 		}}},
 		{AbsPath: "/src/Main.swift"},
 	}
@@ -61,7 +64,13 @@ func TestFailingMembers(t *testing.T) {
 			"several members", "/src/HogeView.swift:4:5: error: x\n/src/HogeView.swift:8:5: error: y",
 			map[string][]int{"/src/HogeView.swift": {0, 1}},
 		},
-		{"generated code of a file", hogeThunk + ":3:8: error: no such module", map[string][]int{"/src/HogeView.swift": {0, 1, 3, 4}}},
+		{"generated code of a file", hogeThunk + ":3:8: error: no such module", map[string][]int{"/src/HogeView.swift": {0, 1, 3, 4, 5, 6}}},
+		{"after a member", "/src/HogeView.swift:23:5: error: x", map[string][]int{}},
+		{"first accessor", "/src/HogeView.swift:42:5: error: x", map[string][]int{"/src/HogeView.swift": {5}}},
+		{"between accessors", "/src/HogeView.swift:44:5: error: x", map[string][]int{"/src/HogeView.swift": {5}}},
+		{"end of the last accessor", "/src/HogeView.swift:47:5: error: x", map[string][]int{"/src/HogeView.swift": {5}}},
+		{"after the last accessor", "/src/HogeView.swift:48:5: error: x", map[string][]int{}},
+		{"setter in front of the getter", "/src/HogeView.swift:55:5: error: x", map[string][]int{"/src/HogeView.swift": {6}}},
 		{"warning", "/src/HogeView.swift:4:5: warning: x", map[string][]int{}},
 		{"#Preview", "/src/HogeView.swift:30:5: error: x", map[string][]int{}},
 		{"main thunk", mainThunk + ":3:8: error: x", map[string][]int{}},

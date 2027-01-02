@@ -599,7 +599,7 @@ func TestCompileLaunchThunk(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := len(thunk.target.files[0].Members()); got != tt.wantMembers {
+			if got := len(thunk.target.files[0].Positions()); got != tt.wantMembers {
 				t.Errorf("replaced members = %d, want %d", got, tt.wantMembers)
 			}
 			if stale := thunk.buildErr != nil; stale != tt.wantStale {
@@ -878,6 +878,130 @@ struct HogeView: View {
 			}
 		})
 	}
+}
+
+// rejectedSource has two members that do not compile in a thunk, whatever their code is.
+const rejectedSource = `import SwiftUI
+
+struct PiyoView: View {
+    var body: some View {
+        Text(title)
+    }
+    var title: String { "piyo" }
+    static var rejected: String { "a" }
+    static func alsoRejected() -> String { "a" }
+}
+
+#Preview {
+    PiyoView()
+}
+`
+
+// addRejected adds rejectedSource. The compiler does not report the second member before the first
+// one is gone.
+func (f *watchFixture) addRejected() string {
+	method := &pb.IndexMemberInfo{Name: "alsoRejected()", Kind: pb.MemberKind_MEMBER_KIND_STATIC_METHOD, Line: 9}
+	static := &pb.IndexMemberInfo{Name: "rejected", Kind: pb.MemberKind_MEMBER_KIND_STATIC_PROPERTY, Line: 8}
+	path := f.addView("PiyoView", rejectedSource, property("body", 4), property("title", 7), static, method)
+	f.set(nil, func(thunks string) string {
+		switch {
+		case strings.Contains(thunks, "typo"):
+			return errorAt(path, 7)
+		case strings.Contains(thunks, "__preview__rejected"):
+			return errorAt(path, 8)
+		case strings.Contains(thunks, "__preview__alsoRejected"):
+			return errorAt(path, 9)
+		}
+		return ""
+	})
+	return path
+}
+
+// Members that the edit does not touch cannot be its mistake. The app has their code already.
+func TestWatch_DependencyWithUnreplaceableMember(t *testing.T) {
+	t.Parallel()
+	f := newWatchFixture(t)
+	piyo := f.addRejected()
+	f.refer(f.hogePath, "PiyoView")
+	edit, _ := f.watch(true)
+
+	edited := change(t, rejectedSource, `"piyo"`, `"b"`)
+	edit(piyo, edited, "reload")
+	edited = change(t, edited, "Text(title)", "Text(title).bold()")
+	edit(piyo, edited, "reload")
+	if !f.shows(`"b"`) || !f.shows(".bold()") {
+		t.Error("the edits are not shown")
+	}
+	edit(piyo, change(t, edited, `rejected: String { "a" }`, `rejected: String { "b" }`), "build", "launch")
+}
+
+func TestWatch_FirstEditIsOfUnreplaceableMember(t *testing.T) {
+	t.Parallel()
+	f := newWatchFixture(t)
+	piyo := f.addRejected()
+	f.refer(f.hogePath, "PiyoView")
+	edit, _ := f.watch(true)
+
+	edit(piyo, change(t, rejectedSource, `rejected: String { "a" }`, `rejected: String { "b" }`), "build", "launch")
+}
+
+func TestWatch_StrictReportsUnreplaceableMember(t *testing.T) {
+	t.Parallel()
+	f := newWatchFixture(t)
+	piyo := f.addRejected()
+	f.refer(f.hogePath, "PiyoView")
+	edit, p := f.watch(true)
+	p.strict = true
+
+	edit(piyo, change(t, rejectedSource, `"piyo"`, `"b"`), "build", "launch")
+}
+
+func TestSwitchFile_UnreplaceableMember(t *testing.T) {
+	t.Parallel()
+	f := newWatchFixture(t)
+	piyo := f.addRejected()
+	edit, _ := f.watch(true)
+
+	f.switchTo(piyo, "reload")
+	edit(piyo, change(t, rejectedSource, `"piyo"`, `"b"`), "reload")
+	edit(piyo, change(t, rejectedSource, `alsoRejected() -> String { "a" }`, `alsoRejected() -> String { "b" }`), "build", "launch")
+}
+
+// Only for an app that this process has built, a member that does not compile says nothing about
+// the rest of the app.
+func TestCompileLaunchThunk_ReusedAppWithUnreplaceableMember(t *testing.T) {
+	t.Parallel()
+	f := newWatchFixture(t)
+	f.source = f.addRejected()
+	f.appBuiltNow()
+	for _, want := range [][]string{{"build"}, {"build"}} {
+		thunk, err := compileLaunchThunk(t.Context(), f.launchConfig(false))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(f.actions, want) {
+			t.Errorf("actions = %v, want %v", f.actions, want)
+		}
+		if got, want := memberNames(thunk.target.files[0]), []string{"body", "title"}; !slices.Equal(got, want) {
+			t.Errorf("replaced members = %v, want %v", got, want)
+		}
+	}
+}
+
+// An app that is described by build info cannot be rebuilt, so this is the only way to see the edit.
+func TestWatch_BuildInfoWithUnreplaceableMember(t *testing.T) {
+	t.Parallel()
+	f := newWatchFixture(t)
+	f.pc.BuildInfoPath = filepath.Join(f.dirs.Root, "build-info.json")
+	piyo := f.addRejected()
+	f.refer(f.hogePath, "PiyoView")
+	edit, _ := f.watch(true)
+
+	edit(piyo, change(t, rejectedSource, `"piyo"`, `"b"`), "reload")
+	if !f.shows(`"b"`) {
+		t.Error("the edit is not shown")
+	}
+	edit(piyo, change(t, rejectedSource, `"piyo"`, `typo`)) // a mistake is still reported
 }
 
 // The client shows why the preview is not up to date, as long as that is so.

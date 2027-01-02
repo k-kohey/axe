@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/k-kohey/axe/internal/preview/analysis"
+	pb "github.com/k-kohey/axe/internal/preview/analysisproto"
 )
 
 func TestReplacementModuleName(t *testing.T) {
@@ -84,6 +85,14 @@ func TestGenerateThunks(t *testing.T) {
 	if err := os.WriteFile(target, []byte(source), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	const (
+		property  = pb.MemberSourceKind_MEMBER_SOURCE_KIND_PROPERTY
+		method    = pb.MemberSourceKind_MEMBER_SOURCE_KIND_METHOD
+		subscript = pb.MemberSourceKind_MEMBER_SOURCE_KIND_SUBSCRIPT
+	)
+	body := func(line int, source string) []analysis.Body {
+		return []analysis.Body{{Line: line, EndLine: line + strings.Count(source, "\n") + 1, Source: source}}
+	}
 	iOS18 := analysis.ExtensionContext{Attributes: "@available(iOS 18, *)", Requirements: "Content == Text"}
 	files := []analysis.FileThunkData{
 		{
@@ -91,19 +100,31 @@ func TestGenerateThunks(t *testing.T) {
 			Types: []analysis.TypeInfo{
 				{
 					Name: "HogeView.Row",
-					Properties: []analysis.PropertyInfo{
-						{Name: "body", TypeExpr: "some View", BodyLine: 9, Source: `Text("row")`, Replacement: analysis.Replacement{Line: 8}},
+					Members: []analysis.Member{
+						{Line: 8, Kind: property, Name: "body", Selector: "body", Signature: ": some View", Bodies: body(9, `Text("row")`)},
 					},
 				},
 				{
 					Name: "HogeView",
-					Properties: []analysis.PropertyInfo{
-						{Name: "body", TypeExpr: "some View", BodyLine: 21, Source: "Row()\n    .padding()"},
-						{Name: "`default`", TypeExpr: "Int", BodyLine: 30, Source: "1", Replacement: analysis.Replacement{Context: iOS18, Modifiers: "@MainActor static"}},
+					Members: []analysis.Member{
+						{Kind: property, Name: "body", Selector: "body", Signature: ": some View", Bodies: body(21, "Row()\n    .padding()")},
+						{Kind: property, Name: "`default`", Selector: "`default`", Modifiers: "@MainActor static", Signature: ": Int", Bodies: body(30, "1"), Context: iOS18},
+						{Line: 40, Kind: method, Name: "greet", Selector: "greet(name:)", Modifiers: "mutating", Signature: "(name: String) -> String", Bodies: body(41, `"Hello \(name)"`)},
+						{Kind: method, Name: "old", Selector: "old()", Signature: "()", Bodies: body(50, ""), Context: iOS18},
+						{
+							Line: 60, Kind: property, Name: "size", Selector: "size", Signature: ": Int",
+							Bodies: []analysis.Body{{Accessor: "get", Line: 62, EndLine: 63, Source: "1"}, {Accessor: "nonmutating set(value)", Line: 66, EndLine: 67, Source: "print(value)"}},
+						},
+						{
+							Line: 70, Kind: subscript, Name: "subscript", Selector: "subscript(_:)", Modifiers: "static", Signature: "(__preview__ i: Int) -> Int",
+							Bodies: body(71, "i"),
+						},
 					},
-					Methods: []analysis.MethodInfo{
-						{Name: "greet", Selector: "greet(name:)", Signature: "(name: String) -> String", BodyLine: 41, Source: `"Hello \(name)"`, Replacement: analysis.Replacement{Line: 40, Modifiers: "mutating"}},
-						{Name: "old", Selector: "old()", Signature: "()", BodyLine: 50, Source: "", Replacement: analysis.Replacement{Context: iOS18}},
+				},
+				{
+					Members: []analysis.Member{
+						{Line: 80, Kind: method, Name: "max", Selector: "max(_:)", Signature: "<T: View>(_ t: T) -> T", Bodies: body(81, "t")},
+						{Line: 90, Kind: property, Name: "count", Selector: "count", Signature: ": Int", Bodies: []analysis.Body{{Accessor: "get", Line: 91, EndLine: 92, Source: "2"}}},
 					},
 				},
 			},
@@ -111,7 +132,7 @@ func TestGenerateThunks(t *testing.T) {
 		{FileName: "Model.swift", AbsPath: "/src/Model.swift", Imports: []string{"import MapKit"}}, // nothing to replace
 		{
 			FileName: "FugaView.swift", AbsPath: "/lib/FugaView.swift", ModuleName: "FugaUI", Imports: []string{"import Charts", "import FugaKit"},
-			Types: []analysis.TypeInfo{{Name: "FugaView", Properties: []analysis.PropertyInfo{{Name: "body", TypeExpr: "some View", BodyLine: 5, Source: "Chart()"}}}},
+			Types: []analysis.TypeInfo{{Name: "FugaView", Members: []analysis.Member{{Kind: property, Name: "body", Selector: "body", Signature: ": some View", Bodies: body(5, "Chart()")}}}},
 		},
 	}
 
@@ -134,6 +155,7 @@ extension HogeView.Row {
 @_dynamicReplacement(for: body) private var __preview__body: some View {
 #sourceLocation(file: "FILE", line: 9)
 Text("row")
+#sourceLocation(file: "FILE", line: 10)
 }
 #sourceLocation()
 }
@@ -142,12 +164,32 @@ extension HogeView {
 #sourceLocation(file: "FILE", line: 21)
 Row()
 .padding()
+#sourceLocation(file: "FILE", line: 23)
 }
 #sourceLocation()
 #sourceLocation(file: "FILE", line: 40)
 @_dynamicReplacement(for: greet(name:)) mutating private func __preview__greet(name: String) -> String {
 #sourceLocation(file: "FILE", line: 41)
 "Hello \(name)"
+#sourceLocation(file: "FILE", line: 42)
+}
+#sourceLocation()
+#sourceLocation(file: "FILE", line: 60)
+@_dynamicReplacement(for: size) private var __preview__size: Int { get {
+#sourceLocation(file: "FILE", line: 62)
+1
+#sourceLocation(file: "FILE", line: 63)
+} nonmutating set(value) {
+#sourceLocation(file: "FILE", line: 66)
+print(value)
+#sourceLocation(file: "FILE", line: 67)
+} }
+#sourceLocation()
+#sourceLocation(file: "FILE", line: 70)
+@_dynamicReplacement(for: subscript(_:)) static private subscript(__preview__ i: Int) -> Int {
+#sourceLocation(file: "FILE", line: 71)
+i
+#sourceLocation(file: "FILE", line: 72)
 }
 #sourceLocation()
 }
@@ -156,13 +198,29 @@ extension HogeView where Content == Text {
 @_dynamicReplacement(for: ` + "`default`) @MainActor static private var `__preview__default`" + `: Int {
 #sourceLocation(file: "FILE", line: 30)
 1
+#sourceLocation(file: "FILE", line: 31)
 }
 #sourceLocation()
 @_dynamicReplacement(for: old()) private func __preview__old() {
 #sourceLocation(file: "FILE", line: 50)
+#sourceLocation(file: "FILE", line: 51)
 }
 #sourceLocation()
-}`,
+}
+#sourceLocation(file: "FILE", line: 80)
+@_dynamicReplacement(for: max(_:)) private func __preview__max<T: View>(_ t: T) -> T {
+#sourceLocation(file: "FILE", line: 81)
+t
+#sourceLocation(file: "FILE", line: 82)
+}
+#sourceLocation()
+#sourceLocation(file: "FILE", line: 90)
+@_dynamicReplacement(for: count) private var __preview__count: Int { get {
+#sourceLocation(file: "FILE", line: 91)
+2
+#sourceLocation(file: "FILE", line: 92)
+} }
+#sourceLocation()`,
 		`@_private(sourceFile: "FugaView.swift") import FugaUI
 import SwiftUI
 import Charts
@@ -171,6 +229,7 @@ extension FugaView {
 @_dynamicReplacement(for: body) private var __preview__body: some View {
 #sourceLocation(file: "/lib/FugaView.swift", line: 5)
 Chart()
+#sourceLocation(file: "/lib/FugaView.swift", line: 6)
 }
 #sourceLocation()
 }`,

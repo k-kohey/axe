@@ -10,6 +10,7 @@ import (
 	"text/template"
 
 	"github.com/k-kohey/axe/internal/preview/analysis"
+	pb "github.com/k-kohey/axe/internal/preview/analysisproto"
 )
 
 // thunkFuncMap provides helper functions for thunk templates.
@@ -20,17 +21,25 @@ var thunkFuncMap = template.FuncMap{
 		s = strings.ReplaceAll(s, `"`, `\"`)
 		return s
 	},
-	"replacementName": replacementName,
+	"declaration": declaration,
 }
 
-// replacementName names the declaration that replaces member. Names that need backticks
-// (`default`) keep them around the whole identifier.
-func replacementName(member string) string {
+// declaration returns the declaration that replaces m, without its modifiers and its code. It has
+// another name than m. Names that need backticks (`default`) keep them around the whole identifier.
+func declaration(m analysis.Member) string {
 	const prefix = "__preview__"
-	if escaped, ok := strings.CutPrefix(member, "`"); ok {
-		return "`" + prefix + escaped
+	name := prefix + m.Name
+	if escaped, ok := strings.CutPrefix(m.Name, "`"); ok {
+		name = "`" + prefix + escaped
 	}
-	return prefix + member
+	switch m.Kind {
+	case pb.MemberSourceKind_MEMBER_SOURCE_KIND_SUBSCRIPT:
+		return "subscript" + m.Signature // in which the parser has renamed a label instead
+	case pb.MemberSourceKind_MEMBER_SOURCE_KIND_METHOD:
+		return "func " + name + m.Signature
+	default:
+		return "var " + name + m.Signature
+	}
 }
 
 // PerFileThunkTmpl generates a per-file thunk that imports only its own source file
@@ -47,22 +56,18 @@ var PerFileThunkTmpl = template.Must(template.New("perFileThunk").Funcs(thunkFun
 import SwiftUI
 {{ range .ExtraImports }}{{ . }}
 {{ end }}
-{{ $filePath := .AbsPath }}{{ range .Extensions }}{{ with .Context.Attributes }}{{ . }}
-{{ end }}extension {{ .TypeName }} {{ with .Context.Requirements }}where {{ . }} {{ end }}{
-{{ range .Properties }}{{ if .Line }}#sourceLocation(file: "{{ $filePath | escapeSwiftString }}", line: {{ .Line }})
-{{ end }}    @_dynamicReplacement(for: {{ .Name }}) {{ with .Modifiers }}{{ . }} {{ end }}private var {{ .Name | replacementName }}: {{ .TypeExpr }} {
-        #sourceLocation(file: "{{ $filePath | escapeSwiftString }}", line: {{ .BodyLine }})
+{{ $filePath := .AbsPath | escapeSwiftString }}{{ range .Extensions }}{{ with .Context.Attributes }}{{ . }}
+{{ end }}{{ if .TypeName }}extension {{ .TypeName }} {{ with .Context.Requirements }}where {{ . }} {{ end }}{
+{{ end }}{{ range .Members }}{{ if .Line }}#sourceLocation(file: "{{ $filePath }}", line: {{ .Line }})
+{{ end }}    @_dynamicReplacement(for: {{ .Selector }}) {{ with .Modifiers }}{{ . }} {{ end }}private {{ declaration . }} {
+{{- range $i, $body := .Bodies }}{{ if $i }}    }{{ end }}{{ with .Accessor }} {{ . }} {{ "{" }}{{ end }}
+        #sourceLocation(file: "{{ $filePath }}", line: {{ .Line }})
 {{ .Source }}
-    }
+        #sourceLocation(file: "{{ $filePath }}", line: {{ .EndLine }})
+{{ end }}    }{{ with (index .Bodies 0).Accessor }} }{{ end }}
 #sourceLocation()
-{{ end }}{{ range .Methods }}{{ if .Line }}#sourceLocation(file: "{{ $filePath | escapeSwiftString }}", line: {{ .Line }})
-{{ end }}    @_dynamicReplacement(for: {{ .Selector }}) {{ with .Modifiers }}{{ . }} {{ end }}private func {{ .Name | replacementName }}{{ .Signature }} {
-        #sourceLocation(file: "{{ $filePath | escapeSwiftString }}", line: {{ .BodyLine }})
-{{ .Source }}
-    }
-#sourceLocation()
-{{ end }}}
-{{ end }}`))
+{{ end }}{{ if .TypeName }}}
+{{ end }}{{ end }}`))
 
 // MainThunkTmpl generates the main thunk, which holds the selected #Preview as the user
 // wrote it. The compiler expands it, so everything the macro accepts works here too.
@@ -96,12 +101,12 @@ type PerFileThunkData struct {
 }
 
 // ThunkExtension is one extension in a per-file thunk. A type needs several when its members
-// were declared under different constraints or availability.
+// were declared under different constraints or availability. Without TypeName, the members are
+// at the top level instead.
 type ThunkExtension struct {
-	TypeName   string
-	Context    analysis.ExtensionContext
-	Properties []analysis.PropertyInfo
-	Methods    []analysis.MethodInfo
+	TypeName string
+	Context  analysis.ExtensionContext
+	Members  []analysis.Member
 }
 
 // extensionsFor groups the members of types by the extension they have to be replaced in.
@@ -109,22 +114,14 @@ func extensionsFor(types []analysis.TypeInfo) []ThunkExtension {
 	var extensions []ThunkExtension
 	for _, t := range types {
 		position := make(map[analysis.ExtensionContext]int)
-		extension := func(c analysis.ExtensionContext) *ThunkExtension {
-			i, ok := position[c]
+		for _, m := range t.Members {
+			i, ok := position[m.Context]
 			if !ok {
 				i = len(extensions)
-				position[c] = i
-				extensions = append(extensions, ThunkExtension{TypeName: t.Name, Context: c})
+				position[m.Context] = i
+				extensions = append(extensions, ThunkExtension{TypeName: t.Name, Context: m.Context})
 			}
-			return &extensions[i]
-		}
-		for _, p := range t.Properties {
-			e := extension(p.Context)
-			e.Properties = append(e.Properties, p)
-		}
-		for _, m := range t.Methods {
-			e := extension(m.Context)
-			e.Methods = append(e.Methods, m)
+			extensions[i].Members = append(extensions[i].Members, m)
 		}
 	}
 	return extensions

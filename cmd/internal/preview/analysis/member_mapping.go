@@ -15,23 +15,37 @@ import (
 type memberKey struct {
 	typeName string // fully qualified
 	kind     pb.MemberSourceKind
+	static   bool   // always false for subscripts, because the Index Store does not tell
 	name     string // without parameter labels
 }
 
 func parsedMemberKey(m *pb.MemberSource) memberKey {
 	// The parser keeps the backticks of escaped identifiers, because thunks need them.
 	unescape := func(s string) string { return strings.ReplaceAll(s, "`", "") }
-	return memberKey{unescape(m.GetTypeName()), m.GetKind(), unescape(m.GetName())}
+	static := m.GetIsStatic() && m.GetKind() != pb.MemberSourceKind_MEMBER_SOURCE_KIND_SUBSCRIPT
+	return memberKey{unescape(m.GetTypeName()), m.GetKind(), static, unescape(m.GetName())}
 }
 
 // indexedMemberKey returns false for members that the parser does not report.
 func indexedMemberKey(typeName string, m *pb.IndexMemberInfo) (memberKey, bool) {
+	name, labels, _ := strings.Cut(m.GetName(), "(")
+	key := memberKey{typeName: typeName, name: name}
 	switch m.GetKind() {
-	case pb.MemberKind_MEMBER_KIND_INSTANCE_PROPERTY:
-		return memberKey{typeName, pb.MemberSourceKind_MEMBER_SOURCE_KIND_PROPERTY, m.GetName()}, m.GetIsComputed()
-	case pb.MemberKind_MEMBER_KIND_INSTANCE_METHOD:
-		name, _, _ := strings.Cut(m.GetName(), "(")
-		return memberKey{typeName, pb.MemberSourceKind_MEMBER_SOURCE_KIND_METHOD, name}, true
+	case pb.MemberKind_MEMBER_KIND_INSTANCE_METHOD, pb.MemberKind_MEMBER_KIND_FUNCTION:
+		key.kind = pb.MemberSourceKind_MEMBER_SOURCE_KIND_METHOD
+		return key, true
+	case pb.MemberKind_MEMBER_KIND_STATIC_METHOD:
+		key.kind, key.static = pb.MemberSourceKind_MEMBER_SOURCE_KIND_METHOD, true
+		return key, true
+	case pb.MemberKind_MEMBER_KIND_INSTANCE_PROPERTY, pb.MemberKind_MEMBER_KIND_VARIABLE:
+		key.kind = pb.MemberSourceKind_MEMBER_SOURCE_KIND_PROPERTY
+		if labels != "" {
+			key.kind = pb.MemberSourceKind_MEMBER_SOURCE_KIND_SUBSCRIPT // named "subscript(_:)"
+		}
+		return key, m.GetIsComputed()
+	case pb.MemberKind_MEMBER_KIND_STATIC_PROPERTY:
+		key.kind, key.static = pb.MemberSourceKind_MEMBER_SOURCE_KIND_PROPERTY, true
+		return key, m.GetIsComputed()
 	default:
 		return memberKey{}, false
 	}
@@ -39,13 +53,17 @@ func indexedMemberKey(typeName string, m *pb.IndexMemberInfo) (memberKey, bool) 
 
 func groupIndexedMembers(index *pb.IndexFileData) map[memberKey][]*pb.IndexMemberInfo {
 	groups := make(map[memberKey][]*pb.IndexMemberInfo)
-	for _, t := range index.GetTypes() {
-		for _, m := range t.GetMembers() {
-			if key, ok := indexedMemberKey(t.GetName(), m); ok {
+	add := func(typeName string, members []*pb.IndexMemberInfo) {
+		for _, m := range members {
+			if key, ok := indexedMemberKey(typeName, m); ok {
 				groups[key] = append(groups[key], m)
 			}
 		}
 	}
+	for _, t := range index.GetTypes() {
+		add(t.GetName(), t.GetMembers())
+	}
+	add("", index.GetGlobals())
 	inSourceOrder := func(a, b *pb.IndexMemberInfo) int {
 		return cmp.Or(cmp.Compare(a.GetLine(), b.GetLine()), cmp.Compare(a.GetColumn(), b.GetColumn()))
 	}
@@ -99,7 +117,12 @@ func mapMembers(index *pb.IndexFileData, members []*pb.MemberSource) (built, amb
 	unpaired := func(l leftover) []int {
 		var positions []int
 		for i, m := range members {
-			if key := parsedMemberKey(m); !built[i] && key.kind == l.key.kind && key.name == l.key.name {
+			key := parsedMemberKey(m)
+			if (key.typeName == "") != (l.key.typeName == "") {
+				continue // one of them is at the top level
+			}
+			key.typeName = l.key.typeName
+			if !built[i] && key == l.key {
 				positions = append(positions, i)
 			}
 		}
@@ -132,14 +155,20 @@ var asyncType = regexp.MustCompile(`\basync\b`)
 // All thunks are compiled in one swiftc call, so they share one set of flags, that of the app's
 // module. Local packages are built without the app's compilation conditions and with
 // SWIFT_PACKAGE, so an #if in a body could take another branch in the thunk. They may also
-// disagree on NonisolatedNonsendingByDefault, which changes the symbol of a property with an
-// async function type: its replacement compiles but never runs. (For methods, swiftc reports
-// that.) Such members are left to a rebuild.
+// disagree on NonisolatedNonsendingByDefault, which changes the symbol of a property or subscript
+// with an async function type: its replacement compiles but never runs. (For functions, swiftc
+// reports that.) Such members are left to a rebuild.
 func (f FileThunkData) canReplace(m *pb.MemberSource) bool {
 	if m.GetUnreplaceable() {
 		return false
 	}
-	return !f.foreignFlags || !strings.Contains(m.GetSource(), "#if") && !asyncType.MatchString(m.GetTypeExpr())
+	if !f.foreignFlags {
+		return true
+	}
+	hasCondition := func(b *pb.MemberBody) bool { return strings.Contains(b.GetSource(), "#if") }
+	isFunction := m.GetKind() == pb.MemberSourceKind_MEMBER_SOURCE_KIND_METHOD
+	return !slices.ContainsFunc(m.GetBodies(), hasCondition) &&
+		(isFunction || !asyncType.MatchString(memberSignature(m)))
 }
 
 // typesWith returns the members at the given positions that a thunk can replace, by type and in
@@ -155,11 +184,7 @@ func (f FileThunkData) typesWith(positions map[int]bool, index *pb.IndexFileData
 			i = len(types)
 			types = append(types, newTypeInfo(m.GetTypeName(), index, parsed))
 		}
-		if m.GetKind() == pb.MemberSourceKind_MEMBER_SOURCE_KIND_PROPERTY {
-			types[i].Properties = append(types[i].Properties, newPropertyInfo(position, m))
-		} else {
-			types[i].Methods = append(types[i].Methods, newMethodInfo(position, m))
-		}
+		types[i].Members = append(types[i].Members, newMember(position, m))
 	}
 	return types
 }
@@ -182,37 +207,34 @@ func newTypeInfo(name string, index *pb.IndexFileData, parsed *pb.ParseResult) T
 	return info
 }
 
-func newPropertyInfo(position int, m *pb.MemberSource) PropertyInfo {
-	return PropertyInfo{
-		Name:        m.GetName(),
-		TypeExpr:    m.GetTypeExpr(),
-		BodyLine:    int(m.GetBodyLine()),
-		Source:      m.GetSource(),
-		Replacement: newReplacement(position, m),
-	}
-}
-
-func newMethodInfo(position int, m *pb.MemberSource) MethodInfo {
-	return MethodInfo{
-		Name:        m.GetName(),
-		Selector:    m.GetSelector(),
-		Signature:   m.GetSignature(),
-		BodyLine:    int(m.GetBodyLine()),
-		Source:      m.GetSource(),
-		Replacement: newReplacement(position, m),
-	}
-}
-
-func newReplacement(position int, m *pb.MemberSource) Replacement {
-	return Replacement{
-		Member:    position,
+func newMember(position int, m *pb.MemberSource) Member {
+	member := Member{
+		Position:  position,
 		Line:      int(m.GetLine()),
+		Kind:      m.GetKind(),
+		Static:    m.GetIsStatic(),
+		Name:      m.GetName(),
+		Selector:  cmp.Or(m.GetSelector(), m.GetName()),
 		Modifiers: m.GetModifiers(),
+		Signature: memberSignature(m),
 		Context: ExtensionContext{
 			Attributes:   m.GetContextAttributes(),
 			Requirements: m.GetContextRequirements(),
 		},
 	}
+	for _, b := range m.GetBodies() {
+		member.Bodies = append(member.Bodies, Body{
+			Accessor: b.GetAccessor(), Line: int(b.GetLine()), EndLine: int(b.GetEndLine()), Source: b.GetSource(),
+		})
+	}
+	return member
+}
+
+func memberSignature(m *pb.MemberSource) string {
+	if m.GetKind() == pb.MemberSourceKind_MEMBER_SOURCE_KIND_PROPERTY {
+		return ": " + m.GetTypeExpr()
+	}
+	return m.GetSignature()
 }
 
 // Update returns the file with the code that its members have now. It fails when a member is not
@@ -224,35 +246,21 @@ func (f FileThunkData) Update() (FileThunkData, error) {
 		return FileThunkData{}, fmt.Errorf("parsing source file: %w", err)
 	}
 	members := result.GetMemberSources()
-	find := func(typeName string, kind pb.MemberSourceKind, name string, position int) (*pb.MemberSource, error) {
-		if position < len(members) {
-			m := members[position]
-			if m.GetTypeName() == typeName && m.GetKind() == kind && cmp.Or(m.GetSelector(), m.GetName()) == name &&
-				f.canReplace(m) {
-				return m, nil
-			}
-		}
-		return nil, fmt.Errorf("%s.%s in %s has changed in a way that needs a rebuild", typeName, name, f.AbsPath)
-	}
 
 	f.Imports = result.GetImports()
 	f.Types = slices.Clone(f.Types)
 	for i, t := range f.Types {
-		t.Properties = slices.Clone(t.Properties)
-		for j, p := range t.Properties {
-			m, err := find(t.Name, pb.MemberSourceKind_MEMBER_SOURCE_KIND_PROPERTY, p.Name, p.Member)
-			if err != nil {
-				return FileThunkData{}, err
+		t.Members = slices.Clone(t.Members)
+		for j, old := range t.Members {
+			var updated Member
+			if old.Position < len(members) && f.canReplace(members[old.Position]) &&
+				members[old.Position].GetTypeName() == t.Name {
+				updated = newMember(old.Position, members[old.Position])
 			}
-			t.Properties[j] = newPropertyInfo(p.Member, m)
-		}
-		t.Methods = slices.Clone(t.Methods)
-		for j, old := range t.Methods {
-			m, err := find(t.Name, pb.MemberSourceKind_MEMBER_SOURCE_KIND_METHOD, old.Selector, old.Member)
-			if err != nil {
-				return FileThunkData{}, err
+			if updated.Kind != old.Kind || updated.Static != old.Static || updated.Selector != old.Selector {
+				return FileThunkData{}, fmt.Errorf("%s in %s has changed in a way that needs a rebuild", t.FullName(old), f.AbsPath)
 			}
-			t.Methods[j] = newMethodInfo(old.Member, m)
+			t.Members[j] = updated
 		}
 		f.Types[i] = t
 	}
