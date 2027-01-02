@@ -1,5 +1,5 @@
 # Security updates come as soon as an advisory has a fix. The schedule, the cooldown and the groups
-# below are only for the regular updates. dependabot-auto-merge.yml merges both after CI.
+# below are only for the regular updates. dependabot-auto-merge.yml enables auto-merge for both.
 #
 # Not covered, update by hand: the tools in .mise.toml, which Dependabot does not read, and
 # swift-index-store, which Package.swift pins to a commit.

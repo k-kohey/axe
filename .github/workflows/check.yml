@@ -19,7 +19,6 @@ on:
       - ".mise.toml"
       - ".mise/**"
       - ".github/workflows/check.yml"
-  workflow_dispatch: # dependabot-auto-merge.yml uses this
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
