@@ -32,8 +32,10 @@ type serveFake struct {
 	*server
 	t     *testing.T
 	saved bool // whether files were saved since the last start
-	err   error
-	udid  string // of the simulator that the user has named, or the default one
+	// builtAt is when another build system has built the app.
+	builtAt time.Time
+	err     error
+	udid    string // of the simulator that the user has named, or the default one
 	// isDefault is for udid.
 	isDefault bool
 }
@@ -50,6 +52,7 @@ func newServeFake(t *testing.T) *serveFake {
 			return platform.DeviceChoice{UDID: f.udid, DeviceType: iPhone, Runtime: iOS, IsDefault: f.isDefault}, f.err
 		},
 		savedSince: func(context.Context, time.Time) bool { return f.saved },
+		builtAt:    func() time.Time { return f.builtAt },
 	})
 	return f
 }
@@ -254,13 +257,19 @@ func TestChange(t *testing.T) {
 			}
 			f.expectStream(hogeFile, iPhone, "")
 		},
-		"rebuild of an app that axe cannot build": func(t *testing.T, f *serveFake, id, stream string) {
-			f.cannotBuild = true
+		"rebuild after another build system": func(t *testing.T, f *serveFake, id, stream string) {
+			f.builtAt = time.Now()
 			if _, err := f.rebuild(id); err != nil {
 				t.Fatal(err)
 			}
 			f.expectEnd(stream)
-			f.expectStream(hogeFile, iPhone, "")
+			next := f.expectStream(hogeFile, iPhone, "")
+			if _, err := f.rebuild(id); err != nil {
+				t.Fatal(err)
+			}
+			if command := f.command(); command.GetStreamId() != next || command.GetForceRebuild() == nil {
+				t.Errorf("command = %v, want one that tells why axe does not build", command)
+			}
 		},
 		"next": func(t *testing.T, f *serveFake, id, stream string) {
 			if _, err := f.next(id); err != nil {

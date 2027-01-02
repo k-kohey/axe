@@ -679,7 +679,7 @@ The part that works inside the app does not depend on axe. See the [storehook RE
 Projects built by something other than `xcodebuild` (e.g. Bazel) can describe the build to axe with a BuildInfo JSON file
 instead. axe then never runs `xcodebuild`; it compiles preview thunks with the given compiler inputs and launches the
 given app. For changes that need a rebuild, build the app yourself. Then start axe again, or use the rebuild button of
-the page or the extension.
+the page or the extension. Build the app before you start axe, too: axe cannot tell whether it has the current code.
 
 Point axe at the file with `--build-info <file>` or `BUILD_INFO=<file>` in `.axerc`. `PROJECT`, `WORKSPACE` and `SCHEME` are not needed in this mode.
 

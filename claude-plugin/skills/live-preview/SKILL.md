@@ -52,12 +52,6 @@ curl -sS "<url>previews/<id>?wait=120"
 - `"current": true` — the simulator shows the code that is on disk. Only now take a screenshot.
 - `"current": false` — `diagnostic` or `message` says what is wrong, for example the error of the compiler. Fix it and ask again. If both are empty, axe is still working, as `phase` tells. Ask again.
 
-axe only follows Swift files. After a change of images, localized texts or other resources, and after adding a conformance to a type from outside of the project (`extension String: Identifiable`), have the app built again:
-
-```bash
-curl -sS "<url>previews/<id>/rebuild?wait=600" -X POST
-```
-
 Take the screenshot with `deviceSet` and `deviceUdid` from the same answer. Quote both, because the path of the set contains a space:
 
 ```bash
@@ -65,6 +59,12 @@ xcrun simctl --set "<deviceSet>" io "<deviceUdid>" screenshot <output.png>
 ```
 
 Read it with the Read tool. Do not use a screenshot of the web page for details, because it is scaled.
+
+axe only follows Swift files. After a change of images, localized texts or other resources, and after adding a conformance to a type from outside of the project (`extension String: Identifiable`), have the app built again:
+
+```bash
+curl -sS "<url>previews/<id>/rebuild?wait=600" -X POST
+```
 
 ### 4. Operate the app
 

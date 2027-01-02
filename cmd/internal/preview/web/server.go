@@ -48,9 +48,6 @@ type server struct {
 	lastID   int
 	commands []*pb.Command // for Serve
 	queued   chan struct{} // has room for one signal that there are commands
-	// cannotBuild is set if another build system builds the app (see --build-info). A new stream uses what
-	// it has built last.
-	cannotBuild bool
 
 	version     int           // grows with every change that clients see
 	listVersion int           // the version in which the list of previews has changed last
@@ -68,6 +65,9 @@ type sources struct {
 	choose func() (platform.DeviceChoice, error)
 	// savedSince reports whether Swift files of the project were saved after a time.
 	savedSince func(context.Context, time.Time) bool
+	// builtAt returns when another build system has built the app last (see --build-info), or always the same if
+	// axe builds it.
+	builtAt func() time.Time
 }
 
 // file is a source file that has previews.
@@ -82,7 +82,8 @@ type shownPreview struct {
 	streamID string      // of its stream, or "" if there is none, as before its start and after its end
 
 	startedAt   time.Time
-	startedFile string // the one that the stream has shown last, or was started for
+	builtAt     time.Time // see sources.builtAt, at the last start
+	startedFile string    // the one that the stream has shown last, or was started for
 
 	chosen platform.DeviceChoice // by axe, if the client has named no device
 	udid   string                // of chosen, if the stream uses that simulator
@@ -180,8 +181,8 @@ func (s *server) next(id string) (*pb.Preview, error) {
 
 func (s *server) rebuild(id string) (*pb.Preview, error) {
 	return s.with(id, func(p *shownPreview) error {
-		if p.state.GetPhase() == phaseStopped || s.cannotBuild {
-			s.start(p)
+		if p.state.GetPhase() == phaseStopped || !s.sources.builtAt().Equal(p.builtAt) {
+			s.start(p) // with the app that is there now
 			return nil
 		}
 		s.command(p, &pb.Command{Payload: &pb.Command_ForceRebuild{ForceRebuild: &pb.ForceRebuild{}}})
@@ -237,7 +238,7 @@ func (s *server) states() *pb.Previews {
 func (s *server) start(p *shownPreview) {
 	s.end(p)
 	p.reset(phasePreparing)
-	p.startedAt = time.Now()
+	p.startedAt, p.builtAt = time.Now(), s.sources.builtAt()
 	s.listChanged()
 	if p.state.GetDeviceType() != "" {
 		s.addStream(p)

@@ -365,6 +365,11 @@ func compileMainOnlyPipeline(
 // user that the hot reload worked. It returns nil once the thunk is in the app, even if its preview
 // cannot be shown.
 func (p *livePreview) deploy(ctx context.Context, dylibPath, message string) error {
+	if p.ws.mustRestart {
+		err := p.relaunch(ctx, dylibPath)
+		p.ws.mustRestart = err != nil
+		return err
+	}
 	err := codegen.SendReloadCommand(ctx, p.dirs.Socket, dylibPath)
 	var previewErr *codegen.PreviewError
 	if errors.As(err, &previewErr) {

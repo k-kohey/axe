@@ -453,6 +453,20 @@ func FilesWithPreviews(ctx context.Context, pc ProjectConfig) []string {
 	})
 }
 
+// BuiltElsewhereAt returns when another build system has built the app last, or the zero time if there is no such app
+// or if axe builds it (see ProjectConfig.BuildInfoPath).
+func BuiltElsewhereAt(pc ProjectConfig) time.Time {
+	if !pc.UsesBuildInfo() {
+		return time.Time{}
+	}
+	app, err := build.BuildInfoApp(pc.BuildInfoPath, pc.ProjectRoot())
+	if err != nil {
+		slog.Warn("Cannot find the app", "err", err)
+		return time.Time{}
+	}
+	return newestEntry(app)
+}
+
 // SavedSince reports whether Swift files of the project were saved after t.
 func SavedSince(ctx context.Context, pc ProjectConfig, t time.Time) bool {
 	return slices.ContainsFunc(projectFiles(ctx, defaultRunners().sources, pc.ProjectRoot()), func(path string) bool {

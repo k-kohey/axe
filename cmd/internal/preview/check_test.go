@@ -3,6 +3,7 @@ package preview
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -199,41 +200,106 @@ func TestCheck_UnknownDependencies(t *testing.T) {
 	}
 	f.expect(func() { f.save(f.fugaPath, edited) }) // the watcher reports it only now
 
-	// Reacting to this would never end.
+	// This passes for an edit at first.
 	f.duringBuild = func(int) {
-		f.write(filepath.Join(f.dirs.Root, "Generated.swift"), fmt.Sprintf("// %v\n", time.Now()))
+		f.write(filepath.Join(f.dirs.Root, "Generated.swift"), fmt.Sprintf("let generated = %d\n", time.Now().UnixNano()))
 	}
 	f.write(f.fugaPath, addProperty(t, fugaSource, "m"))
-	if problem := f.check(3, "build", "launch"); problem != "" {
+	if problem := f.check(3, slices.Repeat([]string{"build", "launch"}, generatedAfter+1)...); problem != "" {
 		t.Errorf("problem with a generated file = %q", problem)
+	}
+	f.write(f.fugaPath, addProperty(t, fugaSource, "o"))
+	if problem := f.check(4, "build", "launch"); problem != "" {
+		t.Errorf("problem after the next edit = %q", problem)
+	}
+}
+
+func TestCheck_UnknownDependencySavedDuringFirstBuild(t *testing.T) {
+	t.Parallel()
+	f := newWatchFixture(t)
+	f.cache.Set(nil)
+	f.buildApp(func() { f.write(f.fugaPath, addProperty(t, fugaSource, "n")) })
+	f.watch(true)
+	if problem := f.check(1, "build", "launch"); problem != "" {
+		t.Errorf("problem = %q", problem)
 	}
 }
 
 func TestCheck_BuildInfoAfterUndo(t *testing.T) {
 	t.Parallel()
-	f := newWatchFixture(t)
-	f.pc.BuildInfoPath = filepath.Join(f.dirs.Root, "build-info.json")
-	f.watch(true)
-	faded := change(t, hogeSource, "Text(title)", "Text(title).opacity(0.5)")
-	for i, edit := range []struct {
-		hoge    string
+	type step struct {
+		code    string
 		actions []string
 		want    string
-	}{
-		{hogeSource, nil, ""},
-		{addProperty(t, hogeSource, "n"), nil, errNeedsRebuild.Error()},
-		{addProperty(t, faded, "n"), []string{"reload"}, errNeedsRebuild.Error()},
-		{hogeSource, []string{"reload"}, ""}, // without the opacity
-		{hogeSource, nil, ""},
-		{addProperty(t, hogeSource, "n"), nil, errNeedsRebuild.Error()},
+	}
+	lacks := errNeedsRebuild.Error()
+	faded := change(t, hogeSource, "Text(title)", "Text(title).opacity(0.5)")
+	for name, steps := range map[string][]step{
+		"of everything": {
+			{addProperty(t, hogeSource, "n"), nil, lacks},
+			{addProperty(t, faded, "n"), []string{"reload"}, lacks},
+			{hogeSource, []string{"reload"}, ""}, // without the opacity
+			{hogeSource, nil, ""},
+			{addProperty(t, hogeSource, "n"), nil, lacks},
+		},
+		"of what needs the rebuild": {
+			{faded, []string{"reload"}, ""},
+			{addProperty(t, faded, "n"), nil, lacks},
+			{faded, []string{"reload"}, ""},
+			{hogeSource, []string{"reload"}, ""},
+		},
+		// The title of the first step is not in the thunk of the last one.
+		"of a removal": {
+			{change(t, hogeSource, `"a"`, `"b"`), []string{"reload"}, ""},
+			{change(t, hogeSource, "    var title: String {\n        \"a\"\n    }\n", ""), nil, lacks},
+			{hogeSource, []string{"launch"}, ""},
+		},
+		"of a new name": {
+			{strings.ReplaceAll(hogeSource, "HogeView", "PiyoView"), nil, lacks},
+			{hogeSource, []string{"launch"}, ""},
+			{faded, []string{"reload"}, ""},
+		},
 	} {
-		f.write(f.hogePath, edit.hoge)
-		if problem := f.check(int64(i+1), edit.actions...); problem != edit.want {
-			t.Errorf("problem %d = %q, want %q", i+1, problem, edit.want)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newWatchFixture(t)
+			f.pc.BuildInfoPath = filepath.Join(f.dirs.Root, "build-info.json")
+			f.appBuiltNow() // after all files were written
+			f.watch(true)
+			for i, step := range steps {
+				f.write(f.hogePath, step.code)
+				if problem := f.check(int64(i+1), step.actions...); problem != step.want {
+					t.Errorf("problem %d = %q, want %q", i+1, problem, step.want)
+				}
+				if step.want == "" && f.shows("opacity") != (step.code == faded) {
+					t.Errorf("step %d: wrong code:\n%s", i+1, f.thunk)
+				}
+			}
+		})
+	}
+}
+
+// Thunks need not replace such a file, and it may be one that they cannot replace.
+func TestCheck_BuildInfoAfterUndoInDependency(t *testing.T) {
+	t.Parallel()
+	f := newWatchFixture(t)
+	f.pc.BuildInfoPath = filepath.Join(f.dirs.Root, "build-info.json")
+	piyo := f.addPiyo("PiyoView")
+	f.appBuiltNow()
+	f.watch(true)
+	f.set(nil, func(thunks string) string {
+		if strings.Contains(thunks, "extension PiyoView") {
+			return errorAt(piyo, 5)
 		}
-		if i == 3 && f.shows("opacity") {
-			t.Error("the app still shows the edit")
-		}
+		return ""
+	})
+	f.write(piyo, addProperty(t, piyoSource, "n"))
+	if problem := f.check(1); problem != errNeedsRebuild.Error() {
+		t.Errorf("problem after the edit = %q", problem)
+	}
+	f.write(piyo, piyoSource)
+	if problem := f.check(2, "launch"); problem != "" {
+		t.Errorf("problem after the undo = %q", problem)
 	}
 }
 
@@ -250,7 +316,7 @@ func TestCheck_BuildInfoSwitchAfterUndo(t *testing.T) {
 		t.Errorf("problem after the edit = %q", problem)
 	}
 	f.write(f.hogePath, hogeSource)
-	f.switchTo(f.fugaPath, "reload", "reload")
+	f.switchTo(f.fugaPath, "reload", "launch")
 	if problem := f.check(2); problem != "" {
 		t.Errorf("problem after the switch = %q", problem)
 	}
