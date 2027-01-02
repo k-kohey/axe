@@ -2,14 +2,14 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
-// Like the real one, "serve" does not end on SIGTERM while stdin is open.
+// "serve" runs until SIGTERM. FakeServer plays its server.
 const script = `#!/bin/sh
 case "$*" in
 "preview simulator list --available --json") cat "$0.devices" ;;
 "preview serve"*)
-	trap '' TERM
-	cat > "$0.commands"
-	touch "$0.ended"
+	trap 'touch "$0.ended"; exit' TERM
+	cat "$0.hello"
+	while :; do sleep 0.1; done
 	;;
 *) exit 64 ;;
 esac
@@ -40,12 +40,9 @@ export class FakeAxe {
 		fs.writeFileSync(`${this.path}.devices`, json);
 	}
 
-	/** The commands that "axe preview serve" has received. */
-	commands(): Record<string, unknown>[] {
-		const file = `${this.path}.commands`;
-		if (!fs.existsSync(file)) return [];
-		const lines = fs.readFileSync(file, "utf-8").split("\n").slice(0, -1);
-		return lines.map((line) => JSON.parse(line));
+	/** Sets the first line of "axe preview serve". */
+	setHello(line: string): void {
+		fs.writeFileSync(`${this.path}.hello`, line);
 	}
 
 	get ended(): boolean {

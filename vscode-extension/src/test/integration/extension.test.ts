@@ -2,12 +2,14 @@ import * as assert from "node:assert";
 import * as path from "node:path";
 import * as vscode from "vscode";
 import { FakeAxe, fakeDevices } from "../fakeAxe";
+import { FakeServer } from "../fakeServer";
 import { waitFor } from "../waitFor";
 
 // The unit tests use a fake of the "vscode" module. This one shows that the extension also works
 // with the real module, from the first file to the end of the CLI process.
 suite("extension in VS Code", () => {
 	let axe: FakeAxe;
+	let server: FakeServer;
 	const setExecutablePath = (value?: string) =>
 		vscode.workspace
 			.getConfiguration("axe")
@@ -19,11 +21,15 @@ suite("extension in VS Code", () => {
 
 	setup(async () => {
 		axe = new FakeAxe();
+		server = new FakeServer();
+		await server.start();
+		axe.setHello(server.hello);
 		await setExecutablePath(axe.path);
 	});
 
 	teardown(async () => {
 		await setExecutablePath(undefined);
+		server.stop();
 		axe.remove();
 	});
 
@@ -39,17 +45,17 @@ suite("extension in VS Code", () => {
 		await vscode.commands.executeCommand("axe.showPreview");
 
 		await waitFor(
-			"the command for the chosen simulator",
+			"the request for the chosen simulator",
 			async () => {
 				// Accepts the device and then the runtime, once the lists are open.
 				await vscode.commands.executeCommand(
 					"workbench.action.acceptSelectedQuickOpenItem",
 				);
-				return axe.commands().length > 0;
+				return server.requests.length > 0;
 			},
 			15_000,
 		);
-		assert.deepStrictEqual(axe.commands()[0].addStream, {
+		assert.deepStrictEqual(server.requests[0].body, {
 			file: file.fsPath,
 			deviceType: fakeDevices[0].identifier,
 			runtime: fakeDevices[0].runtimes[0].identifier,

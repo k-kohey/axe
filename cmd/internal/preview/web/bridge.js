@@ -1,9 +1,13 @@
 // Stands in for VS Code, for which simulator.html was written. It passes the events of axe on to the
-// page, and what the page posts to axe as commands. Both are described in preview.proto. What
-// extension.ts decides in VS Code, such as when a stream starts again, server.go decides here.
+// page, and sends what the user does to axe. Both are described in openapi.json.
 (() => {
-	/** What all pages show, see card in server.go. Without a file yet, there is only a device. */
-	let card = {};
+	/** The preview that the page shows, as axe reports it. Without one, the user chooses a file first. */
+	let shown;
+	/** The last picture of each preview. The page drops those of the others, and axe does not send a picture again. */
+	const frames = new Map();
+	/** The device for previews whose request names none, and the one that the user has chosen instead. */
+	let defaultDevice;
+	let chosenDevice;
 	const fileMenu = createMenu();
 	const deviceMenu = createMenu();
 	let notice;
@@ -49,23 +53,23 @@
 		notice.lastElementChild.textContent = problem;
 		notice.hidden = !problem;
 	}
-	const noAnswer = "axe does not answer. Is axe preview web still running?";
+	const noAnswer = "axe does not answer. Is axe preview serve still running?";
 
 	// One request at a time keeps the order of touches. What comes in the meantime goes together.
 	const waiting = [];
 	let isSending = false;
-	async function send(command) {
-		waiting.push(JSON.stringify(command));
+	async function send(request) {
+		const last = waiting.at(-1);
+		if (request.inputs && last?.inputs && last.id === request.id) {
+			last.inputs.push(...request.inputs);
+			return;
+		}
+		waiting.push(request);
 		if (isSending) return;
 		isSending = true;
 		try {
-			while (waiting.length > 0) {
-				const body = waiting.splice(0).join("\n");
-				const response = await fetch("commands", { method: "POST", body });
-				const reason = response.ok ? "" : await response.text();
-				showProblem("command", reason);
-				if (reason) showInMenus();
-			}
+			while (waiting.length > 0)
+				showProblem("command", await ask(waiting.shift()));
 		} catch (err) {
 			waiting.length = 0;
 			console.error(err);
@@ -76,20 +80,63 @@
 		}
 	}
 
+	/** Sends a request, and returns why axe refuses it, if it does. */
+	async function ask({ id, action, inputs, change }) {
+		// The first choice of a file creates the preview that further ones are about.
+		const path = change
+			? shown
+				? `previews/${shown.id}`
+				: "previews"
+			: `previews/${id}/${action}`;
+		const response = await fetch(path, {
+			method: change && shown ? "PATCH" : "POST",
+			body: JSON.stringify(change ?? { inputs }),
+		});
+		const answer = response.status === 204 ? undefined : await response.json();
+		if (response.ok) {
+			if (change) shown ??= answer; // before the event, with which the page shows it
+			return "";
+		}
+		// A touch can arrive when the preview has just stopped, which the page shows anyway.
+		if (inputs && response.status === 409) return "";
+		showInMenus();
+		return answer.error;
+	}
+
+	// The port is another one each time, so the browser would not find what is in localStorage. A cookie is for all
+	// ports.
+	const cookie = "axe-sizes";
+	function loadSizes() {
+		const [, text] = document.cookie.match(`(?:^|; )${cookie}=([^;]*)`) ?? [];
+		try {
+			tellPage({ type: "sizes", sizes: JSON.parse(decodeURIComponent(text)) });
+		} catch {
+			// There are none, or another server on this Mac uses the name.
+		}
+	}
+	function saveSizes(sizes) {
+		const text = encodeURIComponent(JSON.stringify(sizes));
+		// biome-ignore lint/suspicious/noDocumentCookie: the Cookie Store API is missing in many browsers
+		document.cookie = `${cookie}=${text}; path=/; max-age=31536000; samesite=strict`;
+	}
+
 	window.acquireVsCodeApi = () => ({
-		postMessage({ type, streamId, x, y, value }) {
+		postMessage({ type, id, x, y, value, sizes }) {
 			switch (type) {
 				case "touchDown":
 				case "touchMove":
 				case "touchUp":
-					send({ streamId, input: { [type]: { x, y } } });
+					send({ id, action: "input", inputs: [{ [type]: { x, y } }] });
 					break;
 				case "text":
-					send({ streamId, input: { text: { value } } });
+					send({ id, action: "input", inputs: [{ text: { value } }] });
 					break;
-				case "nextPreview":
-				case "forceRebuild":
-					send({ streamId, [type]: {} });
+				case "next":
+				case "rebuild":
+					send({ id, action: type });
+					break;
+				case "sizes":
+					saveSizes(sizes);
 					break;
 			}
 		},
@@ -99,28 +146,37 @@
 	const deviceKey = ({ deviceType, runtime }) =>
 		JSON.stringify([deviceType, runtime]);
 
-	function showCard(next) {
-		const isSame = next.streamId === card.streamId;
-		if (card.streamId && !isSame) {
-			tellPage({ type: "removeCard", streamId: card.streamId });
+	/** Shows one preview: that of the address, or the oldest one. */
+	function showPreviews(previews) {
+		const wanted = new URLSearchParams(location.search).get("preview");
+		const before = shown?.id;
+		shown = previews.find(({ id }) => id === wanted) ?? previews[0];
+		tellPage({ type: "previews", previews: shown ? [shown] : [] });
+		for (const id of frames.keys()) {
+			// A preview without a simulator starts again, and the next picture is the first one that is right.
+			if (!previews.some((p) => p.id === id && p.deviceUdid)) frames.delete(id);
 		}
-		card = next;
-		if (card.streamId) {
-			const { streamId, file, deviceName } = card;
-			const type = isSame ? "setFile" : "addCard";
-			tellPage({ type, streamId, deviceName, fileName: baseName(file) });
+		if (shown?.id !== before && frames.has(shown?.id)) {
+			tellPage(frames.get(shown.id));
 		}
 		showProblem("connection", "");
-		showProblem("command", "");
-		showInMenus();
+		// Most events are about something else. They must not touch a menu that is open, or undo a choice that is on
+		// its way to axe.
+		if (choices() !== choicesInMenus) showInMenus();
 	}
 
-	/** Undoes a choice that axe did not accept. */
+	const choices = () =>
+		JSON.stringify([shown?.id, shown?.file, shown?.deviceType, shown?.runtime]);
+	let choicesInMenus;
+
+	/** Shows what is chosen, which also undoes a choice that axe did not accept. */
 	function showInMenus() {
-		if (!card.deviceType) return; // not connected yet
-		select(fileMenu, card.file, baseName(card.file));
-		select(deviceMenu, deviceKey(card), card.deviceName);
-		document.body.classList.toggle("empty", !card.streamId);
+		choicesInMenus = choices();
+		const device = shown?.deviceType ? shown : (chosenDevice ?? defaultDevice);
+		select(fileMenu, shown?.file ?? "", baseName(shown?.file ?? ""));
+		if (device) select(deviceMenu, deviceKey(device), device.deviceName ?? "");
+		else showChoice(deviceMenu); // nothing yet
+		document.body.classList.toggle("empty", !shown);
 		document.body.classList.add("ready");
 	}
 
@@ -138,18 +194,19 @@
 		try {
 			const response = await fetch(path);
 			const text = await response.text();
-			if (!response.ok) throw new Error(text);
+			const answer = JSON.parse(text);
+			if (!response.ok) throw new Error(answer.error);
 			if (text === loaded.get(path)) return; // replacing it would close an open menu
-			menu.replaceChildren(...toItems(JSON.parse(text)));
+			menu.replaceChildren(...toItems(answer));
 			loaded.set(path, text);
-			showInMenus();
+			if (choicesInMenus) showInMenus(); // else axe has not told yet whether there is a preview
 		} catch (err) {
 			console.error(`axe: cannot load the ${path}:`, err); // the menu keeps what it shows
 		}
 	}
 
 	function loadMenus() {
-		load("files", fileMenu, (files) => {
+		load("files", fileMenu, ({ files }) => {
 			const hint = files.length
 				? "Choose a file"
 				: "No file with #Preview found";
@@ -167,7 +224,8 @@
 	}
 
 	/** Lists the devices under each runtime, from the latest one on. */
-	function toDeviceGroups(devices) {
+	function toDeviceGroups({ devices, default: preferred }) {
+		defaultDevice = preferred;
 		const entries = devices.flatMap(({ identifier, name, runtimes }) =>
 			runtimes.map((runtime) => {
 				const key = { deviceType: identifier, runtime: runtime.identifier };
@@ -195,16 +253,21 @@
 
 	function connect() {
 		const events = new EventSource("events");
-		events.addEventListener("card", (e) => showCard(JSON.parse(e.data)));
-		events.onmessage = (e) =>
-			tellPage({ type: "event", event: JSON.parse(e.data) });
+		events.addEventListener("previews", (e) =>
+			showPreviews(JSON.parse(e.data).previews),
+		);
+		events.addEventListener("frame", (e) => {
+			const frame = { type: "frame", ...JSON.parse(e.data) };
+			frames.set(frame.id, frame);
+			tellPage(frame);
+		});
 		// The browser keeps trying to connect. After that, axe sends everything again.
 		events.onerror = () => showProblem("connection", noAnswer);
 	}
 
 	document.addEventListener("DOMContentLoaded", () => {
 		const style = document.createElement("style");
-		// The menus lie over the bar of the card, whose names they replace. The last card cannot go away.
+		// The menus lie over the bar of the card, whose names they replace.
 		style.textContent = `
 			body { display: flex; flex-direction: column; }
 			.names, .btn-device, .btn-remove { display: none; }
@@ -226,6 +289,7 @@
 			}
 			.menu:hover { background: var(--fill); }
 			.menu:active { background: var(--fill-pressed); }
+			.menu:has(.choice:empty) { visibility: hidden; } /* not known yet */
 			.menu:has(:focus-visible) { outline: 2px solid var(--focus); }
 			.menu span { overflow: hidden; text-overflow: ellipsis; }
 			.menu svg { color: var(--secondary); }
@@ -253,13 +317,20 @@
 			document.getElementById("typing").focus({ preventScroll: true });
 		fileMenu.addEventListener("change", () => {
 			showChoice(fileMenu);
-			send({ switchFile: { file: fileMenu.value } });
+			// Without a device, axe takes the simulator that the user prefers, not just any one of its kind.
+			send({ change: { file: fileMenu.value, ...(!shown && chosenDevice) } });
 			typeIntoApp();
 		});
 		deviceMenu.addEventListener("change", () => {
 			showChoice(deviceMenu);
 			const [deviceType, runtime] = JSON.parse(deviceMenu.value);
-			send({ addStream: { deviceType, runtime } });
+			const device = { deviceType, runtime };
+			if (shown) {
+				send({ change: device });
+			} else {
+				const isDefault = deviceKey(device) === deviceKey(defaultDevice);
+				chosenDevice = isDefault ? undefined : device; // for the file to come
+			}
 			typeIntoApp();
 		});
 		const menus = document.createElement("div");
@@ -279,6 +350,7 @@
 
 		// Before the menus: the preview must not wait for them.
 		connect();
+		loadSizes();
 		loadMenus();
 		window.addEventListener("focus", loadMenus);
 	});

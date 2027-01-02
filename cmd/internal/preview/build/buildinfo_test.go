@@ -133,6 +133,26 @@ func TestPrepareWithBuildInfoNeverCallsXcodebuild(t *testing.T) {
 
 // Each build info decides which index store is read. The stores belong to the other build system,
 // so they have to survive that.
+// The other build system can write it again while axe is running, for example with the path of another app.
+func TestPreparerReadsBuildInfoAgain(t *testing.T) {
+	t.Parallel()
+	body := minimalBuildInfo + "}"
+	pc := ProjectConfig{BuildInfoPath: writeBuildInfo(t, body)}
+	p := NewPreparer(pc, ProjectDirs{Root: t.TempDir(), Build: filepath.Join(t.TempDir(), "build")}, true, nil)
+	for _, app := range []string{"MyApp.app", "OtherApp.app"} {
+		if err := os.WriteFile(pc.BuildInfoPath, []byte(strings.Replace(body, "MyApp.app", app, 1)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got, err := p.Prepare(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Settings.AppBundleName != app || p.Cached().Settings.AppBundleName != app {
+			t.Errorf("app = %s, cached %s, want %s", got.Settings.AppBundleName, p.Cached().Settings.AppBundleName, app)
+		}
+	}
+}
+
 func TestPrepareFromBuildInfoLinksTheIndexStore(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()

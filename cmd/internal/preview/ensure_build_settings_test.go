@@ -4,7 +4,7 @@ import (
 	"testing"
 
 	"github.com/k-kohey/axe/internal/preview/build"
-	"github.com/k-kohey/axe/internal/preview/protocol"
+	pb "github.com/k-kohey/axe/internal/preview/previewproto"
 )
 
 // TestStreamManager_UsesSharedPreparer verifies that the StreamManager
@@ -23,7 +23,7 @@ func TestStreamManager_UsesSharedPreparer(t *testing.T) {
 	pc := ProjectConfig{Project: "/tmp/TestProject.xcodeproj", Scheme: "TestScheme"}
 	preparer := build.NewPreparer(pc, build.ProjectDirs{Build: t.TempDir()}, false, tools.build)
 
-	sm := newStreamManager(newFakeSimRuntimeManager().forAll, protocol.NewEventWriter(&syncBuffer{}),
+	sm := newStreamManager(newFakeSimRuntimeManager().forAll, func(*pb.Event) {},
 		Options{PC: pc, MaxThunkFiles: 32}, tools, preparer, &buildLog{}, nil)
 
 	if sm.preparer != preparer {

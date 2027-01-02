@@ -112,8 +112,7 @@ func project(t *testing.T, axerc ...string) (dir string) {
 type invocation struct {
 	run    preview.RunOptions
 	report report.ReportOptions
-	serve  preview.Options
-	web    web.Options
+	serve  web.Options
 	build  preview.ProjectConfig
 
 	reuse         bool
@@ -143,16 +142,10 @@ func invoke(t *testing.T, args ...string) invocation {
 		got.report = o
 		return nil
 	}
-	backend.serve = func(o preview.Options) error {
+	backend.serve = func(o web.Options) error {
 		note(o.NetworkRules, o.StoredValues, o.Reuse)
 		o.NetworkRules, o.StoredValues, o.Reuse = nil, nil, nil
 		got.serve = o
-		return nil
-	}
-	backend.web = func(o web.Options) error {
-		note(o.NetworkRules, o.StoredValues, o.Reuse)
-		o.NetworkRules, o.StoredValues, o.Reuse = nil, nil, nil
-		got.web = o
 		return nil
 	}
 	backend.build = func(pc preview.ProjectConfig) error {
@@ -192,16 +185,11 @@ func TestPreviewFlagsReachTheBackend(t *testing.T) {
 			invocation{run: preview.RunOptions{Options: preview.Options{PC: pc, Strict: true, PreThunkDepth: 1}, SourceFile: source,
 				PreferredDevice: "UDID", Watch: true, PreviewSelector: "1", ReuseBuild: true}}},
 
-		"serve": {"serve --fresh=false", invocation{reuse: true, serve: preview.Options{PC: pc, MaxThunkFiles: 32}}},
-		"serve with flags": {"serve --strict --max-thunk-files 5 --pre-thunk-depth 1 --fresh",
-			invocation{serve: preview.Options{PC: pc, Strict: true, MaxThunkFiles: 5, PreThunkDepth: 1}}},
-
-		"web": {"web HogeView.swift --fresh=false", invocation{reuse: true,
-			web: web.Options{Options: preview.Options{PC: pc, MaxThunkFiles: 32}, SourceFile: source, PreferredDevice: "RC-UDID"}}},
-		"web without a file": {"web --device UDID --fresh",
-			invocation{web: web.Options{Options: preview.Options{PC: pc, MaxThunkFiles: 32}, PreferredDevice: "UDID"}}},
-		"web with flags": {"web HogeView.swift --port 8123 --strict --fresh",
-			invocation{web: web.Options{Options: preview.Options{PC: pc, Strict: true, MaxThunkFiles: 32}, SourceFile: source, PreferredDevice: "RC-UDID", Port: 8123}}},
+		"serve": {"serve --fresh=false", invocation{reuse: true,
+			serve: web.Options{Options: preview.Options{PC: pc, MaxThunkFiles: 32}, PreferredDevice: "RC-UDID"}}},
+		"serve with flags": {"serve HogeView.swift --port 8123 --strict --max-thunk-files 5 --pre-thunk-depth 1 --device UDID --fresh",
+			invocation{serve: web.Options{Options: preview.Options{PC: pc, Strict: true, MaxThunkFiles: 5, PreThunkDepth: 1}, SourceFile: source,
+				PreferredDevice: "UDID", RequireDevice: true, Port: 8123}}},
 
 		// Screenshots are compared with each other, so a report starts afresh everywhere.
 		"report": {"report HogeView.swift FugaView.swift -o out", invocation{
@@ -236,7 +224,6 @@ var commandsWithData = map[string][]string{
 	"oneshot": {"preview", "HogeView.swift"},
 	"watch":   {"preview", "watch", "HogeView.swift"},
 	"serve":   {"preview", "serve"},
-	"web":     {"preview", "web", "HogeView.swift"},
 	"report":  {"preview", "report", "HogeView.swift", "--output", "out"},
 }
 
@@ -273,8 +260,7 @@ func TestPreviewCommandsReject(t *testing.T) {
 	backend.run = func(preview.RunOptions) error { return called }
 	backend.report = func(report.ReportOptions) error { return called }
 	backend.build = func(preview.ProjectConfig) error { return called }
-	backend.serve = func(preview.Options) error { return called }
-	backend.web = func(web.Options) error { return called }
+	backend.serve = func(web.Options) error { return called }
 
 	reject := func(t *testing.T, wantErr string, args ...string) {
 		t.Helper()
@@ -310,7 +296,6 @@ func TestPreviewCommandsReject(t *testing.T) {
 	}
 	for name, args := range map[string][]string{
 		"oneshot": {"preview", "HogeView.swift"}, "watch": {"preview", "watch", "HogeView.swift"}, "serve": {"preview", "serve"},
-		"web":    {"preview", "web", "HogeView.swift"},
 		"report": {"preview", "report", "HogeView.swift", "-o", "out"}, "build": {"preview", "build"},
 	} {
 		t.Run(name+" without a project", func(t *testing.T) {
@@ -326,7 +311,7 @@ func TestPreviewCommandsReject(t *testing.T) {
 	}{
 		{"source file not found", []string{"Missing.swift"}},
 		{"source file not found", []string{"watch", "Missing.swift"}},
-		{"source file not found", []string{"web", "Missing.swift"}},
+		{"source file not found", []string{"serve", "Missing.swift"}},
 		{"--expr is blank", []string{"HogeView.swift", "--expr", ""}}, // as from an unset shell variable
 		{"--expr is blank", []string{"HogeView.swift", "--expr", " \n"}},
 		{"[expr preview]", []string{"HogeView.swift", "--expr", "HogeView()", "--preview", "1"}},
@@ -334,8 +319,6 @@ func TestPreviewCommandsReject(t *testing.T) {
 		{"--pre-thunk-depth", []string{"watch", "HogeView.swift", "--pre-thunk-depth", "-1"}},
 		{"--max-thunk-files", []string{"serve", "--max-thunk-files", "-1"}},
 		{"--pre-thunk-depth", []string{"serve", "--pre-thunk-depth", "-1"}},
-		{"unknown flag: --max-thunk-files", []string{"web", "HogeView.swift", "--max-thunk-files", "1"}},
-		{"unknown flag: --device", []string{"serve", "--device", "UDID"}}, // every AddStream command names one
 		{"unknown flag: --device", []string{"build", "--device", "UDID"}},
 		{"unknown flag: --build-info", []string{"build", "--build-info", "app.json"}},
 		{"unknown flag: --stored-values", []string{"build", "--stored-values", "config/values.json"}},
@@ -348,7 +331,7 @@ func TestPreviewCommandsReject(t *testing.T) {
 		{"requires at least 1 arg", []string{"report", "-o", "out"}},
 		{"HogeView.swift", []string{"report", "HogeView.swift", "-o", "out", "--affected-by", "main"}},
 		{"unknown command", []string{"build", "HogeView.swift"}},
-		{"unknown command", []string{"serve", "HogeView.swift"}},
+		{"accepts at most 1 arg", []string{"serve", "HogeView.swift", "FugaView.swift"}},
 	} {
 		t.Run(strings.Join(tt.args, " "), func(t *testing.T) {
 			reject(t, tt.wantErr, append([]string{"preview"}, tt.args...)...)

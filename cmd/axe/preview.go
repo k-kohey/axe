@@ -44,8 +44,8 @@ var previewCmd = &cobra.Command{
 	  3. PROJECT / WORKSPACE in .axerc
 
 	--network-rules (or NETWORK_RULES in .axerc) names a JSON file that stubs, fails or
-	proxies the app's URLSession requests without changing its code. In watch,
-	web and serve mode, saving the file relaunches the app with the new rules.
+	proxies the app's URLSession requests without changing its code. In watch
+	and serve mode, saving the file relaunches the app with the new rules.
 
 	--stored-values (or STORED_VALUES in .axerc) names a JSON file with UserDefaults and
 	keychain items, for example the token of a login session. They are stored before the
@@ -56,7 +56,7 @@ var previewCmd = &cobra.Command{
 	    "keychain": [{ "service": "com.example.app", "account": "token", "valueFile": "~/token.txt" }]
 	  }
 
-	While watch, web or serve shows a preview, 'axe preview defaults' and 'axe preview keychain'
+	While watch or serve shows a preview, 'axe preview defaults' and 'axe preview keychain'
 	read and write what the app has stored.
 
 	By default the command runs in oneshot mode: build, launch, capture a screenshot
@@ -74,8 +74,7 @@ var previewCmd = &cobra.Command{
 	Subcommands:
 	  build     — build the project (xcodebuild phase only)
 	  watch     — watch a source file and hot-reload on changes
-	  serve     — run as multi-stream IDE backend (JSON Lines protocol)
-	  web       — show previews with hot reload in the browser (experimental)
+	  serve     — show previews in the browser and to other programs over HTTP
 	  report    — capture screenshots of all #Preview blocks
 	  defaults  — read and write the UserDefaults of a running preview
 	  keychain  — read and write the keychain items of a running preview
@@ -103,7 +102,7 @@ func resolveSourceFile(sourceArg string) (string, error) {
 }
 
 // previewPreamble resolves the project and prepares for the use of simulators.
-// Common setup shared by oneshot, watch, web and serve modes.
+// Common setup shared by oneshot, watch and serve modes.
 func previewPreamble() (preview.ProjectConfig, error) {
 	pc, err := resolveProjectConfig()
 	if err != nil {
@@ -229,42 +228,12 @@ func runWatchLogic(sourceArg, selector string, reuseBuild, strict, noHeadless, f
 	})
 }
 
-// streamOptions returns the options of the commands that show streams: serve and web.
-func streamOptions(strict, fresh bool, maxThunkFiles, preThunkDepth int) (preview.Options, error) {
+// runServeLogic shows previews over HTTP. Without a source file, the clients choose one.
+func runServeLogic(sourceArg string, port int, strict, fresh bool, maxThunkFiles, preThunkDepth int) error {
 	if err := validateThunkFlags(maxThunkFiles, preThunkDepth); err != nil {
-		return preview.Options{}, err
-	}
-	pc, err := previewPreamble()
-	if err != nil {
-		return preview.Options{}, err
-	}
-	data, err := loadPreviewData()
-	if err != nil {
-		return preview.Options{}, err
-	}
-	return preview.Options{
-		PC:            pc,
-		Strict:        strict,
-		MaxThunkFiles: maxThunkFiles,
-		PreThunkDepth: preThunkDepth,
-		NetworkRules:  data.networkRules,
-		StoredValues:  data.storedValues,
-		Reuse:         simulatorReuse(fresh),
-	}, nil
-}
-
-// runServeLogic starts preview in multi-stream serve mode.
-func runServeLogic(strict, fresh bool, maxThunkFiles, preThunkDepth int) error {
-	opts, err := streamOptions(strict, fresh, maxThunkFiles, preThunkDepth)
-	if err != nil {
 		return err
 	}
-	return backend.serve(opts)
-}
-
-// runWebLogic shows previews in the browser. Without a source file, the user chooses one there.
-func runWebLogic(sourceArg string, port int, strict, fresh bool) error {
-	opts, err := streamOptions(strict, fresh, defaultMaxThunkFiles, 0)
+	pc, err := previewPreamble()
 	if err != nil {
 		return err
 	}
@@ -274,7 +243,25 @@ func runWebLogic(sourceArg string, port int, strict, fresh bool) error {
 			return err
 		}
 	}
-	return backend.web(web.Options{Options: opts, SourceFile: sourceFile, PreferredDevice: resolveDevice(), Port: port})
+	data, err := loadPreviewData()
+	if err != nil {
+		return err
+	}
+	return backend.serve(web.Options{
+		Options: preview.Options{
+			PC:            pc,
+			Strict:        strict,
+			MaxThunkFiles: maxThunkFiles,
+			PreThunkDepth: preThunkDepth,
+			NetworkRules:  data.networkRules,
+			StoredValues:  data.storedValues,
+			Reuse:         simulatorReuse(fresh),
+		},
+		SourceFile:      sourceFile,
+		PreferredDevice: resolveDevice(),
+		RequireDevice:   previewDevice != "",
+		Port:            port,
+	})
 }
 
 // projectSettings say what to build and where to show it. An empty one is not set.

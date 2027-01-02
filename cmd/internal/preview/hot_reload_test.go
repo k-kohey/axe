@@ -3,7 +3,6 @@ package preview
 import (
 	"context"
 	"errors"
-	"github.com/k-kohey/axe/internal/preview/build"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,52 +10,16 @@ import (
 
 	"github.com/k-kohey/axe/internal/preview/analysis"
 	pb "github.com/k-kohey/axe/internal/preview/analysisproto"
-	"github.com/k-kohey/axe/internal/preview/protocol"
+	"github.com/k-kohey/axe/internal/preview/build"
 )
 
-func TestSendStatus_StreamScoped(t *testing.T) {
+func TestReload_TellsThatItCompiles(t *testing.T) {
 	t.Parallel()
-	var buf syncBuffer
-	ew := protocol.NewEventWriter(&buf)
-
-	streamClient{streamID: "stream-a", ew: ew}.sendStatus("building")
-
-	events := collectEvents(t, &buf)
-	if len(events) != 1 {
-		t.Fatalf("expected 1 event, got %d", len(events))
-	}
-	if events[0].StreamID != "stream-a" {
-		t.Fatalf("streamId = %q, want %q", events[0].StreamID, "stream-a")
-	}
-	if events[0].StreamStatus == nil {
-		t.Fatal("expected streamStatus payload")
-	}
-	if phase, _ := events[0].StreamStatus["phase"].(string); phase != "building" {
-		t.Fatalf("phase = %q, want %q", phase, "building")
-	}
-}
-
-func TestReload_SendsCompilingStatusInServeMode(t *testing.T) {
-	t.Parallel()
-	var buf syncBuffer
-	p := &livePreview{
-		ws:           newTestWatchState(nil),
-		streamClient: streamClient{streamID: "stream-a", ew: protocol.NewEventWriter(&buf)},
-	}
-
-	// Missing types is fine for this test; we only verify that status is emitted.
-	_ = p.reload(context.Background(), thunkJob{}, &reloadPlan{target: &previewTarget{}})
-
-	events := filterEvents(collectEvents(t, &buf), "stream-a")
-	if len(events) == 0 {
-		t.Fatal("expected at least one status event")
-	}
-	first := events[0]
-	if first.StreamStatus == nil {
-		t.Fatal("expected streamStatus payload")
-	}
-	if phase, _ := first.StreamStatus["phase"].(string); phase != "compiling_thunk" {
-		t.Fatalf("phase = %q, want %q", phase, "compiling_thunk")
+	var events eventLog
+	p := &livePreview{ws: newTestWatchState(nil), streamClient: streamClient{"s", events.emit}}
+	_ = p.reload(context.Background(), thunkJob{}, &reloadPlan{target: &previewTarget{}}) // fails, because there are no types
+	if phases := events.phases("s"); len(phases) == 0 || phases[0] != "compiling_thunk" {
+		t.Errorf("phases = %q, want compiling_thunk first", phases)
 	}
 }
 
@@ -263,22 +226,22 @@ func TestSwitchFile_BuildInfoCompileFailureKeepsOriginalError(t *testing.T) {
 // any "building" status is sent, or serve clients would stay stuck in that phase.
 func TestRebuildPreview_BuildInfoFailsBeforeBuildingStatus(t *testing.T) {
 	t.Parallel()
-	var buf syncBuffer
+	var events eventLog
 	br := &fakeBuildRunner{}
 	p := &livePreview{
 		pc:           ProjectConfig{BuildInfoPath: "/tmp/build-info.json"},
 		bs:           &build.Settings{},
 		runners:      runners{build: br},
 		ws:           newTestWatchState(nil),
-		streamClient: streamClient{streamID: "s", ew: protocol.NewEventWriter(&buf)},
+		streamClient: streamClient{"s", events.emit},
 	}
 
 	_, _, err := p.rebuildPreview(context.Background(), p.ws.target, "0")
 	if !errors.Is(err, build.ErrRebuildUnsupported) {
 		t.Fatalf("expected ErrRebuildUnsupported, got %v", err)
 	}
-	if events := collectEvents(t, &buf); len(events) != 0 {
-		t.Errorf("no status event expected, got %d", len(events))
+	if got := events.all(); len(got) != 0 {
+		t.Errorf("events = %v, want none", got)
 	}
 	if br.buildArgs != nil || br.fetchArgs != nil {
 		t.Errorf("build Runner must not be called")

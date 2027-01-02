@@ -24,7 +24,7 @@ suite("SimulatorWebviewPanel", () => {
 		webview.show(() => closed++);
 		panelOf(0).dispose();
 		assert.strictEqual(closed, 1);
-		webview.removeCard("a"); // must not reach the closed panel
+		webview.showPreviews([]); // must not reach the closed panel
 
 		webview.show(() => closed++);
 		assert.strictEqual(host.panels.length, 2);
@@ -35,23 +35,16 @@ suite("SimulatorWebviewPanel", () => {
 
 	test("messages reach the page", () => {
 		const webview = new SimulatorWebviewPanel(() => "");
-		const event = { streamId: "a", inputStatus: { error: "" } };
-		webview.postEvent(event); // before the panel opens
+		const frame = { id: "1", jpeg: "AAAA" };
+		webview.showFrame(frame); // before the panel opens
 		webview.show();
-		webview.addCard("a", "iPhone", "HogeView.swift");
-		webview.postEvent(event);
-		webview.setFile("a", "FugaView.swift");
-		webview.removeCard("a");
+		webview.showPreviews([]);
+		webview.showFrame(frame);
+		webview.showSizes({ iPhone: 500 });
 		assert.deepStrictEqual(panelOf(0).posted, [
-			{
-				type: "addCard",
-				streamId: "a",
-				deviceName: "iPhone",
-				fileName: "HogeView.swift",
-			},
-			{ type: "event", event },
-			{ type: "setFile", streamId: "a", fileName: "FugaView.swift" },
-			{ type: "removeCard", streamId: "a" },
+			{ type: "previews", previews: [] },
+			{ type: "frame", ...frame },
+			{ type: "sizes", sizes: { iPhone: 500 } },
 		]);
 	});
 
@@ -61,28 +54,40 @@ suite("SimulatorWebviewPanel", () => {
 		webview.setMessageHandler((message) => received.push(message));
 		webview.show();
 
-		const streamId = "a";
-		const valid = [
-			{ type: "touchDown", streamId, x: 0, y: 1 },
-			{ type: "touchMove", streamId, x: 0.5, y: 0.5 },
-			{ type: "touchUp", streamId, x: 1, y: 0 },
-			{ type: "text", streamId, value: "a" },
-			{ type: "removeStream", streamId },
-			{ type: "changeDevice", streamId },
-			{ type: "nextPreview", streamId },
-			{ type: "forceRebuild", streamId },
-		];
-		const invalid = [
+		const id = "1";
+		for (const message of [
 			null,
-			"removeStream",
-			{ type: "removeStream" },
-			{ type: "removeStream", streamId: 1 },
-			{ type: "addStream", streamId },
-			{ type: "text", streamId, value: { toString: "a" } },
-			{ type: "touchDown", streamId, x: "0", y: 0 },
-			{ type: "touchDown", streamId, x: 0, y: Number.NaN },
-		];
-		for (const message of [...invalid, ...valid]) panelOf(0).send(message);
-		assert.deepStrictEqual(received, valid);
+			"remove",
+			{ type: "remove" },
+			{ type: "remove", id: 1 },
+			{ type: "create", id },
+			{ type: "text", id, value: { toString: "a" } },
+			{ type: "sizes" },
+			{ type: "touchDown", id, x: "0", y: 0 },
+			{ type: "touchDown", id, x: 0, y: Number.NaN },
+			{ type: "touchDown", id, x: 0, y: 1, extra: 1 },
+			{ type: "touchMove", id, x: 0.5, y: 0.5 },
+			{ type: "touchUp", id, x: 1, y: 0 },
+			{ type: "text", id, value: "a" },
+			{ type: "remove", id },
+			{ type: "changeDevice", id },
+			{ type: "next", id },
+			{ type: "rebuild", id },
+			{ type: "sizes", sizes: { iPhone: 500 } },
+		]) {
+			panelOf(0).send(message);
+		}
+		const input = (input: object) => ({ type: "input", id, input });
+		assert.deepStrictEqual(received, [
+			input({ touchDown: { x: 0, y: 1 } }),
+			input({ touchMove: { x: 0.5, y: 0.5 } }),
+			input({ touchUp: { x: 1, y: 0 } }),
+			input({ text: { value: "a" } }),
+			{ type: "remove", id },
+			{ type: "changeDevice", id },
+			{ type: "next", id },
+			{ type: "rebuild", id },
+			{ type: "sizes", sizes: { iPhone: 500 } },
+		]);
 	});
 });

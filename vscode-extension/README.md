@@ -22,6 +22,7 @@ Download the `.vsix` from the [Releases](https://github.com/k-kohey/axe/releases
 - **Auto-start**: Opening a Swift file with `#Preview` starts the preview automatically. On first launch you are prompted to select a simulator; subsequent files reuse the last selection.
 - **Multi-stream**: Preview multiple files simultaneously — when another preview is already running, choose "Add" to keep it or "Clear & Add" to go on to the new file. The latter keeps the simulator and the app, so it needs no build if the app already contains the file
 - **Interactive simulator**: Clicks and drags on the preview are touches, and what you type goes into the text field that has the focus, also from an input method
+- **Any size**: Drag an edge or a corner of the device to resize it, and double-click the edge to fit it into the panel again
 - **Errors in the panel**: When the code does not build, or the preview crashes while axe brings it up, the panel shows why below the last preview that worked
 - **Change Device**: Switch the simulator for a running preview without restarting
 - **Next Preview**: Cycle through multiple `#Preview` blocks in the same file

@@ -126,6 +126,16 @@ func (b *BuildInfo) Settings() (*Settings, error) {
 	return s, nil
 }
 
+// BuildInfoApp returns the path of the app that the build info at path describes.
+func BuildInfoApp(path, projectRoot string) (string, error) {
+	info, err := LoadBuildInfo(path)
+	if err != nil {
+		return "", err
+	}
+	info.resolvePaths(projectRoot)
+	return info.AppBundlePath, nil
+}
+
 // PrepareFromBuildInfo is Prepare for projects whose build is driven by another tool.
 // Relative paths in the build info are resolved against projectRoot. The index store named
 // by the build info is linked to the location axe reads it from.

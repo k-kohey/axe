@@ -27,7 +27,8 @@ type launchConfig struct {
 	// the source.
 	justBuilt bool
 
-	device string // UDID of the simulator
+	device    string // UDID of the simulator
+	deviceSet string // path of the device set that contains it, if there is a client
 	// hooks is called right before the launch.
 	hooks    func() hooks
 	progress *stepper // may be nil
@@ -60,13 +61,16 @@ func compileLaunchThunk(ctx context.Context, cfg launchConfig) (*launchThunk, er
 
 		slog.Info("Previous build does not match the source, rebuilding", "err", err)
 		cfg.sendStatus("building")
-		code, err = rebuildApp(ctx, cfg.opts.PC, cfg.bs, cfg.dirs, cfg.indexCache, cfg.builds, []string{cfg.sourceFile}, cfg.build)
+		rebuilt, err := rebuildApp(ctx, cfg.opts.PC, cfg.bs, cfg.dirs, cfg.indexCache, cfg.builds, []string{cfg.sourceFile}, cfg.build)
 		// An app described by build info is not xcodebuild's to rebuild; make do with it.
 		if err != nil && !errors.Is(err, build.ErrRebuildUnsupported) {
 			if cfg.opts.Strict || ctx.Err() != nil {
 				return nil, err
 			}
-			return cfg.compileForStaleApp(ctx, code, err)
+			return cfg.compileForStaleApp(ctx, rebuilt, err)
+		}
+		if err == nil { // else the app is still the one of code
+			code = rebuilt
 		}
 	}
 
@@ -89,7 +93,10 @@ func (cfg launchConfig) appCode(written time.Time) *baseline {
 	if !cfg.opts.PC.UsesBuildInfo() {
 		return cfg.builds.appCode(written)
 	}
-	code := readBaseline([]string{cfg.sourceFile})
+	// The code of other files is unknown once they are edited, so such an edit counts as one that needs a rebuild
+	// until the preview starts again, even after an undo. To prevent that, all files of the project would have to be
+	// kept in memory, and those who build with something else than Xcode tend to have many.
+	code := cfg.builds.readCode([]string{cfg.sourceFile})
 	code.appBuilt = written
 	return code
 }

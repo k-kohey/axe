@@ -14,8 +14,7 @@ import (
 // backend does what the commands ask for. Tests replace its parts to see what becomes of the flags.
 var backend = struct {
 	run    func(preview.RunOptions) error
-	serve  func(preview.Options) error
-	web    func(web.Options) error
+	serve  func(web.Options) error
 	build  func(preview.ProjectConfig) error
 	report func(report.ReportOptions) error
 
@@ -27,7 +26,7 @@ var backend = struct {
 	simctl            platform.SimctlRunner
 	processes         platform.ProcessLister
 }{
-	preview.Run, preview.RunServe, web.Run, preview.RunBuild, report.RunReport,
+	preview.Run, web.Run, preview.RunBuild, report.RunReport,
 	view.RunTree, view.RunDetail, view.RunInteractive,
 	simdevice.Prepare, &platform.RealSimctlRunner{}, &platform.RealProcessLister{},
 }

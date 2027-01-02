@@ -1,0 +1,132 @@
+import * as http from "node:http";
+import type { AddressInfo } from "node:net";
+import type { Preview, PreviewRequest } from "../generated/preview";
+
+export interface SentRequest {
+	method: string;
+	path: string;
+	body?: unknown;
+}
+
+/** Behaves like the server of "axe preview serve", except that its previews do nothing by themselves. */
+export class FakeServer {
+	/** What clients have sent, without the connections for events. */
+	requests: SentRequest[] = [];
+	previews: Preview[] = [];
+	/** Answers all requests with this error. */
+	refusal?: { status: number; error: string };
+	/** Holds back what requests do until the test has done something. */
+	beforeChange: () => Promise<void> = async () => {};
+	/** The same for the answers. */
+	beforeAnswer: () => Promise<void> = async () => {};
+	/** The query strings of the clients that get events. */
+	listeners = new Map<http.ServerResponse, string>();
+
+	private lastId = 0;
+	private readonly server = http.createServer(async (req, res) => {
+		const url = new URL(req.url ?? "", "http://127.0.0.1");
+		const path = url.pathname.replace("/secret/", "");
+		if (path === "events") {
+			this.listeners.set(res, url.search);
+			res.on("close", () => this.listeners.delete(res));
+			res.writeHead(200, { "Content-Type": "text/event-stream" });
+			this.send("previews", { previews: this.previews }, [res]);
+			return;
+		}
+		let text = "";
+		for await (const data of req.setEncoding("utf8")) text += data;
+		const body = text ? JSON.parse(text) : undefined;
+		const method = req.method ?? "";
+		this.requests.push({ method, path, ...(body && { body }) });
+		await this.beforeChange();
+		const [status, answer] = this.refusal
+			? [this.refusal.status, { error: this.refusal.error }]
+			: this.handle(method, path, body);
+		await this.beforeAnswer();
+		res.writeHead(status as number);
+		res.end(answer && JSON.stringify(answer));
+	});
+
+	async start(): Promise<void> {
+		await new Promise<void>((resolve) =>
+			this.server.listen(0, "127.0.0.1", resolve),
+		);
+	}
+
+	stop(): void {
+		this.server.closeAllConnections();
+		this.server.close();
+	}
+
+	get url(): string {
+		const { port } = this.server.address() as AddressInfo;
+		return `http://127.0.0.1:${port}/secret/`;
+	}
+
+	/** The line with which axe starts. */
+	get hello(): string {
+		return `${JSON.stringify({ hello: { protocolVersion: 2, url: this.url } })}\n`;
+	}
+
+	private handle(
+		method: string,
+		path: string,
+		body: unknown,
+	): [number, unknown?] {
+		const [, id, action] = path.split("/");
+		if (!id) {
+			const { deviceType } = body as PreviewRequest;
+			const preview: Preview = {
+				id: String(++this.lastId),
+				...(body as PreviewRequest),
+				deviceName: `name of ${deviceType}`,
+				deviceUdid: "",
+				deviceSet: "",
+				phase: "preparing",
+				message: "",
+				diagnostic: "",
+				inputError: "",
+				previewCount: 0,
+			};
+			this.previews = [...this.previews, preview];
+			this.sendPreviews();
+			return [201, preview];
+		}
+		const preview = this.previews.find((p) => p.id === id);
+		if (!preview) return [404, { error: "there is no such preview" }];
+		if (method === "DELETE") {
+			this.previews = this.previews.filter((p) => p !== preview);
+			this.sendPreviews();
+			return [204];
+		}
+		if (action === "input") return [204];
+		if (method === "PATCH") this.change(id, body as PreviewRequest);
+		if (action === "rebuild") this.change(id, { phase: "building" });
+		return [200, this.previews.find((p) => p.id === id)];
+	}
+
+	/** Something happens to a preview. */
+	change(id: string, state: Partial<Preview>): void {
+		this.previews = this.previews.map((p) =>
+			p.id === id ? { ...p, ...state } : p,
+		);
+		this.sendPreviews();
+	}
+
+	sendPreviews(): void {
+		this.send("previews", { previews: this.previews });
+	}
+
+	send(event: string, data: object, to = [...this.listeners.keys()]): void {
+		for (const res of to) {
+			res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+		}
+	}
+
+	/** Returns the requests that arrived since the last call, each as "POST previews/1/next". */
+	take(): string[] {
+		return this.requests
+			.splice(0)
+			.map(({ method, path }) => `${method} ${path}`);
+	}
+}

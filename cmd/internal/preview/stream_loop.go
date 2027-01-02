@@ -3,12 +3,14 @@ package preview
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"slices"
 
 	"github.com/k-kohey/axe/internal/nethook"
+	"github.com/k-kohey/axe/internal/preview/codegen"
 	"github.com/k-kohey/axe/internal/preview/watch"
 )
 
@@ -23,7 +25,8 @@ type eventLoopConfig struct {
 	switchFileCh   <-chan string
 	nextPreviewCh  <-chan struct{}
 	forceRebuildCh <-chan struct{}
-	inputs         *inputQueue // nil if nobody sends any
+	checkCh        <-chan int64 // the numbers of checks (see livePreview.follow)
+	inputs         *inputQueue  // nil if nobody sends any
 	rulesCh        <-chan *nethook.Rules
 	runtimeErrCh   <-chan error
 
@@ -34,6 +37,11 @@ type eventLoopConfig struct {
 	// onFatal is called when the simulator is gone, before returning the error. Multi-stream uses this to send StreamStopped.
 	// May be nil for single-stream mode (no protocol events to send).
 	onFatal func(reason, message string)
+}
+
+// commandWaits reports whether there is something to do first before a check is answered.
+func (c *eventLoopConfig) commandWaits() bool {
+	return len(c.switchFileCh)+len(c.nextPreviewCh)+len(c.forceRebuildCh)+len(c.fileChangeCh) > 0
 }
 
 // fileChangeBuffer is the size of eventLoopConfig.fileChangeCh. The watcher drops events when it is
@@ -73,7 +81,7 @@ func (p *livePreview) runEventLoop(ctx context.Context, cfg *eventLoopConfig) er
 
 	// Undoing an edit that does not compile needs no reload, but the client has to know.
 	reportRecovery := func() {
-		if p.ws.reportedFailure && !p.ws.failedUnedited && p.ws.upToDate() {
+		if p.ws.failure != nil && !p.ws.failedUnedited && p.ws.upToDate() {
 			p.ws.updatePreviewCount()
 			p.sendResult(nil)
 		}
@@ -96,7 +104,14 @@ func (p *livePreview) runEventLoop(ctx context.Context, cfg *eventLoopConfig) er
 	}
 	catchUp()
 
+	var check int64 // the number of the last check until it is answered
+	always := make(chan struct{})
+	close(always)
 	for {
+		var checkNow <-chan struct{}
+		if check != 0 && !cfg.commandWaits() {
+			checkNow = always
+		}
 		select {
 		case <-ctx.Done():
 			if cfg.onCancel != nil {
@@ -111,11 +126,29 @@ func (p *livePreview) runEventLoop(ctx context.Context, cfg *eventLoopConfig) er
 			reportRecovery()
 
 		case <-db.TrackedCh:
+			db.Received()
 			update()
 
 		case <-db.DepCh:
-			db.ClearDepTimer()
+			db.Received()
 			update()
+
+		case check = <-cfg.checkCh:
+
+		case <-checkNow:
+			reportRecovery() // the watcher need not have reported yet that an edit was undone
+			isPending := db.Pending()
+			db.Reset()
+			if p.follow(ctx, isPending) {
+				catchUp()
+				continue // there can be changes again, or commands
+			}
+			problem := p.problem(ctx)
+			if !p.ws.upToDate() && p.ws.changedSinceTry(nil) {
+				continue // edited while the app was asked
+			}
+			p.sendChecked(check, problem)
+			check = 0
 
 		case newFile := <-cfg.switchFileCh:
 			before := p.ws.target.sourceFile
@@ -154,6 +187,67 @@ func (p *livePreview) runEventLoop(ctx context.Context, cfg *eventLoopConfig) er
 	}
 }
 
+// follow brings the code that is on disk now into the app, without waiting for the watcher to report a change
+// or for more changes. It returns false if that would make no difference: the app shows the code, or it has
+// been tried without success. isPending tells that it has not been tried yet.
+//
+// It also looks where the watcher need not: a file that the preview uses only since a hot reload is not among
+// its dependencies, so the app can have an older version of it. Without a dependency graph, any file may be one.
+func (p *livePreview) follow(ctx context.Context, isPending bool) bool {
+	ws := p.ws
+	projectFiles := func() []string { return projectFiles(ctx, p.sources, p.pc.ProjectRoot()) }
+	if ws.target.depGraph == nil && ws.noticeChanges(projectFiles()) {
+		isPending = true
+	}
+	if ws.noticeUndone(p.bs.SwiftFlagsModule) {
+		isPending = true
+	}
+	switch {
+	case !ws.upToDate():
+		if !isPending && !ws.changedSinceTry(projectFiles()) {
+			return false
+		}
+		p.showCurrentCode(ctx, func() bool { return false })
+	case ws.failedUnedited:
+		if !ws.changedSinceTry(projectFiles()) {
+			return false
+		}
+		p.handleForceRebuildCmd(ctx)
+	case p.mayLackCode(ctx) && !p.pc.UsesBuildInfo():
+		slog.Info("The preview may have started to use files that have changed, performing full rebuild")
+		p.handleForceRebuildCmd(ctx)
+	default:
+		return false
+	}
+	return true
+}
+
+// mayLackCode reports whether files have changed that the preview may use only since a hot reload.
+func (p *livePreview) mayLackCode(ctx context.Context) bool {
+	return p.ws.mayUseOtherFiles() && (len(p.ws.replacedElsewhere()) > 0 || p.ws.otherFilesChanged(ctx, p.sources, p.pc.ProjectRoot()))
+}
+
+// problem returns why the app does not show the current code, or nil if it does. It asks the app, because a
+// preview can crash after it was shown, which nothing else tells.
+func (p *livePreview) problem(ctx context.Context) error {
+	ws := p.ws
+	if problem := cmp.Or(ws.failure, ws.previewErr); problem != nil {
+		return problem
+	}
+	if err := codegen.Ping(ctx, p.dirs.Socket); err != nil && ctx.Err() == nil {
+		ws.previewFailed, ws.previewErr = true, fmt.Errorf("the app did not survive the preview: %w", err)
+		p.sendResult(nil)
+		return ws.previewErr
+	}
+	if ws.lacksUnbuiltCode() || p.pc.UsesBuildInfo() && p.mayLackCode(ctx) {
+		return errNeedsRebuild
+	}
+	if !ws.upToDate() {
+		return errors.New("the app shows older code")
+	}
+	return nil
+}
+
 // applyRules restarts the app with new network rules. The rules of a running app
 // never change, so no request can see half of an update. A restart also drops the
 // responses that the app keeps in memory.
@@ -182,7 +276,7 @@ func (p *livePreview) relaunchCurrent(ctx context.Context) error {
 	if missing {
 		p.ws.previewFailed, p.ws.previewMissing = true, true // the thunk is still that of another preview
 	}
-	if ctx.Err() == nil && !p.ws.reportedFailure {
+	if ctx.Err() == nil && p.ws.failure == nil {
 		p.sendResult(nil) // the restart can have solved a problem of the preview, or caused one
 	}
 	return err
@@ -196,6 +290,7 @@ func runStreamLoop(ctx context.Context, s *stream, p *livePreview, runtimeErrCh 
 		switchFileCh:   s.switchFileCh,
 		nextPreviewCh:  s.nextPreviewCh,
 		forceRebuildCh: s.forceRebuildCh,
+		checkCh:        s.checkCh,
 		inputs:         s.inputs,
 		rulesCh:        watchRules(ctx, p.networkRules),
 		runtimeErrCh:   runtimeErrCh,

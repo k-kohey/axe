@@ -1480,18 +1480,23 @@ func TestWatch_TellsClientsWhenAnAddedPreviewIsUndone(t *testing.T) {
 	f := newWatchFixture(t)
 	edit, _ := f.watch(true)
 	f.set(errBuild, nil)
-	count := func() any {
-		started := slices.DeleteFunc(collectEvents(t, &f.events), func(e parsedEvent) bool { return e.StreamStarted == nil })
-		return started[len(started)-1].StreamStarted["previewCount"]
+	count := func() int32 {
+		events := f.events.all()
+		for _, e := range slices.Backward(events) {
+			if started := e.GetStreamStarted(); started != nil {
+				return started.GetPreviewCount()
+			}
+		}
+		return -1
 	}
 
 	edit(f.hogePath, addProperty(t, hogeSource, "n")+"#Preview { HogeView().blur(3) }\n", "build")
-	if got := count(); got != 2.0 {
+	if got := count(); got != 2 {
 		t.Errorf("after adding a preview, there are %v, want 2", got)
 	}
 	edit(f.hogePath, hogeSource)
 	f.expectPhase("running")
-	if got := count(); got != 1.0 {
+	if got := count(); got != 1 {
 		t.Errorf("after undoing that, there are %v, want 1", got)
 	}
 }

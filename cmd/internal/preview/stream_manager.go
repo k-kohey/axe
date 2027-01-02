@@ -13,7 +13,6 @@ import (
 	"github.com/k-kohey/axe/internal/platform"
 	"github.com/k-kohey/axe/internal/preview/build"
 	pb "github.com/k-kohey/axe/internal/preview/previewproto"
-	"github.com/k-kohey/axe/internal/preview/protocol"
 	"github.com/k-kohey/axe/internal/preview/watch"
 	"github.com/k-kohey/axe/internal/simruntime"
 )
@@ -33,11 +32,13 @@ type stream struct {
 	switchFileCh   chan string
 	nextPreviewCh  chan struct{}
 	forceRebuildCh chan struct{}
+	checkCh        chan int64
 	inputs         *inputQueue
 	fileChangeCh   chan watch.Change // from shared watcher
 
 	// Runtime state (set during stream initialization in the launcher).
 	simulators simruntime.Manager
+	deviceSet  string
 	dirs       previewDirs
 	hid        inputHandler
 	appRunner  AppRunner
@@ -53,16 +54,11 @@ func (s *stream) sendStopped(reason, message, diagnostic string) {
 		if message != "" { // in full, because the client gets a shortened text
 			fmt.Fprintf(os.Stderr, "\nThe preview has ended: %s\n", strings.TrimSpace(message+"\n"+diagnostic))
 		}
-		if err := s.ew.Send(&pb.Event{
-			StreamId: s.streamID,
-			Payload: &pb.Event_StreamStopped{StreamStopped: &pb.StreamStopped{
-				Reason:     reason,
-				Message:    limitDiagnostic(message), // some contain the output of the compiler
-				Diagnostic: limitDiagnostic(diagnostic),
-			}},
-		}); err != nil {
-			slog.Warn("Failed to send StreamStopped", "streamId", s.streamID, "err", err)
-		}
+		s.send(&pb.Event{Payload: &pb.Event_StreamStopped{StreamStopped: &pb.StreamStopped{
+			Reason:     reason,
+			Message:    limitDiagnostic(message), // some contain the output of the compiler
+			Diagnostic: limitDiagnostic(diagnostic),
+		}}})
 	})
 }
 
@@ -92,7 +88,7 @@ type StreamManager struct {
 	streams    map[string]*stream // those that take commands
 	running    sync.WaitGroup     // for all streams, also those that still give their simulators back
 	runtimeFor runtimeFunc
-	ew         *protocol.EventWriter
+	emit       func(*pb.Event)
 	// opts are for every stream. Each one follows changes of the network rules by itself, so streams
 	// share nothing that changes.
 	opts Options
@@ -118,16 +114,17 @@ type StreamManager struct {
 // cleanupStreamResources has two steps of up to 30 seconds.
 const stopAllTimeout = time.Minute
 
-// runtimeFunc returns the runtime for the simulator udid, or for any simulator if that is empty.
-type runtimeFunc func(ctx context.Context, udid string) (simruntime.Manager, error)
+// runtimeFunc returns the runtime for the simulator udid, or for any simulator if that is empty, and the path
+// of its device set.
+type runtimeFunc func(ctx context.Context, udid string) (runtime simruntime.Manager, deviceSet string, err error)
 
 // newStreamManager creates a StreamManager backed by simruntime.Manager.
-func newStreamManager(runtimeFor runtimeFunc, ew *protocol.EventWriter, opts Options, tools runners,
+func newStreamManager(runtimeFor runtimeFunc, emit func(*pb.Event), opts Options, tools runners,
 	preparer *build.Preparer, builds *buildLog, watcher *watch.SharedWatcher) *StreamManager {
 	return &StreamManager{
 		streams:    make(map[string]*stream),
 		runtimeFor: runtimeFor,
-		ew:         ew,
+		emit:       emit,
 		opts:       opts,
 		runners:    tools,
 		preparer:   preparer,
@@ -152,6 +149,8 @@ func (sm *StreamManager) HandleCommand(ctx context.Context, cmd *pb.Command) {
 		sm.handleForceRebuild(cmd.GetStreamId())
 	case cmd.GetInput() != nil:
 		sm.handleInput(cmd.GetStreamId(), cmd.GetInput())
+	case cmd.GetCheck() != nil:
+		sm.handleCheck(cmd.GetStreamId(), cmd.GetCheck())
 	default:
 		slog.Warn("Command has no payload", "streamId", cmd.GetStreamId())
 	}
@@ -167,7 +166,7 @@ func (sm *StreamManager) handleAddStream(ctx context.Context, streamID string, a
 
 	streamCtx, cancel := context.WithCancel(ctx)
 	s := &stream{
-		streamClient:   streamClient{streamID: streamID, ew: sm.ew},
+		streamClient:   streamClient{streamID, sm.emit},
 		file:           add.GetFile(),
 		deviceType:     add.GetDeviceType(),
 		runtime:        add.GetRuntime(),
@@ -177,6 +176,7 @@ func (sm *StreamManager) handleAddStream(ctx context.Context, streamID string, a
 		switchFileCh:   make(chan string, 1),
 		nextPreviewCh:  make(chan struct{}, 1),
 		forceRebuildCh: make(chan struct{}, 1),
+		checkCh:        make(chan int64, 1),
 		inputs:         newInputQueue(),
 		fileChangeCh:   make(chan watch.Change, fileChangeBuffer),
 	}
@@ -219,12 +219,28 @@ func (sm *StreamManager) handleSwitchFile(streamID string, sf *pb.SwitchFile) {
 		slog.Warn("SwitchFile for unknown streamId", "streamId", streamID)
 		return
 	}
-	// Only the last file counts. Nothing else sends to the channel, so there is room afterwards.
+	replace(s.switchFileCh, sf.GetFile())
+}
+
+// replace puts value into ch, where only the last one counts. Nothing else may send to ch, which has room
+// for one.
+func replace[T any](ch chan T, value T) {
 	select {
-	case <-s.switchFileCh:
+	case <-ch:
 	default:
 	}
-	s.switchFileCh <- sf.GetFile()
+	ch <- value
+}
+
+func (sm *StreamManager) handleCheck(streamID string, check *pb.Check) {
+	sm.mu.Lock()
+	s, ok := sm.streams[streamID]
+	sm.mu.Unlock()
+	if !ok {
+		slog.Debug("Check for unknown streamId", "streamId", streamID) // StreamStopped is the answer
+		return
+	}
+	replace(s.checkCh, check.GetNumber())
 }
 
 func (sm *StreamManager) handleNextPreview(streamID string) {
