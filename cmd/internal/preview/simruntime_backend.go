@@ -77,6 +77,9 @@ func inputToRuntimeEvent(input *pb.Input) simruntime.InputEvent {
 	case input.GetTouchUp() != nil:
 		p := input.GetTouchUp()
 		return simruntime.InputEvent{TouchUp: &simruntime.Point{X: p.GetX(), Y: p.GetY()}}
+	case input.GetScroll() != nil:
+		s := input.GetScroll()
+		return simruntime.InputEvent{Scroll: &simruntime.Scroll{X: s.GetX(), Y: s.GetY(), DeltaX: s.GetDeltaX(), DeltaY: s.GetDeltaY()}}
 	case input.GetText() != nil:
 		return simruntime.InputEvent{Text: input.GetText().GetValue()}
 	default:

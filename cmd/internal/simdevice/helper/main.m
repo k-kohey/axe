@@ -10,8 +10,8 @@
 //   {"id":3,"do":"frame","after":7}                        {"id":3,"number":8,"width":602,"height":1310,"size":81234}<JPEG>
 //   {"id":4,"do":"screenshot"}                             {"id":4,"size":334802}<PNG>
 //
-// A touch without a finger on the screen only counts if it is a "down". An answer with "error" says what
-// went wrong. The first one, with the id 0, comes when the screen is
+// The phases of a touch are "down", "move", "up" and "cancel". Without a finger on the screen, only "down"
+// counts. An answer with "error" says what went wrong. The first one, with the id 0, comes when the screen is
 // there, and has its size in points. The helper ends with its stdin or with the simulator. It writes the
 // reason to stderr.
 
@@ -170,7 +170,7 @@ static void answer(NSNumber *request, NSDictionary *fields, NSData *data) {
           } else if (!self->_touching) {
               return;
           }
-          [self touch:point down:![phase isEqual:@"up"]];
+          [self touch:point phase:[phase isEqual:@"up"] ? TouchUp : [phase isEqual:@"cancel"] ? TouchCancelled : TouchDown];
         }
              answer:number];
     } else if ([kind isEqual:@"keys"]) {
@@ -205,11 +205,11 @@ static void answer(NSNumber *request, NSDictionary *fields, NSData *data) {
 
 // What may be down is known before it is, and until it is up for sure. So an error of either leads to
 // another attempt to lift it.
-- (void)touch:(CGPoint)point down:(BOOL)down {
+- (void)touch:(CGPoint)point phase:(TouchPhase)phase {
     _touching = YES;
     _finger = point;
-    [_input touch:point down:down];
-    _touching = down;
+    [_input touch:point phase:phase];
+    _touching = phase == TouchDown;
 }
 
 - (void)key:(uint32_t)usage down:(BOOL)down {
@@ -219,7 +219,7 @@ static void answer(NSNumber *request, NSDictionary *fields, NSData *data) {
 }
 
 - (void)liftFinger {
-    if (_touching) [self touch:_finger down:NO];
+    if (_touching) [self touch:_finger phase:TouchUp];
 }
 
 // The simulator can go on without axe, and then no finger may stay on its screen and no key down.

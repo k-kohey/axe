@@ -100,11 +100,19 @@ type InputEvent struct {
 	Text      string
 	Tap       *Point
 	Swipe     *Swipe
+	Scroll    *Scroll
 }
 
 type Point struct {
 	X float64
 	Y float64
+}
+
+// Scroll is what a wheel or a trackpad does with the mouse at X and Y. The deltas are parts of the width and
+// the height of the screen, positive ones show what is to the right or below.
+type Scroll struct {
+	X, Y           float64
+	DeltaX, DeltaY float64
 }
 
 type Swipe struct {

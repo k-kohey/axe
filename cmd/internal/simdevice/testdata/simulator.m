@@ -13,13 +13,31 @@ static void (^screenChanged)(void);
 
 #pragma mark - Input
 
+// A message begins like one of SimulatorKit. The text says what it is about.
+typedef struct {
+    TouchMessage header;
+    TouchMessagePart parts[2];
+    char text[64];
+} FakeMessage;
+
+static FakeMessage *newMessage(NSString *text) {
+    FakeMessage *message = calloc(1, sizeof(FakeMessage));
+    strlcpy(message->text, text.UTF8String, sizeof(message->text));
+    return message;
+}
+
 // Stand in for the functions of SimulatorKit.
 __attribute__((used)) void *IndigoHIDMessageForMouseNSEvent(CGPoint *point, CGPoint *second, uint32_t target, NSUInteger type, CGSize screen, NSUInteger edge) {
-    return strdup([NSString stringWithFormat:@"%@ %g,%g", type == 1 ? @"down" : type == 2 ? @"up" : @"unknown", point->x, point->y].UTF8String);
+    FakeMessage *message = newMessage([NSString stringWithFormat:@"%@ %g,%g", type == 1 ? @"down" : type == 2 ? @"up" : @"unknown", point->x, point->y]);
+    message->header.partSize = sizeof(TouchMessagePart);
+    message->header.partCount = 2;
+    for (int i = 0; i < 2; i++) message->parts[i].type = 11, message->parts[i].mask = 3;
+    if ([special isEqual:@"has other messages"]) message->parts[1].type = 12;
+    return message;
 }
 
 __attribute__((used)) void *IndigoHIDMessageForKeyboardArbitrary(uint32_t usage, uint32_t state) {
-    return strdup([NSString stringWithFormat:@"key %u %s", usage, state == 1 ? "down" : state == 2 ? "up" : "unknown"].UTF8String);
+    return newMessage([NSString stringWithFormat:@"key %u %s", usage, state == 1 ? "down" : state == 2 ? "up" : "unknown"]);
 }
 
 __attribute__((objc_runtime_name("_TtC12SimulatorKit24SimDeviceLegacyHIDClient")))
@@ -36,7 +54,9 @@ __attribute__((objc_runtime_name("_TtC12SimulatorKit24SimDeviceLegacyHIDClient")
              completion:(void (^)(NSError *error))completion {
     static int count;
     BOOL refused = [special isEqual:[NSString stringWithFormat:@"refuses input %d", ++count]];
-    fprintf(inputs, "%s%s\n", (char *)message, refused ? " refused" : "");
+    FakeMessage *fake = message;
+    const char *cancelled = fake->parts[0].mask == 0x83 && fake->parts[1].mask == 0x83 ? " cancelled" : "";
+    fprintf(inputs, "%s%s%s\n", fake->text, cancelled, refused ? " refused" : "");
     free(message);
     if (!refused && screenChanged) screenChanged();
     dispatch_async(queue, ^{

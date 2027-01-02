@@ -233,7 +233,8 @@
           "touchDown": { "$ref": "#/components/schemas/TouchEvent" },
           "touchMove": { "$ref": "#/components/schemas/TouchEvent" },
           "touchUp": { "$ref": "#/components/schemas/TouchEvent" },
-          "text": { "$ref": "#/components/schemas/TextEvent" }
+          "text": { "$ref": "#/components/schemas/TextEvent" },
+          "scroll": { "$ref": "#/components/schemas/ScrollEvent" }
         }
       },
       "TouchEvent": {
@@ -242,6 +243,17 @@
         "properties": {
           "x": { "type": "number", "description": "From 0 at the left edge of the screen to 1" },
           "y": { "type": "number", "description": "From 0 at the top edge to 1" }
+        }
+      },
+      "ScrollEvent": {
+        "type": "object",
+        "description": "What a wheel or a trackpad does. A finger moves for it, which never presses what is below.",
+        "additionalProperties": false,
+        "properties": {
+          "x": { "type": "number", "description": "Where the mouse is, as in TouchEvent" },
+          "y": { "type": "number" },
+          "deltaX": { "type": "number", "description": "How many widths of the screen to scroll, at most 1. Shows what is on the right, or with a negative number what is on the left" },
+          "deltaY": { "type": "number", "description": "How many heights of the screen to scroll, at most 1. Shows what is below, or with a negative number what is above" }
         }
       },
       "TextEvent": {

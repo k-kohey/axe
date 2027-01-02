@@ -508,6 +508,21 @@ image.addEventListener("mouseleave", (e) => {
 	liftFinger({ x: clamp(x), y: clamp(y) });
 });
 
+image.addEventListener(
+	"wheel",
+	(e) => {
+		if (e.ctrlKey) return; // zooms the page, and also stands for two fingers that do so on a trackpad
+		e.preventDefault();
+		if (finger) return;
+		const { width, height } = image.getBoundingClientRect();
+		const unit = [1, 16, height][e.deltaMode]; // pixels, lines or pages
+		const deltaX = (e.deltaX * unit) / width;
+		const deltaY = (e.deltaY * unit) / height;
+		sendInput(shown.id, { scroll: { ...position(e), deltaX, deltaY } });
+	},
+	{ passive: false }, // for preventDefault
+);
+
 for (const action of ["next", "rebuild"]) {
 	for (const button of document.querySelectorAll(`.btn-${action}`)) {
 		button.addEventListener("click", () => send({ id: shown.id, action }));

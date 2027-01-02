@@ -65,12 +65,21 @@ message Input {
     TouchEvent touch_move = 2;
     TouchEvent touch_up = 3;
     TextEvent text = 4;
+    ScrollEvent scroll = 5;
   }
 }
 
 message TouchEvent {
   double x = 1;  // 0.0–1.0 (left to right)
   double y = 2;  // 0.0–1.0 (top to bottom)
+}
+
+// ScrollEvent is what a wheel or a trackpad does. A finger moves for it, which never presses what is below.
+message ScrollEvent {
+  double x = 1;  // where the mouse is, as in TouchEvent
+  double y = 2;
+  double delta_x = 3;  // in widths of the screen, positive to show what is on the right
+  double delta_y = 4;  // in heights of the screen, positive to show what is below
 }
 
 message TextEvent {

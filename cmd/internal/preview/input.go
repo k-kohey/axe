@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"sync"
 
 	pb "github.com/k-kohey/axe/internal/preview/previewproto"
 )
@@ -16,37 +17,80 @@ var errInputLost = errors.New("some of it was lost, because the simulator does n
 
 // inputQueue holds the input events that forwardInput has yet to send.
 type inputQueue struct {
-	events chan *pb.Input
-	lost   chan struct{} // has an element if events were dropped that the user has to know about
-
-	skipped *pb.Input // the last move that was dropped; only for put
+	mu      sync.Mutex
+	events  []*pb.Input
+	isLossy bool          // since events were dropped that the user has to know about
+	changed chan struct{} // has an element after a change
 }
 
-func newInputQueue() *inputQueue {
-	return &inputQueue{events: make(chan *pb.Input, inputQueueSize), lost: make(chan struct{}, 1)}
-}
+func newInputQueue() *inputQueue { return &inputQueue{changed: make(chan struct{}, 1)} }
 
-// put adds an event without blocking. Only one goroutine may call it. When the simulator does not keep
-// up, moves are dropped first. A touch up always has room: without it, the finger would stay pressed.
+// put adds an event without blocking. When the simulator does not keep up, moves are dropped first. A touch
+// up always has room: without it, the finger would stay pressed.
 func (q *inputQueue) put(input *pb.Input) {
-	room := cap(q.events) - len(q.events)
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	room := inputQueueSize - len(q.events)
+	var last *pb.Input
+	if len(q.events) > 0 {
+		last = q.events[len(q.events)-1]
+	}
 	switch {
-	case input.GetTouchMove() != nil && room <= cap(q.events)/2:
-		q.skipped = input // the next one tells where the finger is
-		return
+	case last.GetScroll() != nil && input.GetScroll() != nil:
+		q.events[len(q.events)-1] = bothScrolls(last.GetScroll(), input.GetScroll())
+	case last.GetTouchMove() != nil && input.GetTouchMove() != nil && room <= inputQueueSize/2:
+		q.events[len(q.events)-1] = input // which tells where the finger is now
 	case room == 0, room == 1 && input.GetTouchUp() == nil:
 		slog.Warn("Input dropped because the simulator does not keep up")
-		select {
-		case q.lost <- struct{}{}:
-		default: // still to be reported
-		}
+		q.isLossy = true // next notices at the latest when it has taken the other events
 		return
+	default:
+		q.events = append(q.events, input)
 	}
-	if q.skipped != nil && input.GetTouchUp() != nil && room > 1 {
-		q.events <- q.skipped // there is no next one
+	select {
+	case q.changed <- struct{}{}:
+	default: // still to be seen
 	}
-	q.skipped = nil
-	q.events <- input
+}
+
+// next waits for an event. It returns errInputLost after all that came before the loss.
+func (q *inputQueue) next(ctx context.Context) (*pb.Input, error) {
+	for {
+		if input, err := q.take(); input != nil || err != nil {
+			return input, err
+		}
+		select {
+		case <-q.changed:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+}
+
+// take returns nothing if nothing waits.
+func (q *inputQueue) take() (*pb.Input, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if len(q.events) > 0 {
+		input := q.events[0]
+		q.events = q.events[1:]
+		return input, nil
+	}
+	if q.isLossy {
+		q.isLossy = false
+		return nil, errInputLost
+	}
+	return nil, nil
+}
+
+// bothScrolls returns one event that scrolls as far as two.
+func bothScrolls(first, second *pb.ScrollEvent) *pb.Input {
+	return &pb.Input{Event: &pb.Input_Scroll{Scroll: &pb.ScrollEvent{
+		X:      second.GetX(),
+		Y:      second.GetY(),
+		DeltaX: first.GetDeltaX() + second.GetDeltaX(),
+		DeltaY: first.GetDeltaY() + second.GetDeltaY(),
+	}}}
 }
 
 // forwardInput sends queued events to the simulator in order, until ctx is done. It runs
@@ -56,31 +100,25 @@ func forwardInput(ctx context.Context, queue *inputQueue, hid inputHandler, repo
 	var failing, touching bool
 	var reported bool // for the current touch or text
 	for {
-		// What is still in the queue came before the loss, so it must not end the error.
-		var lost <-chan struct{}
-		if len(queue.events) == 0 {
-			lost = queue.lost
-		}
-		var input *pb.Input
-		select {
-		case <-ctx.Done():
+		input, err := queue.next(ctx)
+		if ctx.Err() != nil {
 			return
-		case <-lost:
-			report(errInputLost)
+		}
+		if err != nil {
+			report(err)
 			failing = true
 			continue
-		case input = <-queue.events:
 		}
 		if input.GetTouchDown() != nil || input.GetText() != nil {
 			reported = false
 		}
-		err := hid.HandleInput(ctx, input)
+		err = hid.HandleInput(ctx, input)
 		if ctx.Err() != nil {
 			return
 		}
 		// Only the end of a touch tells that it has arrived. Without a finger on the screen, because
 		// touching it has failed, there is nothing to end, and no error either.
-		arrived := err == nil && (input.GetText() != nil || input.GetTouchUp() != nil && touching)
+		arrived := err == nil && (input.GetText() != nil || input.GetScroll() != nil || input.GetTouchUp() != nil && touching)
 		if input.GetTouchDown() != nil {
 			touching = err == nil
 		}
@@ -93,7 +131,7 @@ func forwardInput(ctx context.Context, queue *inputQueue, hid inputHandler, repo
 			failing, reported = true, true
 		case arrived && failing:
 			report(nil)
-			failing = false
+			failing, reported = false, false
 		}
 	}
 }

@@ -127,7 +127,7 @@ func TestRequests(t *testing.T) {
 	f.started(f.streamOf("1"))
 	f.ask("POST", "/previews/1/next", "", http.StatusOK)
 	f.ask("POST", "/previews/1/rebuild", "", http.StatusOK)
-	f.ask("POST", "/previews/1/input", `{"inputs":[{"touchDown":{"x":0.1,"y":0.2}},{"touchUp":{"x":0.1,"y":0.2}},{"text":{"value":"a"}}]}`, http.StatusNoContent)
+	f.ask("POST", "/previews/1/input", `{"inputs":[{"touchDown":{"x":0.1,"y":0.2}},{"touchUp":{"x":0.1,"y":0.2}},{"text":{"value":"a"}},{"scroll":{"x":0.1,"y":0.2,"deltaX":0.5,"deltaY":-0.5}}]}`, http.StatusNoContent)
 	if got := f.askForPreview("GET", "/previews/1?wait=0.01", "", http.StatusOK); got.Current == nil || got.GetCurrent() {
 		t.Errorf("after the time is up: %v, want that the code is not shown", got)
 	}

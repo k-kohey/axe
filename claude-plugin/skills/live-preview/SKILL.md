@@ -70,11 +70,12 @@ curl -sS "<url>previews/<id>/rebuild?wait=600" -X POST
 
 ### 4. Operate the app
 
-Click and type on the page in the browser as the user would: clicks are taps, drags are swipes, and typed text goes into the text field that has the focus. If you have no browser, or need exact positions, send inputs. Positions go from 0 to 1, from the top left corner:
+Click and type on the page in the browser as the user would: clicks are taps, drags are swipes, the wheel scrolls, and typed text goes into the text field that has the focus. If you have no browser, or need exact positions, send inputs. Positions go from 0 to 1, from the top left corner, and `deltaY` scrolls down by parts of the height of the screen:
 
 ```bash
 curl -sS "<url>previews/<id>/input" -d '{"inputs":[{"touchDown":{"x":0.5,"y":0.3}},{"touchUp":{"x":0.5,"y":0.3}}]}'
 curl -sS "<url>previews/<id>/input" -d '{"inputs":[{"text":{"value":"Hello"}}]}'
+curl -sS "<url>previews/<id>/input" -d '{"inputs":[{"scroll":{"x":0.5,"y":0.5,"deltaY":0.4}}]}'
 ```
 
 An edit can reset the state of the app, such as an opened sheet or a typed text. Repeat the inputs then.

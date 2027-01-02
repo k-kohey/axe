@@ -77,6 +77,26 @@ enum { DeviceStateBooting = 2, DeviceStateBooted = 3 };
              completion:(void (^)(NSError *error))completion;
 @end
 
+// The message that IndigoHIDMessageForMouseNSEvent makes, as far as the helper changes it. The first part is the
+// touchscreen, the second one the finger.
+#pragma pack(push, 4)
+typedef struct {
+    uint32_t type; // of an IOHIDEvent
+    uint64_t time;
+    uint32_t unknown[3];
+    uint32_t mask; // what the event is about
+    uint8_t others[132];
+} TouchMessagePart;
+
+typedef struct {
+    uint8_t machHeader[24];
+    uint32_t partSize;
+    uint8_t partCount; // of the parts that follow
+    uint8_t padding[3];
+} TouchMessage;
+#pragma pack(pop)
+_Static_assert(sizeof(TouchMessagePart) == 160 && sizeof(TouchMessage) == 32, "the layout is that of SimulatorKit");
+
 // Throws an exception that names what is missing.
 void expectMethods(id object, Protocol *protocol);
 void expectSymbol(const void *symbol, const char *name);

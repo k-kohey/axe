@@ -78,6 +78,9 @@ const (
 	TouchDown Phase = "down"
 	TouchMove Phase = "move"
 	TouchUp   Phase = "up"
+	// TouchCancel takes the finger away without the effects of lifting it: it presses no button, and a list stops at
+	// once instead of rolling on.
+	TouchCancel Phase = "cancel"
 )
 
 // Frame is a picture of the screen in half of its resolution.
@@ -246,8 +249,8 @@ func (d *Device) ended() error {
 // Size returns the size of the screen in points.
 func (d *Device) Size() (width, height int) { return d.width, d.height }
 
-// Touch moves the only finger. x and y are fractions of the screen. A move or an up without a down before
-// does nothing.
+// Touch moves the only finger. x and y are fractions of the screen. Without a down before, the other phases do
+// nothing.
 func (d *Device) Touch(ctx context.Context, phase Phase, x, y float64) error {
 	_, err := d.ask(ctx, request{Do: "touch", Phase: phase, X: x, Y: y})
 	return err
