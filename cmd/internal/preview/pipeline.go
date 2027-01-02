@@ -263,6 +263,28 @@ func excludeMembers(files []analysis.FileThunkData, failing map[string]map[int]b
 	return kept
 }
 
+// retryMembers returns what to track after only the members in kept have compiled: those of files without the excluded
+// ones that are spare (see compileExcluding). The others are more likely a mistake, which the next reload has to
+// report. mistaken are the clean paths of the files with those.
+func retryMembers(files, kept []analysis.FileThunkData, spare func(path string) map[int]bool, sourceFile string) (tracked []analysis.FileThunkData, mistaken []string) {
+	excluded := make(map[string]map[int]bool)
+	for _, f := range files {
+		positions := f.Positions()
+		for _, k := range kept {
+			if k.AbsPath == f.AbsPath {
+				maps.DeleteFunc(positions, func(p int, _ bool) bool { return k.Positions()[p] })
+			}
+		}
+		count, spare := len(positions), spare(f.AbsPath)
+		maps.DeleteFunc(positions, func(p int, _ bool) bool { return !spare[p] })
+		if len(positions) < count {
+			mistaken = append(mistaken, filepath.Clean(f.AbsPath))
+		}
+		excluded[f.AbsPath] = positions
+	}
+	return excludeMembers(files, excluded, sourceFile), mistaken
+}
+
 // reportExcluded tells the user which members of files are missing in kept.
 func reportExcluded(files, kept []analysis.FileThunkData) {
 	keptMembers := make(map[string]map[int]bool, len(kept))

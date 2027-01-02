@@ -194,7 +194,7 @@
           "previewCount": { "type": "integer", "description": "Number of #Preview blocks in the file" },
           "current": {
             "type": "boolean",
-            "description": "Only in answers to requests with wait: whether the simulator shows the preview with the Swift code that was on disk when axe looked last, right before the answer. Not noticed are changes that need a rebuild request, see there."
+            "description": "Only in answers to requests with wait: whether the simulator shows the preview with the Swift code that was on disk when axe looked last, right before the answer. Not noticed are changes that need a rebuild request, see there. If another build system builds the app (see --build-info), axe takes the code from the start of the preview for that of the app."
           }
         }
       },

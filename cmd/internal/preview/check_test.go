@@ -352,3 +352,58 @@ func TestCheck_BuildInfo(t *testing.T) {
 		})
 	}
 }
+
+// The thunk for another preview leaves out what does not compile. The user has to learn about it all the same.
+func TestCheck_BuildInfoMistakeInOtherPreview(t *testing.T) {
+	t.Parallel()
+	f := newWatchFixture(t)
+	f.pc.BuildInfoPath = filepath.Join(f.dirs.Root, "build-info.json")
+	f.refer(f.fugaPath, "HogeView")
+	f.appBuiltNow()
+	f.set(nil, func(thunks string) string {
+		if strings.Contains(thunks, "typo") {
+			return errorAt(f.hogePath, 5)
+		}
+		return ""
+	})
+	f.watch(true)
+	expectMistake := func(number int64) {
+		t.Helper()
+		if problem := f.check(number); !strings.Contains(problem, "something is wrong") {
+			t.Errorf("problem %d = %q, want that of the compiler", number, problem)
+		}
+	}
+	f.write(f.hogePath, change(t, hogeSource, "Text(title)", "Text(typo)"))
+	expectMistake(1)
+	f.switchTo(f.fugaPath, "reload")
+	expectMistake(2)
+	f.switchTo(f.hogePath, "launch")
+	expectMistake(3)
+	f.write(f.hogePath, hogeSource)
+	if problem := f.check(4, "launch"); problem != "" {
+		t.Errorf("problem after the undo = %q", problem)
+	}
+}
+
+// The thunk of the last switch does not have the title that an earlier one has replaced.
+func TestCheck_BuildInfoMemberRemovedDuringOtherPreview(t *testing.T) {
+	t.Parallel()
+	f := newWatchFixture(t)
+	f.pc.BuildInfoPath = filepath.Join(f.dirs.Root, "build-info.json")
+	f.appBuiltNow()
+	f.watch(true)
+	f.write(f.hogePath, change(t, hogeSource, `"a"`, `"b"`))
+	if problem := f.check(1, "reload"); problem != "" {
+		t.Errorf("problem after the edit = %q", problem)
+	}
+	f.switchTo(f.fugaPath, "reload")
+	f.write(f.hogePath, change(t, hogeSource, "    var title: String {\n        \"a\"\n    }\n", ""))
+	f.switchTo(f.hogePath, "reload")
+	if problem := f.check(2); problem != errNeedsRebuild.Error() {
+		t.Errorf("problem after the removal = %q", problem)
+	}
+	f.write(f.hogePath, hogeSource)
+	if problem := f.check(3, "launch"); problem != "" {
+		t.Errorf("problem after the undo = %q", problem)
+	}
+}

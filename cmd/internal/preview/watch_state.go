@@ -157,10 +157,7 @@ func (ws *watchState) adopt(target *previewTarget, selector string) {
 			ws.shown[path] = nil
 		}
 	}
-	for path, original := range ws.unbuilt {
-		original.hasLostMembers = true // the thunks of the old target may have replaced others
-		ws.unbuilt[path] = original
-	}
+	ws.loseMembers()
 	ws.previewSelector, ws.previewIndex, ws.previewCount = selector, 0, 0
 	if blocks, err := analysis.PreviewBlocks(target.sourceFile); err == nil {
 		ws.previewCount = len(blocks)
@@ -540,6 +537,14 @@ type builtFile struct {
 	members *analysis.FileThunkData
 	// hasLostMembers is true if thunks may have replaced members since then that they no longer replace.
 	hasLostMembers bool
+}
+
+// loseMembers records that thunks for an earlier target may have replaced other members than those for this one.
+func (ws *watchState) loseMembers() {
+	for path, original := range ws.unbuilt {
+		original.hasLostMembers = true
+		ws.unbuilt[path] = original
+	}
 }
 
 // restore compares later edits of the file at path with original again, if hot reload can get from there to
