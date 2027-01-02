@@ -88,7 +88,7 @@
       },
       "patch": {
         "summary": "Show another file, or on another device",
-        "description": "Another file usually takes a moment. Another device needs another simulator.",
+        "description": "Another file usually takes a moment, and starts with its first #Preview. Another device needs another simulator, which goes on with the same #Preview.",
         "requestBody": { "$ref": "#/components/requestBodies/PreviewRequest" },
         "responses": {
           "200": { "$ref": "#/components/responses/Preview" },

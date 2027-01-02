@@ -293,6 +293,7 @@ func TestUpdatePreviewCount_KeepsThePreview(t *testing.T) {
 		{"number as the title, gone during an edit", "2024", []string{"A", "2024"}, 1, [][]string{{"A"}, {"2024", "A"}}, 0, "2024"},
 		{"index", "1", []string{"A", "B"}, 1, [][]string{{"New", "A", "B"}}, 1, "1"},
 		{"index that is gone", "1", []string{"A", "B"}, 1, [][]string{{"A"}}, 0, "0"},
+		{"index that is gone from the start", "1", []string{"A"}, 1, [][]string{{"A"}}, 0, "0"},
 		{"default", "", []string{"A", "B"}, 0, [][]string{{"New", "A", "B"}}, 0, ""},
 	}
 	for _, tt := range tests {

@@ -307,7 +307,7 @@ func TestServe_ShowsAPreview(t *testing.T) {
 		t.Errorf("phases = %q, want %q", got, want)
 	}
 	started := f.wait("the start", func(e *pb.Event) bool { return e.GetStreamStarted() != nil })
-	if got, want := started.GetStreamStarted(), (&pb.StreamStarted{PreviewCount: 2, DeviceUdid: "SIMRUNTIME-UDID", DeviceSet: axeDeviceSet(t)}); !proto.Equal(got, want) {
+	if got, want := started.GetStreamStarted(), (&pb.StreamStarted{PreviewCount: 2, DeviceUdid: "SIMRUNTIME-UDID", DeviceSet: axeDeviceSet(t), File: f.source}); !proto.Equal(got, want) {
 		t.Errorf("started with %v, want %v", got, want)
 	}
 	want := simruntime.CreateSessionRequest{DeviceType: "iPhone-16-Pro", Runtime: "iOS-18-2"}
@@ -408,11 +408,35 @@ func TestServe_TellsThatTheAppIsBuilding(t *testing.T) {
 	}
 }
 
+func TestServe_StartsWithTheWantedPreview(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		index, want int
+	}{
+		"the second one":               {1, 1},
+		"one that an edit has removed": {2, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newServeFixture(t, nil)
+			f.send("a", fmt.Sprintf(`"addStream":{"file":%q,"deviceType":"iPhone-16-Pro","runtime":"iOS-18-2","previewIndex":%d}`, f.source, test.index))
+			if loaded := <-f.loaded; strings.Contains(loaded, ".padding(7)") != (test.want == 1) {
+				t.Errorf("the app shows %s, want preview %d", loaded, test.want)
+			}
+			started := f.wait("the start", func(e *pb.Event) bool { return e.GetStreamStarted() != nil })
+			if got := started.GetStreamStarted().GetPreviewIndex(); int(got) != test.want {
+				t.Errorf("started with %v, want preview %d", started, test.want)
+			}
+		})
+	}
+}
+
 func TestServe_Commands(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]func(*testing.T, *serveFixture){
 		"next preview": func(_ *testing.T, f *serveFixture) {
 			f.send("a", `"nextPreview":{}`)
+			f.wait("the chosen preview", func(e *pb.Event) bool { return e.GetStreamStarted().GetPreviewIndex() == 1 })
 			f.shows(".padding(7)")
 		},
 		"an edit of the file": func(_ *testing.T, f *serveFixture) {

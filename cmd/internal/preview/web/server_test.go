@@ -113,8 +113,13 @@ func (f *serveFake) status(stream, phase, diagnostic string) {
 	f.handle(&pb.Event{StreamId: stream, Payload: &pb.Event_StreamStatus{StreamStatus: &pb.StreamStatus{Phase: phase, Diagnostic: diagnostic}}})
 }
 
-func (f *serveFake) started(stream string) {
-	f.handle(&pb.Event{StreamId: stream, Payload: &pb.Event_StreamStarted{StreamStarted: &pb.StreamStarted{PreviewCount: 2, DeviceUdid: "UDID", DeviceSet: "/Device Set"}}})
+func (f *serveFake) started(stream string) { f.startedWith(stream, hogeFile, 0) }
+
+// startedWith tells that the stream shows a #Preview of the file.
+func (f *serveFake) startedWith(stream, file string, preview int32) {
+	f.handle(&pb.Event{StreamId: stream, Payload: &pb.Event_StreamStarted{StreamStarted: &pb.StreamStarted{
+		PreviewCount: 2, DeviceUdid: "UDID", DeviceSet: "/Device Set", File: file, PreviewIndex: preview,
+	}}})
 	f.status(stream, "running", "")
 }
 
@@ -250,7 +255,7 @@ func TestChange(t *testing.T) {
 				t.Fatal(err)
 			}
 			f.command()
-			f.started(stream)
+			f.startedWith(stream, fugaFile, 0)
 			f.fail(stream, "runtime_error", "", "")
 		},
 		"rebuild": func(t *testing.T, f *serveFake, id, stream string) {
@@ -312,6 +317,58 @@ func TestChange(t *testing.T) {
 				f.started(stream)
 				test(t, f, id, stream)
 				f.expectNoCommand()
+			})
+		})
+	}
+}
+
+// The user stays at the #Preview that they have gone to, as long as the file is the same.
+func TestPreviewOfTheNextStream(t *testing.T) {
+	t.Parallel()
+	toIPad := &pb.PreviewRequest{DeviceType: iPad, Runtime: iOS}
+	for name, test := range map[string]struct {
+		do   func(f *serveFake, id, stream string) error
+		file string
+		want int32
+	}{
+		"another device": {func(f *serveFake, id, _ string) error {
+			_, err := f.change(id, toIPad)
+			return err
+		}, hogeFile, 1},
+		"another device and file": {func(f *serveFake, id, _ string) error {
+			_, err := f.change(id, &pb.PreviewRequest{File: fugaFile, DeviceType: iPad, Runtime: iOS})
+			return err
+		}, fugaFile, 0},
+		"another device while the stream goes on to another file": {func(f *serveFake, id, stream string) error {
+			if _, err := f.change(id, &pb.PreviewRequest{File: fugaFile}); err != nil {
+				return err
+			}
+			f.command()
+			f.startedWith(stream, hogeFile, 1) // was on its way
+			_, err := f.change(id, toIPad)
+			return err
+		}, fugaFile, 0},
+		"a start after an error": {func(f *serveFake, id, stream string) error {
+			f.fail(stream, "runtime_error", "the simulator is gone", "")
+			_, err := f.rebuild(id)
+			return err
+		}, hogeFile, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			inBubble(t, func(t *testing.T, f *serveFake) {
+				id, stream := f.show(hogeFile)
+				f.startedWith(stream, hogeFile, 1)
+				if err := test.do(f, id, stream); err != nil {
+					t.Fatal(err)
+				}
+				command := f.command()
+				if command.GetRemoveStream() != nil {
+					command = f.command()
+				}
+				if add := command.GetAddStream(); add.GetFile() != test.file || add.GetPreviewIndex() != test.want {
+					t.Errorf("command = %v, want a stream with preview %d of %s", command, test.want, test.file)
+				}
 			})
 		})
 	}

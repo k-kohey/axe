@@ -149,10 +149,14 @@ func limitDiagnostic(text string) string {
 	return text
 }
 
-// sendStarted tells where the app runs, and how many #Preview blocks the file of the stream has.
+// sendStarted tells where the app runs, how many #Preview blocks the file of the stream has, and which one is
+// chosen.
 func (p *livePreview) sendStarted() {
 	p.sentCount = p.ws.previewCount
-	started := &pb.StreamStarted{PreviewCount: int32(p.sentCount), DeviceUdid: p.device, DeviceSet: p.deviceSet}
+	started := &pb.StreamStarted{
+		PreviewCount: int32(p.sentCount), DeviceUdid: p.device, DeviceSet: p.deviceSet,
+		File: p.ws.target.sourceFile, PreviewIndex: int32(p.ws.previewIndex),
+	}
 	p.send(&pb.Event{Payload: &pb.Event_StreamStarted{StreamStarted: started}})
 }
 
