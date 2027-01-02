@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"path"
 	"slices"
@@ -54,8 +55,20 @@ type server struct {
 	listVersion int           // the version in which the list of previews has changed last
 	changed     chan struct{} // closed by the next change
 
-	requests int       // that are not finished
-	usedAt   time.Time // when the last one was finished
+	clients usage // of the server, also by a page that is only open
+	work    usage // on the previews: edits, requests other than for events, and the program that has started axe
+}
+
+// usage tells whether something is in use.
+type usage struct {
+	current int       // how many use it
+	last    time.Time // when somebody has used it last, unless somebody does
+}
+
+func (u *usage) usedAt(t time.Time) {
+	if t.After(u.last) {
+		u.last = t
+	}
 }
 
 // sources are what the server asks the project and simctl for. All but deviceFor can take a while.
@@ -64,8 +77,8 @@ type sources struct {
 	devices func(context.Context) ([]platform.AvailableDeviceType, error)
 	// choose returns the device for previews whose client has named none.
 	choose func() (platform.DeviceChoice, error)
-	// savedSince reports whether Swift files of the project were saved after a time.
-	savedSince func(context.Context, time.Time) bool
+	// savedAt returns when a Swift file of the project was saved last.
+	savedAt func(context.Context) time.Time
 	// builtAt returns when another build system has built the app last (see --build-info), or always the same if
 	// axe builds it.
 	builtAt func() time.Time
@@ -107,7 +120,8 @@ type shownPreview struct {
 }
 
 func newServer(sources sources) *server {
-	return &server{sources: sources, queued: make(chan struct{}, 1), changed: make(chan struct{}), usedAt: time.Now()}
+	started := usage{last: time.Now()}
+	return &server{sources: sources, queued: make(chan struct{}, 1), changed: make(chan struct{}), clients: started, work: started}
 }
 
 // create shows another preview. Without a device, axe chooses one.
@@ -413,6 +427,7 @@ func (s *server) handle(event *pb.Event) {
 		s.start(p) // builds the app again, and reports what is wrong if that does not help
 
 	case event.GetStreamStatus() != nil:
+		s.work.usedAt(time.Now()) // after an edit, also of a file that savedAt does not know, such as the network rules
 		p.state.Phase, p.state.Diagnostic = event.GetStreamStatus().GetPhase(), event.GetStreamStatus().GetDiagnostic()
 		p.turns++
 		p.state.InputError = "" // was about what the app has shown before
@@ -550,7 +565,7 @@ func withCurrent(state *pb.Preview, current bool) *pb.Preview {
 func (s *server) startAfterEdit(ctx context.Context, p *shownPreview) {
 	startedAt := p.startedAt
 	s.mu.Unlock()
-	isSaved := s.sources.savedSince(ctx, startedAt)
+	isSaved := s.sources.savedAt(ctx).After(startedAt)
 	s.mu.Lock()
 	// Another client can have started or removed it in the meantime.
 	if isSaved && p.startedAt.Equal(startedAt) && slices.Contains(s.previews, p) {
@@ -600,27 +615,71 @@ func (s *server) waitForChange(ctx context.Context) {
 	}
 }
 
-// begin counts a request, which the returned function ends.
-func (s *server) begin() (end func()) {
+// begin counts a use of s.clients or s.work, which the returned function ends.
+func (s *server) begin(u *usage) (end func()) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.requests++
+	u.current++
 	return func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		s.requests--
-		s.usedAt = time.Now()
+		u.current--
+		u.usedAt(time.Now())
 	}
 }
 
-// unusedFor returns for how long nobody has used the server, or 0 if somebody does or a preview is on its way.
-func (s *server) unusedFor() time.Duration {
+// limits are for how long axe stays without use. Either both are set or none, and then it stays forever.
+type limits struct {
+	unused time.Duration // without any client
+	idle   time.Duration // without work on the previews, also if a page is open
+}
+
+// waitUntilUnused returns why axe is not needed anymore, or "" when ctx is done.
+func (s *server) waitUntilUnused(ctx context.Context, limits limits) (reason string) {
+	for {
+		unused, idle := s.unusedFor()
+		if unused >= limits.unused {
+			return fmt.Sprintf("Nobody has used the previews for %s", limits.unused)
+		}
+		if idle >= limits.idle {
+			s.addEdits(ctx)
+			if _, idle = s.unusedFor(); idle >= limits.idle {
+				return fmt.Sprintf("Nobody has worked with the previews for %s", limits.idle)
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return ""
+		case <-time.After(limits.unused / 20):
+		}
+	}
+}
+
+// addEdits counts edits as work on the previews. That of a file that no preview uses is noticed only here, and not
+// before it matters, because it takes a look at all files of the project.
+func (s *server) addEdits(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute) // git can hang, and then axe would stay
+	defer cancel()
+	savedAt := s.sources.savedAt(ctx)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.requests > 0 || s.find(isBusy) != nil {
-		s.usedAt = time.Now()
+	// Counted from now, the time stands still while the Mac sleeps, like that of other work. The date of a file goes on.
+	now := time.Now()
+	s.work.usedAt(now.Add(-now.Sub(savedAt)))
+}
+
+// unusedFor returns for how long there has been no client, and for how long nobody has worked with the previews. A preview
+// that is on its way counts as both.
+func (s *server) unusedFor() (unused, idle time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	isStarting := s.find(isBusy) != nil
+	for _, u := range []*usage{&s.clients, &s.work} {
+		if u.current > 0 || isStarting {
+			u.usedAt(time.Now())
+		}
 	}
-	return time.Since(s.usedAt)
+	return time.Since(s.clients.last), time.Since(s.work.last)
 }
 
 func isBusy(p *shownPreview) bool {

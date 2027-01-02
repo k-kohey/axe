@@ -233,7 +233,10 @@ The preview starts on the simulator that `--device` or `DEVICE` in `.axerc` name
 
 Only this Mac can connect, and websites cannot use the server through your browser or show the page in a frame. The address contains a random part that works like a password. With `--port`, which makes the address predictable, there is none: then any program of any user on this Mac can use the server, and run Swift code as you.
 
-axe ends after 10 minutes without a client, unless it runs in a terminal.
+Unless it runs in a terminal, axe ends by itself when nobody uses it anymore:
+
+- after 10 minutes without a client, such as an open page
+- after an hour in which nobody has worked with the previews, even if a page is still open. Work is an edit of a Swift file of the project, an input, and every other request except `events`. A build or a request that is still in progress keeps axe running. When axe ends, the page tells why it stands still. To go on, start axe again and open the new address. With the same `--port`, the open page goes on by itself.
 
 ##### Other clients
 
@@ -256,7 +259,7 @@ curl "${url}previews/1?wait=120"
 xcrun simctl --set "$deviceSet" io "$deviceUdid" screenshot out.png
 ```
 
-With `"current": true` in the answer, the simulator shows the code on disk. Otherwise `diagnostic` contains the error of the compiler, for example. A program that starts axe for itself should keep `events?owner=true` open: axe ends with that connection.
+With `"current": true` in the answer, the simulator shows the code on disk. Otherwise `diagnostic` contains the error of the compiler, for example. A program that starts axe for itself should keep `events?owner=true` open: axe ends with that connection, and does not end before for lack of use. The VS Code / Cursor extension does so.
 
 Until version 0.0.18, `serve` exchanged JSON Lines on stdin and stdout instead. Clients for that interface do not work with later versions. Version 0.0.18 of axe also does not work with later versions of the extension.
 
@@ -277,6 +280,10 @@ The [Claude Code plugin](#-ai-agent-coding-support) has a skill that lets Claude
   ]
 }
 ```
+
+Several sessions and worktrees can use the same configuration. If port 8123 is in use, the app takes another free one and passes it to axe in place of the `8123` after `--port`. Each session then has its own server, and axe chooses another simulator for each, unless `DEVICE` in `.axerc` names one: only one session at a time can use that. To insist on the port, add `"autoPort": false`. Then the second start fails.
+
+The server goes on when Claude has finished its answer. Stop it in the menu "Dev servers" of the browser panel, or leave that to axe, which ends by itself as described above.
 
 | Flag | Description |
 |---|---|

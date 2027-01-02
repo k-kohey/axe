@@ -31,3 +31,26 @@ func TestBuiltElsewhereAt(t *testing.T) {
 		t.Errorf("BuiltElsewhereAt() = %v, want %v", at, built)
 	}
 }
+
+func TestSavedAt(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	last := time.Now().Add(-time.Hour).Truncate(time.Second)
+	for name, saved := range map[string]time.Time{
+		"HogeView.swift": last.Add(-time.Hour),
+		"FugaView.swift": last,
+		"Notes.txt":      last.Add(time.Minute),
+		"FromZip.swift":  last.AddDate(10, 0, 0),
+	} {
+		path := filepath.Join(root, name)
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, saved, saved); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := SavedAt(t.Context(), ProjectConfig{Root: root}); !got.Equal(last) {
+		t.Errorf("SavedAt() = %s, want %s, when the last Swift file was saved", got, last)
+	}
+}

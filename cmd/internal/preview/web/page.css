@@ -181,6 +181,7 @@ body:not(.ready) :is(.bar, .stage) { visibility: hidden; }
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
   overflow: hidden; overflow-wrap: anywhere;
 }
+#axe span { -webkit-line-clamp: 6; } /* in a narrow panel, too, the end tells how to go on */
 
 /* Takes what the user types. An input method shows its text here before it is complete. */
 #typing {

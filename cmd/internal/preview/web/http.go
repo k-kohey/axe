@@ -78,7 +78,9 @@ func (s *server) handler(prefix string, end func()) http.Handler {
 		}
 		handle := route.handle
 		if route.path == "/events" {
-			handle = endWithOwner(handle, end)
+			handle = s.endWithOwner(handle, end)
+		} else {
+			handle = s.countWork(handle)
 		}
 		mux.Handle(pattern, ownPageOnly(route, answerErrors(handle)))
 	}
@@ -95,18 +97,28 @@ func (s *server) handler(prefix string, end func()) http.Handler {
 		w.Header().Set("Referrer-Policy", "no-referrer") // the address is the password
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Cache-Control", "no-store")
-		defer s.begin()()
+		defer s.begin(&s.clients)()
 		mux.ServeHTTP(w, r)
 	}))
 }
 
-// endWithOwner calls end after a connection of the program that has started axe. Refused requests, such as those of
-// websites, must not get here.
-func endWithOwner(handle func(http.ResponseWriter, *http.Request) error, end func()) func(http.ResponseWriter, *http.Request) error {
+// endWithOwner calls end after a connection of the program that has started axe, which decides until then how long axe
+// stays. Refused requests, such as those of websites, must not get here.
+func (s *server) endWithOwner(handle func(http.ResponseWriter, *http.Request) error, end func()) func(http.ResponseWriter, *http.Request) error {
+	owned := s.countWork(handle)
 	return func(w http.ResponseWriter, r *http.Request) error {
-		if r.URL.Query().Get("owner") == "true" {
-			defer end()
+		if r.URL.Query().Get("owner") != "true" {
+			return handle(w, r)
 		}
+		defer end()
+		return owned(w, r)
+	}
+}
+
+// countWork counts requests that show that somebody works with the previews.
+func (s *server) countWork(handle func(http.ResponseWriter, *http.Request) error) func(http.ResponseWriter, *http.Request) error {
+	return func(w http.ResponseWriter, r *http.Request) error {
+		defer s.begin(&s.work)()
 		return handle(w, r)
 	}
 }
@@ -250,6 +262,9 @@ func (s *server) serveEvents(w http.ResponseWriter, r *http.Request) error {
 		version = current
 		select {
 		case <-r.Context().Done():
+			if errors.Is(context.Cause(r.Context()), errUnused) {
+				_, _ = fmt.Fprint(w, "event: end\ndata: {}\n\n") // for the page, to tell why the preview stands still
+			}
 			return nil
 		case <-changed:
 		}

@@ -499,11 +499,15 @@ func BuiltElsewhereAt(pc ProjectConfig) time.Time {
 	return newestEntry(app)
 }
 
-// SavedSince reports whether Swift files of the project were saved after t.
-func SavedSince(ctx context.Context, pc ProjectConfig, t time.Time) bool {
-	return slices.ContainsFunc(projectFiles(ctx, defaultRunners().sources, pc.ProjectRoot()), func(path string) bool {
-		return modTime(path).After(t)
-	})
+// SavedAt returns when a Swift file of the project was saved last. It ignores dates in the future, which a file can have
+// from an archive or from another clock. They would hide the edits of all other files.
+func SavedAt(ctx context.Context, pc ProjectConfig) (last time.Time) {
+	for _, path := range projectFiles(ctx, defaultRunners().sources, pc.ProjectRoot()) {
+		if saved := modTime(path); saved.After(last) && !saved.After(time.Now()) {
+			last = saved
+		}
+	}
+	return last
 }
 
 // projectFiles returns the Swift files below root.

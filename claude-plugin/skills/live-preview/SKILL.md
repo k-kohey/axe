@@ -19,7 +19,9 @@ For a single picture of a View, use `axe preview` instead (see the skill `previe
 
 Resolve `$ARGUMENTS` to a `.swift` file path. `$ARGUMENTS` may contain only a View name (e.g. `ContentView`), so use Glob to find the actual path. The file needs a `#Preview`.
 
-Run this in the background, in the folder of the project:
+If you have already started a server for this project in this session, use it again: ask `curl -sS "<url>previews"` whether it still runs, and show the View in the preview that is there, as described in [Everything else](#everything-else). Each further server needs a simulator of its own.
+
+Otherwise run this in the background, in the folder of the project:
 
 ```bash
 axe preview serve
@@ -81,7 +83,11 @@ An edit can reset the state of the app, such as an opened sheet or a typed text.
 
 ### 5. Stop
 
-When the user no longer needs the preview, stop the background command. Otherwise axe ends by itself 10 minutes after the last client has gone. If `curl` cannot connect anymore, start again with step 1. The address is another one then.
+When your work on the View is done and the user does not want to go on trying it out, stop the background command that you have started. It keeps a simulator busy.
+
+Stop only your own server. Other `axe preview serve` processes belong to other sessions or to the user, so never use `pkill axe` or the like.
+
+If nobody stops it, axe ends by itself 10 minutes after the last client has gone, or after an hour without an edit, an input or another request, even if the page is still open. If `curl` cannot connect anymore, start again with step 1, and open the new address in the browser.
 
 ## Everything else
 
