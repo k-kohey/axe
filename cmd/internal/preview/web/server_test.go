@@ -30,8 +30,8 @@ const (
 // serveFake plays preview.Serve: the test takes the commands of a server and sends events.
 type serveFake struct {
 	*server
-	t     *testing.T
-	saved bool // whether files were saved since the last start
+	t       *testing.T
+	savedAt time.Time // see save
 	// builtAt is when another build system has built the app.
 	builtAt time.Time
 	err     error
@@ -51,10 +51,21 @@ func newServeFake(t *testing.T) *serveFake {
 		choose: func() (platform.DeviceChoice, error) {
 			return platform.DeviceChoice{UDID: f.udid, DeviceType: iPhone, Runtime: iOS, IsDefault: f.isDefault}, f.err
 		},
-		savedSince: func(context.Context, time.Time) bool { return f.saved },
-		builtAt:    func() time.Time { return f.builtAt },
+		savedAt: func(context.Context) time.Time {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			return f.savedAt
+		},
+		builtAt: func() time.Time { return f.builtAt },
 	})
 	return f
+}
+
+// save plays an edit of a Swift file, which is also newer than a stream that starts at the same time.
+func (f *serveFake) save() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.savedAt = time.Now().Add(time.Second)
 }
 
 // command takes the next command.
@@ -724,7 +735,7 @@ func TestWait(t *testing.T) {
 			f.startWaiting(id, time.Minute).expect(t, f, 0, `current=false stopped "error: typo"`)
 			f.expectNoCommand()
 
-			f.saved = true
+			f.save()
 			answer := f.startWaiting(id, time.Minute)
 			next := f.expectStream(hogeFile, iPhone, "")
 			f.started(next)
@@ -737,7 +748,7 @@ func TestWait(t *testing.T) {
 		"stops and has an edit": func(t *testing.T, f *serveFake, id, stream string) {
 			answer := f.startWaiting(id, time.Minute)
 			check(t, f)
-			f.saved = true
+			f.save()
 			f.fail(stream, "build_error", "", "error: old typo")
 			next := f.expectStream(hogeFile, iPhone, "")
 			check(t, f)
@@ -859,20 +870,24 @@ func TestForwardCommands(t *testing.T) {
 func TestUnusedFor(t *testing.T) {
 	t.Parallel()
 	inBubble(t, func(t *testing.T, f *serveFake) {
-		expect := func(what string, want time.Duration) {
+		expect := func(what string, wantUnused, wantIdle time.Duration) {
 			t.Helper()
 			time.Sleep(time.Hour)
-			if got := f.unusedFor(); got != want {
-				t.Errorf("%s: unused for %s, want %s", what, got, want)
+			if unused, idle := f.unusedFor(); unused != wantUnused || idle != wantIdle {
+				t.Errorf("%s: unused for %s and idle for %s, want %s and %s", what, unused, idle, wantUnused, wantIdle)
 			}
 		}
-		end := f.begin()
-		expect("during a request", 0)
-		end()
-		expect("after a request", time.Hour)
+		closePage := f.begin(&f.clients)
+		expect("with a page", 0, time.Hour)
+		endWork := f.begin(&f.work)
+		expect("during work", 0, 0)
+		endWork()
+		expect("after work", 0, time.Hour)
+		closePage()
+		expect("without a page", time.Hour, 2*time.Hour)
 		_, stream := f.show(hogeFile)
-		expect("during a start", 0)
+		expect("during a start", 0, 0)
 		f.started(stream)
-		expect("with a preview that nobody looks at", time.Hour)
+		expect("with a preview that nobody looks at", time.Hour, time.Hour)
 	})
 }

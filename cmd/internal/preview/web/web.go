@@ -30,9 +30,9 @@ import (
 // stdout.
 const protocolVersion = 2
 
-// maxUnused is how long axe stays without anybody who uses the previews. Agents start it in the background and do
-// not always end it.
-const maxUnused = 10 * time.Minute
+// whenUnused is for how long axe stays when nobody ends it. Agents start it in the background, and a page that nobody looks
+// at anymore can stay open for days. The browser does not tell a page whether the panel that contains it is hidden.
+var whenUnused = limits{unused: 10 * time.Minute, idle: time.Hour}
 
 // Options are the parameters of Run.
 type Options struct {
@@ -67,9 +67,9 @@ func Run(opts Options) error {
 			all, err := platform.ListAvailable(simctl)
 			return iOSDevices(all), err
 		},
-		choose:     func() (platform.DeviceChoice, error) { return platform.ChooseDevice(ctx, simctl, opts.PreferredDevice) },
-		savedSince: func(ctx context.Context, t time.Time) bool { return preview.SavedSince(ctx, opts.PC, t) },
-		builtAt:    func() time.Time { return preview.BuiltElsewhereAt(opts.PC) },
+		choose:  func() (platform.DeviceChoice, error) { return platform.ChooseDevice(ctx, simctl, opts.PreferredDevice) },
+		savedAt: func(ctx context.Context) time.Time { return preview.SavedAt(ctx, opts.PC) },
+		builtAt: func() time.Time { return preview.BuiltElsewhereAt(opts.PC) },
 	})
 	if opts.RequireDevice {
 		if _, err := s.sources.choose(); err != nil {
@@ -91,11 +91,11 @@ func Run(opts Options) error {
 	isWatched := term.IsTerminal(int(os.Stderr.Fd())) // the user sees what axe prints there
 	greet(os.Stdout, os.Stderr, url, term.IsTerminal(int(os.Stdout.Fd())), isWatched)
 
-	limit := maxUnused
+	allowed := whenUnused
 	if isWatched {
-		limit = 0
+		allowed = limits{}
 	}
-	return serve(ctx, listener, s, prefix, limit, func(ctx context.Context, commands <-chan *pb.Command) error {
+	return serve(ctx, listener, s, prefix, allowed, func(ctx context.Context, commands <-chan *pb.Command) error {
 		return preview.Serve(ctx, opts.Options, commands, s.handle)
 	})
 }
@@ -114,37 +114,50 @@ func greet(stdout, stderr io.Writer, url string, outIsTerminal, errIsTerminal bo
 	}
 }
 
-// errOver ends serve without an error.
-var errOver = errors.New("nobody uses the previews anymore")
+// Reasons for serve to end without an error.
+var (
+	errOwnerGone = errors.New("the program that has started axe is gone")
+	errUnused    = errors.New("nobody uses the previews anymore") // see serveEvents
+)
+
+// lastAnswers is how much time the web server has for them when axe ends.
+const lastAnswers = time.Second
 
 // serve runs the web server and run, which stands for preview.Serve, until one of them fails, ctx is done or
-// nobody has used the server for maxUnused (0 = no limit).
-func serve(ctx context.Context, listener net.Listener, s *server, prefix string, maxUnused time.Duration, run func(context.Context, <-chan *pb.Command) error) error {
+// nobody has used the previews for as long as limits tells.
+func serve(ctx context.Context, listener net.Listener, s *server, prefix string, limits limits, run func(context.Context, <-chan *pb.Command) error) error {
 	ctx, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
 
 	commands := make(chan *pb.Command)
 	go s.forwardCommands(ctx, commands)
-	if maxUnused > 0 {
+	if limits.unused > 0 {
 		go func() {
-			for unused := time.Duration(0); unused < maxUnused; unused = s.unusedFor() {
-				select {
-				case <-ctx.Done():
-					return
-				case <-time.After(maxUnused / 20):
-				}
+			if reason := s.waitUntilUnused(ctx, limits); reason != "" {
+				fmt.Fprintf(os.Stderr, "%s, so axe ends.\n", reason)
+				cancel(errUnused)
 			}
-			fmt.Fprintf(os.Stderr, "Nobody has used the previews for %s, so axe ends.\n", maxUnused)
-			cancel(errOver)
 		}()
 	}
 
 	httpServer := &http.Server{
-		Handler:           s.handler(prefix, func() { cancel(errOver) }),
+		Handler:           s.handler(prefix, func() { cancel(errOwnerGone) }),
 		ReadHeaderTimeout: 5 * time.Second,
 		BaseContext:       func(net.Listener) context.Context { return ctx }, // ends the streams of events
 	}
-	defer func() { _ = httpServer.Close() }()
+	isClosed := make(chan struct{})
+	go func() {
+		defer close(isClosed)
+		<-ctx.Done()
+		// At once, not after run: a page would connect again while the simulators shut down, and seem to work.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), lastAnswers)
+		defer cancel()
+		_ = httpServer.Shutdown(ctx)
+		_ = httpServer.Close()
+	}()
+	defer func() {
+		cancel(nil)
+		<-isClosed
+	}()
 	webErr := errors.New("web server")
 	go func() {
 		if err := httpServer.Serve(listener); !errors.Is(err, http.ErrServerClosed) {

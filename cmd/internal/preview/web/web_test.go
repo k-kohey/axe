@@ -28,10 +28,11 @@ const timeout = 10 * time.Second
 // fixture runs the web server. Serve gets its commands from the test, or none.
 type fixture struct {
 	*serveFake
-	url   string
-	hoge  string // a source file
-	stop  context.CancelFunc
-	ended chan error
+	client *http.Client
+	url    string
+	hoge   string // a source file
+	stop   context.CancelFunc
+	ended  chan error
 }
 
 func start(t *testing.T) *fixture {
@@ -40,19 +41,29 @@ func start(t *testing.T) *fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return startOn(t, listener, http.DefaultClient, limits{})
+}
+
+func startOn(t *testing.T, listener net.Listener, client *http.Client, limits limits) *fixture {
+	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
-	f := &fixture{serveFake: newServeFake(t), url: "http://" + listener.Addr().String() + "/secret", stop: cancel, ended: make(chan error, 1)}
+	f := &fixture{serveFake: newServeFake(t), client: client, url: "http://" + listener.Addr().String() + "/secret", stop: cancel, ended: make(chan error, 1)}
 	f.hoge = filepath.Join(t.TempDir(), "HogeView.swift")
 	if err := os.WriteFile(f.hoge, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	go func() {
-		f.ended <- serve(ctx, listener, f.server, "/secret", 0, func(ctx context.Context, _ <-chan *pb.Command) error {
+		defer close(f.ended)
+		f.ended <- serve(ctx, listener, f.server, "/secret", limits, func(ctx context.Context, _ <-chan *pb.Command) error {
 			<-ctx.Done()
 			return nil
 		})
 	}()
-	t.Cleanup(cancel)
+	t.Cleanup(func() {
+		cancel()
+		for range f.ended { // a bubble must not end before
+		}
+	})
 	return f
 }
 
@@ -72,7 +83,7 @@ func (f *fixture) do(method, url, body string, header http.Header, host string) 
 		req.Header = header
 	}
 	req.Host = host
-	resp, err := http.DefaultClient.Do(req) //nolint:gosec // the URL is that of the server in this test
+	resp, err := f.client.Do(req) //nolint:gosec // the URL is that of the server in this test
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -245,22 +256,29 @@ func (f *fixture) open(query string) *page {
 // expect returns the next event, which is described as schema.
 func (p *page) expect(name, schema, part string) {
 	p.t.Helper()
+	next, ok := p.next()
+	if !ok {
+		p.t.Fatal("the events have ended")
+	}
+	var value any
+	if err := json.Unmarshal(next.data, &value); err != nil || next.name != name || !bytes.Contains(next.data, []byte(part)) {
+		p.t.Errorf("event %s: %s, %v, want %s with %s", next.name, next.data, err, name, part)
+	}
+	api := description(p.t)
+	for _, mismatch := range mismatches(api, at(api, api, "components", "schemas", schema), value, "") {
+		p.t.Errorf("event %s: %s", next.name, mismatch)
+	}
+}
+
+// next returns the next event, or false if the events have ended.
+func (p *page) next() (next update, ok bool) {
+	p.t.Helper()
 	select {
-	case next, ok := <-p.events:
-		if !ok {
-			p.t.Fatal("the events have ended")
-		}
-		var value any
-		if err := json.Unmarshal(next.data, &value); err != nil || next.name != name || !bytes.Contains(next.data, []byte(part)) {
-			p.t.Errorf("event %s: %s, %v, want %s with %s", next.name, next.data, err, name, part)
-		}
-		api := description(p.t)
-		for _, mismatch := range mismatches(api, at(api, api, "components", "schemas", schema), value, "") {
-			p.t.Errorf("event %s: %s", next.name, mismatch)
-		}
+	case next, ok = <-p.events:
 	case <-time.After(timeout):
 		p.t.Fatal("no event")
 	}
+	return next, ok
 }
 
 func TestEvents(t *testing.T) {
@@ -293,6 +311,9 @@ func TestEvents(t *testing.T) {
 
 	f.stop()
 	expectEnd(t, f.ended) // open pages do not keep the server from ending
+	if next, ok := first.next(); ok {
+		t.Errorf("event %s, want none: the user has stopped axe", next.name)
+	}
 }
 
 func expectEnd(t *testing.T, ended chan error) {
@@ -339,7 +360,7 @@ func (f *fixture) connect(path string) (events io.Reader, end func()) {
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	resp, err := http.DefaultClient.Do(req) //nolint:gosec // the URL is that of the server in this test
+	resp, err := f.client.Do(req) //nolint:gosec // the URL is that of the server in this test
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -347,27 +368,131 @@ func (f *fixture) connect(path string) (events io.Reader, end func()) {
 	return resp.Body, cancel
 }
 
+// Agents start axe in the background, and often leave it and its page open.
 func TestEndsWithoutUse(t *testing.T) {
 	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		start := time.Now()
-		// A listener of the network would keep time from passing in the bubble.
-		err := serve(t.Context(), &idleListener{closed: make(chan struct{})}, newServer(sources{}), "", 10*time.Minute, func(ctx context.Context, _ <-chan *pb.Command) error {
-			<-ctx.Done()
-			return nil
-		})
-		if after := time.Since(start); err != nil || after < 10*time.Minute || after > 11*time.Minute {
-			t.Errorf("serve() = %v after %s, want its end after 10 minutes", err, after)
+	const never = 0
+	open := func(f *fixture) { f.open("") }
+	// later returns what a client does in which a page is open for half an hour already.
+	later := func(do func(f *fixture)) func(*fixture) {
+		return func(f *fixture) {
+			f.open("")
+			time.Sleep(30 * time.Minute)
+			do(f)
 		}
+	}
+	request := func(method, path, body string, header http.Header) func(*fixture) {
+		return later(func(f *fixture) { _, _ = io.Copy(io.Discard, f.do(method, f.url+path, body, header, "").body) })
+	}
+	for name, tt := range map[string]struct {
+		use        func(*fixture)
+		inTerminal bool
+		want       time.Duration // from the start to the end
+	}{
+		"no client":               {func(*fixture) {}, false, 10 * time.Minute},
+		"page":                    {open, false, time.Hour},
+		"page of one preview":     {func(f *fixture) { f.open("?frames=1") }, false, time.Hour},
+		"second page":             {later(open), false, time.Hour},
+		"picture of an animation": {later(func(f *fixture) { f.draw(f.streamOf("1"), "next") }), false, time.Hour},
+		"website":                 {request("GET", "/files", "", http.Header{"Sec-Fetch-Site": {"cross-site"}}), false, time.Hour},
+		"input":                   {request("POST", "/previews/1/input", `{"inputs":[{"text":{"value":"a"}}]}`, nil), false, 90 * time.Minute},
+		"request":                 {request("GET", "/previews/1", "", nil), false, 90 * time.Minute},
+		"request that waits":      {request("GET", "/previews/1?wait=3600", "", nil), false, 150 * time.Minute},
+		"edit":                    {later(func(f *fixture) { f.save() }), false, 90 * time.Minute},
+		"edit of network rules":   {later(func(f *fixture) { f.status(f.streamOf("1"), "running", "") }), false, 90 * time.Minute},
+		"long build": {later(func(f *fixture) {
+			f.status(f.streamOf("1"), "building", "")
+			time.Sleep(2 * time.Hour)
+			f.status(f.streamOf("1"), "running", "")
+		}), false, 210 * time.Minute},
+		"page that is closed": {func(f *fixture) {
+			_, closePage := f.connect("/events")
+			time.Sleep(30 * time.Minute)
+			closePage()
+		}, false, 40 * time.Minute},
+		"program that has started axe": {func(f *fixture) { f.open("?owner=true") }, false, never},
+		"page in a terminal":           {open, true, never},
+		"no client in a terminal":      {func(*fixture) {}, true, never},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				allowed := whenUnused
+				if tt.inTerminal {
+					allowed = limits{}
+				}
+				f := startInBubble(t, allowed)
+				begin := time.Now()
+				tt.use(f) // takes less time than axe stays
+				select {
+				case err := <-f.ended:
+					if after := time.Since(begin); err != nil || tt.want == never || after < tt.want || after > tt.want+time.Minute {
+						t.Errorf("serve() = %v after %s, want its end after %s (0 = never)", err, after, tt.want)
+					}
+				case <-time.After(24 * time.Hour):
+					if tt.want != never {
+						t.Errorf("serve() still runs, want its end after %s", tt.want)
+					}
+				}
+			})
+		})
+	}
+}
+
+func TestPageLearnsThatNobodyUsesIt(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		f := startInBubble(t, whenUnused)
+		p := f.open("")
+		p.expect("previews", "Previews", f.hoge)
+		time.Sleep(2 * time.Hour)
+		if last, ok := p.next(); !ok || last.name != "end" || string(last.data) != "{}" {
+			t.Errorf("event %q: %s, want the end", last.name, last.data)
+		}
+		if next, ok := p.next(); ok {
+			t.Errorf("event %q after the end", next.name)
+		}
+		expectEnd(t, f.ended)
 	})
 }
 
-// idleListener is one to which nobody connects.
-type idleListener struct{ closed chan struct{} }
+// startInBubble shows a preview of f.hoge in a bubble of synctest, in which time passes only when everything waits.
+func startInBubble(t *testing.T, limits limits) *fixture {
+	t.Helper()
+	listener := &pipeListener{connections: make(chan net.Conn), closed: make(chan struct{})}
+	f := startOn(t, listener, &http.Client{Transport: &http.Transport{DialContext: listener.dial}}, limits)
+	f.create(&pb.PreviewRequest{File: f.hoge, DeviceType: iPhone, Runtime: iOS})
+	f.started(f.streamOf("1"))
+	return f
+}
 
-func (l *idleListener) Accept() (net.Conn, error) { <-l.closed; return nil, net.ErrClosed }
-func (l *idleListener) Close() error              { close(l.closed); return nil }
-func (l *idleListener) Addr() net.Addr            { return &net.TCPAddr{} }
+// pipeListener is a network in memory. One of the system would keep time from passing in a bubble.
+type pipeListener struct {
+	connections chan net.Conn
+	closed      chan struct{}
+}
+
+func (l *pipeListener) Accept() (net.Conn, error) {
+	select {
+	case connection := <-l.connections:
+		return connection, nil
+	case <-l.closed:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *pipeListener) Close() error   { close(l.closed); return nil }
+func (l *pipeListener) Addr() net.Addr { return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 8123} }
+
+func (l *pipeListener) dial(context.Context, string, string) (net.Conn, error) {
+	client, server := net.Pipe()
+	select {
+	case l.connections <- server:
+		return client, nil
+	case <-l.closed:
+		return nil, net.ErrClosed
+	}
+}
 
 func TestPage(t *testing.T) {
 	t.Parallel()
@@ -446,6 +571,30 @@ func TestWebsitesAreRejected(t *testing.T) {
 	}
 }
 
+// Shutting down the simulators takes a while. A page that connects again meanwhile would seem to work.
+func TestNobodyConnectsWhileAxeEnds(t *testing.T) {
+	t.Parallel()
+	listener, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	err = serve(ctx, listener, newServer(sources{}), "", limits{}, func(context.Context, <-chan *pb.Command) error {
+		cancel()
+		waitFor(t, func() bool {
+			connection, err := new(net.Dialer).DialContext(t.Context(), "tcp", listener.Addr().String())
+			if err == nil {
+				_ = connection.Close()
+			}
+			return err != nil
+		})
+		return nil
+	})
+	if err != nil {
+		t.Errorf("serve() = %v", err)
+	}
+}
+
 func TestServeEndsWithTheWebServer(t *testing.T) {
 	t.Parallel()
 	listener, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
@@ -453,7 +602,7 @@ func TestServeEndsWithTheWebServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = listener.Close()
-	err = serve(t.Context(), listener, newServer(sources{}), "", 0, func(ctx context.Context, _ <-chan *pb.Command) error {
+	err = serve(t.Context(), listener, newServer(sources{}), "", limits{}, func(ctx context.Context, _ <-chan *pb.Command) error {
 		<-ctx.Done()
 		return nil
 	})

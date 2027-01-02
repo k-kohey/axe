@@ -266,7 +266,10 @@ function showFailure(kind, text) {
 		failures.connection || failures.command;
 	line.hidden = !(failures.connection || failures.command);
 }
-const noAnswer = "axe does not answer. Is axe preview serve still running?";
+const notRunning = "axe does not answer. Is axe preview serve still running?";
+const unused =
+	"axe has ended because nobody was using it. Ask your agent for the preview again, or run axe preview serve and open the address that it prints.";
+let noAnswer = notRunning;
 
 // One request at a time keeps the order of touches. What comes in the meantime goes together.
 const waiting = [];
@@ -615,6 +618,7 @@ function showPreviews(previews) {
 	document.body.classList.add("ready");
 	showFailure("connection", "");
 	if (failures.command === noAnswer) showFailure("command", ""); // no other command may follow
+	noAnswer = notRunning;
 	// Most events are about something else. They must not touch a menu that is open, or undo a choice that is on its way to
 	// axe.
 	if (choices() !== choicesInMenus) showInMenus();
@@ -631,7 +635,11 @@ function connect() {
 		frames.set(id, jpeg);
 		if (id === shown?.id) showFrame(jpeg);
 	});
-	// The browser keeps trying to connect. After that, axe sends everything again.
+	events.addEventListener("end", () => {
+		noAnswer = unused;
+		showFailure("connection", noAnswer);
+	});
+	// The browser keeps trying to connect, as axe can come back at the same address. After that, it sends everything again.
 	events.onerror = () => showFailure("connection", noAnswer);
 }
 

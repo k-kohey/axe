@@ -33,7 +33,9 @@ var previewServeCmd = &cobra.Command{
 	which makes the address predictable, there is none: then any program of any user on this Mac can use the
 	server, and run Swift code as you. Websites cannot do so in either case.
 
-	axe ends after 10 minutes without a client, unless it runs in a terminal.`,
+	Unless it runs in a terminal, axe ends by itself after 10 minutes without a client, and with an open page
+	after an hour without an edit of a Swift file, an input or another request. Programs that start axe for
+	themselves, such as the VS Code / Cursor extension, can keep it longer.`,
 	Args: cobra.MaximumNArgs(1),
 	RunE: func(_ *cobra.Command, args []string) error {
 		var source string

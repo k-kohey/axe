@@ -310,6 +310,7 @@ async function open(setup: Setup = {}) {
 		show: (state: Partial<Preview>) =>
 			list({ ...previews[0], ...state }, ...previews.slice(1)),
 		frame: (jpeg = "AAAA", id = "1") => tell("frame", { id, jpeg }),
+		end: () => tell("end", {}),
 		disconnect: () => (events.onerror as () => void)(),
 		settle: () => new Promise((resolve) => setTimeout(resolve, 5)),
 		/** The touches and texts that the page has sent, each with the ID of the preview. */
@@ -923,6 +924,22 @@ suite("the page and axe", () => {
 		list(hoge);
 		assert.strictEqual(page.notice, error, "axe has answered that");
 		assert.ok(page.isLive);
+	});
+
+	test("says when axe has ended for lack of use, until it is back", async () => {
+		const { page, list, end, disconnect, settle, answers } =
+			await openWith(hoge);
+		end();
+		assert.match(page.notice, /nobody was using it/);
+		disconnect(); // and each time the browser tries to connect
+		answers.commands = { status: 0, body: "" };
+		page.touch();
+		await settle();
+		assert.match(page.notice, /nobody was using it/);
+		list(hoge);
+		assert.strictEqual(page.notice, "");
+		disconnect();
+		assert.match(page.notice, /does not answer/, "another reason");
 	});
 
 	test("tells files with the same name apart", async () => {
