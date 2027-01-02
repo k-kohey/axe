@@ -84,6 +84,7 @@ func (d *scrollableDevice) Scroll(ctx context.Context, scroll Scroll) error {
 	}
 	if err := d.moveFinger(ctx, scroll); err != nil {
 		d.takeFinger(ctx)
+		d.endErr = nil // the caller learns about the first error
 		return err
 	}
 	var end *time.Timer
@@ -113,7 +114,9 @@ func (d *scrollableDevice) moveFinger(ctx context.Context, scroll Scroll) error 
 		d.waiting = Point{X: x, Y: y}
 		return nil
 	}
-	isSideways := math.Abs(x) > math.Abs(y)/ratio // the finger may move less than wanted in the other direction
+	// The finger only goes down again for the main direction. In the other one, it may stop at the edge of the
+	// screen: a trackpad always drifts a little, which would otherwise interrupt the scrolling there.
+	isSideways := math.Abs(x) > math.Abs(y)/ratio
 	for x != 0 || y != 0 {
 		if d.finger == nil {
 			start := Point{X: clamp(scroll.X, scrollEdge, 1-scrollEdge), Y: clamp(scroll.Y, scrollEdge, 1-scrollEdge)}

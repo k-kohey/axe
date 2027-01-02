@@ -29,9 +29,10 @@ func TestSendInput_Scroll(t *testing.T) {
 		"and type":  {[]InputEvent{down, {Text: "a"}}, []string{"down 0.5,0.5", "move 0.5,0.4769", "move 0.5,0.3769", "text a", "cancel 0.5,0.3769"}},
 		"nowhere":   {[]InputEvent{scroll(0.5, 0.5, 0, 0)}, nil},
 		// The first pixel goes sideways by mistake.
-		"starts with little": {[]InputEvent{scroll(0.5, 0.5, 0.003, 0), scroll(0.5, 0.5, 0, 0.1)}, []string{"down 0.5,0.5", "move 0.5,0.4769", "move 0.497,0.3769", "cancel 0.497,0.3769"}},
+		"starts with little": {[]InputEvent{scroll(0.5, 0.5, 0.003, 0), scroll(0.5, 0.5, 0, 0.1), scroll(0.5, 0.5, 0, 0.1)}, []string{"down 0.5,0.5", "move 0.5,0.4769", "move 0.497,0.3769", "move 0.497,0.2769", "cancel 0.497,0.2769"}},
 		// From there, the gestures of iOS start, and the finger has little room.
 		"at the bottom right": {[]InputEvent{scroll(1, 1, 0, 0.1)}, []string{"down 0.95,0.95", "move 0.95,0.9269", "move 0.95,0.8269", "cancel 0.95,0.8269"}},
+		"up at the bottom":    {[]InputEvent{scroll(0.5, 1, 0, -0.1)}, []string{"down 0.5,0.7769", "move 0.5,0.8", "move 0.5,0.9", "cancel 0.5,0.9"}},
 		"at the top left":     {[]InputEvent{scroll(0, 0, 0.1, 0.1)}, []string{"down 0.05,0.2231", "move 0.05,0.2", "move 0,0.1", "cancel 0,0.1"}},
 		// A view with pages needs more than half of the width.
 		"a page": {[]InputEvent{scroll(0.5, 0.5, 0.54, 0)}, []string{"down 0.6,0.5", "move 0.55,0.5", "move 0.01,0.5", "cancel 0.01,0.5"}},
@@ -165,6 +166,9 @@ func TestSendInput_ScrollWithoutAnswer(t *testing.T) {
 		}
 		expectInputs(t, device, "down 0.5,0.5", "cancel 0.5,0.5")
 		device.set(func() { device.hangs = false })
+		if err := send(scroll(0.5, 0.5, 0, 0.1)); err != nil {
+			t.Errorf("when it answers again: %v", err)
+		}
 	})
 }
 
