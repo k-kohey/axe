@@ -24,6 +24,7 @@ type stream struct {
 	deviceType       string
 	runtime          string
 	deviceUDID       string // of the simulator to use, or "" for any one of deviceType and runtime
+	previewIndex     int    // see selector
 	runtimeSessionID string
 	cancel           context.CancelFunc
 	done             chan struct{} // closed when stream goroutine exits
@@ -171,6 +172,7 @@ func (sm *StreamManager) handleAddStream(ctx context.Context, streamID string, a
 		deviceType:     add.GetDeviceType(),
 		runtime:        add.GetRuntime(),
 		deviceUDID:     add.GetDeviceUdid(),
+		previewIndex:   int(add.GetPreviewIndex()),
 		cancel:         cancel,
 		done:           make(chan struct{}),
 		switchFileCh:   make(chan string, 1),

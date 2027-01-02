@@ -30,6 +30,8 @@ message AddStream {
   string runtime = 3;
   // Simulator to use, instead of any one with device_type and runtime
   optional string device_udid = 4;
+  // The #Preview block of the file to show, from 0 on, or the first one if there is no such block anymore.
+  int32 preview_index = 5;
 }
 
 // RemoveStream ends a stream.
@@ -63,12 +65,14 @@ message Event {
   }
 }
 
-// StreamStarted is sent when the app runs. It comes again after a SwitchFile, and when an edit changes the
-// number of #Preview blocks.
+// StreamStarted is sent when the app runs. It comes again after a SwitchFile, when NextPreview chooses
+// another #Preview block, and when an edit changes the number of them.
 message StreamStarted {
   int32 preview_count = 1;  // number of #Preview blocks in the file
   string device_udid = 2;
   string device_set = 3;    // path of the device set that contains the simulator
+  string file = 4;
+  int32 preview_index = 5;  // the chosen #Preview block of the file, from 0 on
 }
 
 // StreamStopped is sent when a stream ends (error or RemoveStream).

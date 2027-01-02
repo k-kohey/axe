@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"time"
 
 	"github.com/k-kohey/axe/internal/preview/analysis"
@@ -85,7 +86,7 @@ func inputToRuntimeEvent(input *pb.Input) simruntime.InputEvent {
 
 func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream) {
 	// Fail before the slow boot and build if there is nothing to preview.
-	if _, err := analysis.FindPreview(s.file, initialSelector); err != nil {
+	if _, err := analysis.FindPreview(s.file, s.selector()); err != nil {
 		s.sendFailed(ctx, "build_error", err.Error(), "")
 		return
 	}
@@ -193,15 +194,23 @@ func catchPanic(err *error) {
 	}
 }
 
-// initialSelector is the preview a stream starts with.
-const initialSelector = "0"
+// selector returns which preview the stream starts with: the one that the client wants, or the first one if an
+// edit has removed that.
+func (s *stream) selector() string {
+	if s.previewIndex > 0 {
+		if blocks, err := analysis.PreviewBlocks(s.file); err != nil || s.previewIndex >= len(blocks) {
+			return "0"
+		}
+	}
+	return strconv.Itoa(s.previewIndex)
+}
 
 func (sm *StreamManager) launchConfig(s *stream, device string, bs *build.Settings, justBuilt bool) launchConfig {
 	return launchConfig{
 		opts:         sm.opts,
 		runners:      sm.runners,
 		sourceFile:   s.file,
-		selector:     initialSelector,
+		selector:     s.selector(),
 		bs:           bs,
 		dirs:         s.dirs,
 		indexCache:   sm.indexCache,

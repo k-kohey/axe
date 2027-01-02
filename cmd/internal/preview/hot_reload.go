@@ -448,6 +448,7 @@ func (p *livePreview) handleNextPreviewCmd(ctx context.Context) {
 		return
 	}
 	ws.choosePreview((ws.previewIndex + 1) % count)
+	p.sendStarted() // at once, because the client can replace the stream before the app shows the preview
 	fmt.Fprintf(os.Stderr, "\nSwitching to preview %d/%d...\n", ws.previewIndex+1, count)
 	job := p.newJob(ws.target.sourceFile, ws.previewSelector)
 	ws.seen = ws.readCode(ws.target)

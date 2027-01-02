@@ -69,11 +69,14 @@ export class FakeTerminal {
 }
 
 const activeEditor = new Signal<unknown>();
+const changedTabs = new Signal<{ closed: { input: unknown }[] }>();
 const closedTerminal = new Signal<FakeTerminal>();
 const changedConfiguration = new Signal<{
 	affectsConfiguration(section: string): boolean;
 }>();
 let commandHandlers = new Map<string, () => unknown>();
+/** Notifications that the user has not answered, which can be hidden. */
+let unanswered: Question[] = [];
 
 function emptyState() {
 	return {
@@ -93,13 +96,20 @@ export const host = Object.assign(emptyState(), {
 	reset(): void {
 		Object.assign(host, emptyState());
 		commandHandlers = new Map();
+		unanswered = [];
 		window.activeTextEditor = undefined;
 		workspace.workspaceFolders = undefined;
 	},
 
-	openFile(path: string, text: string, languageId = "swift"): void {
+	openFile(
+		path: string,
+		text: string,
+		languageId = "swift",
+		scheme = "file",
+	): void {
+		const uri = { fsPath: path, scheme };
 		window.activeTextEditor = {
-			document: { languageId, uri: { fsPath: path }, getText: () => text },
+			document: { languageId, uri, getText: () => text },
 		};
 		activeEditor.fire(window.activeTextEditor);
 	},
@@ -108,6 +118,13 @@ export const host = Object.assign(emptyState(), {
 	leaveEditor(): void {
 		window.activeTextEditor = undefined;
 		activeEditor.fire(undefined);
+	},
+
+	closeFile(path: string): void {
+		changedTabs.fire({
+			closed: [{ input: new TabInputText({ fsPath: path }) }],
+		});
+		host.leaveEditor();
 	},
 
 	runCommand(id: string): unknown {
@@ -131,14 +148,31 @@ function ask<T>(
 	label: (item: T) => string,
 ): Promise<T | undefined> {
 	return new Promise((resolve) => {
-		host.questions.push({
+		const question: Question = {
 			kind,
 			text,
 			choices: items.map(label),
-			answer: (choice) => resolve(items.find((i) => label(i) === choice)),
-		});
+			answer: (choice) => {
+				unanswered = unanswered.filter((q) => q !== question);
+				resolve(items.find((i) => label(i) === choice));
+			},
+		};
+		if (kind !== "pick") {
+			// VS Code shows the same notification only once, and dismisses the older one.
+			for (const q of unanswered.filter((q) => isSame(q, question))) {
+				q.answer();
+				host.questions = host.questions.filter((other) => other !== q);
+			}
+			unanswered.push(question);
+		}
+		host.questions.push(question);
 	});
 }
+
+const isSame = (a: Question, b: Question) =>
+	a.kind === b.kind &&
+	a.text === b.text &&
+	a.choices.join() === b.choices.join();
 
 const show =
 	(kind: Question["kind"]) =>
@@ -147,6 +181,7 @@ const show =
 
 export const window = {
 	activeTextEditor: undefined as unknown,
+	tabGroups: { onDidChangeTabs: changedTabs.event },
 	onDidChangeActiveTextEditor: activeEditor.event,
 	onDidCloseTerminal: closedTerminal.event,
 	showInformationMessage: show("info"),
@@ -216,6 +251,12 @@ export const workspace = {
 	}),
 };
 
+export class TabInputText {
+	constructor(readonly uri: { fsPath: string }) {}
+}
+/** Only the tests in integration/ have tabs of these kinds. */
+export class TabInputTextDiff {}
+export class TabInputWebview {}
 export const ViewColumn = { Beside: -2 };
 export const StatusBarAlignment = { Left: 1 };
 export const ConfigurationTarget = { Global: 1 };

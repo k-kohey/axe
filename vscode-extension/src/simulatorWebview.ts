@@ -55,6 +55,14 @@ export function parseMessage(data: unknown): WebViewMessage | undefined {
 	}
 }
 
+const viewType = "axe.simulatorPreview";
+
+export function isPanelTab({ input }: vscode.Tab): boolean {
+	return (
+		input instanceof vscode.TabInputWebview && input.viewType.endsWith(viewType) // after a prefix of VS Code
+	);
+}
+
 export class SimulatorWebviewPanel {
 	private panel: vscode.WebviewPanel | null = null;
 	private onMessage?: (msg: WebViewMessage) => void;
@@ -70,7 +78,7 @@ export class SimulatorWebviewPanel {
 			return;
 		}
 		this.panel = vscode.window.createWebviewPanel(
-			"axe.simulatorPreview",
+			viewType,
 			"axe Preview",
 			{ viewColumn: vscode.ViewColumn.Beside, preserveFocus: true },
 			{ enableScripts: true, retainContextWhenHidden: true },

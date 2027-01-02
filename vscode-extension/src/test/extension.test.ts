@@ -74,6 +74,8 @@ suite("extension", () => {
 		server.stop();
 	});
 
+	const selectSimulator = /Select a simulator/;
+	const previewFile = /Preview this file/;
 	const settle = () => new Promise((resolve) => setImmediate(resolve));
 	const fileOf = (name: string) => `/my app/${name}.swift`;
 	const open = (name: string) =>
@@ -142,7 +144,7 @@ suite("extension", () => {
 		stop();
 		open("Hoge");
 		start();
-		(await question(/Hoge\.swift/)).answer("Select Simulator");
+		(await question(selectSimulator)).answer("Select Simulator");
 		await pickSimulator();
 		await shown("Hoge");
 
@@ -158,13 +160,13 @@ suite("extension", () => {
 	suite("opening a file", () => {
 		test("asks for a simulator once, and then uses it for other files", async () => {
 			open("Hoge");
-			(await question(/Hoge\.swift/)).answer("Select Simulator");
+			(await question(selectSimulator)).answer("Select Simulator");
 			await pickSimulator("iPad", "iOS 26");
 			await shown("Hoge");
 			assert.strictEqual(card("Hoge")?.deviceName, "iPad");
 
 			open("Fuga");
-			(await question(/Fuga\.swift/)).answer("Add");
+			(await question(previewFile)).answer("Add");
 			await waitFor("the other file", () => server.previews.length === 2);
 			const device = { deviceType: "type.iPad", runtime: "runtime.26" };
 			assert.deepStrictEqual(
@@ -189,7 +191,7 @@ suite("extension", () => {
 			for (const q of host.questions.splice(0)) q.answer();
 			await settle();
 			open("Fuga");
-			(await question(/Fuga\.swift/)).answer("Clear & Add");
+			(await question(previewFile)).answer("Clear & Add");
 			await shown("Fuga");
 			assert.deepStrictEqual(server.take(), [
 				"DELETE previews/1",
@@ -203,13 +205,13 @@ suite("extension", () => {
 
 		test("starts nothing when the user dismisses the question", async () => {
 			open("Hoge");
-			(await question(/Hoge\.swift/)).answer();
+			(await question(selectSimulator)).answer();
 			await settle();
 			assert.strictEqual(processes.length, 0);
 
 			await preview("Hoge");
 			open("Fuga");
-			(await question(/Fuga\.swift/)).answer();
+			(await question(previewFile)).answer();
 			await nothingHappens();
 			assert.deepStrictEqual(server.take(), []);
 		});
@@ -226,31 +228,54 @@ suite("extension", () => {
 
 		test("asks about the newest file when the user moves on", async () => {
 			open("Hoge");
-			const hoge = await question(/Hoge\.swift/);
 			open("Fuga");
-			await settle();
-			assert.deepStrictEqual(host.questions, [], "one question at a time");
-			hoge.answer("Select Simulator");
-			(await question(/Fuga\.swift/)).answer("Select Simulator");
+			(await question(selectSimulator)).answer("Select Simulator");
 			await pickSimulator();
 			await shown("Fuga");
 
 			open("Hoge");
-			const again = await question(/Hoge\.swift/);
 			open("Piyo");
-			again.answer("Add");
-			(await question(/Piyo\.swift/)).answer("Add");
+			(await question(previewFile)).answer("Add");
 			await shown("Fuga", "Piyo");
+			assert.deepStrictEqual(host.questions, [], "one question at a time");
+
+			open("Hoge");
+			open("Foo");
+			open("Hoge");
+			(await question(previewFile)).answer("Add");
+			await shown("Fuga", "Piyo", "Hoge");
 		});
 
-		test("takes the answer when the user comes back to the file", async () => {
+		test("does not ask again when only the focus comes back", async () => {
 			open("Hoge");
-			const asked = await question(/Hoge\.swift/);
+			(await question(selectSimulator)).answer();
+			host.leaveEditor();
+			open("Hoge");
+			host.openFile("axe", "[axe] terminated", "Log", "output");
+			open("Hoge");
+			await settle();
+			assert.deepStrictEqual(host.questions, []);
+
+			host.closeFile(fileOf("Hoge"));
+			open("Hoge");
+			await question(selectSimulator);
+		});
+
+		test("takes an answer for the file that the user is at", async () => {
+			await preview("Hoge");
 			open("Fuga");
 			open("Hoge");
-			asked.answer("Select Simulator");
-			await pickSimulator();
-			await shown("Hoge");
+			(await question(previewFile)).answer("Clear & Add");
+			await settle();
+			assert.deepStrictEqual(
+				server.previews.map((p) => p.file),
+				[fileOf("Hoge")],
+			);
+
+			open("Fuga");
+			host.openFile("/app/notes.md", "", "markdown");
+			(await question(previewFile)).answer("Add");
+			await shown("Hoge", "Fuga");
 		});
 	});
 
@@ -265,6 +290,16 @@ suite("extension", () => {
 			await waitFor("another process", () => processes.length === 2);
 			await shown("Fuga");
 			assert.strictEqual(host.panels.length, 2);
+		});
+
+		test("stays closed when the focus comes back from it", async () => {
+			await preview("Hoge");
+			host.leaveEditor();
+			panel().dispose();
+			open("Hoge");
+			await settle();
+			assert.strictEqual(processes.length, 1);
+			assert.strictEqual(host.panels.length, 1);
 		});
 
 		test("remembers the sizes of the devices", async () => {
@@ -284,7 +319,7 @@ suite("extension", () => {
 		test("removing the last card closes it and ends axe", async () => {
 			const hoge = await preview("Hoge");
 			open("Fuga");
-			(await question(/Fuga\.swift/)).answer("Add");
+			(await question(previewFile)).answer("Add");
 			await shown("Hoge", "Fuga");
 
 			panel().send({ type: "remove", id: hoge });
@@ -337,7 +372,7 @@ suite("extension", () => {
 			assert.strictEqual(processes.length, 1);
 
 			open("Fuga");
-			(await question(/Fuga\.swift/)).answer("Add");
+			(await question(previewFile)).answer("Add");
 			await shown("Hoge", "Fuga");
 			assert.strictEqual(card("Fuga")?.deviceName, "iPad");
 		});
@@ -391,7 +426,7 @@ suite("extension", () => {
 		test("next and rebuild reach every preview", async () => {
 			await preview("Hoge");
 			open("Fuga");
-			(await question(/Fuga\.swift/)).answer("Add");
+			(await question(previewFile)).answer("Add");
 			await shown("Hoge", "Fuga");
 			server.take();
 			host.runCommand("axe.nextPreview");

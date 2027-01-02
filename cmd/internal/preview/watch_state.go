@@ -161,8 +161,10 @@ func (ws *watchState) adopt(target *previewTarget, selector string) {
 	ws.previewSelector, ws.previewIndex, ws.previewCount = selector, 0, 0
 	if blocks, err := analysis.PreviewBlocks(target.sourceFile); err == nil {
 		ws.previewCount = len(blocks)
-		if i, err := analysis.PreviewIndex(blocks, selector); err == nil { // not if it was just edited away
+		if i, err := analysis.PreviewIndex(blocks, selector); err == nil {
 			ws.previewIndex = i
+		} else if i, err := strconv.Atoi(selector); err == nil {
+			ws.previewIndex = i // was just edited away, which updatePreviewCount notices
 		}
 	}
 	ws.target = target

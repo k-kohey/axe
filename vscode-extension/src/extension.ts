@@ -6,7 +6,7 @@ import type { Preview } from "./generated/preview";
 import { containsPreview } from "./previewDetector";
 import { PreviewManager, type SpawnFn } from "./previewManager";
 import { type DeviceSelection, selectDevice } from "./simulatorPicker";
-import { SimulatorWebviewPanel } from "./simulatorWebview";
+import { isPanelTab, SimulatorWebviewPanel } from "./simulatorWebview";
 import { StatusBar } from "./statusBar";
 
 /** The key for the sizes of the devices. They are the same in all projects. */
@@ -19,9 +19,11 @@ let webviewPanel: SimulatorWebviewPanel;
 let resolver: BinaryResolver;
 
 let lastDevice: DeviceSelection | null = null;
-/** The file that the user is being asked about. */
-let askedFile: string | null = null;
-let pendingFile: string | null = null;
+/**
+ * The file with a #Preview that the user is at, also while the focus is in the panel. When it comes back,
+ * that does not open the file again.
+ */
+let currentFile: string | undefined;
 
 /** VS Code passes only the context. Tests replace the process of axe. */
 export function activate(
@@ -79,11 +81,17 @@ export function activate(
 	});
 
 	// Handle active editor changes — auto-start preview for #Preview files.
-	const editorListener = vscode.window.onDidChangeActiveTextEditor((editor) => {
-		if (!editor) {
-			return;
+	const editorListener =
+		vscode.window.onDidChangeActiveTextEditor(handleEditor);
+	// VS Code reports a closed tab before the editor to which it goes on.
+	const tabListener = vscode.window.tabGroups.onDidChangeTabs(({ closed }) => {
+		if (closed.some(isPanelTab)) {
+			// The user has not opened what was below the panel.
+			const next = vscode.window.tabGroups.activeTabGroup.activeTab;
+			currentFile = fileOf(next) ?? currentFile;
+		} else if (closed.some((tab) => fileOf(tab) === currentFile)) {
+			currentFile = undefined;
 		}
-		void handleEditor(editor);
 	});
 
 	// Register showPreview command — explicit device picker.
@@ -128,6 +136,7 @@ export function activate(
 
 	context.subscriptions.push(
 		editorListener,
+		tabListener,
 		showPreviewCmd,
 		nextPreviewCmd,
 		rebuildPreviewCmd,
@@ -143,9 +152,7 @@ export function activate(
 	);
 
 	// Check the currently active editor on activation.
-	if (vscode.window.activeTextEditor) {
-		void handleEditor(vscode.window.activeTextEditor);
-	}
+	handleEditor(vscode.window.activeTextEditor);
 }
 
 const hasStopped = (preview: Preview) => preview.phase === "stopped";
@@ -169,89 +176,76 @@ async function pickDevice(): Promise<DeviceSelection | undefined> {
 	return selectDevice(execPath, cwd);
 }
 
-/**
- * Show a file that has previews.
- * Uses the last device selection for auto-start, and asks for one if there is none yet.
- *
- * When there are other previews, prompts the user to choose between
- * replacing all of them ("Clear & Add") or adding alongside ("Add").
- */
-async function handleEditor(editor: vscode.TextEditor): Promise<void> {
-	const doc = editor.document;
-	if (doc.languageId !== "swift") {
+/** The file of a tab whose editor becomes the active text editor. */
+function fileOf(tab: vscode.Tab | undefined): string | undefined {
+	const input = tab?.input;
+	if (input instanceof vscode.TabInputText) {
+		return input.uri.fsPath;
+	}
+	return input instanceof vscode.TabInputTextDiff
+		? input.modified.fsPath
+		: undefined;
+}
+
+/** Offer a preview when the user opens another file that has one. */
+function handleEditor(editor: vscode.TextEditor | undefined): void {
+	if (!editor || editor.document.uri.scheme === "output") {
+		return; // The focus is in the panel, for example, and can come back.
+	}
+	const { document } = editor;
+	const file =
+		document.languageId === "swift" && containsPreview(document)
+			? document.uri.fsPath
+			: undefined;
+	if (file === currentFile) {
 		return;
 	}
-	if (!containsPreview(doc)) {
-		return;
-	}
-
-	const file = doc.uri.fsPath;
-
-	// Already previewing this file → no-op.
-	if (isPreviewed(file)) {
-		return;
-	}
-
-	// Only one dialog at a time: the file that the user opened last is next.
-	if (askedFile) {
-		pendingFile = file === askedFile ? null : file;
-		return;
-	}
-
-	try {
-		askedFile = file;
-		while (askedFile && !isPreviewed(askedFile)) {
-			pendingFile = null;
-			await processFile(askedFile);
-			askedFile = pendingFile;
-		}
-	} finally {
-		askedFile = null;
+	currentFile = file;
+	if (file && !isPreviewed(file)) {
+		void offerPreview(file);
 	}
 }
 
 /**
- * Show the appropriate dialog for a file and act on the user's choice.
- * Returns early (without acting) when `pendingFile` becomes non-null,
- * meaning a newer file superseded this one while the dialog was open.
+ * Show a file on the last device, and ask for one if there is none yet.
+ *
+ * When there are other previews, prompts the user to choose between
+ * replacing all of them ("Clear & Add") or adding alongside ("Add").
+ *
+ * VS Code soon hides a question without an answer, and does not report that. So a question must not hold
+ * up the one about the next file. Their texts do not name the file, because VS Code replaces a question
+ * by another one with the same text. Otherwise they would pile up while the user goes through the files.
+ * "This file" is the one that the user is at when they answer.
  */
-async function processFile(file: string): Promise<void> {
+async function offerPreview(opened: string): Promise<void> {
+	const thisFile = () => currentFile ?? opened; // that can be one without a preview now
 	// No device selected yet → prompt the user to pick one.
 	if (!lastDevice) {
-		const fileName = path.basename(file);
 		const choice = await vscode.window.showInformationMessage(
-			`"${fileName}" contains #Preview. Select a simulator to start?`,
+			"This file contains #Preview. Select a simulator to start?",
 			"Select Simulator",
 		);
-		if (pendingFile !== null) {
-			return;
+		if (choice === "Select Simulator") {
+			await pickDeviceAndShow(thisFile());
 		}
-		if (choice !== "Select Simulator") {
-			return;
-		}
-		await pickDeviceAndShow(file);
 		return;
 	}
 
 	const { previews } = previewManager;
 	if (previews.every(hasStopped)) {
 		// Nothing runs — start fresh.
-		await show(file, lastDevice, previews);
+		await show(opened, lastDevice, previews);
 	} else {
 		// There are other previews — ask the user.
-		const fileName = path.basename(file);
 		const choice = await vscode.window.showInformationMessage(
-			`Preview: ${fileName}`,
+			"Preview this file?",
 			"Clear & Add",
 			"Add",
 		);
-		if (pendingFile !== null) {
-			return;
-		}
 		if (choice === "Clear & Add") {
-			await show(file, lastDevice, previewManager.previews);
+			await show(thisFile(), lastDevice, previewManager.previews);
 		} else if (choice === "Add") {
-			await show(file, lastDevice);
+			await show(thisFile(), lastDevice);
 		}
 		// Cancel → no-op.
 	}
@@ -309,6 +303,5 @@ export function deactivate(): void {
 	// Resource disposal (previewManager, webviewPanel, statusBar, outputChannel)
 	// is handled by context.subscriptions. Only reset module-level state here.
 	lastDevice = null;
-	askedFile = null;
-	pendingFile = null;
+	currentFile = undefined;
 }

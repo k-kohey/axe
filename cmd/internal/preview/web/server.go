@@ -85,6 +85,10 @@ type shownPreview struct {
 	startedAt   time.Time
 	builtAt     time.Time // see sources.builtAt, at the last start
 	startedFile string    // the one that the stream has shown last, or was started for
+	// previewIndex is the #Preview of startedFile that the user has gone to, and with which the next stream goes
+	// on. It lacks what the current stream has not noticed yet, because it is busy. The user would have to go
+	// there again, which is less trouble than counting here what the stream counts.
+	previewIndex int32
 
 	chosen platform.DeviceChoice // by axe, if the client has named no device
 	udid   string                // of chosen, if the stream uses that simulator
@@ -286,9 +290,11 @@ func (p *shownPreview) reset(phase string) {
 
 func (s *server) addStream(p *shownPreview) {
 	p.streamID = rand.Text()
-	p.startedFile = p.state.GetFile()
+	if p.startedFile != p.state.GetFile() {
+		p.startedFile, p.previewIndex = p.state.GetFile(), 0
+	}
 	p.udid = s.simulatorFor(p)
-	add := &pb.AddStream{File: p.state.GetFile(), DeviceType: p.state.GetDeviceType(), Runtime: p.state.GetRuntime()}
+	add := &pb.AddStream{File: p.state.GetFile(), DeviceType: p.state.GetDeviceType(), Runtime: p.state.GetRuntime(), PreviewIndex: p.previewIndex}
 	if udid := p.udid; udid != "" {
 		add.DeviceUdid = &udid // not that of p, which can change before Serve takes the command
 	}
@@ -401,7 +407,7 @@ func (s *server) handle(event *pb.Event) {
 		p.turns++
 		p.state.PreviewCount, p.state.DeviceUdid, p.state.DeviceSet = started.GetPreviewCount(), started.GetDeviceUdid(), started.GetDeviceSet()
 		// What can end the stream from now on, such as that the simulator is gone, is not about a file.
-		p.startedFile = p.state.GetFile()
+		p.startedFile, p.previewIndex = started.GetFile(), started.GetPreviewIndex()
 
 	case event.GetStreamStatus().GetPhase() == "switch_failed":
 		s.start(p) // builds the app again, and reports what is wrong if that does not help

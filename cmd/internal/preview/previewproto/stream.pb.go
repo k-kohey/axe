@@ -202,7 +202,9 @@ type AddStream struct {
 	DeviceType string                 `protobuf:"bytes,2,opt,name=device_type,json=deviceType,proto3" json:"device_type,omitempty"`
 	Runtime    string                 `protobuf:"bytes,3,opt,name=runtime,proto3" json:"runtime,omitempty"`
 	// Simulator to use, instead of any one with device_type and runtime
-	DeviceUdid    *string `protobuf:"bytes,4,opt,name=device_udid,json=deviceUdid,proto3,oneof" json:"device_udid,omitempty"`
+	DeviceUdid *string `protobuf:"bytes,4,opt,name=device_udid,json=deviceUdid,proto3,oneof" json:"device_udid,omitempty"`
+	// The #Preview block of the file to show, from 0 on, or the first one if there is no such block anymore.
+	PreviewIndex  int32 `protobuf:"varint,5,opt,name=preview_index,json=previewIndex,proto3" json:"preview_index,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -263,6 +265,13 @@ func (x *AddStream) GetDeviceUdid() string {
 		return *x.DeviceUdid
 	}
 	return ""
+}
+
+func (x *AddStream) GetPreviewIndex() int32 {
+	if x != nil {
+		return x.PreviewIndex
+	}
+	return 0
 }
 
 // RemoveStream ends a stream.
@@ -620,13 +629,15 @@ func (*Event_InputStatus) isEvent_Payload() {}
 
 func (*Event_Checked) isEvent_Payload() {}
 
-// StreamStarted is sent when the app runs. It comes again after a SwitchFile, and when an edit changes the
-// number of #Preview blocks.
+// StreamStarted is sent when the app runs. It comes again after a SwitchFile, when NextPreview chooses
+// another #Preview block, and when an edit changes the number of them.
 type StreamStarted struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	PreviewCount  int32                  `protobuf:"varint,1,opt,name=preview_count,json=previewCount,proto3" json:"preview_count,omitempty"` // number of #Preview blocks in the file
 	DeviceUdid    string                 `protobuf:"bytes,2,opt,name=device_udid,json=deviceUdid,proto3" json:"device_udid,omitempty"`
 	DeviceSet     string                 `protobuf:"bytes,3,opt,name=device_set,json=deviceSet,proto3" json:"device_set,omitempty"` // path of the device set that contains the simulator
+	File          string                 `protobuf:"bytes,4,opt,name=file,proto3" json:"file,omitempty"`
+	PreviewIndex  int32                  `protobuf:"varint,5,opt,name=preview_index,json=previewIndex,proto3" json:"preview_index,omitempty"` // the chosen #Preview block of the file, from 0 on
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -680,6 +691,20 @@ func (x *StreamStarted) GetDeviceSet() string {
 		return x.DeviceSet
 	}
 	return ""
+}
+
+func (x *StreamStarted) GetFile() string {
+	if x != nil {
+		return x.File
+	}
+	return ""
+}
+
+func (x *StreamStarted) GetPreviewIndex() int32 {
+	if x != nil {
+		return x.PreviewIndex
+	}
+	return 0
 }
 
 // StreamStopped is sent when a stream ends (error or RemoveStream).
@@ -918,14 +943,15 @@ const file_stream_proto_rawDesc = "" +
 	"\x05input\x18\x06 \x01(\v2\x12.axe.preview.InputH\x00R\x05input\x12@\n" +
 	"\rforce_rebuild\x18\a \x01(\v2\x19.axe.preview.ForceRebuildH\x00R\fforceRebuild\x12*\n" +
 	"\x05check\x18\b \x01(\v2\x12.axe.preview.CheckH\x00R\x05checkB\t\n" +
-	"\apayload\"\x90\x01\n" +
+	"\apayload\"\xb5\x01\n" +
 	"\tAddStream\x12\x12\n" +
 	"\x04file\x18\x01 \x01(\tR\x04file\x12\x1f\n" +
 	"\vdevice_type\x18\x02 \x01(\tR\n" +
 	"deviceType\x12\x18\n" +
 	"\aruntime\x18\x03 \x01(\tR\aruntime\x12$\n" +
 	"\vdevice_udid\x18\x04 \x01(\tH\x00R\n" +
-	"deviceUdid\x88\x01\x01B\x0e\n" +
+	"deviceUdid\x88\x01\x01\x12#\n" +
+	"\rpreview_index\x18\x05 \x01(\x05R\fpreviewIndexB\x0e\n" +
 	"\f_device_udid\"\x0e\n" +
 	"\fRemoveStream\" \n" +
 	"\n" +
@@ -943,13 +969,15 @@ const file_stream_proto_rawDesc = "" +
 	"\rstream_status\x18\x05 \x01(\v2\x19.axe.preview.StreamStatusH\x00R\fstreamStatus\x12=\n" +
 	"\finput_status\x18\x06 \x01(\v2\x18.axe.preview.InputStatusH\x00R\vinputStatus\x120\n" +
 	"\achecked\x18\a \x01(\v2\x14.axe.preview.CheckedH\x00R\acheckedB\t\n" +
-	"\apayload\"t\n" +
+	"\apayload\"\xad\x01\n" +
 	"\rStreamStarted\x12#\n" +
 	"\rpreview_count\x18\x01 \x01(\x05R\fpreviewCount\x12\x1f\n" +
 	"\vdevice_udid\x18\x02 \x01(\tR\n" +
 	"deviceUdid\x12\x1d\n" +
 	"\n" +
-	"device_set\x18\x03 \x01(\tR\tdeviceSet\"a\n" +
+	"device_set\x18\x03 \x01(\tR\tdeviceSet\x12\x12\n" +
+	"\x04file\x18\x04 \x01(\tR\x04file\x12#\n" +
+	"\rpreview_index\x18\x05 \x01(\x05R\fpreviewIndex\"a\n" +
 	"\rStreamStopped\x12\x16\n" +
 	"\x06reason\x18\x01 \x01(\tR\x06reason\x12\x18\n" +
 	"\amessage\x18\x02 \x01(\tR\amessage\x12\x1e\n" +
