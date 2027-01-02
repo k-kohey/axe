@@ -10,8 +10,11 @@ var (
 
 var previewWebCmd = &cobra.Command{
 	Use:   "web [source-file.swift]",
-	Short: "Show previews with hot reload in the browser",
-	Long: `Show previews on a local web page, which follows every edit and passes clicks and text on
+	Short: "Show previews with hot reload in the browser (experimental)",
+	Long: `This command is experimental and may change or go away. We are considering merging it with 'axe
+	preview serve', which would then be an HTTP server.
+
+	Show previews on a local web page, which follows every edit and passes clicks and text on
 	to the app, as the VS Code extension does. The page also works in the browser panel of an AI
 	agent, but not in panels that put it into a frame, like the Simple Browser of VS Code. Choose
 	another file or device on the page; without a source file, it starts with that.
