@@ -84,7 +84,8 @@ func (s *stream) sendStartError(ctx context.Context, err error) {
 // It routes commands to the appropriate stream and coordinates shared resources.
 type StreamManager struct {
 	mu         sync.Mutex
-	streams    map[string]*stream
+	streams    map[string]*stream // those that take commands
+	running    sync.WaitGroup     // for all streams, also those that still give their simulators back
 	runtimeFor runtimeFunc
 	ew         *protocol.EventWriter
 	// opts are for every stream. Each one follows changes of the network rules by itself, so streams
@@ -107,6 +108,9 @@ type StreamManager struct {
 
 	watcher *watch.SharedWatcher // of the files of all streams
 }
+
+// stopAllTimeout is longer than a stream needs that does not hang. Ctrl+C should not take much longer.
+const stopAllTimeout = 30 * time.Second
 
 // runtimeFunc returns the runtime for the simulator udid, or for any simulator if that is empty.
 type runtimeFunc func(ctx context.Context, udid string) (simruntime.Manager, error)
@@ -173,7 +177,7 @@ func (sm *StreamManager) handleAddStream(ctx context.Context, streamID string, a
 	sm.streams[streamID] = s
 	sm.mu.Unlock()
 
-	go sm.runStream(streamCtx, s)
+	sm.running.Go(func() { sm.runStream(streamCtx, s) })
 }
 
 func (sm *StreamManager) handleRemoveStream(streamID string) {
@@ -303,26 +307,24 @@ func (sm *StreamManager) cleanupStreamResources(s *stream) {
 	}
 }
 
-// StopAll stops all active streams.
+// StopAll stops all active streams. It also waits for those that have ended by themselves, and may still
+// have to end the app and idb_companion. No stream may start anymore.
 func (sm *StreamManager) StopAll() {
 	sm.mu.Lock()
-	streams := make([]*stream, 0, len(sm.streams))
 	for _, s := range sm.streams {
-		streams = append(streams, s)
+		s.cancel()
 	}
 	sm.streams = make(map[string]*stream)
 	sm.mu.Unlock()
 
-	// Cancel all stream goroutines.
-	for _, s := range streams {
-		s.cancel()
-	}
-	// Wait for all goroutines to finish (cleanup happens in runStream defer).
-	for _, s := range streams {
-		select {
-		case <-s.done:
-		case <-time.After(30 * time.Second):
-			slog.Error("Stream cleanup timed out during StopAll", "streamId", s.streamID)
-		}
+	finished := make(chan struct{})
+	go func() {
+		sm.running.Wait() // cleanup happens in runStream defer
+		close(finished)
+	}()
+	select {
+	case <-finished:
+	case <-time.After(stopAllTimeout):
+		slog.Error("Stream cleanup timed out during StopAll")
 	}
 }

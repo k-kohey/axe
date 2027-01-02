@@ -74,7 +74,7 @@ var previewCmd = &cobra.Command{
 	  build     — build the project (xcodebuild phase only)
 	  watch     — watch a source file and hot-reload on changes
 	  serve     — run as multi-stream IDE backend (JSON Lines protocol)
-	  web       — show previews with hot reload in the browser
+	  web       — show previews with hot reload in the browser (experimental)
 	  report    — capture screenshots of all #Preview blocks
 	  defaults  — read and write the UserDefaults of a running preview
 	  keychain  — read and write the keychain items of a running preview
@@ -278,13 +278,10 @@ type projectSettings struct {
 	buildInfo             string
 }
 
-// xcodebuildFlag returns a flag that is set and that only xcodebuild can follow, or "".
+// xcodebuildFlag returns a flag that is set and that only xcodebuild can follow, or "". The project is none
+// of them: its directory is where the paths in a BuildInfo start.
 func (flags projectSettings) xcodebuildFlag() string {
 	switch {
-	case flags.project != "":
-		return "--project"
-	case flags.workspace != "":
-		return "--workspace"
 	case flags.scheme != "":
 		return "--scheme"
 	case flags.configuration != "":

@@ -634,6 +634,33 @@ func TestServe_Failures(t *testing.T) {
 	}
 }
 
+// Otherwise idb_companion would keep running, and so would the app on a simulator of Xcode.
+func TestServe_EndsAfterAStreamThatHasFailed(t *testing.T) {
+	t.Parallel()
+	stopping, goOn := make(chan struct{}), make(chan struct{})
+	f := newServeFixture(t, func(f *serveFixture) {
+		f.runtime.onStop = func() { close(stopping); <-goOn }
+	})
+	f.start("a")
+	close(f.runtime.frames)
+	<-stopping
+
+	ended := make(chan error, 1)
+	go func() { ended <- f.end() }()
+	select {
+	case err := <-ended:
+		t.Errorf("serve ended before its stream, with %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	if f.runtime.isShutDown() {
+		t.Error("the simulators are given back before the end of the stream")
+	}
+	close(goOn)
+	if err := <-ended; err != nil || !slices.Equal(f.stopped(), []string{"session-1"}) {
+		t.Errorf("serve ended with %v, stopped sessions = %q", err, f.stopped())
+	}
+}
+
 func TestServe_BootsDuringTheBuild(t *testing.T) {
 	t.Parallel()
 	f := newServeFixture(t, func(f *serveFixture) {

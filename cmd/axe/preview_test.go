@@ -57,8 +57,10 @@ func TestProjectSettings(t *testing.T) {
 
 		"a flag for xcodebuild wins over build info in .axerc": {rc: map[string]string{"BUILD_INFO": "rc.json", "PROJECT": "RC.xcodeproj"},
 			flags: projectSettings{scheme: "Flag"}, want: projectSettings{project: "RC.xcodeproj", scheme: "Flag"}},
-		"build info and a project":       {flags: projectSettings{buildInfo: "flag.json", project: "Flag.xcodeproj"}, wantErr: "--build-info and --project"},
-		"build info and a workspace":     {flags: projectSettings{buildInfo: "flag.json", workspace: "Flag.xcworkspace"}, wantErr: "--build-info and --workspace"},
+		"build info in the directory of a project": {flags: projectSettings{buildInfo: "flag.json", project: "ios/Flag.xcodeproj"},
+			want: projectSettings{buildInfo: "flag.json", project: "ios/Flag.xcodeproj"}},
+		"build info in .axerc and the directory of a workspace": {flags: projectSettings{workspace: "ios/Flag.xcworkspace"},
+			rc: map[string]string{"BUILD_INFO": "rc.json"}, want: projectSettings{buildInfo: "rc.json", workspace: "ios/Flag.xcworkspace"}},
 		"build info and a scheme":        {flags: projectSettings{buildInfo: "flag.json", scheme: "Flag"}, wantErr: "--build-info and --scheme"},
 		"build info and a configuration": {flags: projectSettings{buildInfo: "flag.json", configuration: "Release"}, wantErr: "--build-info and --configuration"},
 

@@ -378,6 +378,7 @@ suite("simulator.html", () => {
 		page.mouse("mouseleave", 500, 20, 118); // already up
 		page.mouse("mousedown", 10, 20, 119);
 		page.mouse("mousemove", 35, 120, 120); // the first one of this touch
+		page.mouse("mousemove", 60, 120, 120); // too soon, but the last one
 		page.mouse("mouseleave", 500, -5, 121);
 		page.press("a");
 
@@ -392,6 +393,7 @@ suite("simulator.html", () => {
 			{ type: "touchUp", streamId, x: 1, y: 0 },
 			{ type: "touchDown", streamId, x: 0, y: 0 },
 			{ type: "touchMove", streamId, x: 0.25, y: 0.5 },
+			{ type: "touchMove", streamId, x: 0.5, y: 0.5 },
 			{ type: "touchUp", streamId, x: 1, y: 0 },
 			{ type: "text", streamId, value: "a" },
 		]);

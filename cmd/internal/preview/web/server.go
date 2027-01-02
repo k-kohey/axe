@@ -45,6 +45,7 @@ var (
 	errUnknownStream = errors.New("this preview has been replaced by another one")
 	errBusy          = errors.New("the preview is busy, try again")
 	errNoFile        = errors.New("switchFile needs a file")
+	errDeviceUDID    = errors.New("the web server does not support deviceUdid, only deviceType and runtime")
 	errUnsupported   = errors.New("the web server does not support this command")
 )
 
@@ -243,6 +244,9 @@ func (s *server) handle(cmd *pb.Command) error {
 	switch {
 	case cmd.GetAddStream() != nil:
 		add := cmd.GetAddStream()
+		if add.DeviceUdid != nil { // only --device and the default simulator of the user name one
+			return errDeviceUDID
+		}
 		if add.GetDeviceType() != "" && add.GetRuntime() != "" {
 			next = next.on(add.GetDeviceType(), add.GetRuntime())
 		}
@@ -317,6 +321,14 @@ func (s *server) Write(line []byte) (int, error) {
 			return 0, err
 		}
 		return len(line), nil
+	// Something else has taken the default simulator since axe chose it, or it does not boot.
+	case event.GetStreamStopped().GetReason() == "resource_error" && s.preferred.IsDefault && s.simulatorFor(s.card) != "":
+		slog.Warn("Cannot use the default simulator, using another one like it", "udid", s.preferred.UDID, "err", event.GetStreamStopped().GetMessage())
+		s.preferred.UDID = ""
+		if err := s.start(s.card, commandQueueSize); err != nil {
+			return 0, err
+		}
+		return len(line), nil
 	}
 	m := event.ProtoReflect()
 	if payload := m.WhichOneof(m.Descriptor().Oneofs().ByName("payload")); payload != nil {
@@ -335,8 +347,8 @@ func (s *server) start(next card, limit int) error {
 		commands = append(commands, &pb.Command{StreamId: old.StreamID, Payload: &pb.Command_RemoveStream{RemoveStream: &pb.RemoveStream{}}})
 	}
 	add := &pb.AddStream{File: next.File, DeviceType: next.DeviceType, Runtime: next.Runtime}
-	if p := s.preferred; p.UDID != "" && p.DeviceType == next.DeviceType && p.Runtime == next.Runtime {
-		add.DeviceUdid = &p.UDID
+	if udid := s.simulatorFor(next); udid != "" {
+		add.DeviceUdid = &udid
 	}
 	commands = append(commands, &pb.Command{StreamId: next.StreamID, Payload: &pb.Command_AddStream{AddStream: add}})
 	if err := s.send(limit, commands...); err != nil {
@@ -346,6 +358,14 @@ func (s *server) start(next card, limit int) error {
 	s.board.forget(old.StreamID)
 	s.showCard()
 	return nil
+}
+
+// simulatorFor returns the UDID of the simulator to use for c, or "" for any one of its kind.
+func (s *server) simulatorFor(c card) string {
+	if c.DeviceType != s.preferred.DeviceType || c.Runtime != s.preferred.Runtime {
+		return ""
+	}
+	return s.preferred.UDID
 }
 
 func (s *server) showCard() {

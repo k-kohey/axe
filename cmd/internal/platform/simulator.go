@@ -224,6 +224,9 @@ func selectAvailableSimulator(devices []simDevice, defaultUDID string, isUnused 
 type DeviceChoice struct {
 	UDID                string // "" for any simulator of the kind
 	DeviceType, Runtime string
+	// IsDefault means that UDID is the default simulator of the user. If it cannot be used, any one of the
+	// kind is fine, unlike for a simulator that the user has named for this command.
+	IsDefault bool
 }
 
 // ChooseDevice returns the simulator preferredUDID, else the default one of the user, else the kind of the
@@ -246,7 +249,7 @@ func ChooseDevice(ctx context.Context, simctl SimctlRunner, preferredUDID string
 	defer cancel()
 	devices, axeSetErr := listAxeDevices(listCtx, simctl)
 	d, _, err := findSimulator(ctx, simctl, udid, devices, axeSetErr)
-	choice := DeviceChoice{udid, d.DeviceTypeIdentifier, d.RuntimeID}
+	choice := DeviceChoice{UDID: udid, DeviceType: d.DeviceTypeIdentifier, Runtime: d.RuntimeID, IsDefault: preferredUDID == ""}
 	if preferredUDID != "" {
 		return choice, err
 	}
@@ -260,7 +263,7 @@ func ChooseDevice(ctx context.Context, simctl SimctlRunner, preferredUDID string
 	}
 	if !isUnused(NewDeviceLocks(deviceSetPath), d) {
 		slog.Warn("Default simulator is in use, using another one like it", "udid", udid)
-		choice.UDID = ""
+		choice.UDID, choice.IsDefault = "", false
 	}
 	return choice, nil
 }

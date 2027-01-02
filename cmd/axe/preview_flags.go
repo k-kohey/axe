@@ -22,7 +22,7 @@ func addProjectFlags(cmd *cobra.Command) {
 // addAppFlags adds the flags that tell which app shows the previews, and what it gets.
 func addAppFlags(cmd *cobra.Command) {
 	addProjectFlags(cmd)
-	cmd.Flags().StringVar(&previewProject.buildInfo, "build-info", "", "BuildInfo JSON describing an already built app, instead of a project for xcodebuild (overrides .axerc BUILD_INFO)")
+	cmd.Flags().StringVar(&previewProject.buildInfo, "build-info", "", "BuildInfo JSON describing an already built app, instead of a scheme for xcodebuild (overrides .axerc BUILD_INFO)")
 	cmd.Flags().StringVar(&previewNetworkRules, "network-rules", "", "JSON file with rules that stub, fail or proxy the app's URLSession requests (overrides .axerc NETWORK_RULES)")
 	cmd.Flags().StringVar(&previewStoredValues, "stored-values", "", "JSON file with UserDefaults and keychain items that the app starts with, such as a login session (overrides .axerc STORED_VALUES)")
 }

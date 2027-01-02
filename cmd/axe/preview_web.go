@@ -19,8 +19,9 @@ var previewWebCmd = &cobra.Command{
 	agent, but not in panels that put it into a frame, like the Simple Browser of VS Code. Choose
 	another file or device on the page; without a source file, it starts with that.
 
-	The preview starts on the simulator that --device names, or else on that of 'axe preview simulator
-	default', or else on any simulator of the latest iPhone.
+	The preview starts on the simulator that --device or DEVICE in .axerc names, or else on that of 'axe
+	preview simulator default', or on another one like it if that is in use. Without either, it starts on
+	any simulator of the latest iPhone.
 
 	Only this Mac can open the page. Websites cannot use the server through your browser, but any
 	other program on this Mac can, without a password.

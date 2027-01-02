@@ -243,7 +243,7 @@ This command is experimental and may change or go away. We are considering mergi
 
 Show the preview on a local web page, whose address axe prints. Like `watch`, it follows every edit. When the source does not build, the page shows the error below the last preview that worked. Clicks and drags on the preview are touches. What you type goes into the text field that has the focus, also from an input method for Japanese or Chinese, for example. Menus on the page choose another file or device; for another device, the preview starts again with the first `#Preview`. Without a source file, choose one on the page.
 
-The preview starts on the simulator that `--device` names, or else on that of `axe preview simulator default`. Without either, it starts on any simulator of the latest iPhone, and for another device that you choose on the page, axe also takes any simulator with that device type and iOS version.
+The preview starts on the simulator that `--device` or `DEVICE` in `.axerc` names, or else on that of `axe preview simulator default`, or on another one like it if that is in use. Without either, it starts on any simulator of the latest iPhone, and for another device that you choose on the page, axe also takes any simulator with that device type and iOS version.
 
 Only this Mac can open the page, and websites cannot use it through your browser. There is no password, so other programs on this Mac can.
 
@@ -294,7 +294,7 @@ Oneshot mode, `watch`, `web`, `serve` and `report` share these flags, except for
 | `--workspace` | Path to `.xcworkspace` (mutually exclusive with `--project`) | also `build` |
 | `--scheme` | Xcode scheme to build (required) | also `build` |
 | `--configuration` | Build configuration (e.g. `Debug`) | also `build` |
-| `--build-info` | BuildInfo JSON of an app built by another build system, instead of the four flags above (see [Other Build Systems](#other-build-systems-buildinfo)) | |
+| `--build-info` | BuildInfo JSON of an app built by another build system, instead of `--scheme` and `--configuration`. `--project` or `--workspace` then only names the folder of the sources (see [Other Build Systems](#other-build-systems-buildinfo)) | |
 | `--network-rules` | JSON file with rules that stub, fail or proxy the app's requests (see [Network Rules](#network-rules)) | |
 | `--stored-values` | JSON file with UserDefaults and keychain items that the app starts with, such as a login session (see [UserDefaults and Keychain](#userdefaults-and-keychain)) | |
 | `--device` | Simulator UDID to use (searches axe set first, then standard Xcode set). `defaults` and `keychain` use it to choose a running preview | also `defaults` and `keychain`, but not `serve`, whose `AddStream` commands name the device |
@@ -559,7 +559,7 @@ STORED_VALUES=signed-in.json
 APP_NAME=MyApp
 ```
 
-`APP_NAME` is the app that `axe view` inspects. `BUILD_INFO` replaces the project and the scheme, unless you pass `--project`, `--workspace`, `--scheme` or `--configuration` (see [Other Build Systems](#other-build-systems-buildinfo)). `NETWORK_RULES` (see [Network Rules](#network-rules)) and `STORED_VALUES` (see [UserDefaults and Keychain](#userdefaults-and-keychain)) are optional and relative to the directory you run axe in.
+`APP_NAME` is the app that `axe view` inspects. `BUILD_INFO` replaces the project and the scheme, unless you pass `--scheme` or `--configuration` (see [Other Build Systems](#other-build-systems-buildinfo)). `NETWORK_RULES` (see [Network Rules](#network-rules)) and `STORED_VALUES` (see [UserDefaults and Keychain](#userdefaults-and-keychain)) are optional and relative to the directory you run axe in.
 
 ## Network Rules
 

@@ -101,12 +101,12 @@ func (m *fakeSimRuntimeManager) GetSession(string) (*simruntime.SessionInfo, err
 }
 
 func (m *fakeSimRuntimeManager) StopSession(_ context.Context, id string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.stopped = append(m.stopped, id)
 	if m.onStop != nil {
 		m.onStop()
 	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.stopped = append(m.stopped, id)
 	return nil
 }
 

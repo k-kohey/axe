@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"net"
@@ -317,6 +318,7 @@ func TestCommandsThatDoNotReachServe(t *testing.T) {
 	f.post(`{"nextPreview":{}}`, http.StatusNotFound)
 	f.post(`{"streamId":"ID","removeStream":{}}`, http.StatusBadRequest) // would leave a card without a stream
 	f.post(`{"streamId":"ID","switchFile":{}}`, http.StatusBadRequest)
+	f.post(`{"addStream":{"deviceUdid":"UDID"}}`, http.StatusBadRequest)
 	f.expectNoCommand()
 
 	// What comes together has nothing else in common.
@@ -373,6 +375,40 @@ func TestUsesTheSimulatorOfTheUser(t *testing.T) {
 		if got := cmd.GetAddStream().GetDeviceUdid(); got != tt.want {
 			t.Errorf("after %s: simulator %q, want %q", tt.choice, got, tt.want)
 		}
+	}
+}
+
+// The default simulator can be in use by the time that the user chooses a file. Then another one like it
+// is as good, unlike for --device.
+func TestDefaultSimulatorIsInUse(t *testing.T) {
+	t.Parallel()
+	for _, isDefault := range []bool{true, false} {
+		t.Run(fmt.Sprintf("default %v", isDefault), func(t *testing.T) {
+			t.Parallel()
+			f := startEmpty(t)
+			f.server.preferred.UDID, f.server.preferred.IsDefault = "UDID", isDefault
+			f.post(`{"switchFile":{"file":"/app/HogeView.swift"}}`, http.StatusNoContent)
+			f.expectNewStream(hogeFile)
+			p := f.open()
+			p.expect("card", f.id)
+			inUse := &pb.Event{StreamId: f.id, Payload: &pb.Event_StreamStopped{StreamStopped: &pb.StreamStopped{Reason: "resource_error", Message: "in use"}}}
+			f.send(inUse)
+			if !isDefault {
+				p.expect("streamStopped", "in use")
+				f.expectNoCommand()
+				return
+			}
+			cmd := f.command()
+			if add := cmd.GetAddStream(); add.GetFile() != hogeFile || add.DeviceUdid != nil || !strings.HasSuffix(add.GetDeviceType(), ".iPhone-17-Pro") {
+				t.Errorf("command = %v, want another simulator of the same kind", cmd)
+			}
+			// If that one does not work either, the page tells why.
+			inUse.StreamId = cmd.GetStreamId()
+			p.expect("card", cmd.GetStreamId())
+			f.send(inUse)
+			p.expect("streamStopped", "in use")
+			f.expectNoCommand()
+		})
 	}
 }
 

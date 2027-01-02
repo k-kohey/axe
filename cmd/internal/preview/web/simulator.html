@@ -417,25 +417,28 @@
       });
       img.addEventListener('mousemove', (e) => {
         const state = dragStates[streamId];
-        if (!state || e.timeStamp - state.movedAt < minMoveInterval) return;
-        state.movedAt = e.timeStamp;
+        if (!state) return;
         const { x, y } = normalizedCoords(e, img);
+        if (e.timeStamp - state.movedAt < minMoveInterval) {
+          state.skipped = { x, y };
+          return;
+        }
+        state.movedAt = e.timeStamp;
+        state.skipped = undefined;
         // At once, not in the next animation frame: a hidden page, which an agent can still use, has
         // about one per second, so the finger would be up before it moves.
         vscode.postMessage({ type: 'touchMove', streamId, x, y });
       });
-      img.addEventListener('mouseup', (e) => {
-        if (!dragStates[streamId]) return;
-        const { x, y } = normalizedCoords(e, img);
+      const liftFinger = ({ x, y }) => {
+        const state = dragStates[streamId];
+        if (!state) return;
+        // A script can send all moves at once. The finger still has to get to where the last one was.
+        if (state.skipped) vscode.postMessage({ type: 'touchMove', streamId, ...state.skipped });
         vscode.postMessage({ type: 'touchUp', streamId, x, y });
         delete dragStates[streamId];
-      });
-      img.addEventListener('mouseleave', (e) => {
-        if (!dragStates[streamId]) return;
-        const { x, y } = clampedCoords(e, img);
-        vscode.postMessage({ type: 'touchUp', streamId, x, y });
-        delete dragStates[streamId];
-      });
+      };
+      img.addEventListener('mouseup', (e) => liftFinger(normalizedCoords(e, img)));
+      img.addEventListener('mouseleave', (e) => liftFinger(clampedCoords(e, img)));
 
       // Action buttons.
       card.querySelector('.btn-remove').addEventListener('click', () => {

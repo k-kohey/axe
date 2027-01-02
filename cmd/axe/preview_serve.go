@@ -17,7 +17,7 @@ var previewServeCmd = &cobra.Command{
 	Long: `Run as a multi-stream IDE backend. No source file argument is needed;
 	streams are managed via JSON Lines commands on stdin (AddStream/RemoveStream),
 	and events (Frame/StreamStarted/StreamStopped/StreamStatus) are emitted on stdout.
-	AddStream names the device type and the iOS version, so there is no --device.
+	AddStream names the device, so there is no --device.
 
 	This mode is used by the VS Code / Cursor extension for real-time preview.
 

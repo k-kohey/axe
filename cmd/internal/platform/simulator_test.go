@@ -201,9 +201,9 @@ func TestChooseDevice(t *testing.T) {
 				}
 				return
 			}
-			want := DeviceChoice{tt.want.UDID, tt.want.DeviceTypeIdentifier, tt.want.RuntimeID}
-			if tt.wantAny {
-				want.UDID = ""
+			want := DeviceChoice{DeviceType: tt.want.DeviceTypeIdentifier, Runtime: tt.want.RuntimeID}
+			if !tt.wantAny {
+				want.UDID, want.IsDefault = tt.want.UDID, tt.preferred == ""
 			}
 			if err != nil || got != want {
 				t.Errorf("ChooseDevice() = %+v, %v, want %+v", got, err, want)

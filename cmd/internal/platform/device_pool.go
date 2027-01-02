@@ -138,15 +138,15 @@ func (p *DevicePool) Acquire(ctx context.Context, deviceType, runtime string) (A
 
 // AcquireUDID obtains the given simulator. It fails if another session uses it.
 func (p *DevicePool) AcquireUDID(ctx context.Context, udid string) (AcquiredDevice, error) {
-	if p.locks.isXcodeDeviceSet() {
-		return AcquiredDevice{UDID: udid}, nil
-	}
 	wait := lockWait
 	if p.locks.holds(udid) {
 		wait = ownLockWait
 	}
 	if err := p.locks.LockWithin(ctx, udid, wait); err != nil {
 		return AcquiredDevice{}, err
+	}
+	if p.locks.isXcodeDeviceSet() {
+		return AcquiredDevice{UDID: udid}, nil
 	}
 	devices, err := p.listDevices(ctx)
 	if err != nil {
@@ -219,6 +219,7 @@ func (p *DevicePool) take(ctx context.Context, d simDevice) (AcquiredDevice, err
 // down. Devices of Xcode's own set are left as they are.
 func (p *DevicePool) Release(ctx context.Context, udid string, keep bool) error {
 	if p.locks.isXcodeDeviceSet() {
+		p.locks.Unlock(udid)
 		return nil
 	}
 	p.mu.Lock()
