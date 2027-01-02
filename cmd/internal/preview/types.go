@@ -56,7 +56,7 @@ type RunOptions struct {
 }
 
 type inputHandler interface {
-	HandleInput(ctx context.Context, input *pb.Input)
+	HandleInput(ctx context.Context, input *pb.Input) error
 }
 
 // compileConfigFromSettings converts build.Settings to codegen.CompileConfig.

@@ -1,4 +1,5 @@
 import * as vscode from "vscode";
+import type { Event } from "./protocol";
 
 /** A touch or a key that the user sends to the app in the simulator. */
 export type InputMessage =
@@ -99,28 +100,9 @@ export class SimulatorWebviewPanel {
 		this.panel?.webview.postMessage({ type: "removeCard", streamId });
 	}
 
-	/** Update a card's preview frame. */
-	postFrame(streamId: string, base64: string): void {
-		this.panel?.webview.postMessage({ type: "frame", streamId, data: base64 });
-	}
-
-	/** Update a card's status overlay. */
-	postStatus(streamId: string, phase: string): void {
-		this.panel?.webview.postMessage({ type: "status", streamId, phase });
-	}
-
-	/** Show on a card why its stream has ended. */
-	postError(streamId: string, text: string): void {
-		this.panel?.webview.postMessage({ type: "error", streamId, text });
-	}
-
-	/** Show the Next button on a card, or hide it (when previewCount is 1). */
-	showNextButton(streamId: string, visible: boolean): void {
-		this.panel?.webview.postMessage({
-			type: "showNextButton",
-			streamId,
-			visible,
-		});
+	/** Show an event of axe on the card of its stream. */
+	postEvent(event: Event): void {
+		this.panel?.webview.postMessage({ type: "event", event });
 	}
 
 	dispose(): void {

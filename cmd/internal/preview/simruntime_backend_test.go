@@ -33,6 +33,7 @@ type fakeSimRuntimeManager struct {
 	watchVideoErr error
 	createErr     error
 	installErr    error
+	inputErr      error
 	failLaunches  int // number of launches that fail before one succeeds
 	launchErr     error
 	onCreate      func(context.Context) error
@@ -54,6 +55,11 @@ func newFakeSimRuntimeManager() *fakeSimRuntimeManager {
 		frames: make(chan simruntime.VideoFrame, 1),
 		events: make(chan simruntime.Event, 1),
 	}
+}
+
+// forAll is a runtimeFunc.
+func (m *fakeSimRuntimeManager) forAll(context.Context, string) (simruntime.Manager, error) {
+	return m, nil
 }
 
 func (m *fakeSimRuntimeManager) ListDevices(context.Context) ([]simruntime.DeviceType, error) {
@@ -95,12 +101,12 @@ func (m *fakeSimRuntimeManager) GetSession(string) (*simruntime.SessionInfo, err
 }
 
 func (m *fakeSimRuntimeManager) StopSession(_ context.Context, id string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.stopped = append(m.stopped, id)
 	if m.onStop != nil {
 		m.onStop()
 	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.stopped = append(m.stopped, id)
 	return nil
 }
 
@@ -151,7 +157,7 @@ func (m *fakeSimRuntimeManager) SendInput(_ context.Context, _ string, input sim
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.inputs = append(m.inputs, input)
-	return nil
+	return m.inputErr
 }
 
 func (m *fakeSimRuntimeManager) Screenshot(context.Context, string) ([]byte, error) {

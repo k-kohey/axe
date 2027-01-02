@@ -99,16 +99,18 @@ suite("extension", () => {
 	/** The cards that the page shows after the messages that it got. */
 	function cards(): Card[] {
 		const shown = new Map<unknown, Card>();
-		for (const { type, streamId, ...rest } of panel()?.posted ?? []) {
-			if (type === "addCard") {
+		for (const { type, streamId, event, ...rest } of panel()?.posted ?? []) {
+			if (type === "event") {
+				const { streamId, ...payload } = event as Record<string, unknown>;
+				Object.assign(shown.get(streamId) ?? {}, payload);
+			} else if (type === "addCard") {
 				shown.set(streamId, { streamId, ...rest } as Card);
 			} else if (type === "removeCard") {
 				shown.delete(streamId);
 			} else if (type === "setFile") {
 				Object.assign(shown.get(streamId) ?? {}, rest);
 			} else {
-				const known = shown.get(streamId);
-				if (known) known[type as string] = rest;
+				assert.fail(`the page does not know ${type}`);
 			}
 		}
 		return [...shown.values()];
@@ -199,7 +201,6 @@ suite("extension", () => {
 			const running = await preview("Hoge", "iPhone");
 			await started(other);
 			await started(running, 2);
-			assert.deepStrictEqual(card("Hoge")?.showNextButton, { visible: true });
 			current().commands();
 
 			open("Fuga");
@@ -212,7 +213,7 @@ suite("extension", () => {
 			assert.deepStrictEqual(fileNames(), ["Fuga.swift"]);
 			assert.strictEqual(card("Fuga")?.streamId, running);
 			await started(running);
-			assert.deepStrictEqual(card("Fuga")?.showNextButton, { visible: false });
+			assert.deepStrictEqual(card("Fuga")?.streamStarted, { previewCount: 1 });
 
 			open("Fuga");
 			await settle();
@@ -466,21 +467,18 @@ suite("extension", () => {
 	});
 
 	suite("events of axe", () => {
-		test("frames and progress appear on the card", async () => {
+		test("everything about a stream appears on its card", async () => {
 			const streamId = await preview("Hoge");
-			await emit({ streamId, streamStatus: { phase: "building" } });
-			assert.deepStrictEqual(card("Hoge")?.status, { phase: "building" });
-
-			await emit({ streamId, frame: { device: "", file: "", data: "AAAA" } });
-			assert.deepStrictEqual(card("Hoge")?.frame, { data: "AAAA" });
-		});
-
-		test("the Next button needs more than one preview", async () => {
-			const streamId = await preview("Hoge");
-			await emit({ streamId, streamStarted: { previewCount: 1 } });
-			assert.deepStrictEqual(card("Hoge")?.showNextButton, { visible: false });
-			await emit({ streamId, streamStarted: { previewCount: 2 } });
-			assert.deepStrictEqual(card("Hoge")?.showNextButton, { visible: true });
+			for (const payload of [
+				{ streamStatus: { phase: "building", diagnostic: "" } },
+				{ streamStarted: { previewCount: 2 } },
+				{ frame: { device: "", file: "", data: "AAAA" } },
+				{ inputStatus: { error: "no text field has the focus" } },
+			]) {
+				await emit({ streamId, ...payload });
+				const [[name, value]] = Object.entries(payload);
+				assert.deepStrictEqual(card("Hoge")?.[name], value);
+			}
 		});
 
 		test("a failed stream says why", async () => {
@@ -490,7 +488,7 @@ suite("extension", () => {
 				JSON.stringify(card("Hoge")),
 				/Build failed.*error: no such module/,
 			);
-			assert.match(host.output, /error: no such module/);
+			assert.match(host.output, /Stream stopped: build_error/);
 		});
 
 		test("the user learns about a crash", async () => {

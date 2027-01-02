@@ -154,6 +154,18 @@ func TestSendInput_Touch(t *testing.T) {
 			must(t, send(up))
 		}), "down 195,422", "move 97.5,211", "move 97.5,211", "up 39,633")
 	})
+	t.Run("two quick drags", func(t *testing.T) {
+		t.Parallel()
+		last := InputEvent{TouchMove: &Point{X: 0.75, Y: 0.25}}
+		expect(t, run(t, func(_ *fakeMac, send func(InputEvent) error) {
+			for range 2 {
+				for _, input := range []InputEvent{down, move, move, last, up} { // all at once
+					must(t, send(input))
+				}
+			}
+		}), "down 195,422", "move 97.5,211", "move 292.5,211", "up 39,633",
+			"down 195,422", "move 97.5,211", "move 292.5,211", "up 39,633")
+	})
 	t.Run("without a finger on the screen", func(t *testing.T) {
 		t.Parallel()
 		expect(t, run(t, func(_ *fakeMac, send func(InputEvent) error) {

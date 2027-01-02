@@ -29,6 +29,10 @@ type deviceMeta struct {
 // lockWait is how long a session waits for the lock of the device it was told to use.
 const lockWait = 5 * time.Second
 
+// ownLockWait is lockWait for a device that a session of this process has. When that one ends because its
+// app does not build, the simulator can still be booting, and it takes a while to end that.
+const ownLockWait = 30 * time.Second
+
 // AcquiredDevice is a simulator that this process holds the lock of.
 type AcquiredDevice struct {
 	UDID string
@@ -134,11 +138,15 @@ func (p *DevicePool) Acquire(ctx context.Context, deviceType, runtime string) (A
 
 // AcquireUDID obtains the given simulator. It fails if another session uses it.
 func (p *DevicePool) AcquireUDID(ctx context.Context, udid string) (AcquiredDevice, error) {
+	wait := lockWait
+	if p.locks.holds(udid) {
+		wait = ownLockWait
+	}
+	if err := p.locks.LockWithin(ctx, udid, wait); err != nil {
+		return AcquiredDevice{}, err
+	}
 	if p.locks.isXcodeDeviceSet() {
 		return AcquiredDevice{UDID: udid}, nil
-	}
-	if err := p.locks.LockWithin(ctx, udid, lockWait); err != nil {
-		return AcquiredDevice{}, err
 	}
 	devices, err := p.listDevices(ctx)
 	if err != nil {
@@ -156,7 +164,7 @@ func (p *DevicePool) AcquireUDID(ctx context.Context, udid string) (AcquiredDevi
 		return device, err
 	}
 	p.locks.Unlock(udid)
-	return AcquiredDevice{}, fmt.Errorf("simulator %s not found in %s", udid, p.deviceSetPath)
+	return AcquiredDevice{}, fmt.Errorf("%w: %s not found in %s", ErrDeviceUnavailable, udid, p.deviceSetPath)
 }
 
 // isReusable reports whether a session may continue with the device as it runs.
@@ -211,6 +219,7 @@ func (p *DevicePool) take(ctx context.Context, d simDevice) (AcquiredDevice, err
 // down. Devices of Xcode's own set are left as they are.
 func (p *DevicePool) Release(ctx context.Context, udid string, keep bool) error {
 	if p.locks.isXcodeDeviceSet() {
+		p.locks.Unlock(udid)
 		return nil
 	}
 	p.mu.Lock()

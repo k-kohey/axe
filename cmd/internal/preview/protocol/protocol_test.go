@@ -37,7 +37,7 @@ func TestMarshalEvent(t *testing.T) {
 		{
 			"status",
 			&pb.Event{StreamId: "a", Payload: &pb.Event_StreamStatus{StreamStatus: &pb.StreamStatus{Phase: "building"}}},
-			`{"streamId":"a","streamStatus":{"phase":"building"}}`,
+			`{"streamId":"a","streamStatus":{"phase":"building","diagnostic":""}}`,
 		},
 		{
 			"protocol error, which belongs to no stream",
@@ -120,6 +120,13 @@ func TestUnmarshalCommand(t *testing.T) {
 	for _, tt := range tests {
 		if got, err := UnmarshalCommand([]byte(tt.json)); err != nil || !proto.Equal(got, tt.want) {
 			t.Errorf("UnmarshalCommand(%s) = %v, %v, want %v", tt.json, got, err, tt.want)
+		}
+		data, err := MarshalCommand(tt.want)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := UnmarshalCommand(data); err != nil || !proto.Equal(got, tt.want) {
+			t.Errorf("UnmarshalCommand(MarshalCommand(%v)) = %v, %v", tt.want, got, err)
 		}
 	}
 	for _, invalid := range []string{"", "hello", `{"streamId":"a"`} {

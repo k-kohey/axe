@@ -2,6 +2,7 @@ package platform
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -11,6 +12,9 @@ import (
 	"time"
 )
 
+// ErrDeviceUnavailable means that a simulator is in use or does not exist, so that only another one helps.
+var ErrDeviceUnavailable = errors.New("simulator not available")
+
 // DeviceLocks tracks which simulators in a device set are in use by a live
 // process. A session holds an exclusive flock on <set>/<udid>.lock for as long
 // as it uses the device. The OS releases the flock on process exit (including
@@ -18,12 +22,12 @@ import (
 // process. It can be cleaned up as an orphan, unless it was left running on
 // purpose (see idleLeases).
 //
-// An empty setPath denotes Xcode's own device set, which axe never cleans up;
-// locks there are no-ops.
+// An empty setPath denotes Xcode's own device set, which axe never cleans up. Locks there only keep the
+// sessions of this process apart: the user may use these simulators in other ways at the same time.
 type DeviceLocks struct {
 	setPath string
 	mu      sync.Mutex
-	files   map[string]*os.File // UDID → held flock file handle
+	files   map[string]*os.File // UDID → held flock file handle, nil in Xcode's set
 }
 
 // NewDeviceLocks creates a DeviceLocks for the given device set path.
@@ -43,9 +47,15 @@ func (l *DeviceLocks) path(udid string) string {
 }
 
 // Lock creates and holds an exclusive flock for the device. It fails if
-// another process already holds it.
+// this or another process already holds it.
 func (l *DeviceLocks) Lock(udid string) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if _, ok := l.files[udid]; ok {
+		return fmt.Errorf("%w: %s is in use by another preview of this process", ErrDeviceUnavailable, udid)
+	}
 	if l.isXcodeDeviceSet() {
+		l.files[udid] = nil
 		return nil
 	}
 	lockPath := l.path(udid)
@@ -55,12 +65,10 @@ func (l *DeviceLocks) Lock(udid string) error {
 	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		_ = f.Close()
-		return fmt.Errorf("simulator %s is in use by another axe process", udid)
+		return fmt.Errorf("%w: %s is in use by another axe process", ErrDeviceUnavailable, udid)
 	}
 
-	l.mu.Lock()
 	l.files[udid] = f
-	l.mu.Unlock()
 	return nil
 }
 
@@ -86,9 +94,6 @@ func (l *DeviceLocks) LockWithin(ctx context.Context, udid string, wait time.Dur
 // inode while another locks a newly created file for the same UDID. The file
 // is removed only when the device itself is deleted.
 func (l *DeviceLocks) Unlock(udid string) {
-	if l.isXcodeDeviceSet() {
-		return
-	}
 	l.mu.Lock()
 	f, ok := l.files[udid]
 	if ok {
@@ -96,10 +101,18 @@ func (l *DeviceLocks) Unlock(udid string) {
 	}
 	l.mu.Unlock()
 
-	if ok {
+	if ok && f != nil {
 		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
 		_ = f.Close()
 	}
+}
+
+// holds reports whether this process has taken the device's lock through l.
+func (l *DeviceLocks) holds(udid string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	_, ok := l.files[udid]
+	return ok
 }
 
 // IsHeld reports whether some process currently holds the device's lock.

@@ -16,7 +16,7 @@ pre-warming the build cache so that subsequent preview commands
 start faster.`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		pc, _, err := resolveProjectConfig()
+		pc, err := resolveProjectConfig()
 		if err != nil {
 			return err
 		}
@@ -25,5 +25,6 @@ start faster.`,
 }
 
 func init() {
+	addProjectFlags(previewBuildCmd)
 	previewCmd.AddCommand(previewBuildCmd)
 }

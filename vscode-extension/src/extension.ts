@@ -6,11 +6,8 @@ import { BinaryResolver, UserActionPendingError } from "./binaryResolver";
 import { containsPreview } from "./previewDetector";
 import { PreviewManager, type SpawnFn } from "./previewManager";
 import {
-	isFrame,
 	isHello,
 	isProtocolError,
-	isStreamStarted,
-	isStreamStatus,
 	isStreamStopped,
 	parseEvent,
 	supportedProtocolVersion,
@@ -83,42 +80,29 @@ export function activate(
 				outputChannel.appendLine(
 					`[axe] Protocol error: ${event.protocolError.message}`,
 				);
-			} else if (isFrame(event)) {
-				webviewPanel.postFrame(event.streamId, event.frame.data);
-			} else if (isStreamStarted(event)) {
-				const card = cards.get(event.streamId);
-				if (card) {
-					card.started = true;
-				}
-				webviewPanel.showNextButton(
-					event.streamId,
-					event.streamStarted.previewCount > 1,
-				);
 			} else if (isStreamStopped(event)) {
+				// axe itself prints the details.
 				outputChannel.appendLine(
-					`[axe] Stream stopped: ${event.streamStopped.reason} - ${event.streamStopped.message}`,
+					`[axe] Stream stopped: ${event.streamStopped.reason}`,
 				);
-				if (event.streamStopped.diagnostic) {
-					outputChannel.appendLine(event.streamStopped.diagnostic);
-				}
 
 				// Without a card, the user has removed the stream.
 				const card = cards.get(event.streamId);
 				if (card) {
-					const msg = event.streamStopped.diagnostic
-						? `${event.streamStopped.message}\n${event.streamStopped.diagnostic}`
-						: event.streamStopped.message || event.streamStopped.reason;
-					webviewPanel.postError(event.streamId, `Error: ${msg}`);
+					webviewPanel.postEvent(event);
 					card.failed = true;
 				}
-			} else if (isStreamStatus(event)) {
+			} else {
 				const card = cards.get(event.streamId);
-				if (card && event.streamStatus.phase === "switch_failed") {
+				if (card && event.streamStatus?.phase === "switch_failed") {
 					// A new stream builds the app again, and reports what is wrong if that does not help.
 					void startStream(card.file, card.device, [event.streamId]);
-				} else {
-					webviewPanel.postStatus(event.streamId, event.streamStatus.phase);
+					return;
 				}
+				if (card && event.streamStarted) {
+					card.started = true;
+				}
+				webviewPanel.postEvent(event);
 			}
 		},
 		onPreviewStop: (failure) => {

@@ -46,6 +46,11 @@ func replaceInvalidUTF8(m protoreflect.Message) {
 	})
 }
 
+// MarshalCommand serializes a protobuf Command to JSON without line breaks.
+func MarshalCommand(cmd *pb.Command) ([]byte, error) {
+	return protojson.Marshal(cmd)
+}
+
 // UnmarshalCommand deserializes a JSON command into a protobuf Command.
 func UnmarshalCommand(data []byte) (*pb.Command, error) {
 	cmd := &pb.Command{}

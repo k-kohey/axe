@@ -27,6 +27,7 @@ var (
 var simulatorListCmd = &cobra.Command{
 	Use:   "list",
 	Short: "List managed simulators or available device types",
+	Args:  cobra.NoArgs,
 	RunE:  runSimulatorList,
 }
 
@@ -137,6 +138,7 @@ Example:
   axe preview simulator add \
     --device-type com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro \
     --runtime com.apple.CoreSimulator.SimRuntime.iOS-27-0`,
+	Args: cobra.NoArgs,
 	RunE: runSimulatorAdd,
 }
 
@@ -219,6 +221,9 @@ func runSimulatorDefault(cmd *cobra.Command, args []string) error {
 		if err := store.ClearDefault(); err != nil {
 			return err
 		}
+		if simulatorDefaultJSON {
+			return printJSON(out, nil)
+		}
 		_, _ = fmt.Fprintln(out, "Default simulator cleared.")
 		return nil
 	}
@@ -233,6 +238,10 @@ func runSimulatorDefault(cmd *cobra.Command, args []string) error {
 		}
 		if err := store.SetDefault(sim.UDID); err != nil {
 			return err
+		}
+		if simulatorDefaultJSON {
+			sim.IsDefault = true
+			return printJSON(out, sim)
 		}
 		_, _ = fmt.Fprintf(out, "Default simulator set to: %s (%s)\n", sim.Name, sim.UDID)
 		return nil

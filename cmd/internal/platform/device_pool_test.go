@@ -356,8 +356,46 @@ func TestAcquireUDID_WaitsForOtherProcesses(t *testing.T) {
 				if (err != nil) != tt.wantErr {
 					t.Errorf("error = %v, want one: %v", err, tt.wantErr)
 				}
+				if inUse := tt.wantErr && ctx.Err() == nil; errors.Is(err, ErrDeviceUnavailable) != inUse {
+					t.Errorf("error = %v, want one about the device: %v", err, inUse)
+				}
 				if took := time.Since(started); took > tt.wantAfter {
 					t.Errorf("returned after %v, want at most %v", took, tt.wantAfter)
+				}
+			})
+		})
+	}
+}
+
+// A preview that does not build gives its simulator back while that is still booting.
+func TestAcquireUDID_WaitsLongerForThisProcess(t *testing.T) {
+	t.Parallel()
+	for name, inXcode := range map[string]bool{"axe": false, "Xcode": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			simctl := newFakeSimctl(t, device("A", stateShutdown))
+			setPath := simctl.setPath
+			if inXcode {
+				setPath = ""
+			}
+			synctest.Test(t, func(t *testing.T) {
+				pool := NewDevicePool(simctl, setPath, nil)
+				if _, err := pool.AcquireUDID(t.Context(), "A"); err != nil {
+					t.Fatal(err)
+				}
+				started := time.Now()
+				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+				defer cancel()
+				if _, err := pool.AcquireUDID(ctx, "A"); !errors.Is(err, context.DeadlineExceeded) {
+					t.Errorf("error of a second session = %v, want that it has waited", err)
+				}
+				time.AfterFunc(20*time.Second, func() {
+					if err := pool.Release(t.Context(), "A", false); err != nil {
+						t.Error(err)
+					}
+				})
+				if _, err := pool.AcquireUDID(t.Context(), "A"); err != nil || time.Since(started) < 20*time.Second {
+					t.Errorf("after %v: %v, want the device once the other session has released it", time.Since(started), err)
 				}
 			})
 		})

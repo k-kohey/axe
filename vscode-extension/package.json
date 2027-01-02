@@ -96,15 +96,17 @@
     "test": "pnpm run test:unit && pnpm run test:integration",
     "test:unit": "mocha --ui tdd --timeout 10s --require ./out/test/useFakeVscode.js \"out/test/*.test.js\"",
     "test:integration": "node ./out/test/integration/runTest.js",
-    "check": "biome check --write src"
+    "check": "biome check --write src && cd ../cmd/internal/preview/web && biome check --write"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.12",
+    "@types/jsdom": "30.0.0",
     "@types/mocha": "10.0.10",
     "@types/node": "25.2.3",
     "@types/vscode": "1.85.0",
     "@vscode/test-electron": "4.0.0",
     "@vscode/vsce": "4.1.1",
+    "jsdom": "31.3.0",
     "mocha": "12.0.3",
     "ts-proto": "2.25.14",
     "typescript": "5.9.3"

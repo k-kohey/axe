@@ -9,6 +9,23 @@ import (
 	"github.com/k-kohey/axe/internal/simruntime"
 )
 
+// The cases are those of webguard. This shows that the server is behind it.
+func TestHTTPRejectsWebsites(t *testing.T) {
+	t.Parallel()
+	manager := newFakeManager()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, serveHTTP(t, manager)+"/v1/sessions", strings.NewReader("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Origin", "https://evil.example")
+	if got := do(t, req).status; got != http.StatusForbidden {
+		t.Errorf("status = %d, want %d", got, http.StatusForbidden)
+	}
+	if calls := manager.recorded(); len(calls) > 0 {
+		t.Errorf("the manager was asked for %+v", calls)
+	}
+}
+
 func TestHTTPRejectsWrongRequests(t *testing.T) {
 	t.Parallel()
 	for _, tt := range []struct {

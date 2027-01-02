@@ -237,8 +237,8 @@ func TestGestures_Refused(t *testing.T) {
 			client := companion.connect(t)
 			// Whether an event or the end of the gesture meets the refusal depends on the timing.
 			for range 20 {
-				if err := tt.do(t.Context(), client); err == nil || !strings.Contains(err.Error(), reason) {
-					t.Fatalf("error = %v, want the reason %q", err, reason)
+				if err := tt.do(t.Context(), client); err == nil || !strings.Contains(err.Error(), reason) || !strings.Contains(err.Error(), "brew upgrade") {
+					t.Fatalf("error = %v, want the reason %q and what helps", err, reason)
 				}
 			}
 		})

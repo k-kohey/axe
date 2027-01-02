@@ -35,8 +35,10 @@ func init() {
 	previewWatchCmd.Flags().BoolVar(&watchReuseBuild, "reuse-build", false, "start with the app from a previous build instead of building first, unless the source was saved after that build or the Index Store is missing")
 	previewWatchCmd.Flags().BoolVar(&watchStrict, "strict", false, "fail instead of excluding code that cannot be hot-reloaded")
 	previewWatchCmd.Flags().BoolVar(&watchHeadless, "headless", false, "run simulator headlessly without a display window")
-	previewWatchCmd.Flags().IntVar(&watchMaxThunkFiles, "max-thunk-files", 32, "maximum number of tracked files for incremental thunk generation")
+	previewWatchCmd.Flags().IntVar(&watchMaxThunkFiles, "max-thunk-files", defaultMaxThunkFiles, "maximum number of tracked files for incremental thunk generation")
 	previewWatchCmd.Flags().IntVar(&watchPreThunkDepth, "pre-thunk-depth", 0, "dependency depth for initial thunk generation (0=target only, 1=direct deps)")
+	addAppFlags(previewWatchCmd)
+	addDeviceFlag(previewWatchCmd)
 	addFreshFlag(previewWatchCmd, &watchFresh, isCI())
 	previewCmd.AddCommand(previewWatchCmd)
 }

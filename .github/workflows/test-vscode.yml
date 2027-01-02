@@ -6,11 +6,17 @@ on:
       - main
     paths:
       - "vscode-extension/**"
+      - "cmd/internal/preview/web/*.html" # the page that the extension shows
+      - "cmd/internal/preview/web/*.js*"
+      - "cmd/internal/preview/proto/preview.proto"
       - ".github/workflows/test-vscode.yml"
       - ".github/scripts/verify-vsix.sh"
   pull_request:
     paths:
       - "vscode-extension/**"
+      - "cmd/internal/preview/web/*.html" # the page that the extension shows
+      - "cmd/internal/preview/web/*.js*"
+      - "cmd/internal/preview/proto/preview.proto"
       - ".github/workflows/test-vscode.yml"
       - ".github/scripts/verify-vsix.sh"
 

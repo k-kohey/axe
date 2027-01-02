@@ -65,9 +65,11 @@ func (p *livePreview) showCurrentCode(ctx context.Context, postpone func() bool)
 		slog.Warn("Rebuild error", "err", errNeedsRebuild)
 		ws.acceptUnbuiltCode(plan.rejected, ws.seen, p.bs.SwiftFlagsModule)
 		if ws.upToDate() {
+			p.sendNeedsRebuild()
 			return
 		}
 		plan = ws.plan(job, ws.target, ws.seen, true)
+		plan.needsRebuild = true
 	}
 	if plan.added > 0 && ws.incrementalCount >= defaultStaleThreshold {
 		plan.missing = fmt.Errorf("the dependencies may be outdated after %d incremental reloads", ws.incrementalCount)
@@ -103,7 +105,7 @@ func (p *livePreview) showCurrentCode(ctx context.Context, postpone func() bool)
 	// Usually a mistake in the edit, which a rebuild would only report more slowly. But the edit
 	// may also use code from other files that the app does not have yet, or be compiled against
 	// modules that do not fit the app. Or the thunk has a member that cannot be replaced.
-	if ws.buildFailed || ws.savedDuringBuild() || ws.otherFilesChanged(ctx, p.sources, p.pc.ProjectRoot()) {
+	if ws.buildErr != nil || ws.savedDuringBuild() || ws.otherFilesChanged(ctx, p.sources, p.pc.ProjectRoot()) {
 		slog.Info("The error may have another cause, performing full rebuild")
 		p.rebuildAndRelaunch(ctx)
 	}
@@ -113,11 +115,21 @@ func (p *livePreview) showCurrentCode(ctx context.Context, postpone func() bool)
 func (p *livePreview) reload(ctx context.Context, job thunkJob, plan *reloadPlan) error {
 	p.sendStatus("compiling_thunk")
 	dylibPath, err := p.compilePlan(ctx, job, plan)
-	defer p.sendResult(ctx.Err() == nil && cmp.Or(err, plan.missing) != nil)
-	if err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	codeErr := err
+	if codeErr == nil && plan.missing != nil && !plan.needsRebuild {
+		codeErr = cmp.Or(p.ws.buildErr, plan.missing) // the user can only fix the first one
+	}
+	defer func() { // when it is known whether the app shows the preview
+		if plan.needsRebuild && cmp.Or(codeErr, p.ws.previewErr) == nil {
+			p.sendNeedsRebuild()
+		} else {
+			p.sendResult(codeErr)
 		}
+	}()
+	if err != nil {
 		return err
 	}
 	message := hotReloadedMessage
@@ -225,10 +237,12 @@ func (p *livePreview) switchFile(ctx context.Context, newSourceFile string) erro
 	case plan.missing != nil && p.pc.UsesBuildInfo():
 		slog.Warn("Rebuild error", "err", errNeedsRebuild)
 		ws.acceptUnbuiltCode(plan.rejected, code, p.bs.SwiftFlagsModule)
+		p.sendNeedsRebuild()
+		return nil
 	case buildErr != nil:
 		reportLastBuildShown(buildErr)
 	}
-	p.sendResult(plan.missing != nil)
+	p.sendResult(cmp.Or(buildErr, plan.missing))
 	return nil
 }
 
@@ -276,8 +290,10 @@ func (p *livePreview) rebuildPreview(ctx context.Context, target *previewTarget,
 	p.sendStatus("building")
 	defer func() {
 		if err != nil {
-			ws.buildFailed = true
-			p.sendResult(ctx.Err() == nil)
+			ws.buildErr = err
+			if ctx.Err() == nil {
+				p.sendResult(err)
+			}
 		}
 	}()
 
@@ -307,9 +323,10 @@ func (p *livePreview) launchRebuilt(ctx context.Context, rebuilt *rebuiltPreview
 	terminateApp(ctx, p.bs, p.app)
 
 	p.sendStatus("installing")
-	defer p.sendResult(false)
+	defer func() { p.sendResult(nil) }() // the new code compiles, but the app can fail to start
 	if _, err := installApp(ctx, p.bs, p.dirs, p.app, p.copier); err != nil {
-		return fmt.Errorf("install: %w", err)
+		ws.previewErr = fmt.Errorf("install: %w", err)
+		return ws.previewErr
 	}
 	// The only thunk that matches the installed app, even if the launch fails.
 	ws.thunkDylib, ws.previewMissing = rebuilt.dylibPath, rebuilt.target.sourceFile != ws.target.sourceFile
@@ -385,7 +402,21 @@ func (p *livePreview) handleSwitchFileCmd(ctx context.Context, newFile string) {
 		}
 		return
 	}
-	p.sendStarted(p.ws.previewCount)
+	p.sendStarted()
+}
+
+// handleForceRebuildCmd rebuilds the app, although the preview may show the current code.
+func (p *livePreview) handleForceRebuildCmd(ctx context.Context) {
+	if p.pc.UsesBuildInfo() {
+		slog.Warn("Rebuild error", "err", build.ErrRebuildUnsupported)
+		if !p.ws.reportedFailure { // the client shows something more important
+			p.sendProblem(resultPhase(nil), build.ErrRebuildUnsupported)
+		}
+		return
+	}
+	unedited := p.ws.upToDate()
+	p.rebuildAndRelaunch(ctx)
+	p.ws.failedUnedited = unedited && p.ws.reportedFailure
 }
 
 // handleNextPreviewCmd cycles to the next preview index and hot-reloads.
@@ -411,7 +442,7 @@ func (p *livePreview) handleNextPreviewCmd(ctx context.Context) {
 	case ctx.Err() != nil:
 	case err != nil:
 		fmt.Fprintf(os.Stderr, "Reload error: %v\n", err)
-		if ws.buildFailed {
+		if ws.buildErr != nil {
 			slog.Info("The modules may be from a failed build, performing full rebuild")
 			p.rebuildAndRelaunch(ctx)
 		}

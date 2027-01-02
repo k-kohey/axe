@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/k-kohey/axe/internal/preview/build"
-	pb "github.com/k-kohey/axe/internal/preview/previewproto"
 	"github.com/k-kohey/axe/internal/preview/protocol"
 	"github.com/k-kohey/axe/internal/preview/watch"
 )
@@ -17,7 +16,7 @@ func newTestStream(id string) *stream {
 		streamClient:  streamClient{streamID: id, ew: protocol.NewEventWriter(&syncBuffer{})},
 		switchFileCh:  make(chan string, 1),
 		nextPreviewCh: make(chan struct{}),
-		inputCh:       make(chan *pb.Input, inputQueueSize),
+		inputs:        newInputQueue(),
 		fileChangeCh:  make(chan watch.Change, 1),
 	}
 }

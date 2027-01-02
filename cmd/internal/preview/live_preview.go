@@ -1,8 +1,10 @@
 package preview
 
 import (
+	"cmp"
 	"context"
 	"log/slog"
+	"strings"
 
 	"github.com/k-kohey/axe/internal/nethook"
 	"github.com/k-kohey/axe/internal/preview/build"
@@ -25,6 +27,7 @@ type livePreview struct {
 
 	device string // UDID of the simulator, for other axe commands
 	streamClient
+	sentCount int // the number of #Preview blocks that the client knows
 }
 
 // startError is why a preview did not start.
@@ -56,7 +59,7 @@ func startPreview(ctx context.Context, cfg launchConfig, thunk *launchThunk, app
 		return nil, &startError{"build_error", err}
 	}
 
-	cfg.sendStatus(resultPhase(thunk.appStale))
+	cfg.sendProblem(resultPhase(thunk.buildErr), thunk.buildErr)
 	done = cfg.progress.begin("Launching app...")
 	launched, previewErr := showPreview(ctx, cfg.bs, inj, thunk.dylibPath, cfg.dirs.Socket, app)
 	done()
@@ -65,6 +68,9 @@ func startPreview(ctx context.Context, cfg launchConfig, thunk *launchThunk, app
 		return nil, &startError{"runtime_error", previewErr}
 	}
 	reportPreviewFailure(ctx, previewErr)
+	if previewErr != nil && thunk.buildErr == nil {
+		cfg.sendProblem(resultPhase(nil), previewErr)
+	}
 
 	return &livePreview{
 		pc:           cfg.opts.PC,
@@ -87,41 +93,92 @@ type streamClient struct {
 	ew       *protocol.EventWriter
 }
 
-func (c streamClient) sendStatus(phase string) {
+func (c streamClient) sendStatus(phase string) { c.sendProblem(phase, nil) }
+
+// sendProblem sends a status with what is wrong, unless problem is nil.
+func (c streamClient) sendProblem(phase string, problem error) {
 	if c.ew == nil {
 		return
 	}
+	status := &pb.StreamStatus{Phase: phase}
+	if problem != nil {
+		status.Diagnostic = limitDiagnostic(problem.Error())
+	}
 	if err := c.ew.Send(&pb.Event{
 		StreamId: c.streamID,
-		Payload:  &pb.Event_StreamStatus{StreamStatus: &pb.StreamStatus{Phase: phase}},
+		Payload:  &pb.Event_StreamStatus{StreamStatus: status},
 	}); err != nil {
 		slog.Warn("Failed to send StreamStatus", "streamId", c.streamID, "phase", phase, "err", err)
 	}
 }
 
-// sendStarted tells how many #Preview blocks the file of the stream has.
-func (c streamClient) sendStarted(previewCount int) {
+// sendInputStatus tells why input does not reach the app, or with nil that it does again.
+func (c streamClient) sendInputStatus(problem error) {
 	if c.ew == nil {
 		return
 	}
+	status := &pb.InputStatus{}
+	if problem != nil {
+		status.Error = problem.Error()
+	}
 	if err := c.ew.Send(&pb.Event{
 		StreamId: c.streamID,
-		Payload:  &pb.Event_StreamStarted{StreamStarted: &pb.StreamStarted{PreviewCount: int32(previewCount)}},
+		Payload:  &pb.Event_InputStatus{InputStatus: status},
 	}); err != nil {
-		slog.Warn("Failed to send StreamStarted", "streamId", c.streamID, "err", err)
+		slog.Warn("Failed to send InputStatus", "streamId", c.streamID, "err", err)
 	}
 }
 
-// resultPhase returns the phase after a launch, reload or rebuild. buildFailed means that the
-// current code does not compile, so that the preview shows an older version.
-func resultPhase(buildFailed bool) string {
-	if buildFailed {
+// maxDiagnostic is about what a user would still read. Clients keep the text and show it as a whole.
+const maxDiagnostic = 64 << 10
+
+// limitDiagnostic shortens the output of a compiler. The first error matters most, and a project with
+// many warnings can have them all before it.
+func limitDiagnostic(text string) string {
+	if len(text) <= maxDiagnostic {
+		return text
+	}
+	if i := strings.Index(text, "error:"); i >= 0 {
+		text = text[strings.LastIndexByte(text[:i], '\n')+1:]
+	}
+	if len(text) > maxDiagnostic {
+		text = strings.ToValidUTF8(text[:maxDiagnostic], "") + "\n(axe has printed the rest)"
+	}
+	return text
+}
+
+// sendStarted tells how many #Preview blocks the file of the stream has.
+func (p *livePreview) sendStarted() {
+	p.sentCount = p.ws.previewCount
+	if p.ew == nil {
+		return
+	}
+	if err := p.ew.Send(&pb.Event{
+		StreamId: p.streamID,
+		Payload:  &pb.Event_StreamStarted{StreamStarted: &pb.StreamStarted{PreviewCount: int32(p.sentCount)}},
+	}); err != nil {
+		slog.Warn("Failed to send StreamStarted", "streamId", p.streamID, "err", err)
+	}
+}
+
+// resultPhase returns the phase after a launch, reload or rebuild. buildErr is why the current code
+// does not compile, so that the preview shows an older version.
+func resultPhase(buildErr error) string {
+	if buildErr != nil {
 		return "build_failed"
 	}
 	return "running"
 }
 
-func (p *livePreview) sendResult(buildFailed bool) {
-	p.ws.reportedFailure = buildFailed
-	p.sendStatus(resultPhase(buildFailed))
+// sendResult ends the progress that the client shows. buildErr is as for resultPhase.
+func (p *livePreview) sendResult(buildErr error) {
+	p.ws.reportedFailure, p.ws.failedUnedited = buildErr != nil, false
+	p.sendProblem(resultPhase(buildErr), cmp.Or(buildErr, p.ws.previewErr))
+}
+
+// sendNeedsRebuild is sendResult for a preview that lacks a change which axe cannot build. The change
+// counts as built from then on, so there is no failure that could end.
+func (p *livePreview) sendNeedsRebuild() {
+	p.ws.reportedFailure = false
+	p.sendProblem(resultPhase(nil), errNeedsRebuild)
 }

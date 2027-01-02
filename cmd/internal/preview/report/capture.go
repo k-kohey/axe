@@ -82,7 +82,8 @@ func effectiveConcurrency(totalFiles, requested int) int {
 func (r report) capture(ctx context.Context, visit func(file string, index int, o outcome) error) captureResult {
 	n := effectiveConcurrency(len(r.blocks), r.opts.Concurrency)
 	if n > 1 && r.opts.Device != "" {
-		slog.Warn("--device is ignored in parallel mode")
+		// --device itself asks for a single one.
+		slog.Warn("DEVICE in .axerc is not used, because the report runs on several simulators. Pass --device or --concurrency 1 to use it")
 	}
 	slog.Info("preview report capture begin", "files", len(r.blocks), "simulators", n)
 

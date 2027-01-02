@@ -5,10 +5,7 @@ const { parseEvent, serializeCommand } = protocol;
 
 suite("protocol", () => {
 	const guards = {
-		frame: protocol.isFrame,
-		streamStarted: protocol.isStreamStarted,
 		streamStopped: protocol.isStreamStopped,
-		streamStatus: protocol.isStreamStatus,
 		protocolError: protocol.isProtocolError,
 		hello: protocol.isHello,
 	};
@@ -20,7 +17,9 @@ suite("protocol", () => {
 		streamStarted: '{"streamId":"a","streamStarted":{"previewCount":3}}',
 		streamStopped:
 			'{"streamId":"a","streamStopped":{"reason":"build_error","message":"Build failed","diagnostic":""}}',
-		streamStatus: '{"streamId":"a","streamStatus":{"phase":"building"}}',
+		streamStatus:
+			'{"streamId":"a","streamStatus":{"phase":"building","diagnostic":""}}',
+		inputStatus: '{"streamId":"a","inputStatus":{"error":"no text field"}}',
 		protocolError: '{"streamId":"","protocolError":{"message":"invalid"}}',
 		hello: '{"streamId":"","hello":{"protocolVersion":1}}',
 	};
@@ -32,7 +31,7 @@ suite("protocol", () => {
 			const matching = Object.entries(guards).filter(([, is]) => is(event));
 			assert.deepStrictEqual(
 				matching.map(([name]) => name),
-				[kind],
+				kind in guards ? [kind] : [],
 			);
 		});
 	}

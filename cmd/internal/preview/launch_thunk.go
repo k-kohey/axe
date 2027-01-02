@@ -39,7 +39,7 @@ type launchThunk struct {
 	dylibPath string
 	target    *previewTarget
 	code      *baseline // what the app was last built from, or failed to
-	appStale  bool      // code does not build, so the app is from an earlier build
+	buildErr  error     // why code does not build, so that the app is from an earlier build, or nil
 }
 
 // compileLaunchThunk compiles the thunk to launch the app with. When an app from an earlier
@@ -159,7 +159,7 @@ func (cfg launchConfig) compileForStaleApp(ctx context.Context, code *baseline, 
 			code:       code,
 		},
 		code:     code,
-		appStale: true,
+		buildErr: buildErr,
 	}, nil
 }
 
