@@ -55,7 +55,7 @@ To start previews with UserDefaults and keychain items, such as a login session,
 | Command | Description |
 |---------|-------------|
 | `axe: Show Preview` | Select a simulator and start previewing the current file |
-| `axe: Next Preview` | Cycle to the next `#Preview` block in the current file |
+| `axe: Next Preview` | Go on to the next `#Preview` block in all previews |
 | `axe: Rebuild Preview` | Build the app again and restart the preview |
 
 You can bind this command to a keyboard shortcut via `keybindings.json`:
