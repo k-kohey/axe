@@ -305,6 +305,71 @@ suite("PreviewTabs", () => {
 		});
 	});
 
+	// The tests in integration/ show what this does in VS Code.
+	suite("the group of a tab", () => {
+		const file = "/Hoge.swift";
+		const lock = ["workbench.action.lockEditorGroup"];
+		const unlock = ["workbench.action.unlockEditorGroup"];
+		let hoge: FakePanel;
+		let fuga: FakePanel;
+		setup(async () => {
+			[hoge, fuga] = await openTwo();
+			assert.deepStrictEqual([hoge.viewColumn, fuga.viewColumn], [2, 3]);
+		});
+
+		test("is locked when the user goes there for the first time", async () => {
+			host.setGroups(1, [file], [hoge], [fuga]);
+			assert.deepStrictEqual(host.executed, []);
+			host.setGroups(2, [file], [hoge], [fuga]);
+			host.setGroups(1, [file], [hoge], [fuga]);
+			host.setGroups(2, [file], [hoge], [fuga]);
+			assert.deepStrictEqual(host.executed, [lock]);
+			host.setGroups(3, [file], [hoge], [fuga]);
+			assert.deepStrictEqual(host.executed, [lock, lock], "the other one");
+		});
+
+		test("is not locked with a file in it", async () => {
+			host.setGroups(2, [file], [hoge, file], [fuga]);
+			assert.deepStrictEqual(host.executed, []);
+		});
+
+		test("is not locked before each panel has told its new column", async () => {
+			host.setGroups(2, [hoge], [fuga]);
+			hoge.viewColumn = 1;
+			hoge.click();
+			assert.deepStrictEqual(host.executed, []);
+			fuga.viewColumn = 2;
+			fuga.click();
+			assert.deepStrictEqual(host.executed, [lock]);
+			host.setGroups(1, [hoge], [fuga]); // whose column the other one had
+			assert.deepStrictEqual(host.executed, [lock, lock]);
+		});
+
+		test("is locked as one for several tabs, and again after a move", async () => {
+			hoge.viewColumn = fuga.viewColumn = 2;
+			host.setGroups(2, [file], [hoge, fuga]);
+			assert.deepStrictEqual(host.executed, [lock]);
+			host.setGroups(3, [file], [hoge], [fuga]);
+			host.changeTabs([fuga], []);
+			fuga.viewColumn = 3;
+			fuga.click();
+			assert.deepStrictEqual(host.executed, [lock, lock]);
+			host.setGroups(2, [file], [hoge], [fuga]);
+			assert.deepStrictEqual(host.executed, [lock, lock], "still locked");
+		});
+
+		test("is unlocked if it stays without a tab, but not another one", async () => {
+			host.setGroups(1, [file], [hoge], []);
+			host.changeTabs([], [fuga]);
+			assert.deepStrictEqual(host.executed, []);
+			host.setGroups(1, []);
+			host.changeTabs([], [file]);
+			assert.deepStrictEqual(host.executed, [], "after a file");
+			host.changeTabs([], [hoge]);
+			assert.deepStrictEqual(host.executed, [unlock]);
+		});
+	});
+
 	suite("closing", () => {
 		test("one tab ends its preview, and the last one axe", async () => {
 			const [hoge, fuga] = await openTwo();

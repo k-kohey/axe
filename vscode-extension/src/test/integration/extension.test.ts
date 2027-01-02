@@ -219,6 +219,133 @@ suite("extension in VS Code", () => {
 		assert.strictEqual(activeFile(), fileOf("HogeView").fsPath);
 	});
 
+	test("files that the user opens from the page do not cover it", async () => {
+		/** Opens a file after a click on the first page. Like the explorer and Cmd-P, that names no group. */
+		async function openFromPage(name: string): Promise<void> {
+			const file = await write(name);
+			await clickOnPage();
+			await run("vscode.open", file);
+			await waitFor("the editor", () => activeFile() === file.fsPath);
+			await waitFor(
+				"the change",
+				() => server.previews[0].file === file.fsPath,
+			);
+		}
+		const tabs = () =>
+			vscode.window.tabGroups.all
+				.map(({ activeTab }) => activeTab?.label)
+				.join();
+		await preview("HogeView");
+		await openFromPage("PiyoView");
+		await waitFor(
+			`the file and its preview instead of ${tabs()}`,
+			() => tabs() === "PiyoView.swift,Preview PiyoView.swift (iPhone)",
+		);
+
+		await run("axe.showPreviewInNewTab");
+		await waitFor("the other preview", () => server.previews.length === 2);
+		await openFromPage("FugaView");
+		const previews = ["Fuga", "Piyo"].map(
+			(name) => `Preview ${name}View.swift (iPhone)`,
+		);
+		await waitFor(
+			`the file and both previews instead of ${tabs()}`,
+			() => tabs() === ["FugaView.swift", ...previews].join(),
+		);
+	});
+
+	test("files that the user opens from the page of a new tab do not cover that", async () => {
+		await preview("HogeView");
+		await clickOnPage();
+		await run("axe.showPreviewInNewTab"); // takes over the focus
+		await waitFor("the other preview", () => server.previews.length === 2);
+		await waitFor("the focus", () => {
+			const { viewColumn } = vscode.window.tabGroups.activeTabGroup;
+			return viewColumn === vscode.ViewColumn.Three;
+		});
+		await run("vscode.open", await write("FugaView"));
+		const expected = ["FugaView.swift", "Preview Hoge", "Preview Fuga"];
+		const labels = () =>
+			vscode.window.tabGroups.all.map((g) => g.activeTab?.label ?? "");
+		await waitFor(`the file and both previews instead of ${labels()}`, () =>
+			expected.every((label, i) => labels()[i]?.startsWith(label)),
+		);
+	});
+
+	suite("the group of a preview", () => {
+		const layout = () =>
+			[...vscode.window.tabGroups.all]
+				.sort((a, b) => a.viewColumn - b.viewColumn)
+				.map(({ tabs }) =>
+					tabs.map(({ label }) => label.replace(/View.swift.*/, "")).join("+"),
+				)
+				.join(" | ");
+		const shows = (expected: string) =>
+			waitFor(`"${expected}"`, () => layout() === expected).catch((err) => {
+				throw new Error(`${err.message} instead of "${layout()}"`);
+			});
+		/** Goes to a group. The tests do not see the lock, which comes a moment later. */
+		async function goTo(group: "First" | "Second" | "Third"): Promise<void> {
+			await run(`workbench.action.focus${group}EditorGroup`);
+			await pause(300);
+		}
+		const close = () => run("workbench.action.closeActiveEditor");
+		/** Opens a file without naming a group. */
+		const openSomewhere = async (name: string) =>
+			run("vscode.open", await write(name));
+
+		test("is not locked anymore when it is empty", async () => {
+			await preview("HogeView");
+			await goTo("Second");
+			await goTo("First");
+			await close();
+			await shows("Preview Hoge");
+			await close();
+			await shows("");
+			await pause(300);
+			const notes = vscode.Uri.file(`${axe.path}.hello`); // any file without a preview
+			await run("vscode.open", notes);
+			await waitFor("the file", activeFile);
+			assert.strictEqual(vscode.window.tabGroups.all.length, 1);
+		});
+
+		test("stays unlocked when the user has unlocked it", async () => {
+			await preview("HogeView");
+			await goTo("Second");
+			await run("workbench.action.unlockEditorGroup");
+			await goTo("First");
+			await run("workbench.action.splitEditor");
+			await shows("Hoge | Hoge | Preview Hoge");
+			await goTo("Third");
+			await openSomewhere("FugaView");
+			await shows("Hoge | Hoge | Preview Fuga+Fuga");
+		});
+
+		test("is locked again after the user has moved the tab away and back", async () => {
+			await preview("HogeView");
+			await goTo("Second");
+			await run("workbench.action.moveEditorToPreviousGroup");
+			await shows("Hoge+Preview Hoge");
+			await run("workbench.action.moveEditorToNextGroup");
+			await shows("Hoge | Preview Hoge");
+			await pause(300);
+			await openSomewhere("FugaView");
+			await shows("Hoge+Fuga | Preview Fuga");
+		});
+
+		test("is locked when only previews are left", async () => {
+			await preview("HogeView");
+			await run("axe.showPreviewInNewTab");
+			await shows("Hoge | Preview Hoge | Preview Hoge");
+			await close();
+			await shows("Preview Hoge | Preview Hoge");
+			await goTo("First");
+			await goTo("Second");
+			await openSomewhere("FugaView");
+			await shows("Preview Hoge | Preview Fuga | Fuga");
+		});
+	});
+
 	suite("the tab stays closed when it had the focus", () => {
 		const closings = {
 			"the last preview is gone": async () => {

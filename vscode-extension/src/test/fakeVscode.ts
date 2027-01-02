@@ -35,7 +35,7 @@ export class FakePanel {
 	constructor(
 		readonly viewType: string,
 		public title: string,
-		readonly viewColumn: number,
+		public viewColumn: number,
 		readonly options: unknown,
 	) {}
 	readonly onDidDispose = this.disposal.event;
@@ -106,7 +106,17 @@ export class FakeTerminal {
 }
 
 const activeEditor = new Signal<unknown>();
-const changedTabs = new Signal<{ closed: { input: unknown }[] }>();
+interface FakeTab {
+	input: unknown;
+	label: string;
+}
+interface FakeGroup {
+	viewColumn: number;
+	tabs: FakeTab[];
+	activeTab?: FakeTab;
+}
+const changedTabs = new Signal<{ opened: FakeTab[]; closed: FakeTab[] }>();
+const changedGroups = new Signal<void>();
 const closedTerminal = new Signal<FakeTerminal>();
 const changedConfiguration = new Signal<{
 	affectsConfiguration(section: string): boolean;
@@ -135,6 +145,7 @@ export const host = Object.assign(emptyState(), {
 		commandHandlers = new Map();
 		unanswered = [];
 		window.activeTextEditor = undefined;
+		Object.assign(window.tabGroups, noGroups);
 		workspace.workspaceFolders = undefined;
 		env.remote = undefined;
 	},
@@ -165,10 +176,26 @@ export const host = Object.assign(emptyState(), {
 		activeEditor.fire(undefined);
 	},
 
-	closeFile(path: string): void {
+	/** VS Code tells about the groups. They contain panels and the paths of files. The user is in one of them. */
+	setGroups(active: number, ...groups: (FakePanel | string)[][]): void {
+		const all = groups.map((tabs, i) => ({
+			viewColumn: i + 1,
+			tabs: tabs.map(tabOf),
+		}));
+		Object.assign(window.tabGroups, { all, activeTabGroup: all[active - 1] });
+		changedGroups.fire();
+	},
+
+	/** VS Code tells that tabs have been opened and closed, in the groups of setGroups(). */
+	changeTabs(opened: FakePanel[], closed: (FakePanel | string)[]): void {
 		changedTabs.fire({
-			closed: [{ input: new TabInputText({ fsPath: path }) }],
+			opened: opened.map(tabOf),
+			closed: closed.map(tabOf),
 		});
+	},
+
+	closeFile(path: string): void {
+		host.changeTabs([], [path]);
 		host.leaveEditor();
 	},
 
@@ -213,11 +240,24 @@ const isSame = (a: Question, b: Question) =>
 	a.text === b.text &&
 	a.choices.join() === b.choices.join();
 
+const tabOf = (content: FakePanel | string): FakeTab =>
+	typeof content === "string"
+		? { input: new TabInputText({ fsPath: content }), label: content }
+		: {
+				input: new TabInputWebview(`mainThreadWebview-${content.viewType}`),
+				label: content.title,
+			};
+const noGroups = {
+	all: [] as FakeGroup[],
+	activeTabGroup: { viewColumn: 1, tabs: [] } as FakeGroup,
+};
+
 export const window = {
 	activeTextEditor: undefined as unknown,
 	tabGroups: {
 		onDidChangeTabs: changedTabs.event,
-		activeTabGroup: { activeTab: undefined },
+		onDidChangeTabGroups: changedGroups.event,
+		...noGroups,
 	},
 	onDidChangeActiveTextEditor: activeEditor.event,
 	onDidCloseTerminal: closedTerminal.event,
@@ -309,9 +349,11 @@ export const Uri = { parse: (text: string) => new URL(text) };
 export class TabInputText {
 	constructor(readonly uri: { fsPath: string }) {}
 }
-/** Only the tests in integration/ have tabs of these kinds. */
+/** Only the tests in integration/ have tabs of this kind. */
 export class TabInputTextDiff {}
-export class TabInputWebview {}
+export class TabInputWebview {
+	constructor(readonly viewType: string) {}
+}
 export const ViewColumn = { Beside: -2 };
 export const StatusBarAlignment = { Left: 1 };
 export const ConfigurationTarget = { Global: 1 };
