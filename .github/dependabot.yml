@@ -1,0 +1,53 @@
+# Security updates come as soon as an advisory has a fix. The schedule, the cooldown and the groups
+# below are only for the regular updates.
+#
+# Not covered, update by hand: the tools in .mise.toml, which Dependabot does not read, and
+# swift-index-store, which Package.swift pins to a commit.
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /cmd
+    schedule:
+      interval: weekly
+    # Time for others to notice a compromised release before it is merged here.
+    cooldown:
+      default-days: 7
+    # Major versions are left out of the groups, so that one which breaks does not hold up the rest.
+    groups:
+      go:
+        update-types: [minor, patch]
+
+  - package-ecosystem: npm
+    directory: /vscode-extension
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    ignore:
+      # Has to stay at the oldest VS Code version that engines.vscode in package.json allows.
+      - dependency-name: "@types/vscode"
+    groups:
+      npm:
+        update-types: [minor, patch]
+
+  - package-ecosystem: swift
+    directory: /cmd/internal/preview/analysis/swift-analysis
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      swift:
+        update-types: [minor, patch]
+
+  # There are no security alerts for actions that are pinned to a commit, so these regular updates
+  # are the only ones.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        update-types: [minor, patch]

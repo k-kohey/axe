@@ -1,0 +1,26 @@
+name: Check Vulnerabilities
+
+# Dependabot does not know the Go version in .mise.toml, whose standard library is part of the
+# released binary. Not for every pull request: a new advisory would block unrelated changes.
+on:
+  schedule:
+    - cron: "23 1 * * 1"
+  pull_request:
+    paths:
+      - ".mise/tasks/check/vuln"
+      - ".github/workflows/vulnerabilities.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: jdx/mise-action@a5ec3d509d64a7ab52a24d42140b1d69468bb72d # v5.7.1
+
+      - run: mise run check:vuln
