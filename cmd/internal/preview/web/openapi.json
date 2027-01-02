@@ -194,7 +194,7 @@
           "previewCount": { "type": "integer", "description": "Number of #Preview blocks in the file" },
           "current": {
             "type": "boolean",
-            "description": "Only in answers to requests with wait: whether the simulator shows all Swift files as they were on disk at the time of the answer."
+            "description": "Only in answers to requests with wait: whether the simulator shows the preview with the Swift code that was on disk at the time of the answer. Errors in files that the preview does not use make no difference."
           }
         }
       },

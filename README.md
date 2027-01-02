@@ -13,26 +13,20 @@
 Open a Swift file with `#Preview` and the preview starts automatically. See [vscode-extension/README.md](vscode-extension/README.md).
 
 axe is a CLI tool for running SwiftUI Previews with hot-reload support.
-It works standalone, but also supports Protobuf-defined input/output schemas so you can pair it with any frontend.
+It works standalone, and also as an HTTP server that you can pair with any frontend.
 As a reference implementation, a VS Code / Cursor extension is available:
 https://marketplace.visualstudio.com/items?itemName=k-kohey.axe-extension
 Multi-simulator management, preview frame streaming, and input forwarding are all handled by axe as the backend.
 
 ### 🌐 Preview in the Browser
 
-Without VS Code, open the same preview on a local web page, for example in the browser panel of an AI agent. It follows every edit, and takes clicks and text:
+Without VS Code, open the same preview on a local web page, for example in the browser panel of an AI agent. It follows every edit, takes clicks and text, and you can drag it to any size:
 
 ```bash
-axe preview web MyView.swift
+axe preview serve MyView.swift
 ```
 
-See [`axe preview web`](#axe-preview-web).
-
-To build your own client (Emacs, Vim, etc.), try the serve command:
-
-```bash
-axe preview serve [flags]
-```
+The same command is the backend for your own client (Emacs, Vim, an AI agent, etc.). It describes its HTTP interface with OpenAPI. See [`axe preview serve`](#axe-preview-serve).
 
 <img src="docs/demo.gif" alt="VS Code Extension demo">
 
@@ -65,7 +59,7 @@ Add the action to a macOS job of a `pull_request` workflow:
 CLI-first design enables AI agents to operate SwiftUI Previews directly.
 
 Since every operation is available through the CLI, AI agents such as Claude Code can use axe without a GUI. The simulator runs headlessly.
-A Claude Code plugin is provided with skills for capturing previews, reviewing UI, and inspecting view hierarchies — all driven autonomously by the agent. Files with multiple `#Preview` blocks are fully supported.
+A Claude Code plugin is provided with skills for capturing previews, working on a view with a live preview, reviewing UI, and inspecting view hierarchies — all driven autonomously by the agent. Files with multiple `#Preview` blocks are fully supported.
 
 Install the Claude Code plugin:
 ```bash
@@ -161,8 +155,7 @@ The `preview` command has several subcommands:
 |---|---|
 | `axe preview <file>` | Oneshot: capture a PNG screenshot to stdout, then exit |
 | `axe preview watch <file>` | Watch for file changes and hot-reload |
-| `axe preview web [file]` | Show previews with hot reload in the browser (experimental) |
-| `axe preview serve` | Run as multi-stream IDE backend (JSON Lines protocol) |
+| `axe preview serve [file]` | Show previews with hot reload in the browser, and to other programs over HTTP |
 | `axe preview report` | Capture screenshots of all `#Preview` blocks |
 | `axe preview build` | Only build the app for previews, for example to fill the cache |
 | `axe preview defaults` | Read and write the UserDefaults of a running preview (see [UserDefaults and Keychain](#userdefaults-and-keychain)) |
@@ -207,7 +200,7 @@ axe preview HogeView.swift --expr 'let label = UILabel(); label.text = "a"; retu
 - A view that needs a newer iOS than the app's deployment target and iOS 17 has to be wrapped in `if #available(...)`, as in the app.
 - An environment object that the expression does not provide crashes the preview, as it does in the app. Add it with `.environmentObject(...)` or `.environment(...)`.
 - `@Previewable` also works in an app whose deployment target is older than iOS 17. The simulator must run iOS 17 or later.
-- Only oneshot mode supports `--expr`. `watch`, `web`, `serve` and `report` need a `#Preview`.
+- Only oneshot mode supports `--expr`. `watch`, `serve` and `report` need a `#Preview`.
 
 #### `axe preview watch`
 
@@ -218,7 +211,7 @@ axe preview watch <source-file.swift> [flags]
 
 Watch the source file for changes and hot-reload the preview. Body-only changes are hot-reloaded without rebuilding; structural changes trigger a full rebuild automatically. When an untracked dependency file changes, axe attempts an incremental reload (adding the file to the tracked set) before falling back to a full rebuild.
 
-Errors do not end the session. When the source does not build, the last successful build stays on screen and the next change to a Swift file retries the build; undoing the change that broke it is enough to continue with hot reload. The VS Code extension and the page of `axe preview web` show the error below the preview in the meantime. When the preview itself crashes, saving a Swift file shows it again. The extension and the page tell why, unless it crashes later, for example after a tap. Files in folders that you add in the meantime count, too, unless git ignores them. When single members cannot be hot-reloaded, axe lists them and rebuilds the app when you edit them; everything else is still hot-reloaded.
+Errors do not end the session. When the source does not build, the last successful build stays on screen and the next change to a Swift file retries the build; undoing the change that broke it is enough to continue with hot reload. The VS Code extension and the page of `axe preview serve` show the error below the preview in the meantime. When the preview itself crashes, saving a Swift file shows it again. The extension and the page tell why, unless it crashes later, for example after a tap. Files in folders that you add in the meantime count, too, unless git ignores them. When single members cannot be hot-reloaded, axe lists them and rebuilds the app when you edit them; everything else is still hot-reloaded.
 
 A file that changes during three builds in a row counts as generated by the build. axe names it, and what builds write to it no longer triggers a rebuild. When you save such a file yourself, it counts as edited again. Previewed files always count as edited, so do not preview a file that every build changes.
 
@@ -232,22 +225,49 @@ A file that changes during three builds in a row counts as generated by the buil
 | `--pre-thunk-depth` | Dependency depth for initial thunk generation (`0` = target only, `1` = direct deps; default `0`) |
 | `--fresh` | Boot the simulator and install the app even if a previous run left them ready, and shut the simulator down on exit (default in CI, see [Simulator Management](#simulator-management)) |
 
-#### `axe preview web`
+#### `axe preview serve`
 
 ```bash
-axe preview web MyView.swift
-axe preview web [source-file.swift] [flags]
+axe preview serve MyView.swift
+axe preview serve [source-file.swift] [flags]
 ```
 
-This command is experimental and may change or go away. We are considering merging it with [`axe preview serve`](#axe-preview-serve), which would then be an HTTP server.
+Show the preview on a local web page, whose address axe prints. Like `watch`, it follows every edit. When the source does not build, the page shows the error below the last preview that worked. Clicks and drags on the preview are touches. What you type goes into the text field that has the focus, also from an input method for Japanese or Chinese, for example. Menus on the page choose another file or device; for another device, the preview starts again with the first `#Preview`. Without a source file, choose one on the page. Drag an edge or a corner of the device to change its size, and double-click the edge to fit it into the window again.
 
-Show the preview on a local web page, whose address axe prints. Like `watch`, it follows every edit. When the source does not build, the page shows the error below the last preview that worked. Clicks and drags on the preview are touches. What you type goes into the text field that has the focus, also from an input method for Japanese or Chinese, for example. Menus on the page choose another file or device; for another device, the preview starts again with the first `#Preview`. Without a source file, choose one on the page.
+The preview starts on the simulator that `--device` or `DEVICE` in `.axerc` names, or else on that of `axe preview simulator default`, or on another one like it if that is in use. Without either, it starts on any simulator of the latest iPhone, and for another device that you choose, axe also takes any simulator with that device type and iOS version.
 
-The preview starts on the simulator that `--device` or `DEVICE` in `.axerc` names, or else on that of `axe preview simulator default`, or on another one like it if that is in use. Without either, it starts on any simulator of the latest iPhone, and for another device that you choose on the page, axe also takes any simulator with that device type and iOS version.
+Only this Mac can connect, and websites cannot use the server through your browser. The address contains a random part that works like a password. With `--port`, which makes the address predictable, there is none: then any program of any user on this Mac can use the server, and run Swift code as you.
 
-Only this Mac can open the page, and websites cannot use it through your browser. There is no password, so other programs on this Mac can.
+axe ends after 10 minutes without a client, unless it runs in a terminal.
 
-To open it in the preview panel of the Claude desktop app, add this to `.claude/launch.json` of your project, and ask Claude to start the preview:
+##### Other clients
+
+The VS Code / Cursor extension and AI agents use the same server as the page. Without a terminal, axe prints one line with its address on stdout:
+
+```json
+{"hello":{"protocolVersion":2,"url":"http://127.0.0.1:49415/<random>/"}}
+```
+
+`openapi.json` below that address describes all requests. For example, to see what an edit looks like:
+
+```bash
+# Show a file, and answer as soon as it is on the screen
+curl "${url}previews?wait=600" -d '{"file":"MyView.swift"}'
+
+# After an edit: answer as soon as the simulator shows the code on disk, or with what is wrong
+curl "${url}previews/1?wait=120"
+
+# The answer contains deviceSet and deviceUdid, which simctl and similar tools need
+xcrun simctl --set "$deviceSet" io "$deviceUdid" screenshot out.png
+```
+
+With `"current": true` in the answer, the simulator shows the code on disk. Otherwise `diagnostic` contains the error of the compiler, for example. A program that starts axe for itself should keep `events?owner=true` open: axe ends with that connection.
+
+Until version 0.0.18, `serve` exchanged JSON Lines on stdin and stdout instead. Clients for that interface do not work with later versions. Version 0.0.18 of axe also does not work with later versions of the extension.
+
+##### In the Claude desktop app
+
+The [Claude Code plugin](#-ai-agent-coding-support) has a skill that lets Claude start the preview, show it in the browser panel and work with it. To start it yourself from the preview panel instead, add this to `.claude/launch.json` of your project:
 
 ```json
 {
@@ -256,7 +276,7 @@ To open it in the preview panel of the Claude desktop app, add this to `.claude/
     {
       "name": "swiftui-preview",
       "runtimeExecutable": "axe",
-      "runtimeArgs": ["preview", "web", "--port", "8123"],
+      "runtimeArgs": ["preview", "serve", "--port", "8123"],
       "port": 8123
     }
   ]
@@ -265,20 +285,7 @@ To open it in the preview panel of the Claude desktop app, add this to `.claude/
 
 | Flag | Description |
 |---|---|
-| `--port` | Port of the page (default `0`: any free port) |
-| `--strict` | Fail instead of excluding code that cannot be hot-reloaded |
-| `--fresh` | Boot the simulator and install the app even if a previous run left them ready, and shut the simulator down on exit (default in CI, see [Simulator Management](#simulator-management)) |
-
-#### `axe preview serve`
-
-```bash
-axe preview serve [flags]
-```
-
-Run as a multi-stream IDE backend. Streams are managed via JSON Lines commands on stdin (`AddStream`/`RemoveStream`), and events (`Frame`/`StreamStarted`/`StreamStopped`/`StreamStatus`/`InputStatus`) are emitted on stdout. [preview.proto](cmd/internal/preview/proto/preview.proto) describes them. Used by the VS Code / Cursor extension and by `axe preview web`.
-
-| Flag | Description |
-|---|---|
+| `--port` | Port of the server, which then needs no password (default `0`: any free port) |
 | `--strict` | Fail instead of excluding code that cannot be hot-reloaded |
 | `--max-thunk-files` | Maximum number of tracked files for incremental thunk generation (default `32`, `0` = unlimited) |
 | `--pre-thunk-depth` | Dependency depth for initial thunk generation (`0` = target only, `1` = direct deps; default `0`) |
@@ -286,7 +293,7 @@ Run as a multi-stream IDE backend. Streams are managed via JSON Lines commands o
 
 #### Common Flags
 
-Oneshot mode, `watch`, `web`, `serve` and `report` share these flags, except for what the last column says. Other commands only accept what they use.
+Oneshot mode, `watch`, `serve` and `report` share these flags, except for what the last column says. Other commands only accept what they use.
 
 | Flag | Description | Commands |
 |---|---|---|
@@ -297,7 +304,7 @@ Oneshot mode, `watch`, `web`, `serve` and `report` share these flags, except for
 | `--build-info` | BuildInfo JSON of an app built by another build system, instead of `--scheme` and `--configuration`. `--project` or `--workspace` then only names the folder of the sources (see [Other Build Systems](#other-build-systems-buildinfo)) | |
 | `--network-rules` | JSON file with rules that stub, fail or proxy the app's requests (see [Network Rules](#network-rules)) | |
 | `--stored-values` | JSON file with UserDefaults and keychain items that the app starts with, such as a login session (see [UserDefaults and Keychain](#userdefaults-and-keychain)) | |
-| `--device` | Simulator UDID to use (searches axe set first, then standard Xcode set). `defaults` and `keychain` use it to choose a running preview | also `defaults` and `keychain`, but not `serve`, whose `AddStream` commands name the device |
+| `--device` | Simulator UDID to use (searches axe set first, then standard Xcode set). `defaults` and `keychain` use it to choose a running preview | also `defaults` and `keychain` |
 
 When a flag is not specified, axe uses the value in [`.axerc`](#configuration-axerc). For the project, a single `.xcworkspace` or `.xcodeproj` in the current directory comes before `.axerc`.
 
@@ -363,7 +370,7 @@ axe manages its own isolated simulator device set, separate from your normal sim
 
 Booting a simulator and installing an app on it take most of the time until a preview shows. axe therefore keeps what it can use again:
 
-- After `axe preview`, `watch`, `web` or `serve` exits, its simulator keeps running for 10 minutes, and the next run continues with it. axe keeps one such simulator at most and shuts it down when the time is over.
+- After `axe preview`, `watch` or `serve` exits, its simulator keeps running for 10 minutes, and the next run continues with it. axe keeps one such simulator at most and shuts it down when the time is over.
 - An app is not installed again if the one on the simulator has exactly the same content.
 
 If a preview does not come up this way, axe installs the app again, restarts the simulator if necessary, and tries once more. The app's data stays on the simulator either way. `--fresh` turns all of this off for a run; it is the default for `axe preview report` and when the `CI` environment variable is set.
@@ -397,7 +404,7 @@ axe view [0xADDRESS] [flags]
 
 The app is the one of `--app` or of `APP_NAME` in `.axerc`. `axe ps` lists the names of the running apps.
 
-The app can also be a preview that `axe preview watch`, `web` or `serve` shows. `axe ps` lists previews last, with a bundle ID that starts with `axe.`. If the app runs more than once, `axe view` inspects the one that `axe ps` lists first, so your app takes precedence over its preview. It prints a warning then, except in interactive mode. Choose another simulator with `--simulator`:
+The app can also be a preview that `axe preview watch` or `serve` shows. `axe ps` lists previews last, with a bundle ID that starts with `axe.`. If the app runs more than once, `axe view` inspects the one that `axe ps` lists first, so your app takes precedence over its preview. It prints a warning then, except in interactive mode. Choose another simulator with `--simulator`:
 
 ```bash
 axe ps
@@ -581,9 +588,9 @@ axe preview MyView.swift --network-rules rules.json
 
 Set `NETWORK_RULES=rules.json` in `.axerc` to use the file without the flag.
 
-The first rule that matches a request wins. A request that matches no rule goes to the network as usual. The flag works with every way to render a preview: oneshot, `watch`, `web`, `serve` and `report`.
+The first rule that matches a request wins. A request that matches no rule goes to the network as usual. The flag works with every way to render a preview: oneshot, `watch`, `serve` and `report`.
 
-- `watch`, `web`, `serve` and the VS Code extension follow the file. When you save it, or a file it names in `bodyFile` or `caFile`, axe relaunches the app with the new rules. It does not build again. If the new content has a mistake, axe prints it and the preview keeps the rules it has.
+- `watch`, `serve` and the VS Code extension follow the file. When you save it, or a file it names in `bodyFile` or `caFile`, axe relaunches the app with the new rules. It does not build again. If the new content has a mistake, axe prints it and the preview keeps the rules it has.
 - The relaunch resets the app's state, such as scroll position and `@State` values.
 - The rules cover `URLSession`. They do not cover background sessions, `WKWebView`, `Network.framework` or WebSockets.
 
@@ -609,7 +616,7 @@ Many screens look different after login. `--stored-values` gives the app a login
 axe preview HomeView.swift --stored-values signed-in.json > home.png
 ```
 
-Set `STORED_VALUES=signed-in.json` in `.axerc` to use the file without the flag. It works with every way to render a preview: oneshot, `watch`, `web`, `serve` and `report`. The app has the values before its own code runs, so it also finds them in `App.init` and in singletons.
+Set `STORED_VALUES=signed-in.json` in `.axerc` to use the file without the flag. It works with every way to render a preview: oneshot, `watch`, `serve` and `report`. The app has the values before its own code runs, so it also finds them in `App.init` and in singletons.
 
 > [!WARNING]
 > Do not commit a file that contains a real token or password. Name a file outside the repository in `valueFile` instead, as above.
@@ -626,13 +633,13 @@ Set `STORED_VALUES=signed-in.json` in `.axerc` to use the file without the flag.
 | `type` | both | `defaults`: `string`, `int`, `float`, `bool`, `date` (ISO 8601), `data`, `array` or `dict`. Without it, `value` has its JSON type and `valueFile` is a string. `keychain`: `string` (default) or `data`. `data` in `value` is Base64 |
 
 - **The values stay.** They are in the app's real storage on the simulator, so the next preview of the app on this simulator has them too, also without the file and with `--fresh`. axe only touches the entries that the file lists. To preview the logged-out state, use a second file with `"value": null` for the same entries.
-- `watch`, `web` and `serve` store the values once, when the preview starts. Later restarts of the app keep what you or the app have changed since.
+- `watch` and `serve` store the values once, when the preview starts. Later restarts of the app keep what you or the app have changed since.
 - If the app cannot store a value, the preview fails and axe names the entry, for example `keychain[0]`. It does not print the value.
 - To find out what your app stores, log in once in a running preview and use the `list` commands below.
 
 ### Change a running preview
 
-While `axe preview watch`, `web`, `serve` or the VS Code extension shows a preview, other commands can change what the app has stored:
+While `axe preview watch`, `serve` or the VS Code extension shows a preview, other commands can change what the app has stored:
 
 ```bash
 axe preview watch SettingsView.swift       # in one terminal
