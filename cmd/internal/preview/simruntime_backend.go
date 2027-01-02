@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/k-kohey/axe/internal/preview/analysis"
 	"github.com/k-kohey/axe/internal/preview/build"
@@ -246,7 +247,12 @@ func relaySimRuntimeVideo(ctx context.Context, manager simruntime.Manager, sessi
 			return
 		case frame, ok := <-frames:
 			if !ok {
-				reportSimRuntimeRelayError(ctx, errCh, fmt.Errorf("runtime video stream ended unexpectedly"))
+				// Mostly the simulator is gone. The event that says why arrives at about the same time.
+				select {
+				case <-ctx.Done():
+				case <-time.After(time.Second):
+					reportSimRuntimeRelayError(ctx, errCh, fmt.Errorf("runtime video stream ended unexpectedly"))
+				}
 				return
 			}
 			encoded := base64.StdEncoding.EncodeToString(frame.JPEG)

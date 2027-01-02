@@ -595,6 +595,14 @@ func TestServe_Failures(t *testing.T) {
 			run:  started(func(f *serveFixture) { close(f.runtime.frames) }),
 			want: [3]string{"runtime_error", "video stream ended unexpectedly", ""}, stopped: []string{"session-1"},
 		},
+		"end of the video before the event that says why": {
+			run: started(func(f *serveFixture) {
+				close(f.runtime.frames)
+				time.Sleep(50 * time.Millisecond)
+				f.runtime.events <- simruntime.Event{Error: &simruntime.ErrorEvent{Message: "simulator died"}}
+			}),
+			want: [3]string{"runtime_error", "simulator died", ""}, stopped: []string{"session-1"},
+		},
 		"end of the events": {
 			run:  started(func(f *serveFixture) { close(f.runtime.events) }),
 			want: [3]string{"runtime_error", "event stream ended unexpectedly", ""}, stopped: []string{"session-1"},
