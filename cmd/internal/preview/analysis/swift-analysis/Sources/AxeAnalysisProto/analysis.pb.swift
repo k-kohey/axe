@@ -261,6 +261,9 @@ public struct Axe_Analysis_MemberBody: Sendable {
 
   public var source: String = String()
 
+  /// of the closing brace
+  public var endLine: Int32 = 0
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -656,7 +659,7 @@ extension Axe_Analysis_PreviewBlock: SwiftProtobuf.Message, SwiftProtobuf._Messa
 
 extension Axe_Analysis_MemberBody: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".MemberBody"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}accessor\0\u{1}line\0\u{1}source\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}accessor\0\u{1}line\0\u{1}source\0\u{3}end_line\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -667,6 +670,7 @@ extension Axe_Analysis_MemberBody: SwiftProtobuf.Message, SwiftProtobuf._Message
       case 1: try { try decoder.decodeSingularStringField(value: &self.accessor) }()
       case 2: try { try decoder.decodeSingularInt32Field(value: &self.line) }()
       case 3: try { try decoder.decodeSingularStringField(value: &self.source) }()
+      case 4: try { try decoder.decodeSingularInt32Field(value: &self.endLine) }()
       default: break
       }
     }
@@ -682,6 +686,9 @@ extension Axe_Analysis_MemberBody: SwiftProtobuf.Message, SwiftProtobuf._Message
     if !self.source.isEmpty {
       try visitor.visitSingularStringField(value: self.source, fieldNumber: 3)
     }
+    if self.endLine != 0 {
+      try visitor.visitSingularInt32Field(value: self.endLine, fieldNumber: 4)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -689,6 +696,7 @@ extension Axe_Analysis_MemberBody: SwiftProtobuf.Message, SwiftProtobuf._Message
     if lhs.accessor != rhs.accessor {return false}
     if lhs.line != rhs.line {return false}
     if lhs.source != rhs.source {return false}
+    if lhs.endLine != rhs.endLine {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

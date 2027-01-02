@@ -183,6 +183,20 @@ func (b *baseline) differsOnlyIn(positions map[int]bool, path string, content []
 	return nil
 }
 
+// sameMembers returns the positions of the members of the file at path (see analysis.Member) that
+// have the same code in b as now.
+func (b *baseline) sameMembers(path string) map[int]bool {
+	before, err := b.snapshot(path)
+	if err != nil {
+		return nil
+	}
+	now, err := analysis.TakeSnapshot(path)
+	if err != nil {
+		return nil
+	}
+	return now.SameBodies(before)
+}
+
 // sameLayout reports whether the types in the file at path are known to have the same memory layout
 // in b and other, which is the case if only bodies differ.
 func (b *baseline) sameLayout(other *baseline, path string) bool {

@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"regexp"
 	"strconv"
-	"strings"
 
 	"github.com/k-kohey/axe/internal/preview/analysis"
 )
@@ -71,12 +70,11 @@ func membersAt(file analysis.FileThunkData, line int) map[int]bool {
 	start := 0
 	for _, t := range file.Types {
 		for _, m := range t.Members {
-			// The thunk's closing brace follows on the line after the body, which in the original
-			// may already be the next member. The member that starts last is the better match.
 			end := 0
 			for _, b := range m.Bodies {
-				end = max(end, b.Line+strings.Count(b.Source, "\n")+1)
+				end = max(end, b.EndLine)
 			}
+			// A member can start on the line on which another one ends, and is the better match then.
 			if line < m.Line || line > end || m.Line < start {
 				continue
 			}

@@ -489,6 +489,7 @@ type MemberBody struct {
 	Accessor      string `protobuf:"bytes,1,opt,name=accessor,proto3" json:"accessor,omitempty"`
 	Line          int32  `protobuf:"varint,2,opt,name=line,proto3" json:"line,omitempty"`
 	Source        string `protobuf:"bytes,3,opt,name=source,proto3" json:"source,omitempty"`
+	EndLine       int32  `protobuf:"varint,4,opt,name=end_line,json=endLine,proto3" json:"end_line,omitempty"` // of the closing brace
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -542,6 +543,13 @@ func (x *MemberBody) GetSource() string {
 		return x.Source
 	}
 	return ""
+}
+
+func (x *MemberBody) GetEndLine() int32 {
+	if x != nil {
+		return x.EndLine
+	}
+	return 0
 }
 
 // A member of a type, or a function or variable at the top level of the file.
@@ -1184,12 +1192,13 @@ const file_analysis_proto_rawDesc = "" +
 	"\n" +
 	"start_line\x18\x01 \x01(\x05R\tstartLine\x12\x14\n" +
 	"\x05title\x18\x02 \x01(\tR\x05title\x12\x16\n" +
-	"\x06source\x18\x03 \x01(\tR\x06source\"T\n" +
+	"\x06source\x18\x03 \x01(\tR\x06source\"o\n" +
 	"\n" +
 	"MemberBody\x12\x1a\n" +
 	"\baccessor\x18\x01 \x01(\tR\baccessor\x12\x12\n" +
 	"\x04line\x18\x02 \x01(\x05R\x04line\x12\x16\n" +
-	"\x06source\x18\x03 \x01(\tR\x06source\"\xdf\x03\n" +
+	"\x06source\x18\x03 \x01(\tR\x06source\x12\x19\n" +
+	"\bend_line\x18\x04 \x01(\x05R\aendLine\"\xdf\x03\n" +
 	"\fMemberSource\x12\x1b\n" +
 	"\ttype_name\x18\x01 \x01(\tR\btypeName\x12\x12\n" +
 	"\x04line\x18\x02 \x01(\x05R\x04line\x122\n" +

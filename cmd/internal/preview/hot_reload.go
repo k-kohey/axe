@@ -112,7 +112,7 @@ func (p *livePreview) showCurrentCode(ctx context.Context, postpone func() bool)
 // reload compiles a thunk for plan and hot-reloads it.
 func (p *livePreview) reload(ctx context.Context, job thunkJob, plan *reloadPlan) error {
 	p.sendStatus("compiling_thunk")
-	dylibPath, err := job.compile(ctx, plan.files)
+	dylibPath, err := p.compilePlan(ctx, job, plan)
 	defer p.sendResult(ctx.Err() == nil && cmp.Or(err, plan.missing) != nil)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -130,6 +130,19 @@ func (p *livePreview) reload(ctx context.Context, job thunkJob, plan *reloadPlan
 	p.ws.reloaded(plan)
 	cleanOldDylibs(p.dirs.Thunk, job.counter-1)
 	return nil
+}
+
+// compilePlan compiles a thunk for plan, from which it removes the members that cannot be replaced.
+func (p *livePreview) compilePlan(ctx context.Context, job thunkJob, plan *reloadPlan) (string, error) {
+	dylibPath, excluded, err := job.compileExcluding(ctx, plan.files, p.ws.unreplacedMembers)
+	if err != nil || len(excluded) == 0 {
+		return dylibPath, err
+	}
+	files := plan.files
+	plan.files = excludeMembers(files, excluded, job.sourceFile)
+	plan.target.files = excludeMembers(plan.target.files, excluded, job.sourceFile)
+	reportExcluded(files, plan.files)
+	return dylibPath, nil
 }
 
 // newJob creates a job for the next thunk, which shows a preview of sourceFile.
@@ -179,7 +192,7 @@ func (p *livePreview) switchFile(ctx context.Context, newSourceFile string) erro
 		dylibPath, plan.files, err = job.compileExcludingFailures(ctx, plan.target.files)
 		plan.target.files = plan.files
 	} else {
-		dylibPath, err = job.compile(ctx, plan.files)
+		dylibPath, err = p.compilePlan(ctx, job, plan)
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()

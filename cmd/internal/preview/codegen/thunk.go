@@ -63,6 +63,7 @@ import SwiftUI
 {{- range $i, $body := .Bodies }}{{ if $i }}    }{{ end }}{{ with .Accessor }} {{ . }} {{ "{" }}{{ end }}
         #sourceLocation(file: "{{ $filePath }}", line: {{ .Line }})
 {{ .Source }}
+        #sourceLocation(file: "{{ $filePath }}", line: {{ .EndLine }})
 {{ end }}    }{{ with (index .Bodies 0).Accessor }} }{{ end }}
 #sourceLocation()
 {{ end }}{{ if .TypeName }}}

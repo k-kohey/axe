@@ -236,7 +236,6 @@ struct UnreplaceableMemberTests {
       "struct Hoge { @inlinable var value: Int { 1 } }",
       "struct Hoge { @inlinable func value() -> Int { 1 } }",
       "struct Hoge { @_transparent func value() -> Int { 1 } }",
-      "class Hoge { @nonobjc class func value() -> Int { 1 } }",
       "struct Hoge { subscript() -> Int { 1 } }",
       "struct Hoge { static func + (a: Hoge, b: Hoge) -> Int { 1 } }",
       "@_cdecl(\"hoge\") func value() -> Int { 1 }",
@@ -252,46 +251,67 @@ struct UnreplaceableMemberTests {
   }
 
   @Test(
-    "Declarations that swiftc cannot tell apart",
+    "Opaque types whose replacement has no effect, or can crash the app",
     arguments: [
-      "func value<T: A>(_ t: T) -> Int { 1 }; func value<T: B>(_ t: T) -> Int { 1 }",
-      "func value<T: A>(_ t: [T]) { 1 }; func value<S>(_ t: [S]) where S: B { 1 }",
-      "func value(_ t: some A) { 1 }; func value(_ t: some B) { 1 }",
-      "func value<T: A>(_ t: T) { 1 }; func value(_ t: some B) { 1 }",
-      "struct Hoge { static func value<T: A>(_ t: T) { 1 }; static func value<T: B>(_ t: T) { 1 } }",
-      "extension A where T == Int { var value: Int { 1 } }; extension A { var value: Int { 1 } }",
-      "extension A where T: B { static var value: Int { 1 } }; extension A where T: C { static var value: Int { 1 } }",
+      "struct Hoge { var value: Group<some View> { 1 } }",
+      "struct Hoge { var value: [some View] { 1 } }",
+      "struct Hoge { var value: (Int, [some View])? { 1 } }",
+      "struct Hoge { var value: some Collection<some View> { 1 } }",
+      "struct Hoge { func value() -> Group<some View> { 1 } }",
+      "struct Hoge { static var value: Group<some View> { 1 } }",
+      "struct Hoge { static var value: some Shape { 1 } }",
+      "struct Hoge { func value<T>() -> some Shape { 1 } }",
+      "struct Hoge { subscript(a: Int) -> some Shape { 1 } }",
+      "struct Hoge { subscript<T>(a: T) -> some View { 1 } }",
+      "var value: some Shape { 1 }",
+      "func value() -> some Shape { 1 }",
     ])
-  func twins(source: String) {
-    let members = SwiftAnalyzer(source: source).analyze().memberSources
-
-    #expect(members.map(\.unreplaceable) == [true, true])
+  func opaqueTypes(source: String) {
+    #expect(SwiftAnalyzer(source: source).analyze().memberSources.map(\.unreplaceable) == [true])
     #expect(skeletonChanges(from: source, replacing: "1", with: "2"))
   }
 
   @Test(
-    "Declarations that swiftc can tell apart",
+    "Opaque types that can be replaced",
     arguments: [
-      "func value<T: A>(_ t: T) -> Int { 1 }; func value<T: B>(_ t: T) -> String { 1 }",
-      "func value<T: A>(_ t: T) { 1 }; func value<T: B>(_ t: [T]) { 1 }",
-      "func value<T: A>(a: T) { 1 }; func value<T: B>(b: T) { 1 }",
-      "func value<T: A>(_ t: T) { 1 }; func value(_ t: Int) { 1 }",
-      "func value<T: A>(_ t: T) { 1 }; func value<T: A>(_ t: T) async { 1 }",
-      "func value(_ t: some A) -> some C { 1 }; func value(_ t: some B) -> some C { 1 }",
-      "struct Hoge { func value<T: A>(_ t: T) { 1 }; static func value<T: B>(_ t: T) { 1 } }",
-      "struct Hoge { func value<T: A>(_ t: T) { 1 }; mutating func value<T: B>(_ t: T) { 1 } }",
-      "struct Hoge { func value<T: A>(_ t: T) { 1 } }; struct Fuga { func value<T: B>(_ t: T) { 1 } }",
-      "struct Hoge { subscript<T: A>(_ t: T) -> Int { 1 }; subscript<T: B>(_ t: T) -> Int { 1 } }",
-      "extension A where T: B { func value() { 1 } }; extension A where T: C { func value() { 1 } }",
-      "extension A where T: B { var value: some C { 1 } }; extension A where T: D { var value: some C { 1 } }",
-      "extension A where T: B { var value: Int { 1 } }; extension A where T: C { var value: String { 1 } }",
-      "#if A\nvar value: Int { 1 }\n#else\nvar value: Int { 1 }\n#endif",
+      "struct Hoge { var value: some Shape { 1 } }",
+      "struct Hoge { var value: (some View, (some Shape)?) { 1 } }",
+      "struct Hoge { func value() -> some ToolbarContent { 1 } }",
+      "struct Hoge { func value(_ a: [some View]) -> Int { 1 } }",
+      "struct Hoge { func value<T>() -> some View { 1 } }",
+      "struct Hoge { static var value: some View { 1 } }",
+      "struct Hoge { subscript(a: Int) -> some View { 1 } }",
+      "func value() -> some SwiftUI.View { 1 }",
     ])
-  func overloads(source: String) {
+  func replaceableOpaqueTypes(source: String) {
+    #expect(SwiftAnalyzer(source: source).analyze().memberSources.map(\.unreplaceable) == [false])
+    #expect(!skeletonChanges(from: source, replacing: "1", with: "2"))
+  }
+
+  @Test("Members that use a type which only the enclosing type declares")
+  func enclosingScope() {
+    let source = """
+      struct Hoge {
+          enum Tab {
+              case home
+              static var initial: Tab { .home }
+              static var second: Self { .home }
+              var full: Hoge.Tab { self }
+              var size: Int { Size.zero }
+              struct Inner { var tab: Int { Tab.home.size } }
+          }
+          typealias Size = Int
+          var tab: Tab { Tab.home }
+      }
+      extension Hoge.Tab { var other: Int { Size.zero } }
+      """
     let members = SwiftAnalyzer(source: source).analyze().memberSources
 
-    #expect(members.map(\.unreplaceable) == [false, false])
-    #expect(!skeletonChanges(from: source, replacing: "1", with: "2"))
+    #expect(
+      members.filter(\.unreplaceable).map { "\($0.typeName).\($0.name)" }
+        == ["Hoge.Tab.initial", "Hoge.Tab.size", "Hoge.Tab.Inner.tab"])
+    // An edit that starts to use such a type needs a rebuild.
+    #expect(skeletonChanges(from: source, replacing: "{ self }", with: "{ Tab.home }"))
   }
 
   @Test("Protocol requirements are reported, too")
@@ -352,6 +372,7 @@ struct MemberKindTests {
         ["get", "nonmutating set(text)"], ["set", "get async throws"],
       ])
     #expect(members[0].bodies.map(\.line) == [3, 5])
+    #expect(members[0].bodies.map(\.endLine) == [3, 6])
     #expect(members[0].bodies.map(\.source) == ["\"a\"", "            store(text)"])
     #expect(members[1].bodies.map(\.source) == ["store(newValue)", "1"])
   }

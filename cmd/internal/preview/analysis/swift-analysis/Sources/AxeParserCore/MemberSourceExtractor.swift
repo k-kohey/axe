@@ -10,15 +10,21 @@ import SwiftSyntax
 /// - Initializers. swiftc can replace them, but outside of the module it does not know the default
 ///   values of the stored properties. The thunk would have to assign all of them, in a different
 ///   way for every kind of property wrapper.
-/// - Stored properties with observers. swiftc crashes on their replacement with the flags of a
+/// - Stored properties with observers. swiftc can crash on their replacement with the flags of a
 ///   thunk. Without those flags it accepts one for a @Published property that has no effect.
+///
+/// Some other replacements do not compile, although nothing here shows it. swiftc cannot tell some
+/// overloads apart, for example if their parameters have different classes as their type. The Go
+/// side leaves those members out after an error.
 ///
 /// Declarations nested in a body (local functions, local types) are not members: they are
 /// already part of the enclosing member's source, so bodies are never visited.
 final class MemberSourceExtractor: SyntaxVisitor {
   let helper: SourceTextHelper
 
-  private var candidates: [Candidate] = []
+  private(set) var memberSources: [MemberSource] = []
+  /// Byte ranges of body regions to exclude from skeleton hash.
+  private(set) var bodyRanges: [Range<String.Index>] = []
   /// Parser-derived access levels for type declarations (qualified name → access level string).
   /// Only populated from type declarations, not extensions.
   private(set) var typeAccessLevels: [String: String] = [:]
@@ -29,30 +35,14 @@ final class MemberSourceExtractor: SyntaxVisitor {
     let attributes: [String]
     let isNonisolated: Bool
     let requirements: String?
+    let nestedTypes: Set<String>
   }
 
   /// The code of a member or of one of its accessors.
   private struct Body {
     var accessor = ""
     let range: Range<String.Index>
-  }
-
-  /// A member that a thunk can replace if it has bodies and no twin.
-  private struct Candidate {
-    var member: MemberSource
-    let bodies: [Body]
-    let identity: Identity?
-  }
-
-  /// What swiftc looks at to find the declaration that a replacement is for, besides the name. It
-  /// ignores some of the constraints, and rejects the replacement if that leaves several
-  /// declarations, which are called twins here.
-  ///
-  /// Twins in other files are not found. Their replacement does not compile, so they are left out
-  /// after a build, but an app that has been built before is not used again.
-  private struct Identity {
-    let types: String
-    let ignoredConstraints: String
+    let rightBrace: TokenSyntax
   }
 
   /// Stack of enclosing type/extension declarations. The top element is the direct parent.
@@ -67,16 +57,16 @@ final class MemberSourceExtractor: SyntaxVisitor {
 
   private func pushContext(
     _ typeName: String,
-    attributes: AttributeListSyntax,
-    modifiers: DeclModifierListSyntax,
+    of node: some DeclGroupSyntax,
     whereClause: GenericWhereClauseSyntax? = nil
   ) {
     contextStack.append(
       Context(
         typeName: typeName,
-        attributes: Self.attributes(in: attributes) { $0 == "available" },
-        isNonisolated: modifiers.contains { $0.name.tokenKind == .keyword(.nonisolated) },
-        requirements: whereClause.map { Self.singleLine($0.requirements) }
+        attributes: Self.attributes(in: node.attributes) { $0 == "available" },
+        isNonisolated: node.modifiers.contains { $0.name.tokenKind == .keyword(.nonisolated) },
+        requirements: whereClause.map { Self.singleLine($0.requirements) },
+        nestedTypes: Self.nestedTypes(in: node)
       ))
   }
 
@@ -103,36 +93,58 @@ final class MemberSourceExtractor: SyntaxVisitor {
     contextStack.compactMap(\.requirements).joined(separator: ", ")
   }
 
+  private static func nestedTypes(in node: some DeclGroupSyntax) -> Set<String> {
+    Set(
+      node.memberBlock.members.compactMap { member in
+        guard
+          member.decl.isProtocol((any DeclGroupSyntax).self)
+            || member.decl.is(TypeAliasDeclSyntax.self)
+        else { return nil }
+        return member.decl.asProtocol((any NamedDeclSyntax).self)?.name.text
+      })
+  }
+
+  /// Whether `node` uses the name of a type that is only in scope because of where the current type
+  /// is declared. The thunk extends `Outer.Inner` at the top level, where `Inner` and the other
+  /// types in `Outer` are unknown, or are those of another module.
+  private func usesEnclosingScope(_ node: some SyntaxProtocol) -> Bool {
+    let names = contextStack.dropLast().reduce(into: Set()) { $0.formUnion($1.nestedTypes) }
+    return !names.isEmpty
+      && node.tokens(viewMode: .sourceAccurate).contains {
+        names.contains($0.text) && $0.previousToken(viewMode: .sourceAccurate)?.tokenKind != .period
+      }
+  }
+
   override func visit(_ node: StructDeclSyntax) -> SyntaxVisitorContinueKind {
-    pushContext(node.name.text, attributes: node.attributes, modifiers: node.modifiers)
+    pushContext(node.name.text, of: node)
     recordAccessLevel(from: node.modifiers)
     return .visitChildren
   }
   override func visitPost(_ node: StructDeclSyntax) { popContext() }
 
   override func visit(_ node: ClassDeclSyntax) -> SyntaxVisitorContinueKind {
-    pushContext(node.name.text, attributes: node.attributes, modifiers: node.modifiers)
+    pushContext(node.name.text, of: node)
     recordAccessLevel(from: node.modifiers)
     return .visitChildren
   }
   override func visitPost(_ node: ClassDeclSyntax) { popContext() }
 
   override func visit(_ node: EnumDeclSyntax) -> SyntaxVisitorContinueKind {
-    pushContext(node.name.text, attributes: node.attributes, modifiers: node.modifiers)
+    pushContext(node.name.text, of: node)
     recordAccessLevel(from: node.modifiers)
     return .visitChildren
   }
   override func visitPost(_ node: EnumDeclSyntax) { popContext() }
 
   override func visit(_ node: ActorDeclSyntax) -> SyntaxVisitorContinueKind {
-    pushContext(node.name.text, attributes: node.attributes, modifiers: node.modifiers)
+    pushContext(node.name.text, of: node)
     recordAccessLevel(from: node.modifiers)
     return .visitChildren
   }
   override func visitPost(_ node: ActorDeclSyntax) { popContext() }
 
   override func visit(_ node: ProtocolDeclSyntax) -> SyntaxVisitorContinueKind {
-    pushContext(node.name.text, attributes: node.attributes, modifiers: node.modifiers)
+    pushContext(node.name.text, of: node)
     recordAccessLevel(from: node.modifiers)
     return .visitChildren
   }
@@ -140,11 +152,7 @@ final class MemberSourceExtractor: SyntaxVisitor {
 
   override func visit(_ node: ExtensionDeclSyntax) -> SyntaxVisitorContinueKind {
     pushContext(
-      node.extendedType.trimmedDescription,
-      attributes: node.attributes,
-      modifiers: node.modifiers,
-      whereClause: node.genericWhereClause
-    )
+      node.extendedType.trimmedDescription, of: node, whereClause: node.genericWhereClause)
     return .visitChildren
   }
   override func visitPost(_ node: ExtensionDeclSyntax) { popContext() }
@@ -181,40 +189,6 @@ final class MemberSourceExtractor: SyntaxVisitor {
 
   // MARK: - Member Extraction
 
-  /// Returns the members that were found, and the ranges of the bodies to exclude from the
-  /// skeleton hash.
-  func extracted() -> (members: [MemberSource], bodyRanges: [Range<String.Index>]) {
-    func key(_ member: MemberSource, _ identity: Identity) -> [String] {
-      [
-        member.typeName, member.name, member.selector, String(member.isStatic), identity.types,
-      ]
-    }
-    var constraints: [[String]: Set<String>] = [:]
-    for candidate in candidates {
-      guard let identity = candidate.identity else { continue }
-      constraints[key(candidate.member, identity), default: []].insert(identity.ignoredConstraints)
-    }
-
-    var bodyRanges: [Range<String.Index>] = []
-    let members = candidates.map { candidate in
-      var member = candidate.member
-      let hasTwin =
-        candidate.identity.map { constraints[key(member, $0), default: []].count > 1 } ?? false
-      member.unreplaceable = candidate.bodies.isEmpty || hasTwin
-      guard !member.unreplaceable else { return member }
-      bodyRanges += candidate.bodies.map(\.range)
-      member.bodies = candidate.bodies.map { body in
-        .with {
-          $0.accessor = body.accessor
-          $0.line = Int32(helper.lineNumber(at: body.range.lowerBound))
-          $0.source = helper.extractLines(in: body.range)
-        }
-      }
-      return member
-    }
-    return (members, bodyRanges)
-  }
-
   override func visit(_ node: VariableDeclSyntax) -> SyntaxVisitorContinueKind {
     for binding in node.bindings {
       guard let accessorBlock = binding.accessorBlock, !Self.onlyObserves(accessorBlock) else {
@@ -222,13 +196,8 @@ final class MemberSourceExtractor: SyntaxVisitor {
       }
       let type = binding.typeAnnotation?.type
       record(
-        .property, name: binding.pattern.trimmedDescription, keyword: node.bindingSpecifier,
-        attributes: node.attributes, modifiers: node.modifiers, bodies: bodies(of: accessorBlock),
-        // The same property in extensions with different constraints has twins.
-        identity: Self.isOpaque(type)
-          ? nil
-          : Identity(
-            types: type?.trimmedDescription ?? "", ignoredConstraints: contextRequirements)
+        .property, name: binding.pattern.trimmedDescription, of: node,
+        keyword: node.bindingSpecifier, result: type, bodies: bodies(of: accessorBlock)
       ) {
         $0.typeExpr = type?.trimmedDescription ?? "some View"
       }
@@ -239,13 +208,13 @@ final class MemberSourceExtractor: SyntaxVisitor {
 
   override func visit(_ node: FunctionDeclSyntax) -> SyntaxVisitorContinueKind {
     var bodies: [Body] = []
-    if let body = node.body, Self.isIdentifier(node.name), !Self.hidesInheritedMethod(node) {
-      bodies = [Body(range: helper.innerBodyRange(of: body))]
+    if let body = node.body, Self.isIdentifier(node.name) {
+      bodies = [Body(range: helper.innerBodyRange(of: body), rightBrace: body.rightBrace)]
     }
     record(
-      .method, name: node.name.text, keyword: node.funcKeyword,
-      attributes: node.attributes, modifiers: node.modifiers, bodies: bodies,
-      identity: identity(of: node)
+      .method, name: node.name.text, of: node, keyword: node.funcKeyword,
+      result: node.signature.returnClause?.type, isGeneric: node.genericParameterClause != nil,
+      bodies: bodies
     ) {
       $0.signature = buildSignature(
         generics: node.genericParameterClause, parameters: node.signature.parameterClause,
@@ -267,10 +236,9 @@ final class MemberSourceExtractor: SyntaxVisitor {
       renamed.parameters[parameters.startIndex] = Self.relabeled(first)
     }
     record(
-      .subscript, name: node.subscriptKeyword.text, keyword: node.subscriptKeyword,
-      attributes: node.attributes, modifiers: node.modifiers,
-      bodies: parameters.isEmpty ? [] : node.accessorBlock.map(bodies(of:)) ?? [],
-      identity: nil  // swiftc tells all overloads apart
+      .subscript, name: node.subscriptKeyword.text, of: node, keyword: node.subscriptKeyword,
+      result: node.returnClause.type, isGeneric: node.genericParameterClause != nil,
+      bodies: parameters.isEmpty ? [] : node.accessorBlock.map(bodies(of:)) ?? []
     ) {
       $0.signature = buildSignature(
         generics: node.genericParameterClause, parameters: renamed, effects: nil,
@@ -287,28 +255,81 @@ final class MemberSourceExtractor: SyntaxVisitor {
   private func record(
     _ kind: MemberSourceKind,
     name: String,
+    of node: some WithAttributesSyntax & WithModifiersSyntax,
     keyword: TokenSyntax,
-    attributes: AttributeListSyntax,
-    modifiers: DeclModifierListSyntax,
+    result: TypeSyntax?,
+    isGeneric: Bool = false,
     bodies: [Body],
-    identity: Identity?,
     describe: (inout MemberSource) -> Void
   ) {
     var member = MemberSource()
     member.typeName = currentTypeName
     member.kind = kind
     member.name = name
-    member.isStatic = Self.isStatic(modifiers)
+    member.isStatic = Self.isStatic(node.modifiers)
     // The Index Store has the line of the name, which is practically always the same.
     member.line = Int32(helper.lineNumber(at: keyword.positionAfterSkippingLeadingTrivia))
-    member.modifiers = replacementModifiers(attributes: attributes, modifiers: modifiers)
+    member.modifiers = replacementModifiers(
+      attributes: node.attributes, modifiers: node.modifiers)
     member.contextAttributes = contextAttributes
     member.contextRequirements = contextRequirements
     describe(&member)
-    let isDynamic = Self.attributes(in: attributes, where: Self.nonDynamicAttributes.contains)
-      .isEmpty
-    candidates.append(
-      Candidate(member: member, bodies: isDynamic ? bodies : [], identity: identity))
+
+    let isDynamic =
+      Self.attributes(in: node.attributes, where: Self.nonDynamicAttributes.contains).isEmpty
+    let hasUsableResult = Self.canReplace(
+      result: result, of: kind, isGeneric: isGeneric,
+      isInstanceMember: !member.isStatic && !contextStack.isEmpty)
+    if isDynamic && !bodies.isEmpty && hasUsableResult && !usesEnclosingScope(node) {
+      bodyRanges += bodies.map(\.range)
+      member.bodies = bodies.map { body in
+        .with {
+          $0.accessor = body.accessor
+          $0.line = Int32(helper.lineNumber(at: body.range.lowerBound))
+          $0.source = helper.extractLines(in: body.range)
+          $0.endLine = Int32(
+            helper.lineNumber(at: body.rightBrace.positionAfterSkippingLeadingTrivia))
+        }
+      }
+    } else {
+      member.unreplaceable = true
+    }
+    memberSources.append(member)
+  }
+
+  /// Whether a replacement with this result type works. swiftc reports only some of the problems:
+  /// - It drops the replacement of a property or subscript with an opaque type inside of another one,
+  ///   such as `Group<some View>`. Only tuples and optionals of opaque types work.
+  /// - It does not find a generic subscript with an opaque type.
+  /// - Code outside of the thunk crashes if the type that `some` hides changes. swiftc prevents that
+  ///   for `some View` only, by using AnyView. The risk is accepted for properties and methods that
+  ///   are not generic: most of their callers are in the same file and so in the thunk, and it is
+  ///   worth a lot to hot-reload a toolbar. Other members are often there for other files.
+  private static func canReplace(
+    result: TypeSyntax?, of kind: MemberSourceKind, isGeneric: Bool, isInstanceMember: Bool
+  ) -> Bool {
+    guard let result, containsOpaqueType(result) else { return true }
+    if kind != .subscript && !isGeneric && isInstanceMember { return isOpaqueOutside(result) }
+    return !(kind == .subscript && isGeneric)
+      && ["some View", "some SwiftUI.View"].contains(singleLine(result))
+  }
+
+  private static func containsOpaqueType(_ type: TypeSyntax) -> Bool {
+    type.tokens(viewMode: .sourceAccurate).contains { $0.tokenKind == .keyword(.some) }
+  }
+
+  /// Whether all opaque types in `type` are `type` itself or in a tuple or optional.
+  private static func isOpaqueOutside(_ type: TypeSyntax) -> Bool {
+    if let tuple = type.as(TupleTypeSyntax.self) {
+      return tuple.elements.allSatisfy { isOpaqueOutside($0.type) }
+    }
+    if let optional = type.as(OptionalTypeSyntax.self) {
+      return isOpaqueOutside(optional.wrappedType)
+    }
+    if let type = type.as(SomeOrAnyTypeSyntax.self) {
+      return !containsOpaqueType(type.constraint)
+    }
+    return !containsOpaqueType(type)
   }
 
   private static func isStatic(_ modifiers: DeclModifierListSyntax) -> Bool {
@@ -318,7 +339,7 @@ final class MemberSourceExtractor: SyntaxVisitor {
   /// Returns nothing if the property or subscript has an accessor that a thunk cannot replace.
   private func bodies(of block: AccessorBlockSyntax) -> [Body] {
     guard case .accessors(let accessors) = block.accessors else {
-      return [Body(range: helper.innerBodyRange(of: block))]
+      return [Body(range: helper.innerBodyRange(of: block), rightBrace: block.rightBrace)]
     }
     var bodies: [Body] = []
     for accessor in accessors {
@@ -329,7 +350,8 @@ final class MemberSourceExtractor: SyntaxVisitor {
       bodies.append(
         Body(
           accessor: Self.singleLine(accessor.with(\.body, nil)),
-          range: helper.innerBodyRange(of: body)))
+          range: helper.innerBodyRange(of: body),
+          rightBrace: body.rightBrace))
     }
     return bodies
   }
@@ -345,40 +367,6 @@ final class MemberSourceExtractor: SyntaxVisitor {
   /// Whether the name is not that of an operator, which cannot be extended to a new name.
   private static func isIdentifier(_ name: TokenSyntax) -> Bool {
     name.text.first.map { $0.isLetter || $0 == "_" || $0 == "`" } ?? false
-  }
-
-  /// Whether the method may be an overload of an inherited one that swiftc cannot tell apart, like
-  /// `@nonobjc class func fetchRequest()` of Core Data.
-  private static func hidesInheritedMethod(_ node: FunctionDeclSyntax) -> Bool {
-    isStatic(node.modifiers)
-      && !attributes(in: node.attributes, where: { $0 == "nonobjc" }).isEmpty
-  }
-
-  /// Whether the type contains one that is hidden behind `some`. swiftc never mistakes it for that
-  /// of another declaration.
-  private static func isOpaque(_ type: TypeSyntax?) -> Bool {
-    type?.tokens(viewMode: .sourceAccurate).contains { $0.tokenKind == .keyword(.some) } ?? false
-  }
-
-  /// Overloads that only differ in the constraints of generic parameters are twins.
-  private func identity(of node: FunctionDeclSyntax) -> Identity? {
-    let signature = node.signature
-    guard !Self.isOpaque(signature.returnClause?.type) else { return nil }
-    let types =
-      signature.parameterClause.parameters.map { Syntax($0.type) }
-      + [signature.returnClause.map { Syntax($0.type) }].compactMap { $0 }
-    let eraser = ConstraintEraser(
-      genericParameters: node.genericParameterClause?.parameters.map(\.name.text) ?? [])
-    let others = [
-      signature.effectSpecifiers?.trimmedDescription ?? "", contextRequirements,
-      node.modifiers.contains { $0.name.tokenKind == .keyword(.mutating) } ? "mutating" : "",
-    ]
-    return Identity(
-      types: (types.map { eraser.rewrite($0).trimmedDescription } + others)
-        .joined(separator: ", "),
-      ignoredConstraints: types.map(\.trimmedDescription).joined(separator: ", ")
-        + (node.genericParameterClause?.trimmedDescription ?? "")
-        + (node.genericWhereClause?.trimmedDescription ?? ""))
   }
 
   // MARK: - Other Bodies
@@ -492,25 +480,5 @@ final class MemberSourceExtractor: SyntaxVisitor {
       effects?.trimmedDescription, result?.trimmedDescription, whereClause?.trimmedDescription,
     ]
     return ([head] + rest.compactMap { $0 }).joined(separator: " ")
-  }
-}
-
-/// Replaces generic parameters and `some` types by a placeholder, and their constraints with them.
-private final class ConstraintEraser: SyntaxRewriter {
-  private let genericParameters: Set<String>
-
-  init(genericParameters: [String]) {
-    self.genericParameters = Set(genericParameters)
-    super.init()
-  }
-
-  private let placeholder = TypeSyntax(IdentifierTypeSyntax(name: .identifier("_")))
-
-  override func visit(_ node: IdentifierTypeSyntax) -> TypeSyntax {
-    genericParameters.contains(node.name.text) ? placeholder : super.visit(node)
-  }
-
-  override func visit(_ node: SomeOrAnyTypeSyntax) -> TypeSyntax {
-    node.someOrAnySpecifier.tokenKind == .keyword(.some) ? placeholder : super.visit(node)
   }
 }

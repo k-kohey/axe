@@ -33,6 +33,9 @@ type watchState struct {
 
 	// built is the code that the running app was built from.
 	built *baseline
+	// unbuilt holds the clean paths of files for which built has code that the app lacks (see
+	// acceptUnbuiltCode).
+	unbuilt map[string]bool
 	// buildFailed is true when a build has failed since then. It can have replaced modules that
 	// thunks are compiled against.
 	buildFailed bool
@@ -86,6 +89,7 @@ func newWatchState(thunk *launchThunk, previewErr error, selector string, indexC
 // replaceApp records that an app that was built from code runs now.
 func (ws *watchState) replaceApp(code *baseline) {
 	ws.built = code
+	ws.unbuilt = make(map[string]bool)
 	ws.buildFailed = false
 	ws.shown = make(map[string][]byte)
 	if ws.previewFailed {
@@ -333,7 +337,8 @@ func (ws *watchState) plan(job thunkJob, target *previewTarget, code *baseline, 
 		}
 		p.changes[path] = content
 		if len(file.Types) > 0 && (replaced || ws.built.differsOnlyIn(nil, path, content) != nil) {
-			added = append(added, file)
+			// The ambiguous members have not changed since the build, or there would be an error.
+			added = append(added, file.Restrict(file.Positions()))
 		}
 	}
 
@@ -347,6 +352,16 @@ func (ws *watchState) plan(job thunkJob, target *previewTarget, code *baseline, 
 		}
 	}
 	return p
+}
+
+// unreplacedMembers returns the positions of the members of the file at path (see analysis.Member)
+// whose current code the app was built from. No thunk has replaced them, so the app shows that code.
+func (ws *watchState) unreplacedMembers(path string) map[int]bool {
+	path = filepath.Clean(path)
+	if _, replaced := ws.shown[path]; replaced || ws.unbuilt[path] {
+		return nil
+	}
+	return ws.built.sameMembers(path)
 }
 
 // findWrongModule returns an error if a module that target depends on was compiled from code with
@@ -422,6 +437,7 @@ func (ws *watchState) reloaded(p *reloadPlan) {
 func (ws *watchState) acceptUnbuiltCode(paths []string, code *baseline, flagsModule string) {
 	for _, path := range paths {
 		ws.built.set(path, code.content(path))
+		ws.unbuilt[path] = true
 		delete(ws.shown, path)
 	}
 

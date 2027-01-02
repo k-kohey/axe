@@ -223,7 +223,9 @@ func newMember(position int, m *pb.MemberSource) Member {
 		},
 	}
 	for _, b := range m.GetBodies() {
-		member.Bodies = append(member.Bodies, Body{Accessor: b.GetAccessor(), Line: int(b.GetLine()), Source: b.GetSource()})
+		member.Bodies = append(member.Bodies, Body{
+			Accessor: b.GetAccessor(), Line: int(b.GetLine()), EndLine: int(b.GetEndLine()), Source: b.GetSource(),
+		})
 	}
 	return member
 }

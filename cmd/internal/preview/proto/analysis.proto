@@ -57,6 +57,7 @@ message MemberBody {
   string accessor = 1;
   int32 line = 2;
   string source = 3;
+  int32 end_line = 4;  // of the closing brace
 }
 
 // A member of a type, or a function or variable at the top level of the file.

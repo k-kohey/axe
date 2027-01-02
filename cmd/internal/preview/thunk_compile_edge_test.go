@@ -516,39 +516,6 @@ struct FreeFuncNamesakeView: View {
 }
 `
 
-// swiftc ignores what tells these declarations apart, except for other, other(_:) and view.
-const fixtureLimitTwins = `import SwiftUI
-
-struct Twins<T> {
-    func describe<V: View>(_ value: V) -> Int { 1 }
-    func describe<V: StringProtocol>(_ value: V) -> Int { 2 }
-    func label(_ value: some View) -> Int { 1 }
-    func label(_ value: some StringProtocol) -> Int { 2 }
-    func other<V: View>(_ value: V) -> Int { 1 }
-    func other<V: StringProtocol>(_ value: V) -> String { "" }
-    func other<V: View>(_ value: V) -> some View { value }
-    func other<V: StringProtocol>(_ value: V) -> some View { Text(value) }
-}
-
-extension Twins where T == Int {
-    var count: Int { 1 }
-    static var size: Int { 1 }
-    var other: Int { 1 }
-    var view: some View { Text("a") }
-}
-
-extension Twins where T == String {
-    var count: Int { 2 }
-    static var size: Int { 2 }
-    var other: String { "" }
-    var view: some View { Color.red }
-}
-
-struct TwinsView: View {
-    var body: some View { Text("a") }
-}
-`
-
 // swiftc does not make these replaceable, or a thunk cannot name or contain them.
 const fixtureLimitDeclarations = `import SwiftUI
 
@@ -834,13 +801,6 @@ func TestThunks_Limitations(t *testing.T) {
 			sources:  map[string]string{"InitView.swift": fixtureLimitInit},
 			target:   "InitView.swift",
 			replaced: "InitView.body",
-		},
-		{
-			name:    "Twins",
-			sources: map[string]string{"TwinsView.swift": fixtureLimitTwins},
-			target:  "TwinsView.swift",
-			replaced: "Twins.other Twins.other Twins.other(_:) Twins.other(_:) Twins.other(_:) Twins.other(_:) " +
-				"Twins.view Twins.view TwinsView.body",
 		},
 		{
 			name:     "Declarations",

@@ -76,16 +76,16 @@ extension HogeView where Self: Sendable {
 			Members: []Member{
 				{
 					Position: 2, Line: 10, Kind: property, Name: "body", Selector: "body", Modifiers: "@available(iOS 19, *)", Signature: ": some View",
-					Bodies: []Body{{Line: 11, Source: "        Text(title)\n            .bold()"}}, Context: ExtensionContext{Attributes: available},
+					Bodies: []Body{{Line: 11, EndLine: 13, Source: "        Text(title)\n            .bold()"}}, Context: ExtensionContext{Attributes: available},
 				},
 				{
 					Position: 3, Line: 15, Kind: method, Name: "rename", Selector: "rename(_:to:)", Modifiers: "mutating",
 					Signature: "(\n        _ old: String,\n        to new: String\n    ) -> Bool",
-					Bodies:    []Body{{Line: 19, Source: "        true"}}, Context: ExtensionContext{Attributes: available},
+					Bodies:    []Body{{Line: 19, EndLine: 20, Source: "        true"}}, Context: ExtensionContext{Attributes: available},
 				},
 				{
 					Position: 4, Line: 24, Kind: method, Name: "old", Selector: "old()", Signature: "()",
-					Bodies: []Body{{Line: 24}}, Context: ExtensionContext{Requirements: "Self: Sendable"},
+					Bodies: []Body{{Line: 24, EndLine: 24}}, Context: ExtensionContext{Requirements: "Self: Sendable"},
 				},
 			},
 		}},

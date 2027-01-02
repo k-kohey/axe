@@ -253,12 +253,26 @@ func (s Snapshot) DiffersOnlyIn(positions map[int]bool, old Snapshot) bool {
 	if s.skeleton != old.skeleton || len(s.bodies) != len(old.bodies) {
 		return false
 	}
-	for i, bodies := range s.bodies {
-		if !positions[i] && !slices.Equal(bodies, old.bodies[i]) {
+	same := s.SameBodies(old)
+	for i := range s.bodies {
+		if !positions[i] && !same[i] {
 			return false
 		}
 	}
 	return true
+}
+
+// SameBodies returns the positions of the members (see Member.Position) that have the same code in
+// s and old. That is only known if they differ in nothing but bodies.
+func (s Snapshot) SameBodies(old Snapshot) map[int]bool {
+	same := make(map[int]bool)
+	if s.skeleton != old.skeleton || len(s.bodies) != len(old.bodies) {
+		return same
+	}
+	for i, bodies := range s.bodies {
+		same[i] = slices.Equal(bodies, old.bodies[i])
+	}
+	return same
 }
 
 // SourceImports extracts import statements from a Swift source file.

@@ -33,6 +33,7 @@ type Member struct {
 type Body struct {
 	Accessor string // what precedes the brace of an accessor, e.g. "set"; empty for that of the member
 	Line     int
+	EndLine  int // of the closing brace
 	Source   string
 }
 

@@ -127,62 +127,94 @@ func (j thunkJob) compile(ctx context.Context, files []analysis.FileThunkData) (
 	return dylibPath, nil
 }
 
-// maxExclusionRounds limits how often compileExcludingFailures retries. One round is not
+// maxExclusionRounds limits how often compileExcluding retries. One round is not
 // enough because swiftc only runs its later checks once all files type-check.
 const maxExclusionRounds = 3
 
-// compileExcludingFailures compiles like compile, but leaves out ambiguous members and those the
-// compiler rejects. It returns the files with the members that were kept.
+// compileExcluding compiles like compile, but leaves out members that the compiler rejects, if they
+// are among those that spare returns for their file. It returns what it has left out. Both are
+// Member.Position values by AbsPath.
 //
 // A thunk cannot express every valid declaration, and swiftc compiles all members together, so
-// without this a single one of them would take hot reload away from the whole preview. Only use
-// it when the app was built from the same source: otherwise the errors are more likely the
+// without this a single one of them would take hot reload away from the whole preview. Members are
+// only spare if the app has their current code: otherwise the errors are more likely the
 // user's, and should be reported instead.
+func (j thunkJob) compileExcluding(ctx context.Context, files []analysis.FileThunkData, spare func(path string) map[int]bool) (string, map[string]map[int]bool, error) {
+	excluded := make(map[string]map[int]bool)
+	kept := files
+	dylibPath, err := j.compile(ctx, kept)
+	for range maxExclusionRounds {
+		compileErr, ok := errors.AsType[*codegen.CompileError](err)
+		if !ok || j.strict || ctx.Err() != nil {
+			break
+		}
+		found := false
+		for path, failing := range compileErr.FailingMembers(kept, j.dirs.Thunk, j.counter) {
+			positions := spare(path)
+			maps.DeleteFunc(failing, func(p int, _ bool) bool { return !positions[p] })
+			if len(failing) == 0 {
+				continue
+			}
+			found = true
+			if excluded[path] == nil {
+				excluded[path] = make(map[int]bool)
+			}
+			maps.Copy(excluded[path], failing)
+		}
+		if !found {
+			break
+		}
+		slog.Debug("Thunk does not compile, excluding the failing members", "err", err)
+		kept = excludeMembers(files, excluded, j.sourceFile)
+		dylibPath, err = j.compile(ctx, kept)
+	}
+	return dylibPath, excluded, err
+}
+
+// compileExcludingFailures compiles like compile, but leaves out ambiguous members and those the
+// compiler rejects. It returns the files with the members that were kept. Only use it when the app
+// was built from the same source (see compileExcluding).
 func (j thunkJob) compileExcludingFailures(ctx context.Context, files []analysis.FileThunkData) (string, []analysis.FileThunkData, error) {
 	if j.strict {
 		dylibPath, err := j.compile(ctx, files)
 		return dylibPath, files, err
 	}
 
-	kept := excludeMembers(files, nil, j.sourceFile)
-	dylibPath, err := j.compile(ctx, kept)
+	unambiguous := excludeMembers(files, nil, j.sourceFile)
+	dylibPath, excluded, err := j.compileExcluding(ctx, unambiguous, allMembersOf(unambiguous))
 	if err == nil {
+		kept := excludeMembers(files, excluded, j.sourceFile)
 		reportExcluded(files, kept)
 		return dylibPath, kept, nil
 	}
-
-	firstErr := err
-	for range maxExclusionRounds {
-		var compileErr *codegen.CompileError
-		if ctx.Err() != nil || !errors.As(err, &compileErr) {
-			return "", nil, err
-		}
-		slog.Debug("Thunk does not compile, excluding the failing members", "err", err)
-		failing := compileErr.FailingMembers(kept, j.dirs.Thunk, j.counter)
-		if len(failing) == 0 {
-			break
-		}
-		kept = excludeMembers(kept, failing, j.sourceFile)
-		if dylibPath, err = j.compile(ctx, kept); err == nil {
-			reportExcluded(files, kept)
-			return dylibPath, kept, nil
-		}
+	if _, ok := errors.AsType[*codegen.CompileError](err); !ok || ctx.Err() != nil {
+		return "", nil, err
 	}
 
 	// The errors cannot be pinned on members. Replace nothing: the preview still shows, and
 	// edits outside of #Preview are picked up by rebuilding.
-	kept = nil
+	var kept []analysis.FileThunkData
 	for _, f := range files {
 		if f.AbsPath == j.sourceFile {
 			kept = append(kept, f.Restrict(nil))
 		}
 	}
-	if dylibPath, err = j.compile(ctx, kept); err != nil {
-		slog.Debug("Thunk does not compile without replacements either", "err", err)
-		return "", nil, firstErr
+	dylibPath, lastErr := j.compile(ctx, kept)
+	if lastErr != nil {
+		slog.Debug("Thunk does not compile without replacements either", "err", lastErr)
+		return "", nil, err
 	}
 	reportExcluded(files, kept)
 	return dylibPath, kept, nil
+}
+
+// allMembersOf returns a function for compileExcluding for when the app has the current code of files.
+func allMembersOf(files []analysis.FileThunkData) func(path string) map[int]bool {
+	positions := make(map[string]map[int]bool, len(files))
+	for _, f := range files {
+		positions[f.AbsPath] = f.Positions()
+	}
+	return func(path string) map[int]bool { return positions[path] }
 }
 
 // compileForNewApp compiles the thunk to launch an app with that has just been built from code. It

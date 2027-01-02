@@ -25,14 +25,13 @@ public struct SwiftAnalyzer {
     let previewExtractor = PreviewExtractor(helper: helper)
     previewExtractor.walk(tree)
 
-    let members = memberExtractor.extracted()
     let skeletonHash = computeSkeletonHash(
       source: source,
-      bodyRanges: members.bodyRanges + previewExtractor.bodyRanges
+      bodyRanges: memberExtractor.bodyRanges + previewExtractor.bodyRanges
     )
 
     return ParseResult.with {
-      $0.memberSources = members.members
+      $0.memberSources = memberExtractor.memberSources
       $0.imports = importCollector.imports
       $0.previews = previewExtractor.previews
       $0.skeletonHash = skeletonHash
