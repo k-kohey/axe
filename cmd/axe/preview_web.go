@@ -3,11 +3,9 @@ package main
 import "github.com/spf13/cobra"
 
 var (
-	webPort          int
-	webStrict        bool
-	webFresh         bool
-	webMaxThunkFiles int
-	webPreThunkDepth int
+	webPort   int
+	webStrict bool
+	webFresh  bool
 )
 
 var previewWebCmd = &cobra.Command{
@@ -31,15 +29,15 @@ var previewWebCmd = &cobra.Command{
 		if len(args) > 0 {
 			source = args[0]
 		}
-		return runWebLogic(source, webPort, webStrict, webFresh, webMaxThunkFiles, webPreThunkDepth)
+		return runWebLogic(source, webPort, webStrict, webFresh)
 	},
 }
 
 func init() {
 	previewWebCmd.Flags().IntVar(&webPort, "port", 0, "port of the page (0 = any free port)")
 	previewWebCmd.Flags().BoolVar(&webStrict, "strict", false, "fail instead of excluding code that cannot be hot-reloaded")
-	previewWebCmd.Flags().IntVar(&webMaxThunkFiles, "max-thunk-files", 32, "maximum number of tracked files for incremental thunk generation")
-	previewWebCmd.Flags().IntVar(&webPreThunkDepth, "pre-thunk-depth", 0, "dependency depth for initial thunk generation (0=target only, 1=direct deps)")
+	addAppFlags(previewWebCmd)
+	addDeviceFlag(previewWebCmd)
 	addFreshFlag(previewWebCmd, &webFresh, isCI())
 	previewCmd.AddCommand(previewWebCmd)
 }

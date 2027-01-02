@@ -209,6 +209,9 @@ func TestSimulatorDefault(t *testing.T) {
 	if got := decodeJSON[platform.ManagedSimulator](t, simulator(t, "default", "--json")); got.UDID != "B" || !got.IsDefault {
 		t.Errorf("get --json = %+v", got)
 	}
+	if got := decodeJSON[platform.ManagedSimulator](t, simulator(t, "default", "B", "--json")); got.UDID != "B" || !got.IsDefault {
+		t.Errorf("set --json = %+v", got)
+	}
 	if _, err := axe(t, "preview", "simulator", "default", "C"); err == nil {
 		t.Error("an unknown simulator can be the default")
 	}
@@ -231,7 +234,9 @@ func TestSimulatorDefault(t *testing.T) {
 		t.Errorf("get --json without the simulator = %v", got)
 	}
 
-	simulator(t, "default", "--clear")
+	if out := simulator(t, "default", "--clear", "--json"); strings.TrimSpace(out) != "null" {
+		t.Errorf("--clear --json = %q, want null", out)
+	}
 	if out := simulator(t, "default"); !strings.Contains(out, "No default") {
 		t.Errorf("get after --clear = %q", out)
 	}
@@ -248,6 +253,7 @@ func TestSimulatorCommandsReportErrors(t *testing.T) {
 		{"invalid runtime", []string{"add", "--device-type", phoneType, "--runtime", "iOS 18"}},
 		{"C not found", []string{"remove", "C"}},
 		{"accepts 1 arg", []string{"remove"}},
+		{"unknown command", []string{"list", "A"}},
 		{"accepts at most 1 arg", []string{"default", "A", "B"}},
 	} {
 		useSimulators(t, "A")

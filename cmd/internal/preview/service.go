@@ -365,7 +365,7 @@ func RunBuild(pc ProjectConfig) error {
 func runBuild(ctx context.Context, pc ProjectConfig, br BuildRunner) error {
 	if pc.UsesBuildInfo() {
 		// Nothing here would be built: the app comes from another build system.
-		return fmt.Errorf("preview build does not support --build-info / BUILD_INFO: %w", build.ErrRebuildUnsupported)
+		return fmt.Errorf("preview build does not support BUILD_INFO: %w", build.ErrRebuildUnsupported)
 	}
 
 	dirs, err := build.NewProjectDirs(pc.PrimaryPath())

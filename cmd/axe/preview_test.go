@@ -24,7 +24,7 @@ import (
 func TestProjectSettings(t *testing.T) {
 	t.Parallel()
 	full := map[string]string{
-		"PROJECT": "RC.xcodeproj", "SCHEME": "RC", "CONFIGURATION": "RCDebug", "DEVICE": "RC-UDID",
+		"PROJECT": "RC.xcodeproj", "SCHEME": "RC", "CONFIGURATION": "RCDebug",
 	}
 	tests := map[string]struct {
 		flags                              projectSettings
@@ -34,15 +34,15 @@ func TestProjectSettings(t *testing.T) {
 		wantErr                            string
 	}{
 		"only .axerc": {rc: full,
-			want: projectSettings{project: "RC.xcodeproj", scheme: "RC", configuration: "RCDebug", device: "RC-UDID"}},
+			want: projectSettings{project: "RC.xcodeproj", scheme: "RC", configuration: "RCDebug"}},
 		"workspace in .axerc": {rc: map[string]string{"WORKSPACE": "RC.xcworkspace", "SCHEME": "RC"},
 			want: projectSettings{workspace: "RC.xcworkspace", scheme: "RC"}},
 		"flags win": {rc: full, detectedProject: "Dir.xcodeproj",
-			flags: projectSettings{project: "Flag.xcodeproj", scheme: "Flag", configuration: "Release", device: "FLAG-UDID"},
-			want:  projectSettings{project: "Flag.xcodeproj", scheme: "Flag", configuration: "Release", device: "FLAG-UDID"}},
+			flags: projectSettings{project: "Flag.xcodeproj", scheme: "Flag", configuration: "Release"},
+			want:  projectSettings{project: "Flag.xcodeproj", scheme: "Flag", configuration: "Release"}},
 		"workspace flag wins over a project": {rc: full, detectedProject: "Dir.xcodeproj",
 			flags: projectSettings{workspace: "Flag.xcworkspace"},
-			want:  projectSettings{workspace: "Flag.xcworkspace", scheme: "RC", configuration: "RCDebug", device: "RC-UDID"}},
+			want:  projectSettings{workspace: "Flag.xcworkspace", scheme: "RC", configuration: "RCDebug"}},
 		"project in the directory wins over .axerc": {rc: map[string]string{"WORKSPACE": "RC.xcworkspace", "SCHEME": "RC"},
 			detectedProject: "Dir.xcodeproj", want: projectSettings{project: "Dir.xcodeproj", scheme: "RC"}},
 		"workspace in the directory wins over .axerc": {rc: map[string]string{"PROJECT": "RC.xcodeproj", "SCHEME": "RC"},
@@ -52,8 +52,15 @@ func TestProjectSettings(t *testing.T) {
 
 		"build info needs no project and no scheme": {flags: projectSettings{buildInfo: "flag.json"},
 			rc: map[string]string{"BUILD_INFO": "rc.json"}, want: projectSettings{buildInfo: "flag.json"}},
-		"build info in .axerc": {rc: map[string]string{"BUILD_INFO": "rc.json", "DEVICE": "RC-UDID"},
-			want: projectSettings{buildInfo: "rc.json", device: "RC-UDID"}},
+		"build info in .axerc": {rc: map[string]string{"BUILD_INFO": "rc.json"},
+			want: projectSettings{buildInfo: "rc.json"}},
+
+		"a flag for xcodebuild wins over build info in .axerc": {rc: map[string]string{"BUILD_INFO": "rc.json", "PROJECT": "RC.xcodeproj"},
+			flags: projectSettings{scheme: "Flag"}, want: projectSettings{project: "RC.xcodeproj", scheme: "Flag"}},
+		"build info and a project":       {flags: projectSettings{buildInfo: "flag.json", project: "Flag.xcodeproj"}, wantErr: "--build-info and --project"},
+		"build info and a workspace":     {flags: projectSettings{buildInfo: "flag.json", workspace: "Flag.xcworkspace"}, wantErr: "--build-info and --workspace"},
+		"build info and a scheme":        {flags: projectSettings{buildInfo: "flag.json", scheme: "Flag"}, wantErr: "--build-info and --scheme"},
+		"build info and a configuration": {flags: projectSettings{buildInfo: "flag.json", configuration: "Release"}, wantErr: "--build-info and --configuration"},
 
 		"both flags": {flags: projectSettings{project: "a", workspace: "b", scheme: "c"}, wantErr: "--project and --workspace"},
 		"both in .axerc": {rc: map[string]string{"PROJECT": "a", "WORKSPACE": "b", "SCHEME": "c"}, detectedProject: "Dir.xcodeproj",
@@ -74,18 +81,6 @@ func TestProjectSettings(t *testing.T) {
 				t.Errorf("settings = %+v, %v, want %+v", got, err, tt.want)
 			}
 		})
-	}
-}
-
-// A BUILD_INFO in .axerc wins over --project and --scheme, so axe shows the app of another build
-// without a word. The README says that flags take precedence: BUILD_INFO should then count as not
-// set. It is open whether --scheme alone is enough for that. Turn this around when it is fixed.
-func TestKnownBug_BuildInfoInRCWinsOverTheProjectFlag(t *testing.T) {
-	t.Parallel()
-	flags := projectSettings{project: "Flag.xcodeproj", scheme: "Flag"}
-	got, err := flags.withDefaults(map[string]string{"BUILD_INFO": "rc.json"}, nil)
-	if err != nil || got.buildInfo != "rc.json" {
-		t.Errorf("settings = %+v, %v", got, err)
 	}
 }
 
@@ -200,22 +195,28 @@ func TestPreviewFlagsReachTheBackend(t *testing.T) {
 			web: web.Options{Options: preview.Options{PC: pc, MaxThunkFiles: 32}, SourceFile: source, PreferredDevice: "RC-UDID"}}},
 		"web without a file": {"web --device UDID --fresh",
 			invocation{web: web.Options{Options: preview.Options{PC: pc, MaxThunkFiles: 32}, PreferredDevice: "UDID"}}},
-		"web with flags": {"web HogeView.swift --port 8123 --strict --max-thunk-files 5 --pre-thunk-depth 1 --fresh",
-			invocation{web: web.Options{Options: preview.Options{PC: pc, Strict: true, MaxThunkFiles: 5, PreThunkDepth: 1}, SourceFile: source, PreferredDevice: "RC-UDID", Port: 8123}}},
+		"web with flags": {"web HogeView.swift --port 8123 --strict --fresh",
+			invocation{web: web.Options{Options: preview.Options{PC: pc, Strict: true, MaxThunkFiles: 32}, SourceFile: source, PreferredDevice: "RC-UDID", Port: 8123}}},
 
 		// Screenshots are compared with each other, so a report starts afresh everywhere.
 		"report": {"report HogeView.swift FugaView.swift -o out", invocation{
 			report: report.ReportOptions{Files: []string{"HogeView.swift", "FugaView.swift"}, Output: "out", RenderDelay: 10 * time.Second,
 				Format: "png", PC: pc, Device: "RC-UDID"}}},
-		"report with flags": {"report --affected-by main --baseline old --output out --wait 2s --format json --concurrency 3 --reuse-build --fresh=false --device UDID",
+		"report with flags": {"report --affected-by main --baseline old --output out --wait 2s --format json --concurrency 3 --reuse-build --fresh=false",
 			invocation{reuse: true, report: report.ReportOptions{Files: []string{}, AffectedBy: "main", Baseline: "old", Output: "out",
-				RenderDelay: 2 * time.Second, Format: "json", Concurrency: 3, ReuseBuild: true, PC: pc, Device: "UDID"}}},
+				RenderDelay: 2 * time.Second, Format: "json", Concurrency: 3, ReuseBuild: true, PC: pc, Device: "RC-UDID"}}},
+		"report on one simulator": {"report HogeView.swift FugaView.swift -o out --device UDID", invocation{
+			report: report.ReportOptions{Files: []string{"HogeView.swift", "FugaView.swift"}, Output: "out", RenderDelay: 10 * time.Second,
+				Format: "png", PC: pc, Device: "UDID", Concurrency: 1}}},
 
 		"build": {"build", invocation{build: pc}},
 		"build with flags": {"build --project Fuga.xcodeproj --scheme Fuga --configuration Release", invocation{build: preview.ProjectConfig{
 			Project: filepath.Join(dir, "Fuga.xcodeproj"), Scheme: "Fuga", Configuration: "Release"}}},
-		"build info": {"build --build-info app.json", invocation{build: preview.ProjectConfig{
-			Project: pc.Project, Scheme: "Hoge", BuildInfoPath: filepath.Join(dir, "app.json"), Root: dir}}},
+		"build info": {"HogeView.swift --build-info app.json --fresh", invocation{run: preview.RunOptions{SourceFile: source, PreferredDevice: "RC-UDID",
+			Options: preview.Options{PC: preview.ProjectConfig{Project: pc.Project, Scheme: "Hoge", BuildInfoPath: filepath.Join(dir, "app.json"), Root: dir}}}}},
+		"flags before the command": {"--scheme Fuga --device UDID watch HogeView.swift --fresh", invocation{
+			run: preview.RunOptions{Options: preview.Options{PC: preview.ProjectConfig{Project: pc.Project, Scheme: "Fuga"}, MaxThunkFiles: 32},
+				SourceFile: source, PreferredDevice: "UDID", Watch: true, NoHeadless: true}}},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -326,7 +327,16 @@ func TestPreviewCommandsReject(t *testing.T) {
 		{"--pre-thunk-depth", []string{"watch", "HogeView.swift", "--pre-thunk-depth", "-1"}},
 		{"--max-thunk-files", []string{"serve", "--max-thunk-files", "-1"}},
 		{"--pre-thunk-depth", []string{"serve", "--pre-thunk-depth", "-1"}},
-		{"--max-thunk-files", []string{"web", "HogeView.swift", "--max-thunk-files", "-1"}},
+		{"unknown flag: --max-thunk-files", []string{"web", "HogeView.swift", "--max-thunk-files", "1"}},
+		{"unknown flag: --device", []string{"serve", "--device", "UDID"}}, // every AddStream command names one
+		{"unknown flag: --device", []string{"build", "--device", "UDID"}},
+		{"unknown flag: --build-info", []string{"build", "--build-info", "app.json"}},
+		{"unknown flag: --stored-values", []string{"build", "--stored-values", "config/values.json"}},
+		{"unknown flag: --scheme", []string{"simulator", "list", "--scheme", "Hoge"}},
+		{"unknown flag: --scheme", []string{"defaults", "list", "--scheme", "Hoge"}},
+		{"unknown flag: --scheme", []string{"keychain", "list", "--scheme", "Hoge"}},
+		{"unknown flag: --app", []string{"HogeView.swift", "--app", "Hoge"}},
+		{"--device and --concurrency 2", []string{"report", "HogeView.swift", "-o", "out", "--device", "UDID", "-j", "2"}},
 		{"--output is required", []string{"report", "HogeView.swift"}},
 		{"requires at least 1 arg", []string{"report", "-o", "out"}},
 		{"HogeView.swift", []string{"report", "HogeView.swift", "-o", "out", "--affected-by", "main"}},

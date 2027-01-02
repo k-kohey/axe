@@ -32,6 +32,11 @@ const (
 	storageRelaunchTimeout = 90 * time.Second
 )
 
+// addRunningPreviewFlag adds --device to a group of commands that act on a running preview.
+func addRunningPreviewFlag(cmd *cobra.Command) {
+	cmd.PersistentFlags().StringVar(&previewDevice, "device", "", "UDID of the simulator that shows the preview, if several previews are running")
+}
+
 // runningPreview returns the preview that a command acts on: the only one that is
 // running, or the one on the simulator of --device.
 func runningPreview(ctx context.Context, dir, device string) (remote.Preview, error) {
@@ -116,7 +121,7 @@ func relaunchApp(ctx context.Context, p remote.Preview) error {
 // changeApp changes something in the app of the running preview, says what it has done, and
 // restarts the app afterwards if relaunch is set.
 func changeApp(cmd *cobra.Command, relaunch bool, done string, change func(context.Context, storehook.App) error) error {
-	p, err := runningPreview(cmd.Context(), preview.RunningDir(), previewProject.device)
+	p, err := runningPreview(cmd.Context(), preview.RunningDir(), previewDevice)
 	if err != nil {
 		return err
 	}
@@ -138,7 +143,7 @@ func changeApp(cmd *cobra.Command, relaunch bool, done string, change func(conte
 
 // readApp reads something from the app of the running preview.
 func readApp(cmd *cobra.Command, read func(context.Context, storehook.App) error) error {
-	p, err := runningPreview(cmd.Context(), preview.RunningDir(), previewProject.device)
+	p, err := runningPreview(cmd.Context(), preview.RunningDir(), previewDevice)
 	if err != nil {
 		return err
 	}

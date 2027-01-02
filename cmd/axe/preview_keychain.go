@@ -170,6 +170,7 @@ func init() {
 	for _, c := range []*cobra.Command{previewKeychainSetCmd, previewKeychainDeleteCmd} {
 		c.Flags().BoolVar(&keychainRelaunch, "relaunch", true, "restart the app afterwards, so that the preview shows the change")
 	}
+	addRunningPreviewFlag(previewKeychainCmd)
 	previewKeychainCmd.AddCommand(previewKeychainListCmd, previewKeychainGetCmd, previewKeychainSetCmd, previewKeychainDeleteCmd)
 	previewCmd.AddCommand(previewKeychainCmd)
 }

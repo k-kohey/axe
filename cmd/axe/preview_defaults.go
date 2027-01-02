@@ -148,6 +148,7 @@ func init() {
 	for _, c := range []*cobra.Command{previewDefaultsSetCmd, previewDefaultsDeleteCmd} {
 		c.Flags().BoolVar(&defaultsRelaunch, "relaunch", false, "restart the app afterwards, for views that read the value only once")
 	}
+	addRunningPreviewFlag(previewDefaultsCmd)
 	previewDefaultsCmd.AddCommand(previewDefaultsListCmd, previewDefaultsGetCmd, previewDefaultsSetCmd, previewDefaultsDeleteCmd)
 	previewCmd.AddCommand(previewDefaultsCmd)
 }

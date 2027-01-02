@@ -10,7 +10,6 @@ import (
 
 var version = "dev"
 
-var appName string
 var verbose bool
 
 var rootCmd = &cobra.Command{
@@ -35,7 +34,6 @@ func init() {
 	analysis.Version = version
 
 	cobra.OnInitialize(initConfig)
-	rootCmd.PersistentFlags().StringVar(&appName, "app", "", "target app process name (overrides .axerc)")
 	rootCmd.PersistentFlags().BoolVarP(&verbose, "verbose", "v", false, "verbose output")
 }
 

@@ -265,8 +265,6 @@ To open it in the preview panel of the Claude desktop app, add this to `.claude/
 |---|---|
 | `--port` | Port of the page (default `0`: any free port) |
 | `--strict` | Fail instead of excluding code that cannot be hot-reloaded |
-| `--max-thunk-files` | Maximum number of tracked files for incremental thunk generation (default `32`, `0` = unlimited) |
-| `--pre-thunk-depth` | Dependency depth for initial thunk generation (`0` = target only, `1` = direct deps; default `0`) |
 | `--fresh` | Boot the simulator and install the app even if a previous run left them ready, and shut the simulator down on exit (default in CI, see [Simulator Management](#simulator-management)) |
 
 #### `axe preview serve`
@@ -286,18 +284,18 @@ Run as a multi-stream IDE backend. Streams are managed via JSON Lines commands o
 
 #### Common Flags
 
-These flags are shared by all `preview` subcommands:
+Oneshot mode, `watch`, `web`, `serve` and `report` share these flags, except for what the last column says. Other commands only accept what they use.
 
-| Flag | Description |
-|---|---|
-| `--project` | Path to `.xcodeproj` |
-| `--workspace` | Path to `.xcworkspace` (mutually exclusive with `--project`) |
-| `--scheme` | Xcode scheme to build (required) |
-| `--device` | Simulator UDID to use (searches axe set first, then standard Xcode set). `web` uses a simulator of the same kind. `serve` ignores it: each `AddStream` command names a device type and a runtime |
-| `--configuration` | Build configuration (e.g. `Debug`) |
-| `--build-info` | BuildInfo JSON of an app built by another build system; skips `xcodebuild` (see [Other Build Systems](#other-build-systems-buildinfo)) |
-| `--network-rules` | JSON file with rules that stub, fail or proxy the app's requests (see [Network Rules](#network-rules)) |
-| `--stored-values` | JSON file with UserDefaults and keychain items that the app starts with, such as a login session (see [UserDefaults and Keychain](#userdefaults-and-keychain)) |
+| Flag | Description | Commands |
+|---|---|---|
+| `--project` | Path to `.xcodeproj` | also `build` |
+| `--workspace` | Path to `.xcworkspace` (mutually exclusive with `--project`) | also `build` |
+| `--scheme` | Xcode scheme to build (required) | also `build` |
+| `--configuration` | Build configuration (e.g. `Debug`) | also `build` |
+| `--build-info` | BuildInfo JSON of an app built by another build system, instead of the four flags above (see [Other Build Systems](#other-build-systems-buildinfo)) | |
+| `--network-rules` | JSON file with rules that stub, fail or proxy the app's requests (see [Network Rules](#network-rules)) | |
+| `--stored-values` | JSON file with UserDefaults and keychain items that the app starts with, such as a login session (see [UserDefaults and Keychain](#userdefaults-and-keychain)) | |
+| `--device` | Simulator UDID to use (searches axe set first, then standard Xcode set). `web` uses a simulator of the same kind. `defaults` and `keychain` use it to choose a running preview | also `defaults` and `keychain`, but not `serve`, whose `AddStream` commands name the device |
 
 When a flag is not specified, axe uses the value in [`.axerc`](#configuration-axerc). For the project, a single `.xcworkspace` or `.xcodeproj` in the current directory comes before `.axerc`.
 
@@ -349,13 +347,13 @@ A simulator that does not answer for 10 minutes is not used again. If the report
 | `-o`, `--output` | Output path. Required. For `--format png`: directory or file. For the other formats: directory only |
 | `--format` | Output format: `png` (default), `md`, `html` or `json` |
 | `--wait` | Rendering delay before capture (default `10s`) |
-| `-j`, `--concurrency` | Maximum number of simulators that capture files in parallel (default `0` = up to 4). `--device` is ignored unless this is `1` or there is only one file |
+| `-j`, `--concurrency` | Maximum number of simulators that capture files in parallel (default `0` = up to 4, or `1` with `--device`). Several simulators do not use `DEVICE` in `.axerc` |
 | `--reuse-build` | Skip xcodebuild and reuse previous build artifacts. Apart from the `#Preview` block itself, later changes to the source are not shown |
 | `--affected-by` | Capture the previews affected by changes since a Git revision, instead of file arguments |
 | `--baseline` | Directory of an earlier JSON report. Lists only new or visually changed previews (`--format json` only) |
 | `--fresh` | On by default: boots the simulator and installs the app again. What earlier runs of the app stored, such as UserDefaults, stays. `--fresh=false` starts sooner by reusing a running simulator (see [Simulator Management](#simulator-management)) |
 
-Project flags (`--project`, `--scheme`, etc.) are shared with the parent `preview` command.
+See [Common Flags](#common-flags) for `--project`, `--scheme`, `--device` and others.
 
 #### Simulator Management
 
@@ -435,8 +433,9 @@ axe view -i
 
 | Flag | Description |
 |---|---|
-| `--depth` | Maximum tree depth to display |
-| `--frontmost` | Show only the frontmost view controller's subtree |
+| `--app` | Target app process name (overrides `APP_NAME` in `.axerc`) |
+| `--depth` | Maximum tree depth to display (tree mode only) |
+| `--frontmost` | Show only the frontmost view controller's subtree (tree mode only) |
 | `--swiftui` | SwiftUI tree mode: `none`, `compact`, `full` (detail mode only) |
 | `-i`, `--interactive` | Interactive TUI navigation |
 | `--simulator` | Target simulator by UDID or name, as `axe ps` lists it |
@@ -445,7 +444,6 @@ axe view -i
 
 | Flag | Description |
 |---|---|
-| `--app` | Target app process name (overrides `.axerc`) |
 | `-v`, `--verbose` | Verbose output |
 
 ## GitHub Actions
@@ -559,7 +557,7 @@ STORED_VALUES=signed-in.json
 APP_NAME=MyApp
 ```
 
-`APP_NAME` is the app that `axe view` inspects. `BUILD_INFO` replaces the project and the scheme (see [Other Build Systems](#other-build-systems-buildinfo)). `NETWORK_RULES` (see [Network Rules](#network-rules)) and `STORED_VALUES` (see [UserDefaults and Keychain](#userdefaults-and-keychain)) are optional and relative to the directory you run axe in.
+`APP_NAME` is the app that `axe view` inspects. `BUILD_INFO` replaces the project and the scheme, unless you pass `--project`, `--workspace`, `--scheme` or `--configuration` (see [Other Build Systems](#other-build-systems-buildinfo)). `NETWORK_RULES` (see [Network Rules](#network-rules)) and `STORED_VALUES` (see [UserDefaults and Keychain](#userdefaults-and-keychain)) are optional and relative to the directory you run axe in.
 
 ## Network Rules
 

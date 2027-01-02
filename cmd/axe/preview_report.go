@@ -50,9 +50,18 @@ var previewReportCmd = &cobra.Command{
 		return cobra.NoArgs(cmd, args)
 	},
 	RunE: func(cmd *cobra.Command, args []string) error {
-		pc, device, err := resolveProjectConfig()
+		pc, err := resolveProjectConfig()
 		if err != nil {
 			return err
+		}
+		// Several simulators cannot all be the one of --device. DEVICE in .axerc is only a default,
+		// which a report on several simulators does without.
+		concurrency := reportConcurrency
+		if previewDevice != "" {
+			if concurrency > 1 {
+				return fmt.Errorf("--device and --concurrency %d are mutually exclusive: --device names one simulator", concurrency)
+			}
+			concurrency = 1
 		}
 
 		if reportOutput == "" {
@@ -75,8 +84,8 @@ var previewReportCmd = &cobra.Command{
 			RenderDelay:  reportWait,
 			Format:       reportFormat,
 			PC:           pc,
-			Device:       device,
-			Concurrency:  reportConcurrency,
+			Device:       resolveDevice(),
+			Concurrency:  concurrency,
 			ReuseBuild:   reportReuseBuild,
 			NetworkRules: data.networkRules,
 			StoredValues: data.storedValues,
@@ -90,12 +99,14 @@ func init() {
 	previewReportCmd.Flags().DurationVar(&reportWait, "wait", 10*time.Second, "rendering delay before screenshot capture")
 	previewReportCmd.Flags().StringVar(&reportFormat, "format", "png", "output format: png, md, html, or json")
 	previewReportCmd.Flags().IntVarP(&reportConcurrency, "concurrency", "j", 0,
-		"max parallel simulators (0 = auto)")
+		"max parallel simulators (0 = auto, which is 1 with --device)")
 	previewReportCmd.Flags().BoolVar(&reportReuseBuild, "reuse-build", false,
 		"skip xcodebuild and reuse artifacts from a previous build (later source changes are not shown)")
 	previewReportCmd.Flags().StringVar(&reportAffected, "affected-by", "", "capture previews affected by changes since a Git revision (instead of file arguments)")
 	previewReportCmd.Flags().StringVar(&reportBaseline, "baseline", "", "compare against a JSON report directory; list only changed or new previews (json only)")
 	// Screenshots are compared with each other, so they start from the same state as far as possible.
 	addFreshFlag(previewReportCmd, &reportFresh, true)
+	addAppFlags(previewReportCmd)
+	addDeviceFlag(previewReportCmd)
 	previewCmd.AddCommand(previewReportCmd)
 }
