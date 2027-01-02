@@ -18,17 +18,19 @@ import (
 )
 
 // inputSource turns yellow when a tap on its upper half has given the field the focus, and green when the
-// user then types 日本.
+// user then types 日本. A drag over the upper half adds blue.
 const inputSource = `import SwiftUI
 
 struct HogeView: View {
     @State private var text = ""
+    @State private var isDragged = false
     @FocusState private var isFocused: Bool
 
     var body: some View {
         VStack(spacing: 0) {
-            Color(red: text == "日本" ? 0 : 1, green: isFocused ? 1 : 0, blue: 0)
+            Color(red: text == "日本" ? 0 : 1, green: isFocused ? 1 : 0, blue: isDragged ? 1 : 0)
                 .onTapGesture { isFocused = true }
+                .gesture(DragGesture(minimumDistance: 50).onEnded { isDragged = $0.translation.height > 100 })
             TextField("", text: $text)
                 .focused($isFocused)
                 .frame(maxHeight: .infinity)
@@ -67,6 +69,10 @@ func TestWebShowsThePreview(t *testing.T) {
 	w.waitFor(t, "the tap", stepTimeout, showsAbove(yellow))
 	w.send(t, `{"text":{"value":"日本"}}`)
 	w.waitFor(t, "the text", stepTimeout, showsAbove(green))
+	w.send(t, `{"text":{"value":"\b\b"}}`)
+	w.waitFor(t, "the delete key", stepTimeout, showsAbove(yellow))
+	w.send(t, `{"touchDown":{"x":0.5,"y":0.1}}`, `{"touchMove":{"x":0.5,"y":0.2}}`, `{"touchMove":{"x":0.5,"y":0.3}}`, `{"touchUp":{"x":0.5,"y":0.4}}`)
+	w.waitFor(t, "the drag", stepTimeout, showsAbove(color{1, 1, 1}))
 }
 
 func shows(want screen) func(webEvent) bool {

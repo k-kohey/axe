@@ -19,9 +19,7 @@ var previewServeCmd = &cobra.Command{
 	and events (Frame/StreamStarted/StreamStopped/StreamStatus) are emitted on stdout.
 	AddStream names the device, so there is no --device.
 
-	This mode is used by the VS Code / Cursor extension for real-time preview.
-
-	Requires idb_companion (install via: brew install facebook/fb/idb-companion).`,
+	This mode is used by the VS Code / Cursor extension for real-time preview.`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		return runServeLogic(serveStrict, serveFresh, serveMaxThunkFiles, servePreThunkDepth)

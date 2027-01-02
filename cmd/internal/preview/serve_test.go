@@ -21,10 +21,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/k-kohey/axe/internal/idb"
 	"github.com/k-kohey/axe/internal/platform"
 	"github.com/k-kohey/axe/internal/preview/codegen"
 	"github.com/k-kohey/axe/internal/preview/watch"
+	"github.com/k-kohey/axe/internal/simdevice"
 	"github.com/k-kohey/axe/internal/simruntime"
 )
 
@@ -601,9 +601,9 @@ func TestServe_Failures(t *testing.T) {
 		},
 		"error of the simulator": {
 			run: started(func(f *serveFixture) {
-				f.runtime.events <- simruntime.Event{Error: &simruntime.ErrorEvent{Message: "idb died"}}
+				f.runtime.events <- simruntime.Event{Error: &simruntime.ErrorEvent{Message: "simulator died"}}
 			}),
-			want: [3]string{"runtime_error", "idb died", ""}, stopped: []string{"session-1"},
+			want: [3]string{"runtime_error", "simulator died", ""}, stopped: []string{"session-1"},
 		},
 		"stop of the simulator": {
 			run: started(func(f *serveFixture) {
@@ -634,7 +634,7 @@ func TestServe_Failures(t *testing.T) {
 	}
 }
 
-// Otherwise idb_companion would keep running, and so would the app on a simulator of Xcode.
+// Otherwise the simulator helper would keep running, and so would the app on a simulator of Xcode.
 func TestServe_EndsAfterAStreamThatHasFailed(t *testing.T) {
 	t.Parallel()
 	stopping, goOn := make(chan struct{}), make(chan struct{})
@@ -960,7 +960,7 @@ func TestServe_Text(t *testing.T) {
 	waitForCondition(t, time.Minute, func() bool { return slices.Contains(keys(), simruntime.InputEvent{Text: "b"}) })
 
 	f.runtime.mu.Lock()
-	f.runtime.inputErr = fmt.Errorf("%w: cannot type", idb.ErrNoKey)
+	f.runtime.inputErr = fmt.Errorf("%w: cannot type", simdevice.ErrNoKey)
 	f.runtime.mu.Unlock()
 	f.send("a", `"input":{"text":{"value":"語"}}`)
 	status := f.wait("the error", func(e parsedEvent) bool { return e.InputStatus != nil })

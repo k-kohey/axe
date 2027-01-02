@@ -4,19 +4,14 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"net"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"testing"
 	"time"
-
-	pb "github.com/k-kohey/axe/internal/idb/idbproto"
-	"google.golang.org/grpc"
 )
 
 // The other tests replace the programs of the Mac. These here start processes, with scripts in
@@ -61,41 +56,7 @@ func pidIn(t *testing.T, file string) (pid int) {
 
 func hasEnded(pid int) bool { return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) }
 
-type companionServer struct {
-	pb.UnimplementedCompanionServiceServer
-	mu      sync.Mutex
-	touches []string
-}
-
-func (*companionServer) Describe(context.Context, *pb.TargetDescriptionRequest) (*pb.TargetDescriptionResponse, error) {
-	return &pb.TargetDescriptionResponse{TargetDescription: &pb.TargetDescription{
-		ScreenDimensions: &pb.ScreenDimensions{WidthPoints: 390, HeightPoints: 844},
-	}}, nil
-}
-
-func (s *companionServer) Hid(stream grpc.ClientStreamingServer[pb.HIDEvent, pb.HIDResponse]) error {
-	for {
-		event, err := stream.Recv()
-		if err != nil {
-			return stream.SendAndClose(&pb.HIDResponse{})
-		}
-		s.mu.Lock()
-		s.touches = append(s.touches, event.GetPress().GetDirection().String())
-		s.mu.Unlock()
-	}
-}
-
 func TestMacTools_Session(t *testing.T) {
-	listener, err := net.Listen("tcp", "localhost:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	server, companion := grpc.NewServer(), &companionServer{}
-	pb.RegisterCompanionServiceServer(server, companion)
-	go func() { _ = server.Serve(listener) }()
-	t.Cleanup(server.Stop)
-	_, port, _ := net.SplitHostPort(listener.Addr().String())
-
 	dir := scripts(t, map[string]string{
 		"xcrun": `printf '%s|' "$@" >> log; echo >> log
 echo a warning >&2
@@ -103,15 +64,15 @@ case "$4" in
 launch) echo "` + testBundleID + `: 4711"; echo "$SIMCTL_CHILD_HOGE $HOME" > env ;;
 get_app_container) echo no such app >&2; exit 2 ;;
 esac`,
-		"idb_companion": `printf '%s|' "$@" >> log; echo >> log
-case "$1" in
---boot) echo '{"state":"Booted"}' ;;
---udid) echo $$ > pid; echo '{"grpc_port":` + port + `}'; exec sleep 60 ;;
-esac`,
 	})
 	set := t.TempDir()
 	mac := &fakeMac{t: t, setPath: set, simulators: map[string]*fakeSimulator{testUDID: {}, otherUDID: {}}}
-	m, err := New(t.Context(), WithDeviceSetPath(set), func(m *RuntimeManager) { m.simctl = mac })
+	m, err := New(t.Context(), WithDeviceSetPath(set), func(m *RuntimeManager) {
+		m.simctl = mac
+		m.tools.connect = func(_ context.Context, udid, _ string) (device, error) { // package simdevice has tests of the real one
+			return newFakeDevice(udid), nil
+		}
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,44 +82,25 @@ esac`,
 	if err != nil || pid != 4711 {
 		t.Errorf("LaunchApp() = %d, %v", pid, err)
 	}
-
-	for _, input := range []InputEvent{{TouchDown: &Point{}}, {TouchMove: &Point{}}, {TouchUp: &Point{}}} {
-		ctx, cancel := context.WithCancel(t.Context()) // as for the requests to a server
-		if err := m.SendInput(ctx, id, input); err != nil {
-			t.Error(err)
-		}
-		cancel()
-	}
-	companion.mu.Lock()
-	if want := []string{"DOWN", "DOWN", "UP"}; !slices.Equal(companion.touches, want) {
-		t.Errorf("touches = %v, want %v", companion.touches, want)
-	}
-	companion.mu.Unlock()
-
-	idb := pidIn(t, filepath.Join(dir, "pid"))
-	if hasEnded(idb) {
-		t.Error("idb_companion has ended during the session")
-	}
 	if err := m.StopSession(t.Context(), id); err != nil {
 		t.Fatal(err)
-	}
-	if !hasEnded(idb) {
-		t.Error("idb_companion still runs after the session")
 	}
 
 	log, err := os.ReadFile(filepath.Join(dir, "log"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	simctl := "simctl|--set|" + set + "|"
-	want := []string{
-		"--boot|" + testUDID + "|--device-set-path|" + set + "|",
-		"--udid|" + testUDID + "|--grpc-port|0|--terminate-offline|1|--device-set-path|" + set + "|",
-		simctl + "get_app_container|" + testUDID + "|" + testBundleID + "|app|",
-		simctl + "install|" + testUDID + "|" + app + "|",
-		simctl + "launch|--terminate-running-process|" + testUDID + "|" + testBundleID + "|",
-		simctl + "launch|--terminate-running-process|" + testUDID + "|" + testBundleID + "|-a|",
-		simctl + "terminate|" + testUDID + "|" + testBundleID + "|",
+	var want []string
+	for _, line := range []string{
+		"boot|" + testUDID,
+		"bootstatus|" + testUDID,
+		"get_app_container|" + testUDID + "|" + testBundleID + "|app",
+		"install|" + testUDID + "|" + app,
+		"launch|--terminate-running-process|" + testUDID + "|" + testBundleID,
+		"launch|--terminate-running-process|" + testUDID + "|" + testBundleID + "|-a",
+		"terminate|" + testUDID + "|" + testBundleID,
+	} {
+		want = append(want, "simctl|--set|"+set+"|"+line+"|")
 	}
 	if got := strings.Split(strings.TrimSpace(string(log)), "\n"); !slices.Equal(got, want) {
 		t.Errorf("command lines:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))

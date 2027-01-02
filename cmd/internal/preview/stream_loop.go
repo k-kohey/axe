@@ -147,7 +147,7 @@ func (p *livePreview) runEventLoop(ctx context.Context, cfg *eventLoopConfig) er
 				continue
 			}
 			if cfg.onFatal != nil {
-				cfg.onFatal("runtime_error", fmt.Sprintf("idb_companion error: %v", err))
+				cfg.onFatal("runtime_error", err.Error())
 			}
 			return fmt.Errorf("the simulator stopped: %w", err)
 		}

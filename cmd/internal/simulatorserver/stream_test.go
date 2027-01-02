@@ -31,9 +31,9 @@ var eventCases = []struct {
 		}},
 	},
 	{
-		simruntime.Event{SessionID: "session-1", Time: time.Unix(11, 0), Error: &simruntime.ErrorEvent{Message: "idb ended\n"}},
+		simruntime.Event{SessionID: "session-1", Time: time.Unix(11, 0), Error: &simruntime.ErrorEvent{Message: "simulator ended\n"}},
 		&simulatorv1.Event{SessionId: "session-1", TimestampUnixMs: 11000, Payload: &simulatorv1.Event_Error{
-			Error: &simulatorv1.ErrorEvent{Message: "idb ended\n"},
+			Error: &simulatorv1.ErrorEvent{Message: "simulator ended\n"},
 		}},
 	},
 	{

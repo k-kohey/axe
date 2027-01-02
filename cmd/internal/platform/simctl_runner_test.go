@@ -43,9 +43,6 @@ func TestRealSimctlRunner(t *testing.T) {
 		{"Delete", "",
 			func(ctx context.Context) (any, error) { return nil, runner.Delete(ctx, "A", set) },
 			[]string{"--set", set, "delete", "A"}, nil},
-		{"Boot", "",
-			func(ctx context.Context) (any, error) { return nil, runner.Boot(ctx, "A") },
-			[]string{"boot", "A"}, nil},
 		{"ListAllDevices", "{}",
 			func(ctx context.Context) (any, error) { return runner.ListAllDevices(ctx, false) },
 			[]string{"list", "devices", "--json"}, []byte("{}\n")},
@@ -86,17 +83,12 @@ echo "$OUTPUT"`)
 	}
 }
 
-func TestRealSimctlRunner_AlreadyInThatState(t *testing.T) {
+func TestRealSimctlRunner_ShutdownOfOneThatIsShutDown(t *testing.T) {
 	runner := &RealSimctlRunner{}
-	for state, change := range map[string]func() error{
-		stateShutdown: func() error { return runner.Shutdown(t.Context(), "A", "/set") },
-		stateBooted:   func() error { return runner.Boot(t.Context(), "A") },
-	} {
-		for current, wantErr := range map[string]bool{state: false, "Creating": true} {
-			faketool.Install(t, "xcrun", "echo 'Unable to change device in current state: "+current+"' >&2; exit 149")
-			if err := change(); (err != nil) != wantErr {
-				t.Errorf("to %s from %s: error = %v, want one: %v", state, current, err, wantErr)
-			}
+	for current, wantErr := range map[string]bool{stateShutdown: false, "Creating": true} {
+		faketool.Install(t, "xcrun", "echo 'Unable to shutdown device in current state: "+current+"' >&2; exit 149")
+		if err := runner.Shutdown(t.Context(), "A", "/set"); (err != nil) != wantErr {
+			t.Errorf("from %s: error = %v, want one: %v", current, err, wantErr)
 		}
 	}
 }

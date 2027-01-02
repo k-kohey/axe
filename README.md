@@ -103,6 +103,8 @@ Processing images is generally slower than processing text. The `axe view` comma
 - Xcode (command-line tools), in a [supported version](#supported-versions)
 - [`idb_companion`](https://github.com/facebook/idb) — for headless simulator management
 
+On first use, axe compiles a small helper program, which shows the screen of the simulator and passes touches and keys on to it. It stays in `~/Library/Caches/axe`.
+
 ### Supported Versions
 
 | | Supported major versions | As of December 2026 |

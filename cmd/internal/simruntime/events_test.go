@@ -61,14 +61,14 @@ func TestSubscribeEvents(t *testing.T) {
 		if _, err := m.StartOver(t.Context(), id); err != nil {
 			t.Fatal(err)
 		}
-		expect("restart of the simulator", events, "booting", "starting_idb")
+		expect("restart of the simulator", events, "booting", "connecting")
 		if _, err := m.LaunchApp(t.Context(), id, testBundleID, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		expect("launch", events, "launching", "running")
 
 		leave()
-		expect("a reader that leaves", left, "installing", "booting", "starting_idb", "launching", "running", "end")
+		expect("a reader that leaves", left, "installing", "booting", "connecting", "launching", "running", "end")
 		for range 20 { // more than wait for the slow reader, which must not block the others
 			if _, err := m.LaunchApp(t.Context(), id, testBundleID, nil, nil); err != nil {
 				t.Fatal(err)
@@ -90,8 +90,8 @@ func TestSubscribeEvents(t *testing.T) {
 func TestSubscribeEvents_SimulatorGoesAway(t *testing.T) {
 	t.Parallel()
 	for want, reason := range map[string]error{
-		"error: idb_companion ended, probably together with the simulator": nil,
-		"error: signal: killed": errors.New("signal: killed"),
+		"error: the connection to the simulator has ended": nil,
+		"error: signal: killed":                            errors.New("signal: killed"),
 	} {
 		withFakeMac(t, func(t *testing.T, mac *fakeMac) {
 			m := mac.manager(true)
@@ -101,7 +101,7 @@ func TestSubscribeEvents_SimulatorGoesAway(t *testing.T) {
 				t.Fatal(err)
 			}
 			mac.calls()
-			mac.client().companion.end(reason)
+			mac.device().end(reason)
 			if got := describe(events); !slices.Equal(got, []string{want}) {
 				t.Errorf("events = %q, want %q", got, want)
 			}

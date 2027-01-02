@@ -1,10 +1,13 @@
 package main
 
 import (
+	"context"
+
 	"github.com/k-kohey/axe/internal/platform"
 	"github.com/k-kohey/axe/internal/preview"
 	"github.com/k-kohey/axe/internal/preview/report"
 	"github.com/k-kohey/axe/internal/preview/web"
+	"github.com/k-kohey/axe/internal/simdevice"
 	"github.com/k-kohey/axe/internal/view"
 )
 
@@ -20,10 +23,11 @@ var backend = struct {
 	viewDetail      func(app, address, swiftUI, device string) (view.DetailOutput, error)
 	viewInteractive func(app, device string) error
 
-	simctl    platform.SimctlRunner
-	processes platform.ProcessLister
+	prepareSimulators func(context.Context) error
+	simctl            platform.SimctlRunner
+	processes         platform.ProcessLister
 }{
 	preview.Run, preview.RunServe, web.Run, preview.RunBuild, report.RunReport,
 	view.RunTree, view.RunDetail, view.RunInteractive,
-	&platform.RealSimctlRunner{}, &platform.RealProcessLister{},
+	simdevice.Prepare, &platform.RealSimctlRunner{}, &platform.RealProcessLister{},
 }

@@ -7,11 +7,11 @@ import (
 	"fmt"
 	"log/slog"
 
-	"github.com/k-kohey/axe/internal/idb"
 	"github.com/k-kohey/axe/internal/preview/analysis"
 	"github.com/k-kohey/axe/internal/preview/build"
 	"github.com/k-kohey/axe/internal/preview/codegen"
 	pb "github.com/k-kohey/axe/internal/preview/previewproto"
+	"github.com/k-kohey/axe/internal/simdevice"
 	"github.com/k-kohey/axe/internal/simruntime"
 	"golang.org/x/sync/errgroup"
 )
@@ -59,7 +59,7 @@ func (h *simRuntimeInputHandler) HandleInput(ctx context.Context, input *pb.Inpu
 	}
 	// A view without a text field can react to keys.
 	err := h.manager.SendInput(ctx, h.sessionID, inputToRuntimeEvent(input))
-	if isText && errors.Is(err, idb.ErrNoKey) {
+	if isText && errors.Is(err, simdevice.ErrNoKey) {
 		return codegen.ErrNoFocus
 	}
 	return err

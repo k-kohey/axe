@@ -14,6 +14,7 @@ import (
 	"github.com/k-kohey/axe/internal/platform"
 	"github.com/k-kohey/axe/internal/preview"
 	"github.com/k-kohey/axe/internal/preview/web"
+	"github.com/k-kohey/axe/internal/procgroup"
 	"github.com/k-kohey/axe/internal/storehook"
 	"github.com/spf13/cobra"
 )
@@ -78,9 +79,7 @@ var previewCmd = &cobra.Command{
 	  report    — capture screenshots of all #Preview blocks
 	  defaults  — read and write the UserDefaults of a running preview
 	  keychain  — read and write the keychain items of a running preview
-	  simulator — manage simulators for preview
-
-	Requires idb_companion (install via: brew install facebook/fb/idb-companion).`,
+	  simulator — manage simulators for preview`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		// An unset shell variable must not show the first #Preview instead.
@@ -103,14 +102,21 @@ func resolveSourceFile(sourceArg string) (string, error) {
 	return sourceFile, nil
 }
 
-// previewPreamble resolves the project and checks for idb_companion.
+// previewPreamble resolves the project and prepares for the use of simulators.
 // Common setup shared by oneshot, watch, web and serve modes.
 func previewPreamble() (preview.ProjectConfig, error) {
 	pc, err := resolveProjectConfig()
 	if err != nil {
 		return pc, err
 	}
-	return pc, platform.CheckIDBCompanion()
+	return pc, prepareSimulators()
+}
+
+// prepareSimulators can start a compiler, which Ctrl-C has to end as well.
+func prepareSimulators() error {
+	ctx, stop := procgroup.NotifyContext(context.Background())
+	defer stop()
+	return backend.prepareSimulators(ctx)
 }
 
 // previewData is what the app of a preview gets from files instead of a server or its user.

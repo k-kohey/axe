@@ -127,10 +127,8 @@ func TestCreateSession_LeavesNothingBehindWithoutASession(t *testing.T) {
 	}{
 		"boot fails":               {func(mac *fakeMac) { mac.failNext(boot, 4) }, nil},
 		"boot is canceled":         {func(mac *fakeMac) { mac.hangNext(boot) }, nil},
-		"idb does not start":       {func(mac *fakeMac) { mac.failNext(connect, 1) }, nil},
-		"idb is canceled":          {func(mac *fakeMac) { mac.hangNext(connect) }, nil},
-		"idb does not answer":      {func(mac *fakeMac) { mac.failNext(screenSize, 1) }, nil},
-		"idb answer is canceled":   {func(mac *fakeMac) { mac.hangNext(screenSize) }, nil},
+		"connection fails":         {func(mac *fakeMac) { mac.failNext(connect, 1) }, nil},
+		"connection is canceled":   {func(mac *fakeMac) { mac.hangNext(connect) }, nil},
 		"installation fails":       {func(mac *fakeMac) { mac.failNext(install, 1) }, nil},
 		"installation is canceled": {func(mac *fakeMac) { mac.hangNext(install) }, nil},
 		"launch fails":             {func(mac *fakeMac) { mac.failNext(launch, 1) }, nil},
@@ -176,7 +174,7 @@ func TestCreateSession_CanceledBetweenTwoSteps(t *testing.T) {
 			mac.onNext(shutdown, func(context.Context) error { cancel(); return nil })
 		},
 		"when the session is ready": func(mac *fakeMac, cancel func()) {
-			mac.onNext(screenSize, func(context.Context) error { cancel(); return nil })
+			mac.onNext(connect, func(context.Context) error { cancel(); return nil })
 		},
 	} {
 		withFakeMac(t, func(t *testing.T, mac *fakeMac) {
@@ -232,15 +230,15 @@ func TestShutdown_EndsASessionThatIsStarting(t *testing.T) {
 		synctest.Wait()
 		mac.simulators[testUDID].booted = true
 		m.Shutdown(t.Context())
-		mac.simulators[testUDID].booted = true // idb was faster than the shutdown
+		mac.simulators[testUDID].booted = true // the connection was faster than the shutdown
 		close(ready)
 		if err := <-failed; err == nil {
 			t.Error("CreateSession() has returned a session that the manager does not know")
 		}
 		synctest.Wait()
-		for _, c := range mac.companions {
-			if c.isRunning() {
-				t.Error("an idb_companion still runs")
+		for _, d := range mac.devices {
+			if d.isRunning() {
+				t.Error("a connection is still open")
 			}
 		}
 	})
@@ -303,10 +301,12 @@ func TestManager_RejectsUnusableCalls(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		s.disconnectIDB()
+		if err := s.disconnect(); err != nil {
+			t.Fatal(err)
+		}
 		for _, name := range []string{"SendInput", "Screenshot", "WatchVideo"} {
 			if err := calls[name](id, ""); err == nil {
-				t.Errorf("%s works without idb", name)
+				t.Errorf("%s works without a connection", name)
 			}
 		}
 		m.Shutdown(ctx)
@@ -376,14 +376,11 @@ func TestManager_WaitsLongButNotForever(t *testing.T) {
 		return err
 	}
 	for command, want := range map[string]string{
-		simctlBoot: "booting simulator", screenSize: "screen size", install: "simctl install", launch: "simctl launch",
+		install: "simctl install", launch: "simctl launch",
 	} {
 		t.Run(command, func(t *testing.T) {
 			t.Parallel()
 			withFakeMac(t, func(t *testing.T, mac *fakeMac) {
-				if command == simctlBoot {
-					mac.setPath = "" // only simulators of Xcode are booted this way
-				}
 				mac.onNext(command, func(ctx context.Context) error {
 					select {
 					case <-time.After(5 * time.Minute):
@@ -409,7 +406,7 @@ func TestManager_WaitsLongButNotForever(t *testing.T) {
 			m := mac.manager(false)
 			defer m.Shutdown(t.Context())
 			id := mac.create(m)
-			mac.client().hangs = true
+			mac.device().hangs = true
 			if _, err := m.Screenshot(t.Context(), id); !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, ErrNoAnswer) ||
 				!strings.Contains(err.Error(), "screenshot: no answer within") {
 				t.Errorf("a simulator that hangs: %v, want a timeout", err)
@@ -533,6 +530,20 @@ func TestShutdown_DeletesSimulatorsThatNobodyUses(t *testing.T) {
 	})
 }
 
+// The next session would start with a finger on the screen, or with a simulator that hangs.
+func TestStopSession_DoesNotLeaveABrokenSimulator(t *testing.T) {
+	t.Parallel()
+	withFakeMac(t, func(t *testing.T, mac *fakeMac) {
+		m := mac.manager(true)
+		id := mac.start(m, mac.app("v1"))
+		mac.device().stopErr = errors.New("the input hangs")
+		if err := m.StopSession(t.Context(), id); err != nil {
+			t.Fatal(err)
+		}
+		mac.expectReleased("stop", false)
+	})
+}
+
 // A simulator that another session left running may be broken. One restart has to help.
 func TestReusedSimulator_IsRestartedOnceIfBroken(t *testing.T) {
 	t.Parallel()
@@ -542,10 +553,9 @@ func TestReusedSimulator_IsRestartedOnceIfBroken(t *testing.T) {
 		app      string // v1 is installed
 		want     []string
 	}{
-		"works":               {func(*fakeMac) {}, "v1", []string{connect, terminate, launch}},
-		"idb cannot connect":  {func(mac *fakeMac) { mac.failNext(connect, 1) }, "v1", slices.Concat([]string{connect}, restart, []string{launch})},
-		"idb hangs":           {func(mac *fakeMac) { mac.hangNext(connect) }, "v1", slices.Concat([]string{connect}, restart, []string{launch})},
-		"idb does not answer": {func(mac *fakeMac) { mac.hangNext(screenSize) }, "v1", slices.Concat([]string{connect}, restart, []string{launch})},
+		"works":            {func(*fakeMac) {}, "v1", []string{connect, terminate, launch}},
+		"cannot connect":   {func(mac *fakeMac) { mac.failNext(connect, 1) }, "v1", slices.Concat([]string{connect}, restart, []string{launch})},
+		"connecting hangs": {func(mac *fakeMac) { mac.hangNext(connect) }, "v1", slices.Concat([]string{connect}, restart, []string{launch})},
 		"processes in the simulator hang": {func(mac *fakeMac) { mac.hangNext(terminate) }, "v1",
 			slices.Concat([]string{connect, terminate}, restart, []string{launch})},
 		"installation fails": {func(mac *fakeMac) { mac.failNext(install, 1) }, "v2",
@@ -563,13 +573,13 @@ func TestReusedSimulator_IsRestartedOnceIfBroken(t *testing.T) {
 				id := mac.start(m, mac.app(tt.app))
 				mac.expectCalls("start", tt.want...)
 				running := 0
-				for _, c := range mac.companions {
-					if c.isRunning() {
+				for _, d := range mac.devices {
+					if d.isRunning() {
 						running++
 					}
 				}
 				if running != 1 {
-					t.Errorf("%d idb_companion run, want only the one of the session", running)
+					t.Errorf("%d connections are open, want only the one of the session", running)
 				}
 				if err := m.StopSession(t.Context(), id); err != nil {
 					t.Fatal(err)
@@ -582,13 +592,13 @@ func TestReusedSimulator_IsRestartedOnceIfBroken(t *testing.T) {
 
 func TestReusedSimulator_IsNotRestartedForever(t *testing.T) {
 	t.Parallel()
-	t.Run("idb", func(t *testing.T) {
+	t.Run("connection", func(t *testing.T) {
 		t.Parallel()
 		withFakeMac(t, func(t *testing.T, mac *fakeMac) {
 			mac.leaveRunning(mac.app("v1"))
 			mac.failNext(connect, 9)
 			if _, err := mac.manager(true).CreateSession(t.Context(), CreateSessionRequest{DeviceUDID: testUDID}); err == nil {
-				t.Error("CreateSession() succeeded without idb")
+				t.Error("CreateSession() succeeded without a connection")
 			}
 			mac.expectCalls("start", connect, shutdown, boot, connect, shutdown)
 			mac.expectReleased("after the error", false)
@@ -811,7 +821,7 @@ func TestSession_XcodeDeviceSet(t *testing.T) {
 		mac.simulators[testUDID].booted = true
 		m := mac.manager(true)
 		id := mac.start(m, mac.app("v1"))
-		mac.expectCalls("start", simctlBoot, connect, install, launch)
+		mac.expectCalls("start", boot, connect, install, launch)
 		if err := m.StopSession(t.Context(), id); err != nil {
 			t.Fatal(err)
 		}
@@ -821,15 +831,15 @@ func TestSession_XcodeDeviceSet(t *testing.T) {
 		writeFile(t, mac.defaultsFile(testBundleID), defaultsFile("old"))
 		mac.simulators[testUDID].defaults[testBundleID] = defaultsFile("new")
 		mac.start(m, mac.app("v2"))
-		mac.expectCalls("next session", simctlBoot, connect, export, install, launch)
+		mac.expectCalls("next session", boot, connect, export, install, launch)
 		m.Shutdown(t.Context())
 
 		mac.calls()
 		mac.failNext(connect, 1)
 		if _, err := m.CreateSession(t.Context(), CreateSessionRequest{DeviceUDID: testUDID, NoHeadless: true}); err == nil {
-			t.Error("CreateSession() succeeded without idb")
+			t.Error("CreateSession() succeeded without a connection")
 		}
-		mac.expectCalls("failed start", simctlBoot, connect)
+		mac.expectCalls("failed start", boot, connect)
 		if !mac.simulators[testUDID].booted {
 			t.Error("the simulator was shut down")
 		}

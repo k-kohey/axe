@@ -66,19 +66,18 @@ func reset(cmd *cobra.Command) {
 	}
 }
 
-// emptyDirectory makes a new directory the current and the home directory, and puts an
-// idb_companion into PATH. It is ".", because the paths of sockets must be short.
+// emptyDirectory makes a new directory the current and the home directory, and leaves no program in PATH.
+// It is ".", because the paths of sockets must be short.
 func emptyDirectory(t *testing.T) {
 	t.Helper()
 	dir := t.TempDir()
 	t.Chdir(dir)
 	t.Setenv("HOME", ".")
-	writeFile(t, "bin/idb_companion", "#!/bin/sh\n")
-	if err := os.Chmod("bin/idb_companion", 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", filepath.Join(dir, "bin"))
+	t.Setenv("PATH", "")
 }
+
+// nothingToPrepare is for backend.prepareSimulators, which would need Xcode.
+func nothingToPrepare(context.Context) error { return nil }
 
 func writeFile(t *testing.T, path, content string) {
 	t.Helper()

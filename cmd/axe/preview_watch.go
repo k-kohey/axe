@@ -21,9 +21,7 @@ var previewWatchCmd = &cobra.Command{
 
 	When the file body changes (computed properties, methods), the view is hot-reloaded
 	without a full rebuild. Structural changes (stored properties, type signatures) trigger
-	an automatic full rebuild.
-
-	Requires idb_companion (install via: brew install facebook/fb/idb-companion).`,
+	an automatic full rebuild.`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		return runWatchLogic(args[0], watchSelector, watchReuseBuild, watchStrict, !watchHeadless, watchFresh, watchMaxThunkFiles, watchPreThunkDepth)

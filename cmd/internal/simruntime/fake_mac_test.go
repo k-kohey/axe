@@ -13,7 +13,6 @@ import (
 	"testing"
 	"testing/synctest"
 
-	"github.com/k-kohey/axe/internal/idb"
 	"github.com/k-kohey/axe/internal/platform"
 )
 
@@ -29,15 +28,13 @@ const (
 
 // Commands that a fakeMac records, and that failNext and hangNext take.
 const (
-	boot       = "boot"
-	simctlBoot = "simctl boot" // returns before the simulator is usable, but accepts a booted one
-	shutdown   = "shutdown"
-	connect    = "connect"
-	screenSize = "screen size"
-	install    = "install"
-	launch     = "launch"
-	terminate  = "terminate"
-	export     = "defaults export"
+	boot      = "boot"
+	shutdown  = "shutdown"
+	connect   = "connect"
+	install   = "install"
+	launch    = "launch"
+	terminate = "terminate"
+	export    = "defaults export"
 )
 
 // fakeMac has two simulators in memory. Managers that share a fakeMac stand for different axe
@@ -52,7 +49,7 @@ type fakeMac struct {
 	simulators map[string]*fakeSimulator
 	recorded   []string
 	next       map[string][]func(context.Context) error
-	companions []*fakeCompanion
+	devices    []*fakeDevice     // connections
 	windows    []context.Context // each ends when its window closes
 	launches   []fakeLaunch
 	deleted    []string
@@ -171,45 +168,36 @@ func (f *fakeMac) setBooted(setPath, udid string, booted bool) error {
 	s.booted = booted
 	if !booted {
 		s.running = ""
-		for _, c := range f.companions {
-			if c.udid == udid {
-				c.end(nil) // because of --terminate-offline
+		for _, d := range f.devices {
+			if d.udid == udid {
+				d.end(errors.New("the simulator is not running anymore"))
 			}
 		}
 	}
 	return nil
 }
 
-func (f *fakeMac) connect(ctx context.Context, udid, setPath string) (companion, idb.IDBClient, error) {
+func (f *fakeMac) connect(ctx context.Context, udid, setPath string) (device, error) {
 	if err := f.call(ctx, connect); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if s, err := f.simulator(setPath, udid); err != nil {
-		return nil, nil, err
+		return nil, err
 	} else if !s.booted {
-		return nil, nil, errors.New("the simulator is not booted")
+		return nil, errors.New("the simulator is not booted")
 	}
-	c := &fakeCompanion{udid: udid, done: make(chan struct{})}
-	c.client = &fakeIDBClient{companion: c, screenSize: func(ctx context.Context) error {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		if acts := f.next[screenSize]; len(acts) > 0 {
-			f.next[screenSize] = acts[1:]
-			return acts[0](ctx)
-		}
-		return nil
-	}}
-	f.companions = append(f.companions, c)
-	return c, c.client, nil
+	d := newFakeDevice(udid)
+	f.devices = append(f.devices, d)
+	return d, nil
 }
 
-// client returns the last connection to a simulator.
-func (f *fakeMac) client() *fakeIDBClient {
+// device returns the last connection to a simulator.
+func (f *fakeMac) device() *fakeDevice {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.companions[len(f.companions)-1].client
+	return f.devices[len(f.devices)-1]
 }
 
 func (f *fakeMac) showWindow(ctx context.Context, udid, setPath string) error {
@@ -345,13 +333,6 @@ func (f *fakeMac) Delete(_ context.Context, udid, _ string) error {
 	return nil
 }
 
-func (f *fakeMac) Boot(ctx context.Context, udid string) error {
-	if err := f.call(ctx, simctlBoot); err != nil {
-		return err
-	}
-	return f.setBooted("", udid, true)
-}
-
 func (f *fakeMac) manager(reuse bool) *RuntimeManager {
 	f.t.Helper()
 	opts := []Option{WithDeviceSetPath(f.setPath), func(m *RuntimeManager) { m.simctl, m.tools = f, f.tools() }}
@@ -448,45 +429,14 @@ func (f *fakeMac) expectReleased(when string, wantBooted bool) {
 	if s.running != "" {
 		f.t.Errorf("%s: %s still runs", when, s.running)
 	}
-	for _, c := range f.companions {
-		if c.isRunning() {
-			f.t.Errorf("%s: an idb_companion still runs", when)
-		}
-		if !c.client.isClosed() {
-			f.t.Errorf("%s: a connection to idb_companion is still open", when)
+	for _, d := range f.devices {
+		if d.isRunning() {
+			f.t.Errorf("%s: a connection is still open", when)
 		}
 	}
 	for _, window := range f.windows {
 		if window.Err() == nil {
 			f.t.Errorf("%s: the window is still open", when)
 		}
-	}
-}
-
-type fakeCompanion struct {
-	udid   string
-	client *fakeIDBClient
-	once   sync.Once
-	done   chan struct{}
-	err    error
-}
-
-func (c *fakeCompanion) Done() <-chan struct{} { return c.done }
-func (c *fakeCompanion) Err() error            { <-c.done; return c.err }
-func (c *fakeCompanion) Stop() error           { c.end(nil); return nil }
-
-func (c *fakeCompanion) end(err error) {
-	c.once.Do(func() {
-		c.err = err
-		close(c.done)
-	})
-}
-
-func (c *fakeCompanion) isRunning() bool {
-	select {
-	case <-c.done:
-		return false
-	default:
-		return true
 	}
 }

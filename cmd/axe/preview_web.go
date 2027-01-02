@@ -24,9 +24,7 @@ var previewWebCmd = &cobra.Command{
 	any simulator of the latest iPhone.
 
 	Only this Mac can open the page. Websites cannot use the server through your browser, but any
-	other program on this Mac can, without a password.
-
-	Requires idb_companion (install via: brew install facebook/fb/idb-companion).`,
+	other program on this Mac can, without a password.`,
 	Args: cobra.MaximumNArgs(1),
 	RunE: func(_ *cobra.Command, args []string) error {
 		var source string
