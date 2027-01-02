@@ -85,7 +85,7 @@ When the user no longer needs the preview, stop the background command. Otherwis
 
 ## Everything else
 
-`curl -sS "<url>openapi.json"` describes all requests, for example to show another file in the same preview (`curl -sS "<url>previews/<id>?wait=120" -X PATCH -d '{"file":"…"}'`, much faster than another preview), to choose another device, or to go to the next `#Preview` of a file.
+`curl -sS "<url>openapi.json"` describes all requests, for example to show another file in the same preview (`curl -sS "<url>previews/<id>?wait=120" -X PATCH -d '{"file":"…"}'`, much faster than another preview), to show a certain `#Preview` of the file (`-d '{"previewIndex":1}'`, from 0 on; `previewTitles` in the answers lists them), or to choose another device.
 
 Other tools work with the simulator, too: `axe view --app <name> --simulator <deviceUdid>` prints the view hierarchy, and `axe preview defaults` and `axe preview keychain` change stored values.
 

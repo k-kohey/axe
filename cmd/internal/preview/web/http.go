@@ -328,6 +328,9 @@ func readPreviewRequest(r *http.Request) (*pb.PreviewRequest, error) {
 	if (request.GetDeviceType() == "") != (request.GetRuntime() == "") {
 		return nil, badRequest(errors.New(`"deviceType" and "runtime" belong together, see GET /devices`))
 	}
+	if request.GetPreviewIndex() < 0 {
+		return nil, badRequest(errors.New(`"previewIndex" counts from 0`))
+	}
 	if request.GetFile() == "" {
 		return request, nil
 	}

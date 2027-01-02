@@ -85,10 +85,7 @@ type shownPreview struct {
 	startedAt   time.Time
 	builtAt     time.Time // see sources.builtAt, at the last start
 	startedFile string    // the one that the stream has shown last, or was started for
-	// previewIndex is the #Preview of startedFile that the user has gone to, and with which the next stream goes
-	// on. It lacks what the current stream has not noticed yet, because it is busy. The user would have to go
-	// there again, which is less trouble than counting here what the stream counts.
-	previewIndex int32
+	shows       int64     // number of the last pb.Show to the stream
 
 	chosen platform.DeviceChoice // by axe, if the client has named no device
 	udid   string                // of chosen, if the stream uses that simulator
@@ -124,7 +121,13 @@ func (s *server) create(request *pb.PreviewRequest) *pb.Preview {
 
 // request puts what the client wants to see into the state of p.
 func (p *shownPreview) request(request *pb.PreviewRequest) {
-	p.state.File = cmp.Or(request.GetFile(), p.state.GetFile())
+	if file := request.GetFile(); file != "" && file != p.state.GetFile() {
+		p.state.File, p.state.PreviewIndex = file, 0
+		p.state.PreviewCount, p.state.PreviewTitles = 0, nil
+	}
+	if request.PreviewIndex != nil {
+		p.state.PreviewIndex = request.GetPreviewIndex()
+	}
 	if request.GetDeviceType() != "" {
 		p.setDevice(request.GetDeviceType(), request.GetRuntime())
 	}
@@ -159,7 +162,8 @@ func (s *server) find(match func(*shownPreview) bool) *shownPreview {
 	return nil
 }
 
-// change shows another file or device. The stream goes on to another file, because the app contains all files.
+// change shows another file, #Preview or device. The stream goes on to another file, because the app contains
+// all files.
 func (s *server) change(id string, request *pb.PreviewRequest) (*pb.Preview, error) {
 	return s.with(id, func(p *shownPreview) error {
 		before := clone(p.state)
@@ -167,20 +171,30 @@ func (s *server) change(id string, request *pb.PreviewRequest) (*pb.Preview, err
 		switch {
 		case p.state.GetPhase() == phaseStopped || p.state.GetDeviceType() != before.GetDeviceType() || p.state.GetRuntime() != before.GetRuntime():
 			s.start(p)
-		case p.state.GetFile() != before.GetFile():
-			s.command(p, &pb.Command{Payload: &pb.Command_SwitchFile{SwitchFile: &pb.SwitchFile{File: p.state.GetFile()}}})
-			s.listChanged()
+		case p.state.GetFile() != before.GetFile() || p.state.GetPreviewIndex() != before.GetPreviewIndex():
+			s.show(p, p.state.GetPreviewIndex())
 		}
 		return nil
 	})
 }
 
+// show has the stream go on to a #Preview of the file of p.
+func (s *server) show(p *shownPreview, previewIndex int32) {
+	p.shows++
+	s.command(p, &pb.Command{Payload: &pb.Command_Show{Show: &pb.Show{File: p.state.GetFile(), PreviewIndex: previewIndex, Number: p.shows}}})
+	s.listChanged()
+}
+
+// next shows the next #Preview of the file, after the last one the first.
 func (s *server) next(id string) (*pb.Preview, error) {
 	return s.with(id, func(p *shownPreview) error {
 		if err := p.notRunning(); err != nil {
 			return err
 		}
-		s.command(p, &pb.Command{Payload: &pb.Command_NextPreview{NextPreview: &pb.NextPreview{}}})
+		index := p.state.GetPreviewIndex() + 1
+		p.state.PreviewIndex = index % max(p.state.GetPreviewCount(), 1)
+		// The stream finds out whether there is such a one, because an edit can just have added it.
+		s.show(p, index)
 		return nil
 	})
 }
@@ -284,17 +298,18 @@ func (s *server) start(p *shownPreview) {
 // reset forgets what the last stream has told, such as its simulator.
 func (p *shownPreview) reset(phase string) {
 	old := p.state
-	p.state = &pb.Preview{Id: old.GetId(), File: old.GetFile(), DeviceType: old.GetDeviceType(), Runtime: old.GetRuntime(), DeviceName: old.GetDeviceName(), Phase: phase}
+	p.state = &pb.Preview{
+		Id: old.GetId(), File: old.GetFile(), DeviceType: old.GetDeviceType(), Runtime: old.GetRuntime(), DeviceName: old.GetDeviceName(), Phase: phase,
+		PreviewIndex: old.GetPreviewIndex(), PreviewCount: old.GetPreviewCount(), PreviewTitles: old.GetPreviewTitles(),
+	}
 	p.frame = nil
 }
 
 func (s *server) addStream(p *shownPreview) {
 	p.streamID = rand.Text()
-	if p.startedFile != p.state.GetFile() {
-		p.startedFile, p.previewIndex = p.state.GetFile(), 0
-	}
+	p.startedFile, p.shows = p.state.GetFile(), 0
 	p.udid = s.simulatorFor(p)
-	add := &pb.AddStream{File: p.state.GetFile(), DeviceType: p.state.GetDeviceType(), Runtime: p.state.GetRuntime(), PreviewIndex: p.previewIndex}
+	add := &pb.AddStream{File: p.state.GetFile(), DeviceType: p.state.GetDeviceType(), Runtime: p.state.GetRuntime(), PreviewIndex: p.state.GetPreviewIndex()}
 	if udid := p.udid; udid != "" {
 		add.DeviceUdid = &udid // not that of p, which can change before Serve takes the command
 	}
@@ -405,9 +420,13 @@ func (s *server) handle(event *pb.Event) {
 	case event.GetStreamStarted() != nil:
 		started := event.GetStreamStarted()
 		p.turns++
-		p.state.PreviewCount, p.state.DeviceUdid, p.state.DeviceSet = started.GetPreviewCount(), started.GetDeviceUdid(), started.GetDeviceSet()
+		p.state.DeviceUdid, p.state.DeviceSet = started.GetDeviceUdid(), started.GetDeviceSet()
 		// What can end the stream from now on, such as that the simulator is gone, is not about a file.
-		p.startedFile, p.previewIndex = started.GetFile(), started.GetPreviewIndex()
+		p.startedFile = started.GetFile()
+		if started.GetShow() == p.shows { // else it is not about the choice that the stream has yet to follow
+			p.state.PreviewIndex, p.state.PreviewTitles = started.GetPreviewIndex(), started.GetPreviewTitles()
+			p.state.PreviewCount = int32(len(started.GetPreviewTitles()))
+		}
 
 	case event.GetStreamStatus().GetPhase() == "switch_failed":
 		s.start(p) // builds the app again, and reports what is wrong if that does not help

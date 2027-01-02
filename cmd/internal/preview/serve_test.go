@@ -206,6 +206,11 @@ func (f *serveFixture) send(streamID, payload string) {
 	}
 }
 
+func (f *serveFixture) sendShow(streamID, file string, preview, number int) {
+	f.t.Helper()
+	f.send(streamID, fmt.Sprintf(`"show":{"file":%q,"previewIndex":%d,"number":%d}`, file, preview, number))
+}
+
 func (f *serveFixture) add(streamID, file string) {
 	f.t.Helper()
 	f.send(streamID, fmt.Sprintf(`"addStream":{"file":%q,"deviceType":"iPhone-16-Pro","runtime":"iOS-18-2"}`, file))
@@ -307,7 +312,7 @@ func TestServe_ShowsAPreview(t *testing.T) {
 		t.Errorf("phases = %q, want %q", got, want)
 	}
 	started := f.wait("the start", func(e *pb.Event) bool { return e.GetStreamStarted() != nil })
-	if got, want := started.GetStreamStarted(), (&pb.StreamStarted{PreviewCount: 2, DeviceUdid: "SIMRUNTIME-UDID", DeviceSet: axeDeviceSet(t), File: f.source}); !proto.Equal(got, want) {
+	if got, want := started.GetStreamStarted(), (&pb.StreamStarted{PreviewTitles: []string{"", ""}, DeviceUdid: "SIMRUNTIME-UDID", DeviceSet: axeDeviceSet(t), File: f.source}); !proto.Equal(got, want) {
 		t.Errorf("started with %v, want %v", got, want)
 	}
 	want := simruntime.CreateSessionRequest{DeviceType: "iPhone-16-Pro", Runtime: "iOS-18-2"}
@@ -434,8 +439,8 @@ func TestServe_StartsWithTheWantedPreview(t *testing.T) {
 func TestServe_Commands(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]func(*testing.T, *serveFixture){
-		"next preview": func(_ *testing.T, f *serveFixture) {
-			f.send("a", `"nextPreview":{}`)
+		"another preview": func(_ *testing.T, f *serveFixture) {
+			f.sendShow("a", f.source, 1, 1)
 			f.wait("the chosen preview", func(e *pb.Event) bool { return e.GetStreamStarted().GetPreviewIndex() == 1 })
 			f.shows(".padding(7)")
 		},
@@ -443,31 +448,61 @@ func TestServe_Commands(t *testing.T) {
 			f.edit("HogeView() }", "HogeView().opacity(0.5) }")
 			f.shows(".opacity(0.5)")
 		},
-		"next preview after an edit has added one": func(_ *testing.T, f *serveFixture) {
+		"another preview that an edit has added": func(_ *testing.T, f *serveFixture) {
 			f.edit("HogeView() }", "HogeView().opacity(0.5) }\n#Preview { HogeView().blur(3) }")
 			f.shows(".opacity(0.5)")
-			f.wait("the number of previews", func(e *pb.Event) bool { return e.GetStreamStarted().GetPreviewCount() == 3 })
-			f.send("a", `"nextPreview":{}`)
+			f.wait("the number of previews", func(e *pb.Event) bool { return len(e.GetStreamStarted().GetPreviewTitles()) == 3 })
+			f.sendShow("a", f.source, 1, 1)
 			f.shows(".blur(3)")
+		},
+		"a preview that is not there": func(_ *testing.T, f *serveFixture) {
+			f.sendShow("a", f.source, 1, 1)
+			f.shows(".padding(7)")
+			f.sendShow("a", f.source, 9, 2)
+			f.shows("HogeView()")
+			f.wait("the first preview", func(e *pb.Event) bool {
+				return e.GetStreamStarted().GetShow() == 2 && e.GetStreamStarted().GetPreviewIndex() == 0
+			})
+		},
+		"the preview that is there": func(t *testing.T, f *serveFixture) {
+			before := len(f.phases("a"))
+			f.sendShow("a", f.source, 0, 1)
+			f.wait("the answer", func(e *pb.Event) bool { return e.GetStreamStarted().GetShow() == 1 })
+			if got := f.phases("a")[before:]; len(got) != 0 {
+				t.Errorf("phases = %q, want no reload", got)
+			}
+		},
+		"a certain preview of another file": func(_ *testing.T, f *serveFixture) {
+			f.sendShow("a", f.other, 1, 1)
+			f.shows("FugaView().padding(7)")
+			f.wait("the chosen preview", func(e *pb.Event) bool {
+				return e.GetStreamStarted().GetFile() == f.other && e.GetStreamStarted().GetPreviewIndex() == 1
+			})
+		},
+		"new titles": func(_ *testing.T, f *serveFixture) {
+			f.edit("#Preview { HogeView().padding(7) }", `#Preview("Large") { HogeView().padding(7) }`)
+			f.wait("the title", func(e *pb.Event) bool {
+				return slices.Equal(e.GetStreamStarted().GetPreviewTitles(), []string{"", "Large"})
+			})
 		},
 		"an edit that removes all previews": func(_ *testing.T, f *serveFixture) {
 			f.edit("#Preview { HogeView().padding(7) }\n", "")
 			f.edit("#Preview { HogeView() }\n", "")
 			f.wait("the number of previews", func(e *pb.Event) bool {
-				return e.GetStreamStarted() != nil && e.GetStreamStarted().GetPreviewCount() == 0
+				return e.GetStreamStarted() != nil && len(e.GetStreamStarted().GetPreviewTitles()) == 0
 			})
 		},
 		"an edit that removes the shown preview": func(_ *testing.T, f *serveFixture) {
-			f.send("a", `"nextPreview":{}`)
+			f.sendShow("a", f.source, 1, 1)
 			f.shows(".padding(7)")
 			f.edit("#Preview { HogeView().padding(7) }\n", "")
 			f.shows("HogeView()")
 		},
 		"another file": func(t *testing.T, f *serveFixture) {
 			before := len(f.phases("a"))
-			f.send("a", fmt.Sprintf(`"switchFile":{"file":%q}`, f.other))
+			f.send("a", fmt.Sprintf(`"show":{"file":%q}`, f.other))
 			f.shows("FugaView()")
-			f.send("a", `"nextPreview":{}`)
+			f.sendShow("a", f.other, 1, 2)
 			f.shows("FugaView().padding(7)")
 			f.source = f.other
 			f.edit(".padding(7)", ".padding(8)")
@@ -488,15 +523,15 @@ func TestServe_Commands(t *testing.T) {
 		"another file with one preview": func(t *testing.T, f *serveFixture) {
 			single := strings.Replace(serveTestSource, "#Preview { HogeView().padding(7) }\n", "", 1)
 			piyo := writeFixtureFile(t, f.dir, "PiyoView.swift", strings.ReplaceAll(single, "Hoge", "Piyo"))
-			f.send("a", fmt.Sprintf(`"switchFile":{"file":%q}`, piyo))
+			f.send("a", fmt.Sprintf(`"show":{"file":%q}`, piyo))
 			f.shows("PiyoView()")
 			f.wait("the number of its previews", func(e *pb.Event) bool {
-				return e.GetStreamStarted() != nil && e.GetStreamStarted().GetPreviewCount() == 1
+				return e.GetStreamStarted() != nil && len(e.GetStreamStarted().GetPreviewTitles()) == 1
 			})
 		},
 		"another file that has nothing to show": func(t *testing.T, f *serveFixture) {
 			before := len(f.phases("a"))
-			f.send("a", fmt.Sprintf(`"switchFile":{"file":%q}`, writeFixtureFile(t, f.dir, "Text.swift", "import SwiftUI\n")))
+			f.send("a", fmt.Sprintf(`"show":{"file":%q}`, writeFixtureFile(t, f.dir, "Text.swift", "import SwiftUI\n")))
 			f.wait("the failure", func(*pb.Event) bool { return slices.Contains(f.phases("a")[before:], "switch_failed") })
 			f.edit("HogeView() }", "HogeView().opacity(0.5) }")
 			f.shows(".opacity(0.5)")
@@ -510,7 +545,7 @@ func TestServe_Commands(t *testing.T) {
 				t.Fatal(err)
 			}
 			writeFixtureFile(t, filepath.Dir(f.source), "PiyoView.swift", strings.ReplaceAll(serveTestSource, "Hoge", "Piyo"))
-			f.send("a", fmt.Sprintf(`"switchFile":{"file":%q}`, f.source))
+			f.send("a", fmt.Sprintf(`"show":{"file":%q}`, f.source))
 			f.shows("PiyoView()")
 			time.Sleep(time.Second) // after a switch, the stream looks for changes by itself
 			f.edit("PiyoView() }", "PiyoView().opacity(0.5) }")
@@ -560,9 +595,9 @@ func TestServe_LastSwitchWinsWhileBusy(t *testing.T) {
 	f.send("a", `"forceRebuild":{}`)
 	<-building
 	for _, name := range []string{"Fuga", "Piyo"} {
-		f.send("a", fmt.Sprintf(`"switchFile":{"file":%q}`, writeFixtureFile(t, f.dir, name+"View.swift", strings.ReplaceAll(serveTestSource, "Hoge", name))))
+		f.send("a", fmt.Sprintf(`"show":{"file":%q}`, writeFixtureFile(t, f.dir, name+"View.swift", strings.ReplaceAll(serveTestSource, "Hoge", name))))
 	}
-	f.send("unknown", `"nextPreview":{}`) // serve has read the commands before this one
+	f.sendShow("unknown", f.source, 1, 1) // serve has read the commands before this one
 	close(built)
 	for _, code := range f.shows("PiyoView()") {
 		if strings.Contains(code, "FugaView()") {
@@ -885,7 +920,7 @@ func TestServe_TwoStreams(t *testing.T) {
 	if frame := f.wait("a frame", func(e *pb.Event) bool { return e.GetJpeg() != nil }); frame.GetStreamId() != "b" {
 		t.Errorf("frame = %+v, want one of b", frame)
 	}
-	f.send("b", `"nextPreview":{}`)
+	f.sendShow("b", f.source, 1, 1)
 	f.shows(".padding(7)")
 	if got := f.ends("b"); got != nil {
 		t.Errorf("b ended with %q", got)
@@ -934,7 +969,7 @@ func TestServe_ShutsDownWhenItCannotWatch(t *testing.T) {
 func TestServe_UnknownStreams(t *testing.T) {
 	t.Parallel()
 	f := newServeFixture(t, nil)
-	for _, command := range []string{"nextPreview", "forceRebuild", "removeStream", "switchFile", "input", "check"} {
+	for _, command := range []string{"show", "forceRebuild", "removeStream", "input", "check"} {
 		f.send("unknown", fmt.Sprintf("%q:{}", command))
 	}
 	f.start("a") // serve goes on

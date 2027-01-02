@@ -22,7 +22,7 @@ type watchState struct {
 	thunkDylib      string // matches the installed app: what it runs, or has to be launched with
 	previewSelector string
 	previewIndex    int               // current 0-based preview index
-	previewCount    int               // total number of #Preview blocks
+	previewTitles   []string          // of all #Preview blocks, "" for one without a title
 	indexCache      *sharedIndexCache // shared Index Store cache (nil = fallback to parser)
 
 	// target is the current preview with the members that the thunk replaces. All other code needs
@@ -126,15 +126,15 @@ func (ws *watchState) choosePreview(index int) {
 	ws.previewMissing = true
 }
 
-// updatePreviewCount re-parses the #Preview blocks of the source file, because an edit can have added,
+// updatePreviews re-parses the #Preview blocks of the source file, because an edit can have added,
 // moved or removed some. A title that is gone stays selected, as it can be back after the next save.
 // Until then, compiling the thunk reports it.
-func (ws *watchState) updatePreviewCount() {
+func (ws *watchState) updatePreviews() {
 	blocks, err := analysis.PreviewBlocks(ws.target.sourceFile)
 	if err != nil {
 		return
 	}
-	ws.previewCount = len(blocks)
+	ws.previewTitles = titles(blocks)
 	if len(blocks) == 0 {
 		return
 	}
@@ -143,6 +143,14 @@ func (ws *watchState) updatePreviewCount() {
 	} else if ws.previewSelector == strconv.Itoa(ws.previewIndex) { // it was chosen by its index
 		ws.choosePreview(0)
 	}
+}
+
+func titles(blocks []analysis.PreviewBlock) []string {
+	all := make([]string, len(blocks))
+	for i, b := range blocks {
+		all[i] = b.Title
+	}
+	return all
 }
 
 // adopt records that the app now runs a thunk for target.
@@ -163,13 +171,13 @@ func (ws *watchState) adopt(target *previewTarget, selector string) {
 		}
 	}
 	ws.loseMembers()
-	ws.previewSelector, ws.previewIndex, ws.previewCount = selector, 0, 0
+	ws.previewSelector, ws.previewIndex, ws.previewTitles = selector, 0, nil
 	if blocks, err := analysis.PreviewBlocks(target.sourceFile); err == nil {
-		ws.previewCount = len(blocks)
+		ws.previewTitles = titles(blocks)
 		if i, err := analysis.PreviewIndex(blocks, selector); err == nil {
 			ws.previewIndex = i
 		} else if i, err := strconv.Atoi(selector); err == nil {
-			ws.previewIndex = i // was just edited away, which updatePreviewCount notices
+			ws.previewIndex = i // was just edited away, which updatePreviews notices
 		}
 	}
 	ws.target = target

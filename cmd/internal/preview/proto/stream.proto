@@ -15,8 +15,7 @@ message Command {
   oneof payload {
     AddStream add_stream = 2;
     RemoveStream remove_stream = 3;
-    SwitchFile switch_file = 4;
-    NextPreview next_preview = 5;
+    Show show = 4;
     Input input = 6;
     ForceRebuild force_rebuild = 7;
     Check check = 8;
@@ -37,13 +36,12 @@ message AddStream {
 // RemoveStream ends a stream.
 message RemoveStream {}
 
-// SwitchFile shows a preview of another file in the running app.
-message SwitchFile {
+// Show goes on to another preview in the running app. Of several that wait, only the last one counts.
+message Show {
   string file = 1;
+  int32 preview_index = 2;  // as in AddStream
+  int64 number = 3;         // greater than that of any earlier one of the stream, and than 0
 }
-
-// NextPreview shows the next #Preview block of the file.
-message NextPreview {}
 
 // ForceRebuild builds the app again and starts it.
 message ForceRebuild {}
@@ -65,14 +63,15 @@ message Event {
   }
 }
 
-// StreamStarted is sent when the app runs. It comes again after a SwitchFile, when NextPreview chooses
-// another #Preview block, and when an edit changes the number of them.
+// StreamStarted is sent when the app runs. It comes again after a Show, and when an edit changes the #Preview
+// blocks of the file.
 message StreamStarted {
-  int32 preview_count = 1;  // number of #Preview blocks in the file
+  repeated string preview_titles = 1;  // those of all #Preview blocks in the file, "" for one without a title
   string device_udid = 2;
   string device_set = 3;    // path of the device set that contains the simulator
   string file = 4;
   int32 preview_index = 5;  // the chosen #Preview block of the file, from 0 on
+  int64 show = 6;           // number of the last Show that the stream has followed, or 0
 }
 
 // StreamStopped is sent when a stream ends (error or RemoveStream).
@@ -88,7 +87,7 @@ message StreamStopped {
 message StreamStatus {
   // "booting", "reusing_build", "building", "compiling_thunk", "installing", "running", or
   // "build_failed" when the code does not compile and the previous preview keeps running.
-  // "switch_failed" when the file of a SwitchFile cannot be shown: the stream keeps the previous one.
+  // "switch_failed" when the file of a Show cannot be shown: the stream keeps the previous one.
   // The simulator boots during the build, so "booting" can come again after "building".
   string phase = 1;
   // What is wrong, for the user to read: with "build_failed" why the code does not compile, with

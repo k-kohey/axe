@@ -3,6 +3,7 @@ package preview
 import (
 	"cmp"
 	"context"
+	"slices"
 	"strings"
 
 	"github.com/k-kohey/axe/internal/nethook"
@@ -26,7 +27,8 @@ type livePreview struct {
 	device    string // UDID of the simulator
 	deviceSet string // path of the device set that contains it, if there is a client
 	streamClient
-	sentCount int // the number of #Preview blocks that the client knows
+	sent      *pb.StreamStarted // what the client knows
+	shownLast int64             // number of the last pb.Show
 }
 
 // startError is why a preview did not start.
@@ -149,15 +151,21 @@ func limitDiagnostic(text string) string {
 	return text
 }
 
-// sendStarted tells where the app runs, how many #Preview blocks the file of the stream has, and which one is
+// sendStarted tells where the app runs, which #Preview blocks the file of the stream has, and which one is
 // chosen.
 func (p *livePreview) sendStarted() {
-	p.sentCount = p.ws.previewCount
-	started := &pb.StreamStarted{
-		PreviewCount: int32(p.sentCount), DeviceUdid: p.device, DeviceSet: p.deviceSet,
-		File: p.ws.target.sourceFile, PreviewIndex: int32(p.ws.previewIndex),
+	p.sent = &pb.StreamStarted{
+		PreviewTitles: p.ws.previewTitles, DeviceUdid: p.device, DeviceSet: p.deviceSet,
+		File: p.ws.target.sourceFile, PreviewIndex: int32(p.ws.previewIndex), Show: p.shownLast,
 	}
-	p.send(&pb.Event{Payload: &pb.Event_StreamStarted{StreamStarted: started}})
+	p.send(&pb.Event{Payload: &pb.Event_StreamStarted{StreamStarted: p.sent}})
+}
+
+// sendPreviews is sendStarted if an edit has changed the #Preview blocks since.
+func (p *livePreview) sendPreviews() {
+	if !slices.Equal(p.ws.previewTitles, p.sent.GetPreviewTitles()) || int32(p.ws.previewIndex) != p.sent.GetPreviewIndex() {
+		p.sendStarted()
+	}
 }
 
 // resultPhase returns the phase after a launch, reload or rebuild. buildErr is why the current code

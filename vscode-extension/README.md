@@ -25,7 +25,7 @@ Download the `.vsix` from the [Releases](https://github.com/k-kohey/axe/releases
 - **Any size**: Drag an edge or a corner of the device to resize it, and double-click the edge to fit it into the tab again
 - **Errors in the tab**: When the code does not build, or the preview crashes while axe brings it up, the tab shows why below the last preview that worked
 - **Any device**: Choose another device in the menu of the tab. The preview starts on the simulator that axe prefers: that of `DEVICE` in `.axerc`, or of `axe preview simulator default`, else the latest iPhone
-- **Next Preview**: Cycle through multiple `#Preview` blocks in the same file
+- **Several `#Preview` blocks**: A menu in the tab shows which one of the file you see, and goes straight to another one. The button next to it, and the command `axe: Next Preview`, go on to the next one
 - **Status bar**: Shows the currently previewed file name or error state
 - **Output channel**: All CLI output is streamed to the "SwiftUI Preview with axe" output channel
 

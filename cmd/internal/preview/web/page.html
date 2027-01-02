@@ -17,6 +17,12 @@
         <svg viewBox="0 0 16 16"><use href="#arrows"/></svg>
         <select id="file"></select>
       </span>
+      <!-- Shown if the file has several previews, like the button for the next one. -->
+      <span class="menu" hidden>
+        <span class="choice" aria-hidden="true"></span><span class="detail" aria-hidden="true"></span>
+        <svg viewBox="0 0 16 16"><use href="#arrows"/></svg>
+        <select id="preview"></select>
+      </span>
       <span class="menu">
         <span class="choice" aria-hidden="true"></span><span class="detail" aria-hidden="true"></span>
         <svg viewBox="0 0 16 16"><use href="#arrows"/></svg>
@@ -24,7 +30,6 @@
       </span>
     </div>
     <div class="actions">
-      <!-- Shown if the file has several previews. -->
       <button class="btn-next" title="Next preview" aria-label="Next preview" hidden><svg viewBox="0 0 16 16"><path d="m6 3.5 4.5 4.5L6 12.5"/></svg></button>
       <button class="btn-rebuild" title="Rebuild" aria-label="Rebuild"><svg viewBox="0 0 16 16"><path d="M13.2 8.6A5.2 5.2 0 1 1 11.9 4.5M12.4 1.8v3.1H9.3"/></svg></button>
     </div>

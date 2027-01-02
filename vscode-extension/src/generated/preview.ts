@@ -26,6 +26,8 @@ export interface PreviewRequest {
   deviceType: string;
   /** e.g. "com.apple.CoreSimulator.SimRuntime.iOS-18-2" */
   runtime: string;
+  /** The #Preview block of the file, from 0 on. Another file starts with its first one. */
+  previewIndex?: number | undefined;
 }
 
 /** Preview is the state of a preview. */
@@ -48,7 +50,16 @@ export interface Preview {
   inputError: string;
   previewCount: number;
   /** Whether the simulator shows the code on disk. Only in answers to requests that wait for that. */
-  current?: boolean | undefined;
+  current?:
+    | boolean
+    | undefined;
+  /** The #Preview block that was asked for last, from 0 on. */
+  previewIndex: number;
+  /**
+   * Those of all #Preview blocks of the file, "" for one without a title. Like
+   * preview_count, it is empty until the app has run with the file.
+   */
+  previewTitles: string[];
 }
 
 /**

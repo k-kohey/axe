@@ -15,6 +15,7 @@ import (
 	"github.com/k-kohey/axe/internal/preview/analysis"
 	pb "github.com/k-kohey/axe/internal/preview/analysisproto"
 	"github.com/k-kohey/axe/internal/preview/build"
+	previewpb "github.com/k-kohey/axe/internal/preview/previewproto"
 	"github.com/k-kohey/axe/internal/preview/watch"
 )
 
@@ -303,7 +304,7 @@ func TestWatch_LayoutFromFailedBuildOfOtherStream(t *testing.T) {
 	f.writeModuleDuring("Library", 1, 2)
 	f.watch(true)
 	f.newSession()
-	f.switches = make(chan string, 1) // of the second stream
+	f.switches = make(chan *previewpb.Show, 1) // of the second stream
 	edit, _ := f.watch(true)
 	f.switchTo(f.fugaPath, "reload")
 	f.set(errBuild, nil)
@@ -1487,7 +1488,7 @@ func TestWatch_TellsClientsWhenAnAddedPreviewIsUndone(t *testing.T) {
 		events := f.events.all()
 		for _, e := range slices.Backward(events) {
 			if started := e.GetStreamStarted(); started != nil {
-				return started.GetPreviewCount()
+				return int32(len(started.GetPreviewTitles()))
 			}
 		}
 		return -1

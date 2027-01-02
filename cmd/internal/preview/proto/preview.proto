@@ -20,6 +20,8 @@ message PreviewRequest {
   string file = 1;
   string device_type = 2;  // e.g. "com.apple.CoreSimulator.SimDeviceType.iPhone-16-Pro"
   string runtime = 3;      // e.g. "com.apple.CoreSimulator.SimRuntime.iOS-18-2"
+  // The #Preview block of the file, from 0 on. Another file starts with its first one.
+  optional int32 preview_index = 4;
 }
 
 // Preview is the state of a preview.
@@ -40,6 +42,11 @@ message Preview {
   int32 preview_count = 12;
   // Whether the simulator shows the code on disk. Only in answers to requests that wait for that.
   optional bool current = 13;
+  // The #Preview block that was asked for last, from 0 on.
+  int32 preview_index = 14;
+  // Those of all #Preview blocks of the file, "" for one without a title. Like
+  // preview_count, it is empty until the app has run with the file.
+  repeated string preview_titles = 15;
 }
 
 // Previews is the event "previews" of /events: all there are, the oldest first. It comes at the start and

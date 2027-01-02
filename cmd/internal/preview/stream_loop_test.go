@@ -6,17 +6,17 @@ import (
 	"time"
 
 	"github.com/k-kohey/axe/internal/preview/build"
+	pb "github.com/k-kohey/axe/internal/preview/previewproto"
 	"github.com/k-kohey/axe/internal/preview/watch"
 )
 
 // newTestStream creates a stream with initialized channels for testing the event loop.
 func newTestStream(id string) *stream {
 	return &stream{
-		streamClient:  streamClient{streamID: id},
-		switchFileCh:  make(chan string, 1),
-		nextPreviewCh: make(chan struct{}),
-		inputs:        newInputQueue(),
-		fileChangeCh:  make(chan watch.Change, 1),
+		streamClient: streamClient{streamID: id},
+		showCh:       make(chan *pb.Show, 1),
+		inputs:       newInputQueue(),
+		fileChangeCh: make(chan watch.Change, 1),
 	}
 }
 
@@ -49,19 +49,18 @@ func TestStreamLoop_Cancellation(t *testing.T) {
 	}
 }
 
-func TestStreamLoop_NextPreview(t *testing.T) {
+func TestEventLoop_NextPreview(t *testing.T) {
 	t.Parallel()
-	s := newTestStream("test-next")
-	p := newTestPreview(s)
-	p.ws.previewCount = 3
+	p := newTestPreview(newTestStream("test-next"))
+	p.ws.previewTitles = make([]string, 3)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	idle := make(chan error)
+	nexts, idle := make(chan struct{}), make(chan error)
 	done := make(chan error, 1)
-	go func() { done <- runStreamLoop(ctx, s, p, idle) }()
+	go func() { done <- p.runEventLoop(ctx, &eventLoopConfig{nextPreviewCh: nexts, runtimeErrCh: idle}) }()
 
 	for _, want := range []string{"1", "2", "0"} { // of three previews
-		s.nextPreviewCh <- struct{}{}
+		nexts <- struct{}{}
 		for range 2 { // the loop may receive the first one before the command
 			idle <- nil
 		}

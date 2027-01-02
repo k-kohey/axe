@@ -117,6 +117,8 @@ export class FakeServer {
 				diagnostic: "",
 				inputError: "",
 				previewCount: 0,
+				previewIndex: 0,
+				previewTitles: [],
 			};
 			this.previews = [...this.previews, preview];
 			this.sendPreviews();
