@@ -160,6 +160,7 @@
 			tellPage(frames.get(shown.id));
 		}
 		showProblem("connection", "");
+		if (problems.command === noAnswer) showProblem("command", ""); // no other command may follow
 		// Most events are about something else. They must not touch a menu that is open, or undo a choice that is on
 		// its way to axe.
 		if (choices() !== choicesInMenus) showInMenus();

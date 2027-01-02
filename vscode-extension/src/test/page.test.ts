@@ -957,7 +957,8 @@ suite("bridge.js", () => {
 	});
 
 	test("says when axe is gone, and goes on when it is back", async () => {
-		const { page, show, frame, disconnect, notice, settle } = await openHoge();
+		const { page, show, frame, disconnect, notice, settle, answers } =
+			await openHoge();
 		frame();
 		disconnect();
 		assert.match(notice() ?? "", /does not answer/);
@@ -965,8 +966,18 @@ suite("bridge.js", () => {
 		await settle();
 		assert.match(notice() ?? "", /does not answer/, "the picture is still old");
 		assert.ok(page.isLive);
+		answers.commands = { status: 0, body: "" };
+		page.touch();
+		await settle();
 		show(hoge);
 		assert.strictEqual(notice(), "");
+
+		const error = "the preview has stopped";
+		answers.commands = { status: 409, body: { error } };
+		page.click(".btn-next");
+		await settle();
+		show(hoge);
+		assert.strictEqual(notice(), error, "axe has answered that");
 		assert.ok(page.isLive);
 		assert.strictEqual(page.document.querySelectorAll(".card").length, 1);
 	});
