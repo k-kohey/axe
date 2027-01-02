@@ -25,7 +25,7 @@ func indexOf(path string, members ...indexedMember) *IndexStoreCache {
 	for _, m := range members {
 		name, static := strings.CutPrefix(m.name, "static ")
 		name, stored := strings.CutSuffix(name, " =")
-		isFunction := strings.Contains(name, "(") && !strings.HasPrefix(name, "subscript(")
+		isFunction := strings.HasSuffix(name, ")") && !strings.HasPrefix(name, "subscript(")
 		info := &pb.IndexMemberInfo{Name: name, Line: m.line, IsComputed: !isFunction && !stored}
 		switch {
 		case m.typeName == "" && isFunction:
@@ -119,6 +119,12 @@ func TestDependencyFile_FindsMembersOfLastBuild(t *testing.T) {
 			source: "struct `Type` {\n\nvar `default`: Int { 1 }\nfunc `repeat`() -> Int { 2 }\n}\n",
 			index:  []indexedMember{{"Type", "default", 2}, {"Type", "repeat()", 3}},
 			want:   []string{"`Type`.`default` = 1", "`Type`.`repeat`() = 2"},
+		},
+		{
+			name:   "escaped names with parentheses",
+			source: "struct A {\n\nvar `a (b) c`: Int { 1 }\nfunc `d (e) f`(g: Int) -> Int { 2 }\nstatic func `h (i)`() -> Int { 3 }\n}\n",
+			index:  []indexedMember{{"A", "a (b) c", 2}, {"A", "d (e) f(g:)", 3}, {"A", "static h (i)()", 4}},
+			want:   []string{"A.`a (b) c` = 1", "A.`d (e) f`(g:) = 2", "static A.`h (i)`() = 3"},
 		},
 		{
 			name:   "one of two alternatives is active",

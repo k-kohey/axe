@@ -13,7 +13,9 @@ let package = Package(
         .library(name: "AxeParserCore", targets: ["AxeParserCore"]),
     ],
     dependencies: [
-        .package(url: "https://github.com/swiftlang/swift-syntax.git", from: "600.0.1"),
+        // Version 604 knows the syntax of Swift 6.4. Raise it for every Xcode with a newer Swift: what the parser
+        // does not know is missing in previews and hot reload (see RecentSyntaxTests.swift).
+        .package(url: "https://github.com/swiftlang/swift-syntax.git", from: "604.0.0"),
         .package(url: "https://github.com/apple/swift-argument-parser.git", from: "1.3.0"),
         .package(url: "https://github.com/MobileNativeFoundation/swift-index-store", revision: "c4665d1c0897f45add476bb78692cbf1821c0e7a"),
         .package(url: "https://github.com/apple/swift-protobuf.git", from: "1.28.1"),

@@ -111,7 +111,9 @@ final class MemberSourceExtractor: SyntaxVisitor {
     let names = contextStack.dropLast().reduce(into: Set()) { $0.formUnion($1.nestedTypes) }
     return !names.isEmpty
       && node.tokens(viewMode: .sourceAccurate).contains {
-        names.contains($0.text) && $0.previousToken(viewMode: .sourceAccurate)?.tokenKind != .period
+        // After a period or a module, the name is looked up there.
+        let previous = $0.previousToken(viewMode: .sourceAccurate)?.tokenKind
+        return names.contains($0.text) && previous != .period && previous != .colonColon
       }
   }
 
@@ -311,7 +313,7 @@ final class MemberSourceExtractor: SyntaxVisitor {
     guard let result, containsOpaqueType(result) else { return true }
     if kind != .subscript && !isGeneric && isInstanceMember { return isOpaqueOutside(result) }
     return !(kind == .subscript && isGeneric)
-      && ["some View", "some SwiftUI.View"].contains(singleLine(result))
+      && ["some View", "some SwiftUI.View", "some SwiftUI::View"].contains(singleLine(result))
   }
 
   private static func containsOpaqueType(_ type: TypeSyntax) -> Bool {
