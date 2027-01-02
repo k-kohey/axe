@@ -28,6 +28,8 @@ type baseline struct {
 	appBuilt time.Time
 	// compiled is true for the code of a build, which used all files as they were at start.
 	compiled bool
+	// listed holds the clean paths of the Swift files of the project at start, or none if that is not known.
+	listed []string
 
 	mu sync.Mutex // of the fields below, because streams share the code of builds (see buildLog)
 	// files holds the content of the files that were asked for, by clean path. It is nil when it
@@ -75,8 +77,8 @@ func (b *baseline) content(path string) []byte {
 		return content
 	}
 	content := readSource(path)
-	// Checked after reading, so that the content cannot be newer.
-	if !modTime(path).Before(b.start) {
+	// Checked after reading, so that the content cannot be newer. A file that b had may be deleted by now.
+	if modified := modTime(path); !modified.Before(b.start) || modified.IsZero() && slices.Contains(b.listed, path) {
 		content = nil
 	}
 	b.store(path, content)
@@ -117,6 +119,11 @@ func (b *baseline) hasMoved(path string) bool {
 	defer b.mu.Unlock()
 	content, known := b.files[path]
 	return known && content == nil && modTime(path).Before(b.start)
+}
+
+// deleted returns the files that the project no longer has.
+func (b *baseline) deleted() []string {
+	return slices.DeleteFunc(slices.Clone(b.listed), func(path string) bool { return !modTime(path).IsZero() })
 }
 
 // paths returns the files that b was asked for.
@@ -227,6 +234,9 @@ const generatedAfter = 3
 // builds of this process have to be recorded in it. Those of others only show in the time at which
 // the app was written.
 type buildLog struct {
+	// swiftFiles lists the Swift files of the project. It is nil if nobody asks whether files were deleted.
+	swiftFiles func() []string
+
 	mu       sync.Mutex
 	previews map[string][]string // dependencies of the files that streams have previewed, by clean path
 
@@ -306,7 +316,22 @@ func (l *buildLog) begin(code *baseline) *baseline {
 	slices.Sort(paths)
 	l.running = readBaseline(slices.Compact(paths))
 	l.running.compiled = true
+	l.running.listed = l.existingFiles()
 	return l.running
+}
+
+// existingFiles returns the clean paths of the Swift files of the project. Git also lists those that were deleted.
+func (l *buildLog) existingFiles() []string {
+	if l.swiftFiles == nil {
+		return nil
+	}
+	var paths []string
+	for _, path := range l.swiftFiles() {
+		if !modTime(path).IsZero() {
+			paths = append(paths, filepath.Clean(path))
+		}
+	}
+	return paths
 }
 
 // finish records the end of the build of code, which returned err.
@@ -362,7 +387,8 @@ func (l *buildLog) appCode(written time.Time) *baseline {
 			start = l.succeeded.start
 		}
 	}
-	return &baseline{start: start, appBuilt: start}
+	// Files that were deleted since that build but before this moment go unnoticed.
+	return &baseline{start: start, appBuilt: start, listed: l.existingFiles()}
 }
 
 // compiled returns the code that a module was compiled from. A successful build brings all modules up

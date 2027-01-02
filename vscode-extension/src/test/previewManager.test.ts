@@ -193,6 +193,8 @@ suite("PreviewManager", () => {
 
 	suite("in place of other previews", () => {
 		const moved = (id: string) => [`PATCH previews/${id}`];
+		/** Whether axe has got the change, which the user sees at once. */
+		const hasFuga = () => server.previews.some((p) => p.file === "/Fuga.swift");
 
 		test("the one on the same device goes on to the file", async () => {
 			const { manager, files, ids } = await createRunning();
@@ -200,7 +202,7 @@ suite("PreviewManager", () => {
 			await waitFor("the other preview", () => ids().includes("2"));
 			server.take();
 			await manager.show("/Fuga.swift", iPad, ids());
-			await waitFor("the file", () => files().includes("/Fuga.swift"));
+			await waitFor("the file", () => hasFuga());
 			assert.deepStrictEqual(server.take(), [
 				"DELETE previews/1",
 				"PATCH previews/2",
@@ -209,15 +211,15 @@ suite("PreviewManager", () => {
 		});
 
 		test("any one gets the device if none has it", async () => {
-			const { manager, files, seen } = await createRunning();
+			const { manager, seen } = await createRunning();
 			await manager.show("/Fuga.swift", iPad, ["1"]);
-			await waitFor("the file", () => files().includes("/Fuga.swift"));
+			await waitFor("the file", () => hasFuga());
 			assert.deepStrictEqual(server.take(), moved("1"));
 			assert.strictEqual(seen.previews[0].deviceType, "type.iPad");
 		});
 
 		test("one that has stopped is not better than another", async () => {
-			const { manager, files, ids } = await createRunning();
+			const { manager, ids } = await createRunning();
 			await manager.show("/Piyo.swift", iPhone);
 			await waitFor("the other preview", () => ids().includes("2"));
 			server.change("1", { phase: "stopped" });
@@ -226,19 +228,45 @@ suite("PreviewManager", () => {
 			);
 			server.take();
 			await manager.show("/Fuga.swift", iPhone, ids());
-			await waitFor("the file", () => files().includes("/Fuga.swift"));
+			await waitFor("the file", () => hasFuga());
 			assert.deepStrictEqual(server.take(), [
 				"DELETE previews/1",
 				"PATCH previews/2",
 			]);
 		});
 
+		test("the same file has only one, also if axe has yet to report it", async () => {
+			const { manager, files, seen } = await createRunning();
+			let answer = () => {};
+			server.beforeChange = () =>
+				new Promise<void>((resolve) => {
+					answer = resolve;
+				});
+			await manager.show("/Fuga.swift", iPad, ["1"]);
+			assert.deepStrictEqual(files(), ["/Fuga.swift"]);
+			assert.strictEqual(seen.previews[0].deviceName, "iPad (A16)");
+			await manager.show("/Fuga.swift", iPad);
+			await waitFor("the request", () => server.requests.length);
+			server.beforeChange = async () => {};
+			answer();
+			await waitFor("the second one", () => server.requests.length === 2);
+			assert.deepStrictEqual(server.take(), [...moved("1"), ...moved("1")]);
+			assert.deepStrictEqual(files(), ["/Fuga.swift"]);
+		});
+
+		test("a file that axe refuses does not stay on the card", async () => {
+			const { manager, files } = await createRunning();
+			server.refusal = { status: 400, error: "/Fuga.swift is no Swift file" };
+			await manager.show("/Fuga.swift", iPhone, ["1"]);
+			await waitFor("the error", () => host.questions.length);
+			assert.deepStrictEqual(files(), ["/Hoge.swift"]);
+		});
+
 		test("the same file has only one", async () => {
-			const { manager, seen, files } = await createRunning();
+			const { manager, files } = await createRunning();
 			await manager.show("/Hoge.swift", iPad);
-			await waitFor(
-				"the device",
-				() => seen.previews[0].deviceType === "type.iPad",
+			await waitFor("the device", () =>
+				server.previews.some((p) => p.deviceType === "type.iPad"),
 			);
 			assert.deepStrictEqual(server.take(), moved("1"));
 			assert.deepStrictEqual(files(), ["/Hoge.swift"]);
@@ -554,6 +582,13 @@ suite("PreviewManager", () => {
 				assert.strictEqual(processes.length, 2);
 			});
 		}
+
+		test("a process whose connection is lost does not stay", async () => {
+			const { processes } = await createRunning();
+			for (const connection of server.listeners.keys()) connection.destroy();
+			await waitFor("the signal", () => processes[0].signals.length);
+			assert.deepStrictEqual(processes[0].signals, ["SIGTERM"]);
+		});
 
 		test("an old process does not disturb the next one", async () => {
 			const { manager, processes, seen, files } = createManager();

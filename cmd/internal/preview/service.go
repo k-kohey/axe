@@ -360,7 +360,7 @@ func runServeWithDeps(ctx context.Context, opts Options, commands <-chan *pb.Com
 	}
 	defer watcher.Close()
 
-	builds := &buildLog{}
+	builds := &buildLog{swiftFiles: func() []string { return projectFiles(ctx, deps.runners.sources, opts.PC.ProjectRoot()) }}
 	preparer := build.NewPreparer(opts.PC, projDirs, true, builds.runner(deps.runners.build))
 	sm := newStreamManager(simulators.runtimeFor, emit, opts, deps.runners, preparer, builds, watcher)
 	runCommandLoop(ctx, commands, sm)

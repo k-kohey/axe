@@ -15,7 +15,9 @@ export class FakeServer {
 	previews: Preview[] = [];
 	/** Answers all requests with this error. */
 	refusal?: { status: number; error: string };
-	/** Holds back the answers until the test has done something. */
+	/** Holds back what requests do until the test has done something. */
+	beforeChange: () => Promise<void> = async () => {};
+	/** The same for the answers. */
 	beforeAnswer: () => Promise<void> = async () => {};
 	/** The query strings of the clients that get events. */
 	listeners = new Map<http.ServerResponse, string>();
@@ -36,6 +38,7 @@ export class FakeServer {
 		const body = text ? JSON.parse(text) : undefined;
 		const method = req.method ?? "";
 		this.requests.push({ method, path, ...(body && { body }) });
+		await this.beforeChange();
 		const [status, answer] = this.refusal
 			? [this.refusal.status, { error: this.refusal.error }]
 			: this.handle(method, path, body);

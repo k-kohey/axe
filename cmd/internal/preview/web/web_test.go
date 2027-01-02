@@ -122,6 +122,9 @@ func TestRequests(t *testing.T) {
 	if got := f.askForPreview("PATCH", "/previews/1", `{"deviceType":"`+iPad+`","runtime":"`+iOS+`"}`, http.StatusOK); got.GetDeviceName() != "iPad mini" {
 		t.Errorf("after a change: %v", got)
 	}
+	f.ask("POST", "/previews/1/next", "", http.StatusConflict) // there is no app yet
+	f.ask("POST", "/previews/1/input", `{"inputs":[{"text":{"value":"a"}}]}`, http.StatusConflict)
+	f.started(f.streamOf("1"))
 	f.ask("POST", "/previews/1/next", "", http.StatusOK)
 	f.ask("POST", "/previews/1/rebuild", "", http.StatusOK)
 	f.ask("POST", "/previews/1/input", `{"inputs":[{"touchDown":{"x":0.1,"y":0.2}},{"touchUp":{"x":0.1,"y":0.2}},{"text":{"value":"a"}}]}`, http.StatusNoContent)
@@ -183,11 +186,8 @@ func TestRequestsThatFail(t *testing.T) {
 	if got := f.ask("GET", "/devices", "", http.StatusInternalServerError); !strings.Contains(got, "simctl is not there") {
 		t.Errorf("devices = %s", got)
 	}
-	waitFor(t, func() bool { f.mu.Lock(); defer f.mu.Unlock(); return f.previews[0].streamID != "" })
-	f.mu.Lock()
-	stream := f.previews[0].streamID
-	f.mu.Unlock()
-	f.fail(stream, "build_error", "", "")
+	waitFor(t, func() bool { return f.streamOf("1") != "" })
+	f.fail(f.streamOf("1"), "build_error", "", "")
 	f.ask("POST", "/previews/1/next", "", http.StatusConflict)
 	f.ask("POST", "/previews/1/input", `{"inputs":[{"text":{"value":"a"}}]}`, http.StatusConflict)
 
@@ -454,20 +454,34 @@ func TestServeEndsWithTheWebServer(t *testing.T) {
 // Programs that start axe read the address from the first line. Extensions up to 0.0.18 warn about the version.
 func TestGreeting(t *testing.T) {
 	t.Parallel()
-	var out bytes.Buffer
-	greet(&out, "http://127.0.0.1:8123/", false)
+	const url = "http://127.0.0.1:8123/secret/"
+	var out, log bytes.Buffer
+	greet(&out, &log, url, false, false)
 	var line struct {
 		Hello struct {
 			ProtocolVersion int
 			URL             string
 		}
 	}
-	if err := json.Unmarshal(out.Bytes(), &line); err != nil || line.Hello.ProtocolVersion != 2 || line.Hello.URL != "http://127.0.0.1:8123/" || !strings.HasSuffix(out.String(), "}\n") {
+	if err := json.Unmarshal(out.Bytes(), &line); err != nil || line.Hello.ProtocolVersion != 2 || line.Hello.URL != url || !strings.HasSuffix(out.String(), "}\n") {
 		t.Errorf("greeting = %q, %v", out.String(), err)
 	}
-	out.Reset()
-	greet(&out, "http://127.0.0.1:8123/", true)
-	if out.Len() > 0 {
-		t.Errorf("greeting in a terminal = %q", out.String())
+	if log.Len() > 0 {
+		t.Errorf("stderr may be a log, and has %q", log.String())
+	}
+	const text = "Previews at " + url + " (Ctrl+C to stop)\n"
+	for _, tt := range []struct {
+		outIsTerminal, errIsTerminal bool
+		out, err                     string
+	}{
+		{true, true, "", text},
+		{true, false, text, ""},
+		{false, true, out.String(), text},
+	} {
+		var stdout, stderr bytes.Buffer
+		greet(&stdout, &stderr, url, tt.outIsTerminal, tt.errIsTerminal)
+		if stdout.String() != tt.out || stderr.String() != tt.err {
+			t.Errorf("with terminals %v, %v: stdout = %q, stderr = %q", tt.outIsTerminal, tt.errIsTerminal, stdout.String(), stderr.String())
+		}
 	}
 }

@@ -868,6 +868,7 @@ suite("bridge.js", () => {
 		assert.ok(!named.page.isLive);
 		named.show(hoge);
 		assert.deepStrictEqual(names(named.page), ["HogeView.swift"]);
+		assert.ok(named.page.isLive, "its picture came before");
 	});
 
 	test("touches and buttons reach axe in order", async () => {

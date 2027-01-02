@@ -130,6 +130,15 @@ func (f *serveFake) checked(stream string, number int64, problem string) {
 	f.handle(&pb.Event{StreamId: stream, Payload: &pb.Event_Checked{Checked: &pb.Checked{Number: number, Problem: problem}}})
 }
 
+// streamOf returns the ID of the stream of a preview, or "" if there is none.
+func (f *serveFake) streamOf(id string) (stream string) {
+	f.t.Helper()
+	if _, err := f.with(id, func(p *shownPreview) error { stream = p.streamID; return nil }); err != nil {
+		f.t.Error(err)
+	}
+	return stream
+}
+
 // expect compares the state of a preview with want.
 func (f *serveFake) expect(id string, want *pb.Preview) {
 	f.t.Helper()
@@ -342,6 +351,22 @@ func TestSimulatorOfTheUser(t *testing.T) {
 	})
 }
 
+// Serve takes a command some time after it was sent. What happens to the preview until then is not about that command.
+func TestSimulatorOfAWaitingCommand(t *testing.T) {
+	t.Parallel()
+	inBubble(t, func(t *testing.T, f *serveFake) {
+		f.udid = "MINE"
+		id := f.create(&pb.PreviewRequest{File: hogeFile}).GetId()
+		synctest.Wait()
+		if _, err := f.change(id, &pb.PreviewRequest{DeviceType: iPad, Runtime: iOS}); err != nil {
+			t.Fatal(err)
+		}
+		stream := f.expectStream(hogeFile, iPhone, "MINE")
+		f.expectEnd(stream)
+		f.expectStream(hogeFile, iPad, "")
+	})
+}
+
 // The default simulator can be in use by the time that the stream starts. Then another one like it is as good,
 // unlike for --device.
 func TestSimulatorIsInUse(t *testing.T) {
@@ -470,6 +495,24 @@ func TestWait(t *testing.T) {
 			f.checked(stream, number, "")
 			still(t, f, stream)
 			answer.expect(t, f, 0, `current=true running ""`)
+		},
+		"does not wait for later requests": func(t *testing.T, f *serveFake, id, stream string) {
+			answer := f.startWaiting(id, time.Minute)
+			number := check(t, f)
+			f.draw(stream, "a")
+			f.startWaiting(id, time.Minute)
+			check(t, f)
+			f.checked(stream, number, "")
+			time.Sleep(stillInterval)
+			number = check(t, f)
+			f.startWaiting(id, time.Minute)
+			check(t, f)
+			f.checked(stream, number, "")
+			answer.expect(t, f, 0, `current=true running ""`)
+			if err := f.remove(id); err != nil { // ends the others
+				t.Error(err)
+			}
+			time.Sleep(stillInterval)
 		},
 		"is still moving": func(t *testing.T, f *serveFake, id, stream string) {
 			answer := f.startWaiting(id, time.Minute)
@@ -700,7 +743,8 @@ func TestSince(t *testing.T) {
 func TestManyInputs(t *testing.T) {
 	t.Parallel()
 	inBubble(t, func(t *testing.T, f *serveFake) {
-		id, _ := f.show(hogeFile)
+		id, stream := f.show(hogeFile)
+		f.started(stream)
 		inputs := make([]*pb.Input, maxWaitingInput)
 		if err := f.input(id, inputs); err != nil {
 			t.Error(err)
@@ -725,6 +769,7 @@ func TestForwardCommands(t *testing.T) {
 		commands := make(chan *pb.Command)
 		go f.forwardCommands(ctx, commands)
 		id := f.create(&pb.PreviewRequest{File: hogeFile, DeviceType: iPhone, Runtime: iOS}).GetId()
+		f.started(f.streamOf(id))
 		for range 3 {
 			if _, err := f.next(id); err != nil {
 				t.Fatal(err)

@@ -35,6 +35,7 @@ const (
 var (
 	errUnknownPreview = errors.New("there is no such preview")
 	errStopped        = errors.New("the preview has stopped; a rebuild starts it again")
+	errNotStarted     = errors.New("the preview has not started yet")
 	errBusy           = errors.New("axe is busy, try again")
 )
 
@@ -94,6 +95,7 @@ type shownPreview struct {
 	// Checks ask whether the simulator shows the current code (see pb.Check).
 	waiting  int   // number of requests that wait for an answer
 	asked    int64 // number of the last check
+	needed   int64 // number of the check after the last command that came while requests were waiting
 	answered int64
 	problem  string // from the last answer
 	// turns grows with everything after which the screen can show something else, except what the app does.
@@ -171,12 +173,23 @@ func (s *server) change(id string, request *pb.PreviewRequest) (*pb.Preview, err
 
 func (s *server) next(id string) (*pb.Preview, error) {
 	return s.with(id, func(p *shownPreview) error {
-		if p.state.GetPhase() == phaseStopped {
-			return errStopped
+		if err := p.notRunning(); err != nil {
+			return err
 		}
 		s.command(p, &pb.Command{Payload: &pb.Command_NextPreview{NextPreview: &pb.NextPreview{}}})
 		return nil
 	})
+}
+
+// notRunning returns an error unless p has an app to operate.
+func (p *shownPreview) notRunning() error {
+	switch {
+	case p.state.GetPhase() == phaseStopped:
+		return errStopped
+	case p.state.GetDeviceUdid() == "":
+		return errNotStarted
+	}
+	return nil
 }
 
 func (s *server) rebuild(id string) (*pb.Preview, error) {
@@ -192,8 +205,8 @@ func (s *server) rebuild(id string) (*pb.Preview, error) {
 
 func (s *server) input(id string, inputs []*pb.Input) error {
 	_, err := s.with(id, func(p *shownPreview) error {
-		if p.state.GetPhase() == phaseStopped {
-			return errStopped
+		if err := p.notRunning(); err != nil {
+			return err
 		}
 		if len(s.commands)+len(inputs) > maxWaitingInput && !slices.ContainsFunc(inputs, isTouchUp) {
 			return errBusy
@@ -276,8 +289,8 @@ func (s *server) addStream(p *shownPreview) {
 	p.startedFile = p.state.GetFile()
 	p.udid = s.simulatorFor(p)
 	add := &pb.AddStream{File: p.state.GetFile(), DeviceType: p.state.GetDeviceType(), Runtime: p.state.GetRuntime()}
-	if p.udid != "" {
-		add.DeviceUdid = &p.udid
+	if udid := p.udid; udid != "" {
+		add.DeviceUdid = &udid // not that of p, which can change before Serve takes the command
 	}
 	s.command(p, &pb.Command{Payload: &pb.Command_AddStream{AddStream: add}})
 }
@@ -316,14 +329,15 @@ func (s *server) command(p *shownPreview, command *pb.Command) {
 	s.send(p.streamID, command)
 	p.turns++
 	if p.waiting > 0 {
-		s.check(p)
+		p.needed = s.check(p)
 	}
 }
 
-// check asks whether the simulator shows the current code.
-func (s *server) check(p *shownPreview) {
+// check asks whether the simulator shows the current code, and returns the number of the question.
+func (s *server) check(p *shownPreview) int64 {
 	p.asked++
 	s.send(p.streamID, &pb.Command{Payload: &pb.Command_Check{Check: &pb.Check{Number: p.asked}}})
+	return p.asked
 }
 
 // send queues a command. It never blocks: Serve takes no command while it waits for the end of a stream, which
@@ -486,13 +500,13 @@ func (s *server) wait(ctx context.Context, id string) (*pb.Preview, error) {
 	}
 	p.waiting++
 	defer func() { p.waiting-- }()
-	s.check(p)
+	number := s.check(p)
 
-	stillSince := -1 // p.turns when the screen was still, which the last check was asked after
+	stillSince := -1 // p.turns when the screen was still, which the check with that number was asked after
 	startedAgain := false
 	for {
 		isStopped := p.state.GetPhase() == phaseStopped
-		isAnswered := p.answered == p.asked
+		isAnswered := p.answered >= max(number, p.needed) // the last check can be that of another request
 		switch {
 		case !slices.Contains(s.previews, p):
 			return nil, errUnknownPreview
@@ -511,7 +525,7 @@ func (s *server) wait(ctx context.Context, id string) (*pb.Preview, error) {
 		case s.waitUntilStill(ctx, p):
 			// The app can have crashed since the last check, and then the home screen is still.
 			stillSince = p.turns
-			s.check(p)
+			number = s.check(p)
 		}
 	}
 }

@@ -120,7 +120,7 @@
       "parameters": [{ "$ref": "#/components/parameters/id" }, { "$ref": "#/components/parameters/wait" }],
       "post": {
         "summary": "Build the app again and start it",
-        "description": "Edits of Swift files do not need this, except conformances that they add to types from outside of the project. Changes of other files do, such as images and texts, and so does an app that has crashed. If another build system builds the app (see --build-info), the preview starts again with what it has built last.",
+        "description": "Edits of Swift files do not need this, except conformances that they add to types from outside of the project. Changes of other files do, such as images and texts, and so does an app that has crashed. If another build system builds the app (see --build-info), the preview starts again once it has built the app since the last start. Until then, axe can only try to show the code, and diagnostic tells if that needs a build.",
         "responses": {
           "200": { "$ref": "#/components/responses/Preview" },
           "400": { "$ref": "#/components/responses/Error" },
@@ -150,7 +150,7 @@
       "wait": {
         "name": "wait",
         "in": "query",
-        "description": "For how many seconds the answer may take until the simulator shows the current code, or it is clear that it will not. The first build of an app can take minutes.",
+        "description": "For how many seconds the answer may take until the simulator shows the current code, or it is clear that it will not. The first build of an app can take minutes. Without it, or with 0, the answer comes at once and does not contain current.",
         "schema": { "type": "number", "minimum": 0, "maximum": 3600 }
       }
     },

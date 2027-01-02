@@ -125,6 +125,13 @@ func newWatchFixture(t *testing.T) *watchFixture {
 			ProjectDirs: build.ProjectDirs{Root: root, Build: filepath.Join(root, "build")},
 		},
 	}
+	f.log.swiftFiles = func() []string {
+		files, err := watch.WalkSwiftFiles(root)
+		if err != nil {
+			t.Error(err)
+		}
+		return files
+	}
 	f.writeModule(bs.ModuleName)
 	f.newSession()
 	f.app.onLaunch = func() { f.record("launch") }

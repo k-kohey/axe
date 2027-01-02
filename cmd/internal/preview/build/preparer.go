@@ -46,7 +46,8 @@ func NewPreparer(pc ProjectConfig, dirs ProjectDirs, reuse bool, r Runner) *Prep
 // The returned Result is always a clone — callers may mutate it freely
 // without affecting the cache or other callers.
 //
-// Errors are never cached: a subsequent call will retry the pipeline.
+// Errors are never cached: a subsequent call will retry the pipeline. Neither is build info, which is read
+// quickly and which the other build system may have written again.
 //
 // onBuild may be nil. It is called when the caller starts to wait for xcodebuild to build the app,
 // which another caller may have started. Without a build, it is not called.
@@ -56,7 +57,7 @@ func (p *Preparer) Prepare(ctx context.Context, onBuild func()) (*Result, error)
 	}
 	for {
 		p.mu.Lock()
-		if p.cache != nil {
+		if p.cache != nil && !p.pc.UsesBuildInfo() {
 			defer p.mu.Unlock()
 			return notBuilt(p.cache), nil
 		}

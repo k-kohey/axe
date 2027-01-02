@@ -92,6 +92,7 @@ func (cfg launchConfig) appCode(written time.Time) *baseline {
 	}
 	code := readBaseline([]string{cfg.sourceFile})
 	code.appBuilt = written
+	code.listed = cfg.builds.existingFiles()
 	return code
 }
 

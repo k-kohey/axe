@@ -199,6 +199,10 @@ func (p *livePreview) follow(ctx context.Context, isPending bool) bool {
 	if ws.target.depGraph == nil && ws.noticeChanges(projectFiles()) {
 		isPending = true
 	}
+	if paths := ws.undoneElsewhere(); len(paths) > 0 && ws.mayUseOtherFiles() {
+		ws.acceptUnbuiltCode(paths, readBaseline(paths), p.bs.SwiftFlagsModule)
+		isPending = true
+	}
 	switch {
 	case !ws.upToDate():
 		if !isPending && !ws.changedSinceTry(projectFiles()) {
@@ -221,7 +225,7 @@ func (p *livePreview) follow(ctx context.Context, isPending bool) bool {
 
 // mayLackCode reports whether files have changed that the preview may use only since a hot reload.
 func (p *livePreview) mayLackCode(ctx context.Context) bool {
-	return len(p.ws.shown) > 0 && p.ws.otherFilesChanged(ctx, p.sources, p.pc.ProjectRoot())
+	return p.ws.mayUseOtherFiles() && (p.ws.replacedElsewhere() || p.ws.otherFilesChanged(ctx, p.sources, p.pc.ProjectRoot()))
 }
 
 // problem returns why the app does not show the current code, or nil if it does. It asks the app, because a
@@ -236,7 +240,7 @@ func (p *livePreview) problem(ctx context.Context) error {
 		p.sendResult(nil)
 		return ws.previewErr
 	}
-	if len(ws.unbuilt) > 0 || p.pc.UsesBuildInfo() && p.mayLackCode(ctx) {
+	if ws.lacksUnbuiltCode() || p.pc.UsesBuildInfo() && p.mayLackCode(ctx) {
 		return errNeedsRebuild
 	}
 	if !ws.upToDate() {

@@ -2,6 +2,7 @@ package preview
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -16,6 +17,14 @@ import (
 func (f *watchFixture) write(path, source string) {
 	f.t.Helper()
 	writeFixtureFile(f.t, filepath.Dir(path), filepath.Base(path), source)
+}
+
+// remove deletes a file, which the watcher has yet to report.
+func (f *watchFixture) remove(path string) {
+	f.t.Helper()
+	if err := os.Remove(path); err != nil {
+		f.t.Fatal(err)
+	}
 }
 
 // check asks the loop whether the app shows the current code. It returns why not, and checks what the loop
@@ -136,6 +145,49 @@ func TestCheck(t *testing.T) {
 				t.Errorf("problem = %q", problem)
 			}
 		},
+		"another file that is deleted": func(t *testing.T, f *watchFixture) {
+			f.remove(f.fugaPath)
+			if problem := f.check(1); problem != "" {
+				t.Errorf("problem = %q", problem)
+			}
+		},
+		"a file that the preview uses since an edit, and that is deleted": func(t *testing.T, f *watchFixture) {
+			f.write(f.hogePath, change(t, hogeSource, "Text(title)", "FugaView()"))
+			if problem := f.check(1, "reload"); problem != "" {
+				t.Errorf("problem after the edit = %q", problem)
+			}
+			f.remove(f.fugaPath)
+			f.fail(errBuild)
+			for number, actions := range [][]string{{"build"}, nil} {
+				if problem := f.check(int64(number+2), actions...); !strings.Contains(problem, errBuild.Error()) {
+					t.Errorf("problem %d = %q, want the error of the build", number+2, problem)
+				}
+			}
+			f.fail(nil)
+			f.write(f.hogePath, faded) // may still use it, as far as axe can tell
+			if problem := f.check(4, "reload", "build", "launch"); problem != "" {
+				t.Errorf("problem without the file = %q", problem)
+			}
+			if problem := f.check(5); problem != "" {
+				t.Errorf("problem when asked again = %q", problem)
+			}
+		},
+		"a switch after an edit to a file that does not use it": func(t *testing.T, f *watchFixture) {
+			f.write(f.hogePath, faded)
+			if problem := f.check(1, "reload"); problem != "" {
+				t.Errorf("problem after the edit = %q", problem)
+			}
+			f.switchTo(f.fugaPath, "reload")
+			if problem := f.check(2); problem != "" {
+				t.Errorf("problem after the switch = %q", problem)
+			}
+			// The app still has the edit of the first file.
+			f.write(f.hogePath, hogeSource)
+			f.write(f.fugaPath, change(t, fugaSource, `Text("fuga")`, "HogeView()"))
+			if problem := f.check(3, "reload", "build", "launch"); problem != "" {
+				t.Errorf("problem after using the first file = %q", problem)
+			}
+		},
 		"an app that is gone": func(t *testing.T, f *watchFixture) {
 			f.mu.Lock()
 			f.crashed = true
@@ -181,6 +233,22 @@ func TestCheck(t *testing.T) {
 	}
 }
 
+func TestCheck_SwitchToFileThatUsesDeletedOne(t *testing.T) {
+	t.Parallel()
+	f := newWatchFixture(t)
+	piyo := f.addView("PiyoView", piyoSource, property("body", 8))
+	f.refer(f.fugaPath, "PiyoView")
+	f.watch(true)
+	f.remove(piyo)
+	if problem := f.check(1); problem != "" {
+		t.Errorf("problem of a preview that does not use it = %q", problem)
+	}
+	f.switchTo(f.fugaPath, "build", "launch")
+	if problem := f.check(2); problem != "" {
+		t.Errorf("problem after the switch = %q", problem)
+	}
+}
+
 // Without the Index Store, the preview may depend on any file.
 func TestCheck_UnknownDependencies(t *testing.T) {
 	t.Parallel()
@@ -211,6 +279,20 @@ func TestCheck_UnknownDependencies(t *testing.T) {
 	f.write(f.fugaPath, addProperty(t, fugaSource, "o"))
 	if problem := f.check(4, "build", "launch"); problem != "" {
 		t.Errorf("problem after the next edit = %q", problem)
+	}
+}
+
+func TestCheck_UnknownDependencyDeleted(t *testing.T) {
+	t.Parallel()
+	f := newWatchFixture(t)
+	f.cache.Set(nil)
+	f.watch(true)
+	f.remove(f.fugaPath)
+	if problem := f.check(1, "build", "launch"); problem != "" {
+		t.Errorf("problem = %q", problem)
+	}
+	if problem := f.check(2); problem != "" {
+		t.Errorf("problem when asked again = %q", problem)
 	}
 }
 
@@ -404,6 +486,32 @@ func TestCheck_BuildInfoMemberRemovedDuringOtherPreview(t *testing.T) {
 	}
 	f.write(f.hogePath, hogeSource)
 	if problem := f.check(3, "launch"); problem != "" {
+		t.Errorf("problem after the undo = %q", problem)
+	}
+}
+
+// A change that hot reload cannot show matters only to previews that use it.
+func TestCheck_BuildInfoChangeOfOtherPreview(t *testing.T) {
+	t.Parallel()
+	f := newWatchFixture(t)
+	f.pc.BuildInfoPath = filepath.Join(f.dirs.Root, "build-info.json")
+	f.appBuiltNow()
+	f.watch(true)
+	f.write(f.hogePath, addProperty(t, hogeSource, "n"))
+	if problem := f.check(1); problem != errNeedsRebuild.Error() {
+		t.Errorf("problem after the edit = %q", problem)
+	}
+	f.switchTo(f.fugaPath, "reload")
+	if problem := f.check(2); problem != "" {
+		t.Errorf("problem of the other preview = %q", problem)
+	}
+	usesHoge := change(t, fugaSource, `Text("fuga")`, "HogeView()")
+	f.write(f.fugaPath, usesHoge)
+	if problem := f.check(3, "reload"); problem != errNeedsRebuild.Error() {
+		t.Errorf("problem after using the changed file = %q", problem)
+	}
+	f.write(f.hogePath, hogeSource)
+	if problem := f.check(4, "launch"); problem != "" {
 		t.Errorf("problem after the undo = %q", problem)
 	}
 }

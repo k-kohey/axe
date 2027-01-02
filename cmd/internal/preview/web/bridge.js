@@ -3,6 +3,8 @@
 (() => {
 	/** The preview that the page shows, as axe reports it. Without one, the user chooses a file first. */
 	let shown;
+	/** The last picture of each preview. The page drops those of the others, and axe does not send a picture again. */
+	const frames = new Map();
 	/** The device for previews whose request names none, and the one that the user has chosen instead. */
 	let defaultDevice;
 	let chosenDevice;
@@ -147,8 +149,15 @@
 	/** Shows one preview: that of the address, or the oldest one. */
 	function showPreviews(previews) {
 		const wanted = new URLSearchParams(location.search).get("preview");
+		const before = shown?.id;
 		shown = previews.find(({ id }) => id === wanted) ?? previews[0];
 		tellPage({ type: "previews", previews: shown ? [shown] : [] });
+		for (const id of frames.keys()) {
+			if (!previews.some((preview) => preview.id === id)) frames.delete(id);
+		}
+		if (shown?.id !== before && frames.has(shown?.id)) {
+			tellPage(frames.get(shown.id));
+		}
 		showProblem("connection", "");
 		// Most events are about something else. They must not touch a menu that is open, or undo a choice that is on
 		// its way to axe.
@@ -246,9 +255,11 @@
 		events.addEventListener("previews", (e) =>
 			showPreviews(JSON.parse(e.data).previews),
 		);
-		events.addEventListener("frame", (e) =>
-			tellPage({ type: "frame", ...JSON.parse(e.data) }),
-		);
+		events.addEventListener("frame", (e) => {
+			const frame = { type: "frame", ...JSON.parse(e.data) };
+			frames.set(frame.id, frame);
+			tellPage(frame);
+		});
 		// The browser keeps trying to connect. After that, axe sends everything again.
 		events.onerror = () => showProblem("connection", noAnswer);
 	}

@@ -145,7 +145,7 @@ func answerErrors(handle func(http.ResponseWriter, *http.Request) error) http.Ha
 			writeError(w, withStatus.status, err)
 		case errors.Is(err, errUnknownPreview):
 			writeError(w, http.StatusNotFound, err)
-		case errors.Is(err, errStopped):
+		case errors.Is(err, errStopped), errors.Is(err, errNotStarted):
 			writeError(w, http.StatusConflict, err)
 		case errors.Is(err, errBusy):
 			writeError(w, http.StatusServiceUnavailable, err)

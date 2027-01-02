@@ -250,14 +250,21 @@ func (ws *watchState) relevantChanges(changes []watch.Change) []string {
 }
 
 // noticeChanges does what relevantChanges does without a dependency graph, for changes that the watcher has yet to
-// report: it makes those of the given files sources of the preview that have changed. It returns whether there are any.
-// Those that a build generates are among them until a few builds in a row have changed them.
+// report: it makes those of the given files sources of the preview that have changed, and those that were deleted. It
+// returns whether there are any. Those that a build generates are among them until a few builds in a row have changed
+// them.
 func (ws *watchState) noticeChanges(files []string) bool {
 	known := ws.built.paths()
 	found := false
 	for _, path := range files {
 		path = filepath.Clean(path)
 		if !slices.Contains(known, path) && !modTime(path).Before(ws.built.start) && !ws.builds.generated(path) {
+			ws.built.content(path)
+			found = true
+		}
+	}
+	for _, path := range ws.built.deleted() {
+		if !slices.Contains(known, path) {
 			ws.built.content(path)
 			found = true
 		}
@@ -272,9 +279,10 @@ func (ws *watchState) changedSinceSeen(path string) bool {
 // missedChanges returns the files that have changed since the loop last tried to show them. The
 // watcher drops events while the loop is busy.
 func (ws *watchState) missedChanges() []string {
+	code := ws.readCode(ws.target) // before the comparison, or an edit in between would pass for shown
 	if ws.upToDate() {
 		if !ws.failedUnedited {
-			ws.seen = ws.readCode(ws.target) // the app shows it
+			ws.seen = code
 		}
 		return nil
 	}
@@ -576,6 +584,49 @@ func (ws *watchState) restore(path string, original builtFile, content []byte, f
 	return false
 }
 
+// mayUseOtherFiles reports whether the preview may use files that are not among its sources, because hot reload
+// has changed it since the build that told them.
+func (ws *watchState) mayUseOtherFiles() bool {
+	return slices.ContainsFunc(ws.sources(ws.target), func(path string) bool {
+		_, replaced := ws.shown[path]
+		return replaced
+	})
+}
+
+// undoneElsewhere returns the paths of those files in unbuilt that are no sources of the preview, and whose
+// code is that of the app again.
+func (ws *watchState) undoneElsewhere() []string {
+	sources := ws.sources(ws.target)
+	var paths []string
+	for path, original := range ws.unbuilt {
+		if !slices.Contains(sources, path) && original.content != nil && bytes.Equal(original.content, readSource(path)) {
+			paths = append(paths, path)
+		}
+	}
+	return paths
+}
+
+// lacksUnbuiltCode reports whether the app lacks code that the preview uses or may use, and that only a build can
+// bring in.
+func (ws *watchState) lacksUnbuiltCode() bool {
+	if len(ws.unbuilt) > 0 && ws.mayUseOtherFiles() {
+		return true
+	}
+	return slices.ContainsFunc(ws.sources(ws.target), func(path string) bool {
+		_, lacks := ws.unbuilt[path]
+		return lacks
+	})
+}
+
+// replacedElsewhere reports whether thunks for an earlier preview have replaced code of files that are no sources of
+// this one, and that the app shows other code of than they have now.
+func (ws *watchState) replacedElsewhere() bool {
+	sources := ws.sources(ws.target)
+	return slices.ContainsFunc(slices.Collect(maps.Keys(ws.shown)), func(path string) bool {
+		return !slices.Contains(sources, path) && ws.outdated(path)
+	})
+}
+
 // otherFilesChanged reports whether Swift files of the project that the preview does not depend on
 // have changed since the app was built. The preview may have started to use them.
 func (ws *watchState) otherFilesChanged(ctx context.Context, sources SourceLister, root string) bool {
@@ -583,13 +634,17 @@ func (ws *watchState) otherFilesChanged(ctx context.Context, sources SourceListe
 	for _, path := range ws.sources(ws.target) {
 		dependencies[resolveSymlinks(path)] = true
 	}
+	isOther := func(path string) bool { return !dependencies[resolveSymlinks(path)] }
+	if slices.ContainsFunc(ws.built.deleted(), isOther) {
+		return true
+	}
 	return slices.ContainsFunc(projectFiles(ctx, sources, root), func(path string) bool {
 		path = filepath.Clean(path)
 		if ws.built.hasMoved(path) {
 			return true
 		}
 		modified := modTime(path)
-		if modified.Before(ws.built.appBuilt) || dependencies[resolveSymlinks(path)] {
+		if modified.Before(ws.built.appBuilt) || !isOther(path) {
 			return false
 		}
 		return modified.Before(ws.built.start) || ws.built.changed(path) && !ws.builds.generated(path)

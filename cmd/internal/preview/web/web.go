@@ -88,22 +88,29 @@ func Run(opts Options) error {
 		prefix = "/" + strings.ToLower(rand.Text())
 	}
 	url := fmt.Sprintf("http://%s%s/", listener.Addr(), prefix)
-	greet(os.Stdout, url, term.IsTerminal(int(os.Stdout.Fd())))
-	fmt.Fprintf(os.Stderr, "Previews at %s (Ctrl+C to stop)\n", url)
+	isWatched := term.IsTerminal(int(os.Stderr.Fd())) // the user sees what axe prints there
+	greet(os.Stdout, os.Stderr, url, term.IsTerminal(int(os.Stdout.Fd())), isWatched)
 
 	limit := maxUnused
-	if term.IsTerminal(int(os.Stderr.Fd())) {
-		limit = 0 // the user sees that axe is running
+	if isWatched {
+		limit = 0
 	}
 	return serve(ctx, listener, s, prefix, limit, func(ctx context.Context, commands <-chan *pb.Command) error {
 		return preview.Serve(ctx, opts.Options, commands, s.handle)
 	})
 }
 
-// greet tells a program that has started axe the address. A person reads it on stderr.
-func greet(out io.Writer, url string, isTerminal bool) {
-	if !isTerminal {
-		_, _ = fmt.Fprintf(out, `{"hello":%s}`+"\n", toJSON(&pb.Hello{ProtocolVersion: protocolVersion, Url: url}))
+// greet tells the address to the program that has started axe, on stdout, and to a person in a terminal. What does not
+// go to a terminal may be kept as a log, where the password in the address does not belong.
+func greet(stdout, stderr io.Writer, url string, outIsTerminal, errIsTerminal bool) {
+	text := fmt.Sprintf("Previews at %s (Ctrl+C to stop)\n", url)
+	if errIsTerminal {
+		_, _ = fmt.Fprint(stderr, text)
+	}
+	if !outIsTerminal {
+		_, _ = fmt.Fprintf(stdout, `{"hello":%s}`+"\n", toJSON(&pb.Hello{ProtocolVersion: protocolVersion, Url: url}))
+	} else if !errIsTerminal {
+		_, _ = fmt.Fprint(stdout, text)
 	}
 }
 

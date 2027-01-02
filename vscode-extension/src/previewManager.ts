@@ -79,6 +79,8 @@ interface Session {
 	 * can arrive after the answer.
 	 */
 	created: Preview[];
+	/** The files and devices that the user has chosen since, by the ID of the preview. */
+	changes: Map<string, PreviewRequest>;
 	/** The IDs of those that the user has closed. An event from before that can still contain them. */
 	closed: Set<string>;
 	/** The last request. One at a time keeps their order, which matters for touches. */
@@ -118,11 +120,13 @@ export class PreviewManager {
 		}));
 	}
 
-	/** The previews that axe has. */
+	/** The previews that axe has, with what the user has chosen for them. */
 	private get existing(): Preview[] {
 		if (!this.session) return [];
-		const { reported, created, closed } = this.session;
-		return [...reported, ...created].filter((p) => !closed.has(p.id));
+		const { reported, created, changes, closed } = this.session;
+		return [...reported, ...created]
+			.filter((p) => !closed.has(p.id))
+			.map((p) => ({ ...p, ...changes.get(p.id) }));
 	}
 
 	/**
@@ -193,10 +197,28 @@ export class PreviewManager {
 		const requested = this.requested.find((p) => p.id === id);
 		if (requested) {
 			Object.assign(requested, request); // create sends it
-			this.update();
-		} else {
-			this.send("PATCH", `previews/${id}`, request);
+		} else if (this.session) {
+			this.sendChange(this.session, id, request);
 		}
+		this.update();
+	}
+
+	/** Asks axe for another file or device. Until axe reports it, the preview has it already for the user. */
+	private sendChange(
+		session: Session,
+		id: string,
+		request: PreviewRequest,
+	): void {
+		session.changes.set(id, request);
+		this.enqueue(session, async (client) => {
+			try {
+				await client.request("PATCH", `previews/${id}`, request);
+			} catch (err) {
+				if (session.changes.get(id) === request) session.changes.delete(id);
+				if (session === this.session) this.update();
+				throw err;
+			}
+		});
 	}
 
 	/** Close a preview. axe ends with the last one. */
@@ -347,7 +369,7 @@ export class PreviewManager {
 			if (wasClosed) {
 				this.remove(id);
 			} else if (!isDeepStrictEqual(requestOf(preview), request)) {
-				this.send("PATCH", `previews/${id}`, requestOf(preview));
+				this.sendChange(session, id, requestOf(preview));
 			}
 		}
 		takeReport(session, session.newer ?? session.reported);
@@ -380,6 +402,7 @@ export class PreviewManager {
 			process,
 			reported: [],
 			created: [],
+			changes: new Map(),
 			closed: new Set(),
 			queue: Promise.resolve(),
 			isCreating: false,
@@ -458,6 +481,9 @@ export class PreviewManager {
 			onEnd: () => {
 				if (session === this.session) {
 					this.outputChannel.appendLine("[axe] The connection has ended");
+					// axe ends by itself then, unless the connection has never reached it. The panel would not change
+					// anymore.
+					session.process.kill("SIGTERM");
 				}
 			},
 		});
@@ -487,6 +513,12 @@ function takeReport(session: Session, previews: Preview[]): void {
 	session.created = session.created.filter(
 		({ id }) => !previews.some((p) => p.id === id),
 	);
+	for (const preview of previews) {
+		const change = session.changes.get(preview.id);
+		if (isDeepStrictEqual(change, requestOf(preview))) {
+			session.changes.delete(preview.id);
+		}
+	}
 }
 
 function requestOf({ file, deviceType, runtime }: Preview): PreviewRequest {
