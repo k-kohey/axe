@@ -83,6 +83,25 @@ func TestForwardInput_ReportsLostInput(t *testing.T) {
 	})
 }
 
+// Where the finger has gone decides whether a drag scrolls.
+func TestInputQueue_KeepsTheLastMoveOfADrag(t *testing.T) {
+	t.Parallel()
+	queue := newInputQueue() // whose simulator does not answer yet
+	const moves = inputQueueSize
+	for i := range moves {
+		queue.put(moveInput(float64(i)))
+	}
+	queue.put(upInput)
+	queue.put(upInput) // of another touch, which has not moved
+	var got []*pb.Input
+	for len(queue.events) > 0 {
+		got = append(got, <-queue.events)
+	}
+	if n := len(got); n >= moves || got[n-3].GetTouchMove().GetX() != moves-1 || got[n-2] != upInput || got[n-1] != upInput {
+		t.Errorf("the queue has %d events that end with %v", n, got[max(0, n-3):])
+	}
+}
+
 // recordingInputHandler reports each input it is given.
 type recordingInputHandler struct {
 	inputs chan *pb.Input

@@ -183,7 +183,7 @@ func findSimulator(ctx context.Context, simctl SimctlRunner, udid string, device
 	if err := errors.Join(axeSetErr, xcodeErr); err != nil {
 		return simDevice{}, false, fmt.Errorf("looking for simulator %s: %w", udid, err)
 	}
-	return simDevice{}, false, fmt.Errorf("simulator %s not found in axe device set or standard Xcode simulator set. Run 'axe preview simulator list' or 'xcrun simctl list devices' to see available devices", udid)
+	return simDevice{}, false, fmt.Errorf("%w: %s not found in axe device set or standard Xcode simulator set. Run 'axe preview simulator list' or 'xcrun simctl list devices' to see available devices", ErrDeviceUnavailable, udid)
 }
 
 func listXcodeDevices(ctx context.Context, simctl SimctlRunner) ([]simDevice, error) {

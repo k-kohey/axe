@@ -313,18 +313,15 @@ func (s *server) Write(line []byte) (int, error) {
 	case event.GetStreamStarted() != nil:
 		// What can end the stream from now on, such as that the simulator is gone, is not about a file.
 		s.card.startedWith = s.card.File
+	// Something else has taken the default simulator since axe chose it, or has deleted it.
+	case event.GetStreamStopped().GetReason() == "device_unavailable" && s.preferred.IsDefault && s.simulatorFor(s.card) != "":
+		slog.Warn("Cannot use the default simulator, using another one like it", "udid", s.preferred.UDID, "err", event.GetStreamStopped().GetMessage())
+		s.preferred.UDID = ""
+		fallthrough
 	// A new stream builds the app again, and reports what is wrong if that does not help.
 	case event.GetStreamStatus().GetPhase() == "switch_failed",
 		// The error is about a file that the user does not want to see anymore.
 		s.card.failed && s.card.File != s.card.startedWith:
-		if err := s.start(s.card, commandQueueSize); err != nil {
-			return 0, err
-		}
-		return len(line), nil
-	// Something else has taken the default simulator since axe chose it, or it does not boot.
-	case event.GetStreamStopped().GetReason() == "resource_error" && s.preferred.IsDefault && s.simulatorFor(s.card) != "":
-		slog.Warn("Cannot use the default simulator, using another one like it", "udid", s.preferred.UDID, "err", event.GetStreamStopped().GetMessage())
-		s.preferred.UDID = ""
 		if err := s.start(s.card, commandQueueSize); err != nil {
 			return 0, err
 		}

@@ -391,7 +391,16 @@ func TestDefaultSimulatorIsInUse(t *testing.T) {
 			f.expectNewStream(hogeFile)
 			p := f.open()
 			p.expect("card", f.id)
-			inUse := &pb.Event{StreamId: f.id, Payload: &pb.Event_StreamStopped{StreamStopped: &pb.StreamStopped{Reason: "resource_error", Message: "in use"}}}
+			file := hogeFile
+			if isDefault { // the user is quick
+				file = fugaFile
+				f.post(`{"switchFile":{"file":"/app/FugaView.swift"}}`, http.StatusNoContent)
+				if f.command().GetSwitchFile().GetFile() != file {
+					t.Error("serve does not get the other file")
+				}
+				p.expect("card", f.id, file)
+			}
+			inUse := &pb.Event{StreamId: f.id, Payload: &pb.Event_StreamStopped{StreamStopped: &pb.StreamStopped{Reason: "device_unavailable", Message: "in use"}}}
 			f.send(inUse)
 			if !isDefault {
 				p.expect("streamStopped", "in use")
@@ -399,7 +408,7 @@ func TestDefaultSimulatorIsInUse(t *testing.T) {
 				return
 			}
 			cmd := f.command()
-			if add := cmd.GetAddStream(); add.GetFile() != hogeFile || add.DeviceUdid != nil || !strings.HasSuffix(add.GetDeviceType(), ".iPhone-17-Pro") {
+			if add := cmd.GetAddStream(); add.GetFile() != file || add.DeviceUdid != nil || !strings.HasSuffix(add.GetDeviceType(), ".iPhone-17-Pro") {
 				t.Errorf("command = %v, want another simulator of the same kind", cmd)
 			}
 			// If that one does not work either, the page tells why.

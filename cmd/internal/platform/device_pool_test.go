@@ -356,6 +356,9 @@ func TestAcquireUDID_WaitsForOtherProcesses(t *testing.T) {
 				if (err != nil) != tt.wantErr {
 					t.Errorf("error = %v, want one: %v", err, tt.wantErr)
 				}
+				if inUse := tt.wantErr && ctx.Err() == nil; errors.Is(err, ErrDeviceUnavailable) != inUse {
+					t.Errorf("error = %v, want one about the device: %v", err, inUse)
+				}
 				if took := time.Since(started); took > tt.wantAfter {
 					t.Errorf("returned after %v, want at most %v", took, tt.wantAfter)
 				}

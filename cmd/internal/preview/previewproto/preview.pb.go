@@ -904,10 +904,12 @@ func (x *StreamStarted) GetPreviewCount() int32 {
 
 // StreamStopped is sent when a stream ends (error or user action).
 type StreamStopped struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Reason        string                 `protobuf:"bytes,1,opt,name=reason,proto3" json:"reason,omitempty"`         // e.g. "build_error", "runtime_error", "removed"
-	Message       string                 `protobuf:"bytes,2,opt,name=message,proto3" json:"message,omitempty"`       // human-readable detail
-	Diagnostic    string                 `protobuf:"bytes,3,opt,name=diagnostic,proto3" json:"diagnostic,omitempty"` // compiler output excerpt for build errors
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// e.g. "build_error", "runtime_error", "removed", or "device_unavailable" if the simulator of device_udid
+	// is in use or gone
+	Reason        string `protobuf:"bytes,1,opt,name=reason,proto3" json:"reason,omitempty"`
+	Message       string `protobuf:"bytes,2,opt,name=message,proto3" json:"message,omitempty"`       // human-readable detail
+	Diagnostic    string `protobuf:"bytes,3,opt,name=diagnostic,proto3" json:"diagnostic,omitempty"` // compiler output excerpt for build errors
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }

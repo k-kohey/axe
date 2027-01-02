@@ -165,7 +165,7 @@ func newServeFixture(t *testing.T, configure func(*serveFixture)) *serveFixture 
 			runners: runners{build: f.build, toolchain: f.swift, copier: copier, sources: &errSourceLister{err: errors.New("not a git repository")}},
 			resolveDevice: func(_ context.Context, udid string) (string, string, bool, error) {
 				if !slices.Contains([]string{"AXE-UDID", "XCODE-UDID"}, udid) {
-					return "", "", false, fmt.Errorf("simulator %s not found", udid)
+					return "", "", false, fmt.Errorf("%w: %s not found", platform.ErrDeviceUnavailable, udid)
 				}
 				return udid, "", udid == "XCODE-UDID", nil
 			},
@@ -364,7 +364,7 @@ func TestServe_UsesTheSimulatorOfTheClient(t *testing.T) {
 	f := newServeFixture(t, nil)
 	f.send("a", fmt.Sprintf(`"addStream":{"file":%q,"deviceUdid":"GONE"}`, f.source))
 	f.waitForEnd("a")
-	if got := f.ends("a"); len(got) != 1 || got[0][0] != "resource_error" || !strings.Contains(got[0][1], "GONE not found") {
+	if got := f.ends("a"); len(got) != 1 || got[0][0] != "device_unavailable" || !strings.Contains(got[0][1], "GONE not found") {
 		t.Errorf("ends = %q, want that the simulator is not there", got)
 	}
 }
@@ -649,7 +649,8 @@ func TestServe_EndsAfterAStreamThatHasFailed(t *testing.T) {
 	go func() { ended <- f.end() }()
 	select {
 	case err := <-ended:
-		t.Errorf("serve ended before its stream, with %v", err)
+		close(goOn)
+		t.Fatalf("serve ended before its stream, with %v", err)
 	case <-time.After(100 * time.Millisecond):
 	}
 	if f.runtime.isShutDown() {

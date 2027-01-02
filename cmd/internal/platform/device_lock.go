@@ -2,6 +2,7 @@ package platform
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -10,6 +11,9 @@ import (
 	"syscall"
 	"time"
 )
+
+// ErrDeviceUnavailable means that a simulator is in use or does not exist, so that only another one helps.
+var ErrDeviceUnavailable = errors.New("simulator not available")
 
 // DeviceLocks tracks which simulators in a device set are in use by a live
 // process. A session holds an exclusive flock on <set>/<udid>.lock for as long
@@ -48,7 +52,7 @@ func (l *DeviceLocks) Lock(udid string) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if _, ok := l.files[udid]; ok {
-		return fmt.Errorf("simulator %s is in use by another preview of this process", udid)
+		return fmt.Errorf("%w: %s is in use by another preview of this process", ErrDeviceUnavailable, udid)
 	}
 	if l.isXcodeDeviceSet() {
 		l.files[udid] = nil
@@ -61,7 +65,7 @@ func (l *DeviceLocks) Lock(udid string) error {
 	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		_ = f.Close()
-		return fmt.Errorf("simulator %s is in use by another axe process", udid)
+		return fmt.Errorf("%w: %s is in use by another axe process", ErrDeviceUnavailable, udid)
 	}
 
 	l.files[udid] = f

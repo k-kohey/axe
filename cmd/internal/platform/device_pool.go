@@ -164,7 +164,7 @@ func (p *DevicePool) AcquireUDID(ctx context.Context, udid string) (AcquiredDevi
 		return device, err
 	}
 	p.locks.Unlock(udid)
-	return AcquiredDevice{}, fmt.Errorf("simulator %s not found in %s", udid, p.deviceSetPath)
+	return AcquiredDevice{}, fmt.Errorf("%w: %s not found in %s", ErrDeviceUnavailable, udid, p.deviceSetPath)
 }
 
 // isReusable reports whether a session may continue with the device as it runs.

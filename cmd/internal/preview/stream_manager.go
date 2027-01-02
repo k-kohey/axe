@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/k-kohey/axe/internal/platform"
 	"github.com/k-kohey/axe/internal/preview/build"
 	pb "github.com/k-kohey/axe/internal/preview/previewproto"
 	"github.com/k-kohey/axe/internal/preview/protocol"
@@ -77,7 +78,11 @@ func (s *stream) sendFailed(ctx context.Context, reason, message, diagnostic str
 func (s *stream) sendStartError(ctx context.Context, err error) {
 	var failed *startError
 	errors.As(err, &failed)
-	s.sendFailed(ctx, failed.reason, err.Error(), "")
+	reason := failed.reason
+	if errors.Is(err, platform.ErrDeviceUnavailable) {
+		reason = "device_unavailable"
+	}
+	s.sendFailed(ctx, reason, err.Error(), "")
 }
 
 // StreamManager manages multiple preview streams.
@@ -109,8 +114,9 @@ type StreamManager struct {
 	watcher *watch.SharedWatcher // of the files of all streams
 }
 
-// stopAllTimeout is longer than a stream needs that does not hang. Ctrl+C should not take much longer.
-const stopAllTimeout = 30 * time.Second
+// stopAllTimeout is for streams that hang, so that Ctrl+C still ends axe. Streams run at the same time, and
+// cleanupStreamResources has two steps of up to 30 seconds.
+const stopAllTimeout = time.Minute
 
 // runtimeFunc returns the runtime for the simulator udid, or for any simulator if that is empty.
 type runtimeFunc func(ctx context.Context, udid string) (simruntime.Manager, error)

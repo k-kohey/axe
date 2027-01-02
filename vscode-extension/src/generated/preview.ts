@@ -116,7 +116,10 @@ export interface StreamStarted {
 
 /** StreamStopped is sent when a stream ends (error or user action). */
 export interface StreamStopped {
-  /** e.g. "build_error", "runtime_error", "removed" */
+  /**
+   * e.g. "build_error", "runtime_error", "removed", or "device_unavailable" if the simulator of device_udid
+   * is in use or gone
+   */
   reason: string;
   /** human-readable detail */
   message: string;

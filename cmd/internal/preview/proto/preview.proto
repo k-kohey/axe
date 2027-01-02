@@ -99,7 +99,9 @@ message StreamStarted {
 
 // StreamStopped is sent when a stream ends (error or user action).
 message StreamStopped {
-  string reason = 1;       // e.g. "build_error", "runtime_error", "removed"
+  // e.g. "build_error", "runtime_error", "removed", or "device_unavailable" if the simulator of device_udid
+  // is in use or gone
+  string reason = 1;
   string message = 2;      // human-readable detail
   string diagnostic = 3;   // compiler output excerpt for build errors
 }

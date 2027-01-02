@@ -18,6 +18,8 @@ var errInputLost = errors.New("some of it was lost, because the simulator does n
 type inputQueue struct {
 	events chan *pb.Input
 	lost   chan struct{} // has an element if events were dropped that the user has to know about
+
+	skipped *pb.Input // the last move that was dropped; only for put
 }
 
 func newInputQueue() *inputQueue {
@@ -30,7 +32,8 @@ func (q *inputQueue) put(input *pb.Input) {
 	room := cap(q.events) - len(q.events)
 	switch {
 	case input.GetTouchMove() != nil && room <= cap(q.events)/2:
-		return // the next one tells where the finger is
+		q.skipped = input // the next one tells where the finger is
+		return
 	case room == 0, room == 1 && input.GetTouchUp() == nil:
 		slog.Warn("Input dropped because the simulator does not keep up")
 		select {
@@ -39,6 +42,10 @@ func (q *inputQueue) put(input *pb.Input) {
 		}
 		return
 	}
+	if q.skipped != nil && input.GetTouchUp() != nil && room > 1 {
+		q.events <- q.skipped // there is no next one
+	}
+	q.skipped = nil
 	q.events <- input
 }
 

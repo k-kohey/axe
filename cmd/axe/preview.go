@@ -320,10 +320,10 @@ func (flags projectSettings) withDefaults(rc map[string]string, detect func() (p
 	}
 
 	switch {
-	case s.buildInfo != "":
-		return s, nil // another build system builds the app; no project or scheme is needed
 	case s.project != "" && s.workspace != "":
 		return s, errors.New("--project and --workspace are mutually exclusive")
+	case s.buildInfo != "":
+		return s, nil // another build system builds the app; no project or scheme is needed
 	case s.project == "" && s.workspace == "":
 		return s, errors.New("either --project or --workspace is required. Place a single .xcodeproj or .xcworkspace in the current directory, or set PROJECT/WORKSPACE in .axerc")
 	case s.scheme == "":
