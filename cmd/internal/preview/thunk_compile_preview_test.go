@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/k-kohey/axe/internal/preview/analysis"
 	"github.com/k-kohey/axe/internal/preview/build"
@@ -141,7 +140,7 @@ func compilePreviewForm(t *testing.T, src, moduleSrc, dir, sdk, target, swiftVer
 		t.Fatal(err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), compileTestTimeout)
 	defer cancel()
 	args := append([]string{
 		"swiftc", "-typecheck", "-parse-as-library", "-DDEBUG",
@@ -226,7 +225,7 @@ func compileExpression(t *testing.T, src, expr, moduleDir, target, swiftVersion 
 		ProjectDirs: build.ProjectDirs{Build: filepath.Join(dir, "build")},
 		Thunk:       filepath.Join(dir, "thunk"),
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), compileTestTimeout)
 	defer cancel()
 	_, err = compileMainOnlyPipeline(ctx, src, bs, dirs, preview, 0, &runner.Toolchain{})
 	return err

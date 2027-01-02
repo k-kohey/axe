@@ -25,7 +25,7 @@ func buildEditableFixture(t *testing.T, source string, moduleFlags ...string) (t
 	path := writeFixtureFile(t, dir, "FixtureView.swift", stripPreviewBlocks(source))
 	index := filepath.Join(dir, "index")
 
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), compileTestTimeout)
 	defer cancel()
 	args := append([]string{
 		"swiftc", "-emit-module", "-emit-module-path", filepath.Join(dir, compileTestModuleName+".swiftmodule"),
@@ -177,7 +177,7 @@ func TestThunkRepeatsDeclarations(t *testing.T) {
 					t.Errorf("%s is not replaced", name)
 				}
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), compileTestTimeout)
 			defer cancel()
 			if _, err := job.compile(ctx, target.files); err != nil {
 				t.Error(err)
