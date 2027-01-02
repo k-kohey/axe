@@ -433,6 +433,9 @@ func (s *server) handle(event *pb.Event) {
 	case event.GetChecked() != nil:
 		p.answered, p.problem = event.GetChecked().GetNumber(), event.GetChecked().GetProblem()
 		p.state.Diagnostic = cmp.Or(p.state.GetDiagnostic(), p.problem)
+		if p.problem == "" {
+			p.state.Diagnostic = "" // was that of an earlier check
+		}
 	}
 	s.listChanged()
 }

@@ -514,6 +514,16 @@ func TestWait(t *testing.T) {
 			}
 			time.Sleep(stillInterval)
 		},
+		"had a problem that is gone": func(t *testing.T, f *serveFake, id, stream string) {
+			f.draw(stream, "a")
+			answer := f.startWaiting(id, time.Minute)
+			f.checked(stream, check(t, f), "needs a rebuild")
+			answer.expect(t, f, 0, `current=false running "needs a rebuild"`)
+			answer = f.startWaiting(id, time.Minute) // an edit was undone, which needs no reload
+			f.checked(stream, check(t, f), "")
+			still(t, f, stream)
+			answer.expect(t, f, 0, `current=true running ""`)
+		},
 		"is still moving": func(t *testing.T, f *serveFake, id, stream string) {
 			answer := f.startWaiting(id, time.Minute)
 			f.checked(stream, check(t, f), "")
