@@ -37,8 +37,8 @@ interface Tab {
 	reported?: Preview;
 	/** Its first device, which the user can change on the page. */
 	device?: Device;
-	/** Where its group has been locked. */
-	lockedIn?: vscode.ViewColumn;
+	/** Whether its group has been locked. The user can have unlocked it since. */
+	wasLocked?: boolean;
 }
 
 type Device = Pick<Preview, "deviceType" | "runtime">;
@@ -65,9 +65,10 @@ export class PreviewTabs {
 	/** The device that the user has chosen on the page, for when they open a tab again. */
 	private chosenDevice?: Device;
 	/** VS Code does not tell a panel that it is active if it has been from the start. */
-	private readonly groupListener = vscode.window.tabGroups.onDidChangeTabGroups(
-		() => this.lockGroup(),
-	);
+	private readonly groupListeners = [
+		vscode.window.tabGroups.onDidChangeTabGroups(() => this.lockGroup()),
+		vscode.window.tabGroups.onDidChangeTabs((event) => this.tabsChanged(event)),
+	];
 
 	constructor(
 		private readonly axe: Axe,
@@ -123,7 +124,7 @@ export class PreviewTabs {
 		});
 		panel.onDidChangeViewState(() => {
 			if (panel.active) this.use(tab);
-			this.lockGroup(); // after a move, the group has told before the panel knows its column
+			this.lockGroup();
 		});
 		this.tabs.push(tab);
 		this.update();
@@ -167,7 +168,7 @@ export class PreviewTabs {
 	}
 
 	dispose(): void {
-		this.groupListener.dispose();
+		for (const listener of this.groupListeners) listener.dispose();
 		this.closeAll();
 	}
 
@@ -191,23 +192,44 @@ export class PreviewTabs {
 
 	/**
 	 * Keeps the files that the user opens next out of the group where they are, if it has only previews. VS Code would open
-	 * them there, over the preview. Who unlocks the group again has the last word, until the tab is in another one.
-	 *
-	 * Like the one of a terminal, the group stays locked without the preview, if it is still there: with a file that the user
-	 * has put into it, or because of the setting "workbench.editor.closeEmptyGroups".
+	 * them there, over the preview. This happens once: the user can unlock the group.
 	 *
 	 * A default for the setting "workbench.editor.autoLockGroups" would be simpler. But that of an extension replaces those
 	 * of VS Code, which lock the groups of terminals, for example (at least up to 1.151).
+	 *
+	 * The command has no parameter for the group. It locks another one if the user leaves this one within milliseconds. VS
+	 * Code 1.85 ignores it for the only group, where files can still cover a preview.
 	 */
 	private lockGroup(): void {
-		const { tabs, viewColumn } = vscode.window.tabGroups.activeTabGroup;
-		const tab = this.tabs.find(
-			({ panel }) => panel.visible && panel.viewColumn === viewColumn,
+		const { all, activeTabGroup } = vscode.window.tabGroups;
+		const tabsIn = ({ viewColumn }: vscode.TabGroup) =>
+			this.tabs.filter(({ panel }) => panel.viewColumn === viewColumn);
+		// After a change, VS Code tells about the groups first, and then about one panel after the other.
+		const isComplete = all.every(
+			(group) =>
+				tabsIn(group).length === group.tabs.filter(isPreviewTab).length,
 		);
-		if (!tab || tab.lockedIn === viewColumn || !tabs.every(isPreviewTab))
-			return;
-		tab.lockedIn = viewColumn;
-		void vscode.commands.executeCommand("workbench.action.lockEditorGroup");
+		if (!isComplete || !activeTabGroup.tabs.every(isPreviewTab)) return;
+		const tabs = tabsIn(activeTabGroup);
+		const isNew = tabs.length > 0 && !tabs.some((tab) => tab.wasLocked);
+		for (const tab of tabs) tab.wasLocked = true;
+		if (isNew) runInGroup("lock");
+	}
+
+	private tabsChanged({ opened, closed }: vscode.TabChangeEvent): void {
+		// A tab that the user moves to another group opens there, too.
+		const labels = opened.filter(isPreviewTab).map(({ label }) => label);
+		for (const tab of this.tabs) {
+			if (labels.includes(tab.panel.title)) tab.wasLocked = false;
+		}
+		// VS Code keeps the last group, and its lock. Then the next file would open beside the empty group. A group where the
+		// user is not stays locked, if it stays at all: with a file that they have put into it, or because of the setting
+		// "workbench.editor.closeEmptyGroups".
+		const { activeTabGroup } = vscode.window.tabGroups;
+		if (closed.some(isPreviewTab) && activeTabGroup.tabs.length === 0) {
+			runInGroup("unlock");
+		}
+		this.lockGroup();
 	}
 
 	private update(): void {
@@ -385,6 +407,10 @@ export class PreviewTabs {
 		void vscode.window.showErrorMessage(`axe: ${message}`);
 	}
 }
+
+/** Locks or unlocks the group where the user is. */
+const runInGroup = (action: "lock" | "unlock") =>
+	void vscode.commands.executeCommand(`workbench.action.${action}EditorGroup`);
 
 const deviceOf = ({ deviceType, runtime }: Preview): Device => ({
 	deviceType,

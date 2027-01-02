@@ -3,13 +3,7 @@ import { AxeServer } from "../axeServer";
 import { PreviewTabs } from "../previewTabs";
 import { FakeProcess } from "./fakeProcess";
 import { FakeServer } from "./fakeServer";
-import {
-	env,
-	type FakePanel,
-	host,
-	TabInputText,
-	TabInputWebview,
-} from "./fakeVscode";
+import { env, type FakePanel, host } from "./fakeVscode";
 import { waitFor } from "./waitFor";
 
 suite("PreviewTabs", () => {
@@ -311,42 +305,68 @@ suite("PreviewTabs", () => {
 		});
 	});
 
+	// The tests in integration/ show what this does in VS Code.
 	suite("the group of a tab", () => {
-		const preview = new TabInputWebview(
-			"mainThreadWebview-axe.simulatorPreview",
-		);
-		const file = new TabInputText({ fsPath: "/Hoge.swift" });
+		const file = "/Hoge.swift";
 		const lock = ["workbench.action.lockEditorGroup"];
-		let panel: FakePanel;
+		const unlock = ["workbench.action.unlockEditorGroup"];
+		let hoge: FakePanel;
+		let fuga: FakePanel;
 		setup(async () => {
-			tabs.open("/Hoge.swift");
-			await shown("Hoge.swift (iPhone)");
-			[panel] = host.panels;
-			assert.strictEqual(panel.viewColumn, 2);
+			[hoge, fuga] = await openTwo();
+			assert.deepStrictEqual([hoge.viewColumn, fuga.viewColumn], [2, 3]);
 		});
 
-		test("is locked when the user goes there, and stays as they leave it", async () => {
-			host.goToGroup(1, file);
+		test("is locked when the user goes there for the first time", async () => {
+			host.setGroups(1, [file], [hoge], [fuga]);
 			assert.deepStrictEqual(host.executed, []);
-			host.goToGroup(2, preview);
+			host.setGroups(2, [file], [hoge], [fuga]);
+			host.setGroups(1, [file], [hoge], [fuga]);
+			host.setGroups(2, [file], [hoge], [fuga]);
 			assert.deepStrictEqual(host.executed, [lock]);
-			host.goToGroup(1, file);
-			host.goToGroup(2, preview);
-			assert.deepStrictEqual(host.executed, [lock], "not again");
+			host.setGroups(3, [file], [hoge], [fuga]);
+			assert.deepStrictEqual(host.executed, [lock, lock], "the other one");
 		});
 
-		test("is not locked if it has files", async () => {
-			host.goToGroup(2, preview, file);
+		test("is not locked with a file in it", async () => {
+			host.setGroups(2, [file], [hoge, file], [fuga]);
 			assert.deepStrictEqual(host.executed, []);
 		});
 
-		test("is another one after a move, which the panel learns later", async () => {
-			host.goToGroup(2, preview);
-			host.goToGroup(3, preview);
+		test("is not locked before each panel has told its new column", async () => {
+			host.setGroups(2, [hoge], [fuga]);
+			hoge.viewColumn = 1;
+			hoge.click();
+			assert.deepStrictEqual(host.executed, []);
+			fuga.viewColumn = 2;
+			fuga.click();
 			assert.deepStrictEqual(host.executed, [lock]);
-			panel.viewColumn = 3;
-			panel.click();
+			host.setGroups(1, [hoge], [fuga]); // whose column the other one had
 			assert.deepStrictEqual(host.executed, [lock, lock]);
+		});
+
+		test("is locked as one for several tabs, and again after a move", async () => {
+			hoge.viewColumn = fuga.viewColumn = 2;
+			host.setGroups(2, [file], [hoge, fuga]);
+			assert.deepStrictEqual(host.executed, [lock]);
+			host.setGroups(3, [file], [hoge], [fuga]);
+			host.changeTabs([fuga], []);
+			fuga.viewColumn = 3;
+			fuga.click();
+			assert.deepStrictEqual(host.executed, [lock, lock]);
+			host.setGroups(2, [file], [hoge], [fuga]);
+			assert.deepStrictEqual(host.executed, [lock, lock], "still locked");
+		});
+
+		test("is unlocked if it stays without a tab, but not another one", async () => {
+			host.setGroups(1, [file], [hoge], []);
+			host.changeTabs([], [fuga]);
+			assert.deepStrictEqual(host.executed, []);
+			host.setGroups(1, []);
+			host.changeTabs([], [file]);
+			assert.deepStrictEqual(host.executed, [], "after a file");
+			host.changeTabs([], [hoge]);
+			assert.deepStrictEqual(host.executed, [unlock]);
 		});
 	});
 
