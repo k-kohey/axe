@@ -268,7 +268,7 @@ function showFailure(kind, text) {
 }
 const notRunning = "axe does not answer. Is axe preview serve still running?";
 const unused =
-	"axe has ended because nobody was using it. Ask your agent for the preview again, or run axe preview serve and open the address that it prints.";
+	"axe has ended because nobody was using it. Ask your agent for the preview again, or run axe preview serve and open its new address.";
 let noAnswer = notRunning;
 
 // One request at a time keeps the order of touches. What comes in the meantime goes together.
