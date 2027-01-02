@@ -94,8 +94,8 @@
         }
       },
       "patch": {
-        "summary": "Show another file, or on another device",
-        "description": "Another file usually takes a moment, and starts with its first #Preview. Another device needs another simulator, which goes on with the same #Preview.",
+        "summary": "Show another file, another #Preview, or on another device",
+        "description": "Another file usually takes a moment, and starts with its first #Preview unless previewIndex names another one. Another device needs another simulator, which goes on with the same #Preview.",
         "requestBody": { "$ref": "#/components/requestBodies/PreviewRequest" },
         "responses": {
           "200": { "$ref": "#/components/responses/Preview" },
@@ -115,6 +115,7 @@
       "parameters": [{ "$ref": "#/components/parameters/id" }, { "$ref": "#/components/parameters/wait" }],
       "post": {
         "summary": "Show the next #Preview of the file, after the last one the first",
+        "description": "To show a certain one, PATCH the preview with its previewIndex.",
         "responses": {
           "200": { "$ref": "#/components/responses/Preview" },
           "400": { "$ref": "#/components/responses/Error" },
@@ -176,12 +177,13 @@
         "properties": {
           "file": { "type": "string", "description": "Path of a Swift file with a #Preview. A relative one starts at the folder in which axe was started." },
           "deviceType": { "type": "string", "description": "Identifier of a device from GET devices. Only together with runtime." },
-          "runtime": { "type": "string", "description": "Identifier of a runtime of that device." }
+          "runtime": { "type": "string", "description": "Identifier of a runtime of that device." },
+          "previewIndex": { "type": "integer", "minimum": 0, "description": "The #Preview of the file to show, from 0 on. If the file has no such one, axe shows the first one, as previewIndex of the preview tells then." }
         }
       },
       "Preview": {
         "type": "object",
-        "required": ["id", "file", "deviceType", "runtime", "deviceName", "deviceUdid", "deviceSet", "phase", "message", "diagnostic", "inputError", "previewCount"],
+        "required": ["id", "file", "deviceType", "runtime", "deviceName", "deviceUdid", "deviceSet", "phase", "message", "diagnostic", "inputError", "previewCount", "previewIndex", "previewTitles"],
         "properties": {
           "id": { "type": "string" },
           "file": { "type": "string" },
@@ -198,7 +200,9 @@
           "message": { "type": "string", "description": "Why the preview has stopped" },
           "diagnostic": { "type": "string", "description": "What is wrong, often the output of the compiler" },
           "inputError": { "type": "string", "description": "Why touches and text do not reach the app" },
-          "previewCount": { "type": "integer", "description": "Number of #Preview blocks in the file" },
+          "previewCount": { "type": "integer", "description": "Number of #Preview blocks in the file. 0 until the app has run with this file." },
+          "previewIndex": { "type": "integer", "description": "The #Preview of the file that was asked for last, from 0 on. With current, the one that the simulator shows." },
+          "previewTitles": { "type": "array", "items": { "type": "string" }, "description": "The titles of all #Preview blocks in the file, in their order. Empty for one without a title." },
           "current": {
             "type": "boolean",
             "description": "Only in answers to requests with wait: whether the simulator shows the preview with the Swift code that was on disk when axe looked last, right before the answer. Not noticed are changes that need a rebuild request, see there. If another build system builds the app (see --build-info), axe takes the code from the start of the preview for that of the app."

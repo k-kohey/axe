@@ -186,6 +186,8 @@ const hoge: Preview = {
 	diagnostic: "",
 	inputError: "",
 	previewCount: 1,
+	previewIndex: 0,
+	previewTitles: [""],
 };
 /** It has just been asked for. */
 const starting = { ...hoge, deviceUdid: "", phase: "preparing" };
@@ -378,7 +380,7 @@ suite("the page", () => {
 
 	test("what does not change the picture does not hide it", async () => {
 		const { page, show, list } = await openRunning();
-		show({ previewCount: 3 });
+		show({ previewCount: 3, previewTitles: ["Light", "Dark", ""] });
 		show({ inputError: "no text field has the focus" });
 		list(hoge, { ...starting, id: "2" }); // not on this page
 		list(hoge);
@@ -517,10 +519,45 @@ suite("the page", () => {
 	test("goes on to another file", async () => {
 		const { page, show } = await openRunning();
 		assert.ok(!page.isVisible(".btn-next"));
-		show({ previewCount: 2 });
+		show({ previewCount: 2, previewTitles: ["Light", "Dark"] });
 		assert.ok(page.isVisible(".btn-next"));
-		show({ previewCount: 1, file: "/app/FugaView.swift" });
+		show({
+			previewCount: 1,
+			previewTitles: [""],
+			file: "/app/FugaView.swift",
+		});
 		assert.strictEqual(page.chosen(/File/), "FugaView.swift");
+		assert.ok(!page.isVisible(".btn-next"));
+	});
+
+	test("tells which preview of the file it shows", async () => {
+		const { page, show } = await openRunning();
+		assert.ok(!page.isVisible("#preview"), "there is nothing to choose");
+		const previewTitles = ["Light", "", "Light"];
+		show({ previewCount: 3, previewTitles });
+		assert.ok(page.isVisible("#preview"));
+		assert.strictEqual(page.chosen(/Preview/), "Light 1/3");
+		show({ previewCount: 3, previewTitles, previewIndex: 1 });
+		assert.strictEqual(page.chosen(/Preview/), "Preview 2 2/3");
+		show({ previewCount: 3, previewTitles, previewIndex: 2 });
+		assert.strictEqual(page.chosen(/Preview/), "Light 3/3");
+		assert.match(page.find("#preview").title, /Light, 3 of 3/);
+
+		show({
+			previewCount: 2,
+			previewTitles: ["Light", "Dark"],
+			previewIndex: 0,
+		});
+		assert.strictEqual(page.chosen(/Preview/), "Light 1/2");
+		const labels = [...page.menu(/Preview/).options].map((o) => o.text);
+		assert.deepStrictEqual(labels, ["Light", "Dark"]);
+	});
+
+	test("lets the user choose a preview also without an app", async () => {
+		const { page, list } = await openRunning();
+		const two = { previewCount: 2, previewTitles: ["Light", "Dark"] };
+		list({ ...starting, ...two });
+		assert.ok(page.isVisible("#preview"));
 		assert.ok(!page.isVisible(".btn-next"));
 	});
 
@@ -796,6 +833,28 @@ suite("the page and axe", () => {
 		]);
 		list({ ...hoge, file: piyo });
 		assert.strictEqual(page.chosen(/File/), "PiyoView.swift");
+	});
+
+	test("goes straight to a preview of the file", async () => {
+		const several = {
+			...hoge,
+			previewCount: 3,
+			previewTitles: ["Light", "Dark", ""],
+		};
+		const { page, list, commands, settle } = await openWith(several);
+		const menu = page.menu(/Preview/);
+		const options = [...menu.options];
+		page.choose(/Preview/, "Preview 3");
+		list({ ...several, phase: "compiling_thunk" }); // about something else
+		assert.strictEqual(page.chosen(/Preview/), "Preview 3 3/3");
+		await settle();
+		assert.deepStrictEqual(commands, [
+			["PATCH previews/1", { file: hoge.file, previewIndex: 2 }],
+		]);
+		list({ ...several, previewIndex: 2 });
+		assert.strictEqual(page.chosen(/Preview/), "Preview 3 3/3");
+		// Others would close the menu while it is open.
+		assert.deepStrictEqual([...menu.options], options);
 	});
 
 	test("news about the preview do not undo a choice", async () => {

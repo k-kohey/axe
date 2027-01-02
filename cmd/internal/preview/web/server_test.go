@@ -95,6 +95,22 @@ func (f *serveFake) expectStream(file, deviceType, udid string) string {
 	return command.GetStreamId()
 }
 
+func (f *serveFake) expectShow(file string, preview int32, number int64) {
+	f.t.Helper()
+	if got, want := f.command().GetShow(), (&pb.Show{File: file, PreviewIndex: preview, Number: number}); !proto.Equal(got, want) {
+		f.t.Errorf("command = %v, want %v", got, want)
+	}
+}
+
+// expectIndex compares the #Preview that clients see as chosen.
+func (f *serveFake) expectIndex(id string, want int32) {
+	f.t.Helper()
+	state, err := f.with(id, func(*shownPreview) error { return nil })
+	if err != nil || state.GetPreviewIndex() != want {
+		f.t.Errorf("preview = %v, %v, want index %d", state, err, want)
+	}
+}
+
 func (f *serveFake) expectEnd(stream string) {
 	f.t.Helper()
 	if command := f.command(); command.GetStreamId() != stream || command.GetRemoveStream() == nil {
@@ -113,12 +129,13 @@ func (f *serveFake) status(stream, phase, diagnostic string) {
 	f.handle(&pb.Event{StreamId: stream, Payload: &pb.Event_StreamStatus{StreamStatus: &pb.StreamStatus{Phase: phase, Diagnostic: diagnostic}}})
 }
 
-func (f *serveFake) started(stream string) { f.startedWith(stream, hogeFile, 0) }
+func (f *serveFake) started(stream string) { f.startedWith(stream, hogeFile, 0, 0) }
 
-// startedWith tells that the stream shows a #Preview of the file.
-func (f *serveFake) startedWith(stream, file string, preview int32) {
+// startedWith tells that the stream shows a #Preview of the file. show is the number of the last command that it has
+// followed.
+func (f *serveFake) startedWith(stream, file string, preview int32, show int64) {
 	f.handle(&pb.Event{StreamId: stream, Payload: &pb.Event_StreamStarted{StreamStarted: &pb.StreamStarted{
-		PreviewCount: 2, DeviceUdid: "UDID", DeviceSet: "/Device Set", File: file, PreviewIndex: preview,
+		PreviewTitles: []string{"Light", ""}, DeviceUdid: "UDID", DeviceSet: "/Device Set", File: file, PreviewIndex: preview, Show: show,
 	}}})
 	f.status(stream, "running", "")
 }
@@ -175,6 +192,7 @@ func TestPreviewTellsWhatItsStreamDoes(t *testing.T) {
 
 		running := func(p *pb.Preview) {
 			p.Phase, p.PreviewCount, p.DeviceUdid, p.DeviceSet = "running", 2, "UDID", "/Device Set"
+			p.PreviewTitles = []string{"Light", ""}
 		}
 		f.started(stream)
 		f.expect(id, state(running))
@@ -184,7 +202,10 @@ func TestPreviewTellsWhatItsStreamDoes(t *testing.T) {
 		f.expect(id, state(func(p *pb.Preview) { running(p); p.Phase, p.Diagnostic = "build_failed", "error: typo" }))
 
 		f.fail(stream, "runtime_error", "the simulator is gone", "details")
-		stopped := state(func(p *pb.Preview) { p.Phase, p.Message, p.Diagnostic = "stopped", "the simulator is gone", "details" })
+		stopped := state(func(p *pb.Preview) {
+			p.Phase, p.Message, p.Diagnostic = "stopped", "the simulator is gone", "details"
+			p.PreviewCount, p.PreviewTitles = 2, []string{"Light", ""} // the user can still choose one
+		})
 		f.expect(id, stopped)
 		f.status(stream, "running", "") // was on its way
 		f.expect(id, stopped)
@@ -201,7 +222,7 @@ func TestChange(t *testing.T) {
 			if err != nil || state.GetFile() != fugaFile {
 				t.Errorf("change() = %v, %v", state, err)
 			}
-			if command := f.command(); command.GetStreamId() != stream || command.GetSwitchFile().GetFile() != fugaFile {
+			if command := f.command(); command.GetStreamId() != stream || command.GetShow().GetFile() != fugaFile {
 				t.Errorf("command = %v, want the other file", command)
 			}
 			// The app that runs cannot show it. A new build may help.
@@ -216,7 +237,7 @@ func TestChange(t *testing.T) {
 			}
 			f.expectEnd(stream)
 			next := f.expectStream(hogeFile, iPad, "")
-			f.expect(id, &pb.Preview{File: hogeFile, DeviceType: iPad, Runtime: iOS, DeviceName: "iPad mini", Phase: "preparing"})
+			f.expect(id, &pb.Preview{File: hogeFile, DeviceType: iPad, Runtime: iOS, DeviceName: "iPad mini", Phase: "preparing", PreviewCount: 2, PreviewTitles: []string{"Light", ""}})
 			f.draw(stream, "late")
 			if updates, _, _ := f.since(0, allFrames); len(updates) != 1 {
 				t.Errorf("updates = %s, want no frame of the old device", updates)
@@ -255,8 +276,43 @@ func TestChange(t *testing.T) {
 				t.Fatal(err)
 			}
 			f.command()
-			f.startedWith(stream, fugaFile, 0)
+			f.startedWith(stream, fugaFile, 0, 1)
 			f.fail(stream, "runtime_error", "", "")
+		},
+		"preview": func(t *testing.T, f *serveFake, id, stream string) {
+			if _, err := f.change(id, &pb.PreviewRequest{PreviewIndex: proto.Int32(1)}); err != nil {
+				t.Fatal(err)
+			}
+			f.expectShow(hogeFile, 1, 1)
+			f.startedWith(stream, hogeFile, 0, 0) // an edit before the stream has got the command
+			f.expectIndex(id, 1)
+			f.startedWith(stream, hogeFile, 0, 1) // the edit has removed the preview
+			f.expectIndex(id, 0)
+		},
+		"preview of another file": func(t *testing.T, f *serveFake, id, stream string) {
+			state, err := f.change(id, &pb.PreviewRequest{File: fugaFile, PreviewIndex: proto.Int32(1)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.expectShow(fugaFile, 1, 1)
+			if state.GetPreviewIndex() != 1 || state.GetPreviewCount() != 0 || len(state.GetPreviewTitles()) != 0 {
+				t.Errorf("state = %v, want preview 1 and no titles of the old file", state)
+			}
+			f.startedWith(stream, hogeFile, 0, 0)
+			if got := f.list().GetPreviews()[0]; len(got.GetPreviewTitles()) != 0 {
+				t.Errorf("titles = %q, which are those of the old file", got.GetPreviewTitles())
+			}
+			f.startedWith(stream, fugaFile, 1, 1)
+			f.expectIndex(id, 1)
+		},
+		"preview after an error": func(t *testing.T, f *serveFake, id, stream string) {
+			f.fail(stream, "runtime_error", "", "")
+			if _, err := f.change(id, &pb.PreviewRequest{PreviewIndex: proto.Int32(1)}); err != nil {
+				t.Fatal(err)
+			}
+			if add := f.command().GetAddStream(); add.GetPreviewIndex() != 1 {
+				t.Errorf("command = %v, want a stream with preview 1", add)
+			}
 		},
 		"rebuild": func(t *testing.T, f *serveFake, id, stream string) {
 			if _, err := f.rebuild(id); err != nil {
@@ -289,9 +345,17 @@ func TestChange(t *testing.T) {
 			if _, err := f.next(id); err != nil {
 				t.Fatal(err)
 			}
-			if command := f.command(); command.GetNextPreview() == nil {
-				t.Errorf("command = %v, want the next preview", command)
+			f.expectShow(hogeFile, 1, 1)
+			f.expectIndex(id, 1)
+			if _, err := f.next(id); err != nil { // the stream is still busy with the first one
+				t.Fatal(err)
 			}
+			f.expectShow(hogeFile, 2, 2) // which an edit may have added
+			f.expectIndex(id, 0)
+			f.startedWith(stream, hogeFile, 1, 1)
+			f.expectIndex(id, 0)
+			f.startedWith(stream, hogeFile, 0, 2)
+			f.expectIndex(id, 0)
 			f.fail(stream, "build_error", "", "")
 			if _, err := f.next(id); !errors.Is(err, errStopped) {
 				t.Errorf("next() = %v, want that the preview has stopped", err)
@@ -344,10 +408,18 @@ func TestPreviewOfTheNextStream(t *testing.T) {
 				return err
 			}
 			f.command()
-			f.startedWith(stream, hogeFile, 1) // was on its way
+			f.startedWith(stream, hogeFile, 1, 0) // was on its way
 			_, err := f.change(id, toIPad)
 			return err
 		}, fugaFile, 0},
+		"another device before the stream has gone on to the chosen preview": {func(f *serveFake, id, _ string) error {
+			if _, err := f.change(id, &pb.PreviewRequest{PreviewIndex: proto.Int32(0)}); err != nil {
+				return err
+			}
+			f.command()
+			_, err := f.change(id, toIPad)
+			return err
+		}, hogeFile, 0},
 		"a start after an error": {func(f *serveFake, id, stream string) error {
 			f.fail(stream, "runtime_error", "the simulator is gone", "")
 			_, err := f.rebuild(id)
@@ -358,7 +430,7 @@ func TestPreviewOfTheNextStream(t *testing.T) {
 			t.Parallel()
 			inBubble(t, func(t *testing.T, f *serveFake) {
 				id, stream := f.show(hogeFile)
-				f.startedWith(stream, hogeFile, 1)
+				f.startedWith(stream, hogeFile, 1, 0)
 				if err := test.do(f, id, stream); err != nil {
 					t.Fatal(err)
 				}
@@ -458,7 +530,7 @@ func TestChangeWhileADeviceIsChosen(t *testing.T) {
 		"another file":        {do: change(&pb.PreviewRequest{File: fugaFile})},
 		"a device":            {do: change(&pb.PreviewRequest{DeviceType: iPad, Runtime: iOS})},
 		"the end":             {do: func(f *serveFake, id string) error { return f.remove(id) }},
-		"no device to choose": {do: change(nil), err: errors.New("no iPhone")},
+		"no device to choose": {do: change(&pb.PreviewRequest{}), err: errors.New("no iPhone")},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -687,7 +759,7 @@ func TestWait(t *testing.T) {
 				t.Fatal(err)
 			}
 			answer.expect(t, f, second, "nothing")
-			if f.command().GetSwitchFile() == nil {
+			if f.command().GetShow() == nil {
 				t.Error("no command for the other file")
 			}
 			f.checked(stream, check(t, f), "")
@@ -848,7 +920,7 @@ func TestForwardCommands(t *testing.T) {
 			t.Errorf("first command = %v, want the stream", first)
 		}
 		for range 3 {
-			if command := <-commands; command.GetNextPreview() == nil {
+			if command := <-commands; command.GetShow() == nil {
 				t.Errorf("command = %v, want the next preview", command)
 			}
 		}

@@ -24,14 +24,13 @@ type stream struct {
 	deviceType       string
 	runtime          string
 	deviceUDID       string // of the simulator to use, or "" for any one of deviceType and runtime
-	previewIndex     int    // see selector
+	previewIndex     int    // see selectorFor
 	runtimeSessionID string
 	cancel           context.CancelFunc
 	done             chan struct{} // closed when stream goroutine exits
 
 	// Per-stream command channels (buffered size 1).
-	switchFileCh   chan string
-	nextPreviewCh  chan struct{}
+	showCh         chan *pb.Show
 	forceRebuildCh chan struct{}
 	checkCh        chan int64
 	inputs         *inputQueue
@@ -142,10 +141,8 @@ func (sm *StreamManager) HandleCommand(ctx context.Context, cmd *pb.Command) {
 		sm.handleAddStream(ctx, cmd.GetStreamId(), cmd.GetAddStream())
 	case cmd.GetRemoveStream() != nil:
 		sm.handleRemoveStream(cmd.GetStreamId())
-	case cmd.GetSwitchFile() != nil:
-		sm.handleSwitchFile(cmd.GetStreamId(), cmd.GetSwitchFile())
-	case cmd.GetNextPreview() != nil:
-		sm.handleNextPreview(cmd.GetStreamId())
+	case cmd.GetShow() != nil:
+		sm.handleShow(cmd.GetStreamId(), cmd.GetShow())
 	case cmd.GetForceRebuild() != nil:
 		sm.handleForceRebuild(cmd.GetStreamId())
 	case cmd.GetInput() != nil:
@@ -175,8 +172,7 @@ func (sm *StreamManager) handleAddStream(ctx context.Context, streamID string, a
 		previewIndex:   int(add.GetPreviewIndex()),
 		cancel:         cancel,
 		done:           make(chan struct{}),
-		switchFileCh:   make(chan string, 1),
-		nextPreviewCh:  make(chan struct{}, 1),
+		showCh:         make(chan *pb.Show, 1),
 		forceRebuildCh: make(chan struct{}, 1),
 		checkCh:        make(chan int64, 1),
 		inputs:         newInputQueue(),
@@ -213,15 +209,15 @@ func (sm *StreamManager) handleRemoveStream(streamID string) {
 	s.sendStopped("removed", "", "")
 }
 
-func (sm *StreamManager) handleSwitchFile(streamID string, sf *pb.SwitchFile) {
+func (sm *StreamManager) handleShow(streamID string, show *pb.Show) {
 	sm.mu.Lock()
 	s, ok := sm.streams[streamID]
 	sm.mu.Unlock()
 	if !ok {
-		slog.Warn("SwitchFile for unknown streamId", "streamId", streamID)
+		slog.Warn("Show for unknown streamId", "streamId", streamID)
 		return
 	}
-	replace(s.switchFileCh, sf.GetFile())
+	replace(s.showCh, show)
 }
 
 // replace puts value into ch, where only the last one counts. Nothing else may send to ch, which has room
@@ -243,21 +239,6 @@ func (sm *StreamManager) handleCheck(streamID string, check *pb.Check) {
 		return
 	}
 	replace(s.checkCh, check.GetNumber())
-}
-
-func (sm *StreamManager) handleNextPreview(streamID string) {
-	sm.mu.Lock()
-	s, ok := sm.streams[streamID]
-	sm.mu.Unlock()
-	if !ok {
-		slog.Warn("NextPreview for unknown streamId", "streamId", streamID)
-		return
-	}
-	select {
-	case s.nextPreviewCh <- struct{}{}:
-	default:
-		slog.Warn("NextPreview command dropped (stream busy)", "streamId", streamID)
-	}
 }
 
 func (sm *StreamManager) handleForceRebuild(streamID string) {

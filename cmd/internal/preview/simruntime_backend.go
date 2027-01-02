@@ -86,7 +86,7 @@ func inputToRuntimeEvent(input *pb.Input) simruntime.InputEvent {
 
 func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream) {
 	// Fail before the slow boot and build if there is nothing to preview.
-	if _, err := analysis.FindPreview(s.file, s.selector()); err != nil {
+	if _, err := analysis.FindPreview(s.file, selectorFor(s.file, s.previewIndex)); err != nil {
 		s.sendFailed(ctx, "build_error", err.Error(), "")
 		return
 	}
@@ -194,15 +194,15 @@ func catchPanic(err *error) {
 	}
 }
 
-// selector returns which preview the stream starts with: the one that the client wants, or the first one if an
-// edit has removed that.
-func (s *stream) selector() string {
-	if s.previewIndex > 0 {
-		if blocks, err := analysis.PreviewBlocks(s.file); err != nil || s.previewIndex >= len(blocks) {
+// selectorFor returns which preview of a file to show: the one that the client wants, or the first one if there
+// is no such preview, for example because an edit has removed it.
+func selectorFor(file string, previewIndex int) string {
+	if previewIndex > 0 {
+		if blocks, err := analysis.PreviewBlocks(file); err != nil || previewIndex >= len(blocks) {
 			return "0"
 		}
 	}
-	return strconv.Itoa(s.previewIndex)
+	return strconv.Itoa(previewIndex)
 }
 
 func (sm *StreamManager) launchConfig(s *stream, device string, bs *build.Settings, justBuilt bool) launchConfig {
@@ -210,7 +210,7 @@ func (sm *StreamManager) launchConfig(s *stream, device string, bs *build.Settin
 		opts:         sm.opts,
 		runners:      sm.runners,
 		sourceFile:   s.file,
-		selector:     s.selector(),
+		selector:     selectorFor(s.file, s.previewIndex),
 		bs:           bs,
 		dirs:         s.dirs,
 		indexCache:   sm.indexCache,

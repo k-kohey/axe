@@ -175,7 +175,7 @@ struct Model {
 	}
 }
 
-func TestUpdatePreviewCount_UpdatesState(t *testing.T) {
+func TestUpdatePreviews_UpdatesState(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 
@@ -203,13 +203,12 @@ struct V: View {
 		target:          &previewTarget{sourceFile: sourcePath},
 		previewIndex:    5, // out of range for 2 previews
 		previewSelector: "5",
-		previewCount:    0,
 	}
 
-	ws.updatePreviewCount()
+	ws.updatePreviews()
 
-	if ws.previewCount != 2 {
-		t.Errorf("previewCount = %d, want 2", ws.previewCount)
+	if len(ws.previewTitles) != 2 {
+		t.Errorf("previews = %d, want 2", len(ws.previewTitles))
 	}
 	// previewIndex was 5, which is >= 2, so it should reset to 0.
 	if ws.previewIndex != 0 {
@@ -220,7 +219,7 @@ struct V: View {
 	}
 }
 
-func TestUpdatePreviewCount_NoResetWhenInRange(t *testing.T) {
+func TestUpdatePreviews_NoResetWhenInRange(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 
@@ -248,13 +247,13 @@ struct V: View {
 		target:          &previewTarget{sourceFile: sourcePath},
 		previewIndex:    1,
 		previewSelector: "1",
-		previewCount:    1,
+		previewTitles:   make([]string, 1),
 	}
 
-	ws.updatePreviewCount()
+	ws.updatePreviews()
 
-	if ws.previewCount != 2 {
-		t.Errorf("previewCount = %d, want 2", ws.previewCount)
+	if len(ws.previewTitles) != 2 {
+		t.Errorf("previews = %d, want 2", len(ws.previewTitles))
 	}
 	// previewIndex 1 is valid for 2 previews, should not reset.
 	if ws.previewIndex != 1 {
@@ -275,7 +274,7 @@ func writePreviews(t *testing.T, path string, titles ...string) {
 }
 
 // An edit can move the preview that is shown, and its name can look like an index.
-func TestUpdatePreviewCount_KeepsThePreview(t *testing.T) {
+func TestUpdatePreviews_KeepsThePreview(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name, selector string
@@ -309,7 +308,7 @@ func TestUpdatePreviewCount_KeepsThePreview(t *testing.T) {
 
 			for _, titles := range tt.saves {
 				writePreviews(t, path, titles...)
-				ws.updatePreviewCount()
+				ws.updatePreviews()
 			}
 
 			if ws.previewIndex != tt.want || ws.previewSelector != tt.wantSelector {
@@ -330,25 +329,25 @@ func TestHandleNextPreviewCmd_AfterAnEdit(t *testing.T) {
 
 	p.handleNextPreviewCmd(t.Context())
 
-	if p.ws.previewIndex != 2 || p.ws.previewCount != 3 {
-		t.Errorf("shows preview %d of %d, want the one after A, which is 2 of 3", p.ws.previewIndex, p.ws.previewCount)
+	if p.ws.previewIndex != 2 || len(p.ws.previewTitles) != 3 {
+		t.Errorf("shows preview %d of %d, want the one after A, which is 2 of 3", p.ws.previewIndex, len(p.ws.previewTitles))
 	}
 }
 
-func TestUpdatePreviewCount_UnparseableFile(t *testing.T) {
+func TestUpdatePreviews_UnparseableFile(t *testing.T) {
 	t.Parallel()
 	ws := &watchState{
 		target:          &previewTarget{sourceFile: "/nonexistent/file.swift"},
 		previewIndex:    1,
 		previewSelector: "1",
-		previewCount:    3,
+		previewTitles:   make([]string, 3),
 	}
 
 	// Non-existent file → parsePreviewBlocks returns error → state unchanged.
-	ws.updatePreviewCount()
+	ws.updatePreviews()
 
-	if ws.previewCount != 3 {
-		t.Errorf("previewCount = %d, want 3 (unchanged)", ws.previewCount)
+	if len(ws.previewTitles) != 3 {
+		t.Errorf("previews = %d, want 3 (unchanged)", len(ws.previewTitles))
 	}
 	if ws.previewIndex != 1 {
 		t.Errorf("previewIndex = %d, want 1 (unchanged)", ws.previewIndex)
@@ -358,7 +357,7 @@ func TestUpdatePreviewCount_UnparseableFile(t *testing.T) {
 	}
 }
 
-func TestUpdatePreviewCount_FileWithNoPreviewBlocks(t *testing.T) {
+func TestUpdatePreviews_FileWithNoPreviewBlocks(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 
@@ -379,13 +378,13 @@ struct V: View {
 		target:          &previewTarget{sourceFile: sourcePath},
 		previewIndex:    1,
 		previewSelector: "1",
-		previewCount:    3,
+		previewTitles:   make([]string, 3),
 	}
 
-	ws.updatePreviewCount()
+	ws.updatePreviews()
 
-	if ws.previewCount != 0 {
-		t.Errorf("previewCount = %d, want 0", ws.previewCount)
+	if len(ws.previewTitles) != 0 {
+		t.Errorf("previews = %d, want 0", len(ws.previewTitles))
 	}
 	if ws.previewIndex != 1 {
 		t.Errorf("previewIndex = %d, want 1 (unchanged)", ws.previewIndex)

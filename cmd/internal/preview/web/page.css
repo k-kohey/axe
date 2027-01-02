@@ -71,7 +71,9 @@ button {
 .choice { font-weight: 500; }
 .detail { color: var(--secondary); }
 .detail:empty { display: none; }
-@media (max-width: 460px) { body:not(.empty) .detail { display: none; } }
+.menu:has(#preview) { flex-shrink: 2; } /* a title can be long, and must not hide the name of the file */
+.menu:has(#preview) .detail { flex: none; font-variant-numeric: tabular-nums; } /* the position, also if the title is long */
+@media (max-width: 460px) { body:not(.empty) .menu:not(:has(#preview)) .detail { display: none; } }
 .menu select { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; font: inherit; }
 
 /* Before the first answer of axe, it is open whether there is a preview. */

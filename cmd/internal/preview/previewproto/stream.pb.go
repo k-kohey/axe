@@ -32,8 +32,7 @@ type Command struct {
 	//
 	//	*Command_AddStream
 	//	*Command_RemoveStream
-	//	*Command_SwitchFile
-	//	*Command_NextPreview
+	//	*Command_Show
 	//	*Command_Input
 	//	*Command_ForceRebuild
 	//	*Command_Check
@@ -104,19 +103,10 @@ func (x *Command) GetRemoveStream() *RemoveStream {
 	return nil
 }
 
-func (x *Command) GetSwitchFile() *SwitchFile {
+func (x *Command) GetShow() *Show {
 	if x != nil {
-		if x, ok := x.Payload.(*Command_SwitchFile); ok {
-			return x.SwitchFile
-		}
-	}
-	return nil
-}
-
-func (x *Command) GetNextPreview() *NextPreview {
-	if x != nil {
-		if x, ok := x.Payload.(*Command_NextPreview); ok {
-			return x.NextPreview
+		if x, ok := x.Payload.(*Command_Show); ok {
+			return x.Show
 		}
 	}
 	return nil
@@ -161,12 +151,8 @@ type Command_RemoveStream struct {
 	RemoveStream *RemoveStream `protobuf:"bytes,3,opt,name=remove_stream,json=removeStream,proto3,oneof"`
 }
 
-type Command_SwitchFile struct {
-	SwitchFile *SwitchFile `protobuf:"bytes,4,opt,name=switch_file,json=switchFile,proto3,oneof"`
-}
-
-type Command_NextPreview struct {
-	NextPreview *NextPreview `protobuf:"bytes,5,opt,name=next_preview,json=nextPreview,proto3,oneof"`
+type Command_Show struct {
+	Show *Show `protobuf:"bytes,4,opt,name=show,proto3,oneof"`
 }
 
 type Command_Input struct {
@@ -185,9 +171,7 @@ func (*Command_AddStream) isCommand_Payload() {}
 
 func (*Command_RemoveStream) isCommand_Payload() {}
 
-func (*Command_SwitchFile) isCommand_Payload() {}
-
-func (*Command_NextPreview) isCommand_Payload() {}
+func (*Command_Show) isCommand_Payload() {}
 
 func (*Command_Input) isCommand_Payload() {}
 
@@ -311,28 +295,30 @@ func (*RemoveStream) Descriptor() ([]byte, []int) {
 	return file_stream_proto_rawDescGZIP(), []int{2}
 }
 
-// SwitchFile shows a preview of another file in the running app.
-type SwitchFile struct {
+// Show goes on to another preview in the running app. Of several that wait, only the last one counts.
+type Show struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	File          string                 `protobuf:"bytes,1,opt,name=file,proto3" json:"file,omitempty"`
+	PreviewIndex  int32                  `protobuf:"varint,2,opt,name=preview_index,json=previewIndex,proto3" json:"preview_index,omitempty"` // as in AddStream
+	Number        int64                  `protobuf:"varint,3,opt,name=number,proto3" json:"number,omitempty"`                                 // greater than that of any earlier one of the stream, and than 0
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
-func (x *SwitchFile) Reset() {
-	*x = SwitchFile{}
+func (x *Show) Reset() {
+	*x = Show{}
 	mi := &file_stream_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *SwitchFile) String() string {
+func (x *Show) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*SwitchFile) ProtoMessage() {}
+func (*Show) ProtoMessage() {}
 
-func (x *SwitchFile) ProtoReflect() protoreflect.Message {
+func (x *Show) ProtoReflect() protoreflect.Message {
 	mi := &file_stream_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
@@ -344,53 +330,30 @@ func (x *SwitchFile) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use SwitchFile.ProtoReflect.Descriptor instead.
-func (*SwitchFile) Descriptor() ([]byte, []int) {
+// Deprecated: Use Show.ProtoReflect.Descriptor instead.
+func (*Show) Descriptor() ([]byte, []int) {
 	return file_stream_proto_rawDescGZIP(), []int{3}
 }
 
-func (x *SwitchFile) GetFile() string {
+func (x *Show) GetFile() string {
 	if x != nil {
 		return x.File
 	}
 	return ""
 }
 
-// NextPreview shows the next #Preview block of the file.
-type NextPreview struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *NextPreview) Reset() {
-	*x = NextPreview{}
-	mi := &file_stream_proto_msgTypes[4]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *NextPreview) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*NextPreview) ProtoMessage() {}
-
-func (x *NextPreview) ProtoReflect() protoreflect.Message {
-	mi := &file_stream_proto_msgTypes[4]
+func (x *Show) GetPreviewIndex() int32 {
 	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
+		return x.PreviewIndex
 	}
-	return mi.MessageOf(x)
+	return 0
 }
 
-// Deprecated: Use NextPreview.ProtoReflect.Descriptor instead.
-func (*NextPreview) Descriptor() ([]byte, []int) {
-	return file_stream_proto_rawDescGZIP(), []int{4}
+func (x *Show) GetNumber() int64 {
+	if x != nil {
+		return x.Number
+	}
+	return 0
 }
 
 // ForceRebuild builds the app again and starts it.
@@ -402,7 +365,7 @@ type ForceRebuild struct {
 
 func (x *ForceRebuild) Reset() {
 	*x = ForceRebuild{}
-	mi := &file_stream_proto_msgTypes[5]
+	mi := &file_stream_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -414,7 +377,7 @@ func (x *ForceRebuild) String() string {
 func (*ForceRebuild) ProtoMessage() {}
 
 func (x *ForceRebuild) ProtoReflect() protoreflect.Message {
-	mi := &file_stream_proto_msgTypes[5]
+	mi := &file_stream_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -427,7 +390,7 @@ func (x *ForceRebuild) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ForceRebuild.ProtoReflect.Descriptor instead.
 func (*ForceRebuild) Descriptor() ([]byte, []int) {
-	return file_stream_proto_rawDescGZIP(), []int{5}
+	return file_stream_proto_rawDescGZIP(), []int{4}
 }
 
 // Check asks whether the simulator shows the code that is on disk now.
@@ -440,7 +403,7 @@ type Check struct {
 
 func (x *Check) Reset() {
 	*x = Check{}
-	mi := &file_stream_proto_msgTypes[6]
+	mi := &file_stream_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -452,7 +415,7 @@ func (x *Check) String() string {
 func (*Check) ProtoMessage() {}
 
 func (x *Check) ProtoReflect() protoreflect.Message {
-	mi := &file_stream_proto_msgTypes[6]
+	mi := &file_stream_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -465,7 +428,7 @@ func (x *Check) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Check.ProtoReflect.Descriptor instead.
 func (*Check) Descriptor() ([]byte, []int) {
-	return file_stream_proto_rawDescGZIP(), []int{6}
+	return file_stream_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *Check) GetNumber() int64 {
@@ -493,7 +456,7 @@ type Event struct {
 
 func (x *Event) Reset() {
 	*x = Event{}
-	mi := &file_stream_proto_msgTypes[7]
+	mi := &file_stream_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -505,7 +468,7 @@ func (x *Event) String() string {
 func (*Event) ProtoMessage() {}
 
 func (x *Event) ProtoReflect() protoreflect.Message {
-	mi := &file_stream_proto_msgTypes[7]
+	mi := &file_stream_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -518,7 +481,7 @@ func (x *Event) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Event.ProtoReflect.Descriptor instead.
 func (*Event) Descriptor() ([]byte, []int) {
-	return file_stream_proto_rawDescGZIP(), []int{7}
+	return file_stream_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *Event) GetStreamId() string {
@@ -629,22 +592,23 @@ func (*Event_InputStatus) isEvent_Payload() {}
 
 func (*Event_Checked) isEvent_Payload() {}
 
-// StreamStarted is sent when the app runs. It comes again after a SwitchFile, when NextPreview chooses
-// another #Preview block, and when an edit changes the number of them.
+// StreamStarted is sent when the app runs. It comes again after a Show, and when an edit changes the #Preview
+// blocks of the file.
 type StreamStarted struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	PreviewCount  int32                  `protobuf:"varint,1,opt,name=preview_count,json=previewCount,proto3" json:"preview_count,omitempty"` // number of #Preview blocks in the file
+	PreviewTitles []string               `protobuf:"bytes,1,rep,name=preview_titles,json=previewTitles,proto3" json:"preview_titles,omitempty"` // those of all #Preview blocks in the file, "" for one without a title
 	DeviceUdid    string                 `protobuf:"bytes,2,opt,name=device_udid,json=deviceUdid,proto3" json:"device_udid,omitempty"`
 	DeviceSet     string                 `protobuf:"bytes,3,opt,name=device_set,json=deviceSet,proto3" json:"device_set,omitempty"` // path of the device set that contains the simulator
 	File          string                 `protobuf:"bytes,4,opt,name=file,proto3" json:"file,omitempty"`
 	PreviewIndex  int32                  `protobuf:"varint,5,opt,name=preview_index,json=previewIndex,proto3" json:"preview_index,omitempty"` // the chosen #Preview block of the file, from 0 on
+	Show          int64                  `protobuf:"varint,6,opt,name=show,proto3" json:"show,omitempty"`                                     // number of the last Show that the stream has followed, or 0
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *StreamStarted) Reset() {
 	*x = StreamStarted{}
-	mi := &file_stream_proto_msgTypes[8]
+	mi := &file_stream_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -656,7 +620,7 @@ func (x *StreamStarted) String() string {
 func (*StreamStarted) ProtoMessage() {}
 
 func (x *StreamStarted) ProtoReflect() protoreflect.Message {
-	mi := &file_stream_proto_msgTypes[8]
+	mi := &file_stream_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -669,14 +633,14 @@ func (x *StreamStarted) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StreamStarted.ProtoReflect.Descriptor instead.
 func (*StreamStarted) Descriptor() ([]byte, []int) {
-	return file_stream_proto_rawDescGZIP(), []int{8}
+	return file_stream_proto_rawDescGZIP(), []int{7}
 }
 
-func (x *StreamStarted) GetPreviewCount() int32 {
+func (x *StreamStarted) GetPreviewTitles() []string {
 	if x != nil {
-		return x.PreviewCount
+		return x.PreviewTitles
 	}
-	return 0
+	return nil
 }
 
 func (x *StreamStarted) GetDeviceUdid() string {
@@ -707,6 +671,13 @@ func (x *StreamStarted) GetPreviewIndex() int32 {
 	return 0
 }
 
+func (x *StreamStarted) GetShow() int64 {
+	if x != nil {
+		return x.Show
+	}
+	return 0
+}
+
 // StreamStopped is sent when a stream ends (error or RemoveStream).
 type StreamStopped struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -721,7 +692,7 @@ type StreamStopped struct {
 
 func (x *StreamStopped) Reset() {
 	*x = StreamStopped{}
-	mi := &file_stream_proto_msgTypes[9]
+	mi := &file_stream_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -733,7 +704,7 @@ func (x *StreamStopped) String() string {
 func (*StreamStopped) ProtoMessage() {}
 
 func (x *StreamStopped) ProtoReflect() protoreflect.Message {
-	mi := &file_stream_proto_msgTypes[9]
+	mi := &file_stream_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -746,7 +717,7 @@ func (x *StreamStopped) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StreamStopped.ProtoReflect.Descriptor instead.
 func (*StreamStopped) Descriptor() ([]byte, []int) {
-	return file_stream_proto_rawDescGZIP(), []int{9}
+	return file_stream_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *StreamStopped) GetReason() string {
@@ -775,7 +746,7 @@ type StreamStatus struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// "booting", "reusing_build", "building", "compiling_thunk", "installing", "running", or
 	// "build_failed" when the code does not compile and the previous preview keeps running.
-	// "switch_failed" when the file of a SwitchFile cannot be shown: the stream keeps the previous one.
+	// "switch_failed" when the file of a Show cannot be shown: the stream keeps the previous one.
 	// The simulator boots during the build, so "booting" can come again after "building".
 	Phase string `protobuf:"bytes,1,opt,name=phase,proto3" json:"phase,omitempty"`
 	// What is wrong, for the user to read: with "build_failed" why the code does not compile, with
@@ -787,7 +758,7 @@ type StreamStatus struct {
 
 func (x *StreamStatus) Reset() {
 	*x = StreamStatus{}
-	mi := &file_stream_proto_msgTypes[10]
+	mi := &file_stream_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -799,7 +770,7 @@ func (x *StreamStatus) String() string {
 func (*StreamStatus) ProtoMessage() {}
 
 func (x *StreamStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_stream_proto_msgTypes[10]
+	mi := &file_stream_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -812,7 +783,7 @@ func (x *StreamStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StreamStatus.ProtoReflect.Descriptor instead.
 func (*StreamStatus) Descriptor() ([]byte, []int) {
-	return file_stream_proto_rawDescGZIP(), []int{10}
+	return file_stream_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *StreamStatus) GetPhase() string {
@@ -839,7 +810,7 @@ type InputStatus struct {
 
 func (x *InputStatus) Reset() {
 	*x = InputStatus{}
-	mi := &file_stream_proto_msgTypes[11]
+	mi := &file_stream_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -851,7 +822,7 @@ func (x *InputStatus) String() string {
 func (*InputStatus) ProtoMessage() {}
 
 func (x *InputStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_stream_proto_msgTypes[11]
+	mi := &file_stream_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -864,7 +835,7 @@ func (x *InputStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InputStatus.ProtoReflect.Descriptor instead.
 func (*InputStatus) Descriptor() ([]byte, []int) {
-	return file_stream_proto_rawDescGZIP(), []int{11}
+	return file_stream_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *InputStatus) GetError() string {
@@ -885,7 +856,7 @@ type Checked struct {
 
 func (x *Checked) Reset() {
 	*x = Checked{}
-	mi := &file_stream_proto_msgTypes[12]
+	mi := &file_stream_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -897,7 +868,7 @@ func (x *Checked) String() string {
 func (*Checked) ProtoMessage() {}
 
 func (x *Checked) ProtoReflect() protoreflect.Message {
-	mi := &file_stream_proto_msgTypes[12]
+	mi := &file_stream_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -910,7 +881,7 @@ func (x *Checked) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Checked.ProtoReflect.Descriptor instead.
 func (*Checked) Descriptor() ([]byte, []int) {
-	return file_stream_proto_rawDescGZIP(), []int{12}
+	return file_stream_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *Checked) GetNumber() int64 {
@@ -931,15 +902,13 @@ var File_stream_proto protoreflect.FileDescriptor
 
 const file_stream_proto_rawDesc = "" +
 	"\n" +
-	"\fstream.proto\x12\vaxe.preview\x1a\rpreview.proto\"\xc1\x03\n" +
+	"\fstream.proto\x12\vaxe.preview\x1a\rpreview.proto\"\xef\x02\n" +
 	"\aCommand\x12\x1b\n" +
 	"\tstream_id\x18\x01 \x01(\tR\bstreamId\x127\n" +
 	"\n" +
 	"add_stream\x18\x02 \x01(\v2\x16.axe.preview.AddStreamH\x00R\taddStream\x12@\n" +
-	"\rremove_stream\x18\x03 \x01(\v2\x19.axe.preview.RemoveStreamH\x00R\fremoveStream\x12:\n" +
-	"\vswitch_file\x18\x04 \x01(\v2\x17.axe.preview.SwitchFileH\x00R\n" +
-	"switchFile\x12=\n" +
-	"\fnext_preview\x18\x05 \x01(\v2\x18.axe.preview.NextPreviewH\x00R\vnextPreview\x12*\n" +
+	"\rremove_stream\x18\x03 \x01(\v2\x19.axe.preview.RemoveStreamH\x00R\fremoveStream\x12'\n" +
+	"\x04show\x18\x04 \x01(\v2\x11.axe.preview.ShowH\x00R\x04show\x12*\n" +
 	"\x05input\x18\x06 \x01(\v2\x12.axe.preview.InputH\x00R\x05input\x12@\n" +
 	"\rforce_rebuild\x18\a \x01(\v2\x19.axe.preview.ForceRebuildH\x00R\fforceRebuild\x12*\n" +
 	"\x05check\x18\b \x01(\v2\x12.axe.preview.CheckH\x00R\x05checkB\t\n" +
@@ -953,11 +922,11 @@ const file_stream_proto_rawDesc = "" +
 	"deviceUdid\x88\x01\x01\x12#\n" +
 	"\rpreview_index\x18\x05 \x01(\x05R\fpreviewIndexB\x0e\n" +
 	"\f_device_udid\"\x0e\n" +
-	"\fRemoveStream\" \n" +
-	"\n" +
-	"SwitchFile\x12\x12\n" +
-	"\x04file\x18\x01 \x01(\tR\x04file\"\r\n" +
-	"\vNextPreview\"\x0e\n" +
+	"\fRemoveStream\"W\n" +
+	"\x04Show\x12\x12\n" +
+	"\x04file\x18\x01 \x01(\tR\x04file\x12#\n" +
+	"\rpreview_index\x18\x02 \x01(\x05R\fpreviewIndex\x12\x16\n" +
+	"\x06number\x18\x03 \x01(\x03R\x06number\"\x0e\n" +
 	"\fForceRebuild\"\x1f\n" +
 	"\x05Check\x12\x16\n" +
 	"\x06number\x18\x01 \x01(\x03R\x06number\"\x82\x03\n" +
@@ -969,15 +938,16 @@ const file_stream_proto_rawDesc = "" +
 	"\rstream_status\x18\x05 \x01(\v2\x19.axe.preview.StreamStatusH\x00R\fstreamStatus\x12=\n" +
 	"\finput_status\x18\x06 \x01(\v2\x18.axe.preview.InputStatusH\x00R\vinputStatus\x120\n" +
 	"\achecked\x18\a \x01(\v2\x14.axe.preview.CheckedH\x00R\acheckedB\t\n" +
-	"\apayload\"\xad\x01\n" +
-	"\rStreamStarted\x12#\n" +
-	"\rpreview_count\x18\x01 \x01(\x05R\fpreviewCount\x12\x1f\n" +
+	"\apayload\"\xc3\x01\n" +
+	"\rStreamStarted\x12%\n" +
+	"\x0epreview_titles\x18\x01 \x03(\tR\rpreviewTitles\x12\x1f\n" +
 	"\vdevice_udid\x18\x02 \x01(\tR\n" +
 	"deviceUdid\x12\x1d\n" +
 	"\n" +
 	"device_set\x18\x03 \x01(\tR\tdeviceSet\x12\x12\n" +
 	"\x04file\x18\x04 \x01(\tR\x04file\x12#\n" +
-	"\rpreview_index\x18\x05 \x01(\x05R\fpreviewIndex\"a\n" +
+	"\rpreview_index\x18\x05 \x01(\x05R\fpreviewIndex\x12\x12\n" +
+	"\x04show\x18\x06 \x01(\x03R\x04show\"a\n" +
 	"\rStreamStopped\x12\x16\n" +
 	"\x06reason\x18\x01 \x01(\tR\x06reason\x12\x18\n" +
 	"\amessage\x18\x02 \x01(\tR\amessage\x12\x1e\n" +
@@ -1007,41 +977,39 @@ func file_stream_proto_rawDescGZIP() []byte {
 	return file_stream_proto_rawDescData
 }
 
-var file_stream_proto_msgTypes = make([]protoimpl.MessageInfo, 13)
+var file_stream_proto_msgTypes = make([]protoimpl.MessageInfo, 12)
 var file_stream_proto_goTypes = []any{
 	(*Command)(nil),       // 0: axe.preview.Command
 	(*AddStream)(nil),     // 1: axe.preview.AddStream
 	(*RemoveStream)(nil),  // 2: axe.preview.RemoveStream
-	(*SwitchFile)(nil),    // 3: axe.preview.SwitchFile
-	(*NextPreview)(nil),   // 4: axe.preview.NextPreview
-	(*ForceRebuild)(nil),  // 5: axe.preview.ForceRebuild
-	(*Check)(nil),         // 6: axe.preview.Check
-	(*Event)(nil),         // 7: axe.preview.Event
-	(*StreamStarted)(nil), // 8: axe.preview.StreamStarted
-	(*StreamStopped)(nil), // 9: axe.preview.StreamStopped
-	(*StreamStatus)(nil),  // 10: axe.preview.StreamStatus
-	(*InputStatus)(nil),   // 11: axe.preview.InputStatus
-	(*Checked)(nil),       // 12: axe.preview.Checked
-	(*Input)(nil),         // 13: axe.preview.Input
+	(*Show)(nil),          // 3: axe.preview.Show
+	(*ForceRebuild)(nil),  // 4: axe.preview.ForceRebuild
+	(*Check)(nil),         // 5: axe.preview.Check
+	(*Event)(nil),         // 6: axe.preview.Event
+	(*StreamStarted)(nil), // 7: axe.preview.StreamStarted
+	(*StreamStopped)(nil), // 8: axe.preview.StreamStopped
+	(*StreamStatus)(nil),  // 9: axe.preview.StreamStatus
+	(*InputStatus)(nil),   // 10: axe.preview.InputStatus
+	(*Checked)(nil),       // 11: axe.preview.Checked
+	(*Input)(nil),         // 12: axe.preview.Input
 }
 var file_stream_proto_depIdxs = []int32{
 	1,  // 0: axe.preview.Command.add_stream:type_name -> axe.preview.AddStream
 	2,  // 1: axe.preview.Command.remove_stream:type_name -> axe.preview.RemoveStream
-	3,  // 2: axe.preview.Command.switch_file:type_name -> axe.preview.SwitchFile
-	4,  // 3: axe.preview.Command.next_preview:type_name -> axe.preview.NextPreview
-	13, // 4: axe.preview.Command.input:type_name -> axe.preview.Input
-	5,  // 5: axe.preview.Command.force_rebuild:type_name -> axe.preview.ForceRebuild
-	6,  // 6: axe.preview.Command.check:type_name -> axe.preview.Check
-	8,  // 7: axe.preview.Event.stream_started:type_name -> axe.preview.StreamStarted
-	9,  // 8: axe.preview.Event.stream_stopped:type_name -> axe.preview.StreamStopped
-	10, // 9: axe.preview.Event.stream_status:type_name -> axe.preview.StreamStatus
-	11, // 10: axe.preview.Event.input_status:type_name -> axe.preview.InputStatus
-	12, // 11: axe.preview.Event.checked:type_name -> axe.preview.Checked
-	12, // [12:12] is the sub-list for method output_type
-	12, // [12:12] is the sub-list for method input_type
-	12, // [12:12] is the sub-list for extension type_name
-	12, // [12:12] is the sub-list for extension extendee
-	0,  // [0:12] is the sub-list for field type_name
+	3,  // 2: axe.preview.Command.show:type_name -> axe.preview.Show
+	12, // 3: axe.preview.Command.input:type_name -> axe.preview.Input
+	4,  // 4: axe.preview.Command.force_rebuild:type_name -> axe.preview.ForceRebuild
+	5,  // 5: axe.preview.Command.check:type_name -> axe.preview.Check
+	7,  // 6: axe.preview.Event.stream_started:type_name -> axe.preview.StreamStarted
+	8,  // 7: axe.preview.Event.stream_stopped:type_name -> axe.preview.StreamStopped
+	9,  // 8: axe.preview.Event.stream_status:type_name -> axe.preview.StreamStatus
+	10, // 9: axe.preview.Event.input_status:type_name -> axe.preview.InputStatus
+	11, // 10: axe.preview.Event.checked:type_name -> axe.preview.Checked
+	11, // [11:11] is the sub-list for method output_type
+	11, // [11:11] is the sub-list for method input_type
+	11, // [11:11] is the sub-list for extension type_name
+	11, // [11:11] is the sub-list for extension extendee
+	0,  // [0:11] is the sub-list for field type_name
 }
 
 func init() { file_stream_proto_init() }
@@ -1053,14 +1021,13 @@ func file_stream_proto_init() {
 	file_stream_proto_msgTypes[0].OneofWrappers = []any{
 		(*Command_AddStream)(nil),
 		(*Command_RemoveStream)(nil),
-		(*Command_SwitchFile)(nil),
-		(*Command_NextPreview)(nil),
+		(*Command_Show)(nil),
 		(*Command_Input)(nil),
 		(*Command_ForceRebuild)(nil),
 		(*Command_Check)(nil),
 	}
 	file_stream_proto_msgTypes[1].OneofWrappers = []any{}
-	file_stream_proto_msgTypes[7].OneofWrappers = []any{
+	file_stream_proto_msgTypes[6].OneofWrappers = []any{
 		(*Event_Jpeg)(nil),
 		(*Event_StreamStarted)(nil),
 		(*Event_StreamStopped)(nil),
@@ -1074,7 +1041,7 @@ func file_stream_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_stream_proto_rawDesc), len(file_stream_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   13,
+			NumMessages:   12,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

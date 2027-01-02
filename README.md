@@ -227,7 +227,7 @@ axe preview serve MyView.swift
 axe preview serve [source-file.swift] [flags]
 ```
 
-Show the preview on a local web page, whose address axe prints. Like `watch`, it follows every edit. When the source does not build, the page shows the error below the last preview that worked. Clicks and drags on the preview are touches. What you type goes into the text field that has the focus, also from an input method for Japanese or Chinese, for example. Menus on the page choose another file or device; for another device, the preview starts again, with the same `#Preview`. Without a source file, choose one on the page. Drag an edge or a corner of the device to change its size, and double-click the edge to fit it into the window again.
+Show the preview on a local web page, whose address axe prints. Like `watch`, it follows every edit. When the source does not build, the page shows the error below the last preview that worked. Clicks and drags on the preview are touches. What you type goes into the text field that has the focus, also from an input method for Japanese or Chinese, for example. Menus on the page choose another file, `#Preview` or device; for another device, the preview starts again, with the same `#Preview`. If the file has several `#Preview` blocks, the menu also tells which one you see. Without a source file, choose one on the page. Drag an edge or a corner of the device to change its size, and double-click the edge to fit it into the window again.
 
 The preview starts on the simulator that `--device` or `DEVICE` in `.axerc` names, or else on that of `axe preview simulator default`, or on another one like it if that is in use. Without either, it starts on any simulator of the latest iPhone, and for another device that you choose, axe also takes any simulator with that device type and iOS version.
 
@@ -251,6 +251,9 @@ curl "${url}previews?wait=600" -d '{"file":"MyView.swift"}'
 
 # After an edit: answer as soon as the simulator shows the code on disk, or with what is wrong
 curl "${url}previews/1?wait=120"
+
+# Another #Preview of the file, from 0 on. previewTitles in the answers lists them
+curl "${url}previews/1?wait=120" -X PATCH -d '{"previewIndex":1}'
 
 # The answer contains deviceSet and deviceUdid, which simctl and similar tools need
 xcrun simctl --set "$deviceSet" io "$deviceUdid" screenshot out.png

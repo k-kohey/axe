@@ -126,6 +126,9 @@ func TestRequests(t *testing.T) {
 	f.ask("POST", "/previews/1/input", `{"inputs":[{"text":{"value":"a"}}]}`, http.StatusConflict)
 	f.started(f.streamOf("1"))
 	f.ask("POST", "/previews/1/next", "", http.StatusOK)
+	if got := f.askForPreview("PATCH", "/previews/1", `{"previewIndex":0}`, http.StatusOK); got.GetPreviewIndex() != 0 || len(got.GetPreviewTitles()) != 2 {
+		t.Errorf("after the choice of a preview: %v", got)
+	}
 	f.ask("POST", "/previews/1/rebuild", "", http.StatusOK)
 	f.ask("POST", "/previews/1/input", `{"inputs":[{"touchDown":{"x":0.1,"y":0.2}},{"touchUp":{"x":0.1,"y":0.2}},{"text":{"value":"a"}}]}`, http.StatusNoContent)
 	if got := f.askForPreview("GET", "/previews/1?wait=0.01", "", http.StatusOK); got.Current == nil || got.GetCurrent() {
@@ -171,6 +174,8 @@ func TestRequestsThatFail(t *testing.T) {
 		{"GET /previews/1?wait=1e9", "", 400, "3600"},
 		{"GET /previews/1?wait=NaN", "", 400, "NaN"},
 		{"PATCH /previews/1", `{"deviceType":"iPad"}`, 400, "belong together"},
+		{"PATCH /previews/1", `{"previewIndex":-1}`, 400, "counts from 0"},
+		{"PATCH /previews/1", `{"previewIndex":"Dark"}`, 400, "openapi.json"},
 		{"POST /previews/1/input", `{"inputs":{}}`, 400, "openapi.json"},
 		{"GET /previews/2", "", 404, "no such preview"},
 		{"PATCH /previews/2", file, 404, "no such preview"},

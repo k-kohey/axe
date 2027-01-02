@@ -13,6 +13,7 @@ import (
 
 	"github.com/k-kohey/axe/internal/preview/analysis"
 	"github.com/k-kohey/axe/internal/preview/build"
+	pb "github.com/k-kohey/axe/internal/preview/previewproto"
 	"github.com/k-kohey/axe/internal/preview/watch"
 )
 
@@ -53,10 +54,10 @@ const hotReloadedMessage = "Preview hot-reloaded."
 // and leaves that to the next call if the answer is true.
 func (p *livePreview) showCurrentCode(ctx context.Context, postpone func() bool) {
 	ws := p.ws
-	ws.updatePreviewCount()
+	ws.updatePreviews()
 	ws.seen = ws.readCode(ws.target)
 
-	// Created AFTER updatePreviewCount so that a selector reset (e.g. preview
+	// Created AFTER updatePreviews so that a selector reset (e.g. preview
 	// removed) is reflected in this compile cycle.
 	job := p.newJob(ws.target.sourceFile, ws.previewSelector)
 	plan := ws.plan(job, ws.target, ws.seen, p.pc.UsesBuildInfo())
@@ -176,7 +177,7 @@ func (p *livePreview) newJob(sourceFile, selector string) thunkJob {
 
 // switchFile shows the preview of another source file, by hot reload if the running app contains
 // everything that it needs. After an error, the current preview stays.
-func (p *livePreview) switchFile(ctx context.Context, newSourceFile string) error {
+func (p *livePreview) switchFile(ctx context.Context, newSourceFile string, previewIndex int) error {
 	if _, err := os.Stat(newSourceFile); err != nil {
 		return fmt.Errorf("source file not found: %s", newSourceFile)
 	}
@@ -187,7 +188,7 @@ func (p *livePreview) switchFile(ctx context.Context, newSourceFile string) erro
 	}
 
 	ws := p.ws
-	const selector = "0"
+	selector := selectorFor(newSourceFile, previewIndex)
 	job := p.newJob(newSourceFile, selector)
 	target, err := job.resolveTarget(ctx, ws.preThunkDepth)
 	if err != nil {
@@ -277,7 +278,7 @@ var errNeedsRebuild = fmt.Errorf("this change needs a rebuild: %w", build.ErrReb
 // rebuildAndRelaunch rebuilds the app for changes that hot reload cannot bring in, and
 // restarts it with the current preview. After an error, the previous app keeps running.
 func (p *livePreview) rebuildAndRelaunch(ctx context.Context) {
-	p.ws.updatePreviewCount()
+	p.ws.updatePreviews()
 	selector := p.ws.previewSelector
 	rebuilt, code, err := p.rebuildPreview(ctx, p.ws.target, selector)
 	p.ws.seen = code
@@ -408,14 +409,30 @@ func evictLRU(tracked []string, sourceFile string, evictCount int, lastUsed map[
 	return result
 }
 
-// handleSwitchFileCmd switches to the file of a command and reports an error to the user.
-func (p *livePreview) handleSwitchFileCmd(ctx context.Context, newFile string) {
-	if newFile == "" {
+// handleShowCmd goes on to the preview of a command.
+func (p *livePreview) handleShowCmd(ctx context.Context, show *pb.Show) {
+	p.shownLast = show.GetNumber()
+	if show.GetFile() != p.ws.target.sourceFile {
+		p.showFile(ctx, show.GetFile(), int(show.GetPreviewIndex()))
 		return
 	}
+	p.ws.updatePreviews() // the watcher may not have reported the last edit yet
+	index := int(show.GetPreviewIndex())
+	if index >= len(p.ws.previewTitles) {
+		index = 0
+	}
+	if index == p.ws.previewIndex {
+		p.sendStarted()
+		return
+	}
+	p.showPreviewAt(ctx, index)
+}
+
+// showFile switches to a preview of another file and reports an error to the user.
+func (p *livePreview) showFile(ctx context.Context, newFile string, previewIndex int) {
 	fmt.Fprintf(os.Stderr, "\nSwitching file to %s...\n", newFile)
 	p.sendStatus("compiling_thunk")
-	if err := p.switchFile(ctx, newFile); err != nil {
+	if err := p.switchFile(ctx, newFile, previewIndex); err != nil {
 		if ctx.Err() == nil {
 			fmt.Fprintf(os.Stderr, "File switch error: %v\n", err)
 			p.sendStatus("switch_failed")
@@ -439,17 +456,21 @@ func (p *livePreview) handleForceRebuildCmd(ctx context.Context) {
 	p.ws.failedUnedited = unedited && p.ws.failure != nil
 }
 
-// handleNextPreviewCmd cycles to the next preview index and hot-reloads.
+// handleNextPreviewCmd goes on to the next preview of the file, after the last one to the first.
 func (p *livePreview) handleNextPreviewCmd(ctx context.Context) {
 	ws := p.ws
-	ws.updatePreviewCount() // the watcher may not have reported the last edit yet
-	count := ws.previewCount
-	if count <= 1 {
-		return
+	ws.updatePreviews() // the watcher may not have reported the last edit yet
+	if count := len(ws.previewTitles); count > 1 {
+		p.showPreviewAt(ctx, (ws.previewIndex+1)%count)
 	}
-	ws.choosePreview((ws.previewIndex + 1) % count)
+}
+
+// showPreviewAt hot-reloads another preview of the file.
+func (p *livePreview) showPreviewAt(ctx context.Context, index int) {
+	ws := p.ws
+	ws.choosePreview(index)
 	p.sendStarted() // at once, because the client can replace the stream before the app shows the preview
-	fmt.Fprintf(os.Stderr, "\nSwitching to preview %d/%d...\n", ws.previewIndex+1, count)
+	fmt.Fprintf(os.Stderr, "\nSwitching to preview %d/%d...\n", index+1, len(ws.previewTitles))
 	job := p.newJob(ws.target.sourceFile, ws.previewSelector)
 	ws.seen = ws.readCode(ws.target)
 	plan := ws.plan(job, ws.target, ws.seen, true)

@@ -19,6 +19,7 @@ import (
 	"github.com/k-kohey/axe/internal/preview/analysis"
 	pb "github.com/k-kohey/axe/internal/preview/analysisproto"
 	"github.com/k-kohey/axe/internal/preview/build"
+	previewpb "github.com/k-kohey/axe/internal/preview/previewproto"
 	"github.com/k-kohey/axe/internal/preview/remote"
 	"github.com/k-kohey/axe/internal/preview/watch"
 )
@@ -80,7 +81,7 @@ type watchFixture struct {
 	// Sources of events for the loops that watch starts.
 	changes  []chan watch.Change // one for each loop
 	idle     []chan error        // one for each loop
-	switches chan string
+	switches chan *previewpb.Show
 	nexts    chan struct{}
 	rebuilds chan struct{}
 	checks   chan int64
@@ -120,7 +121,7 @@ func newWatchFixture(t *testing.T) *watchFixture {
 		typeMap:       make(map[string][]string),
 		maxThunkFiles: 32,
 		mountReply:    "OK\n",
-		switches:      make(chan string, 1), nexts: make(chan struct{}, 1), rebuilds: make(chan struct{}, 1), checks: make(chan int64, 1), rules: make(chan *nethook.Rules, 1),
+		switches:      make(chan *previewpb.Show, 1), nexts: make(chan struct{}, 1), rebuilds: make(chan struct{}, 1), checks: make(chan int64, 1), rules: make(chan *nethook.Rules, 1),
 		dirs: previewDirs{
 			ProjectDirs: build.ProjectDirs{Root: root, Build: filepath.Join(root, "build")},
 		},
@@ -343,7 +344,7 @@ func (f *watchFixture) watch(justBuilt bool) (edit func(path, source string, wan
 	idle := make(chan error)
 	f.idle = append(f.idle, idle)
 	cfg := &eventLoopConfig{
-		fileChangeCh: changes, switchFileCh: f.switches, nextPreviewCh: f.nexts, forceRebuildCh: f.rebuilds, checkCh: f.checks, rulesCh: f.rules, runtimeErrCh: idle,
+		fileChangeCh: changes, showCh: f.switches, nextPreviewCh: f.nexts, forceRebuildCh: f.rebuilds, checkCh: f.checks, rulesCh: f.rules, runtimeErrCh: idle,
 	}
 	done := make(chan struct{})
 	ctx, cancel := context.WithCancel(context.Background())
@@ -417,7 +418,7 @@ func (f *watchFixture) waitUntilIdle() {
 
 func (f *watchFixture) switchTo(path string, want ...string) {
 	f.t.Helper()
-	f.expect(func() { f.switches <- path }, want...)
+	f.expect(func() { f.switches <- &previewpb.Show{File: path} }, want...)
 }
 
 // expectProblem checks the last status: its phase, and what it tells the user.
@@ -761,8 +762,8 @@ func TestSwitchFile_RebuildsForNewFile(t *testing.T) {
 	if got, want := p.ws.target.paths(), []string{f.fugaPath}; !slices.Equal(got, want) {
 		t.Errorf("replaced files = %v, want %v", got, want)
 	}
-	if p.ws.previewCount != 2 {
-		t.Errorf("previewCount = %d, want 2", p.ws.previewCount)
+	if len(p.ws.previewTitles) != 2 {
+		t.Errorf("previews = %d, want 2", len(p.ws.previewTitles))
 	}
 }
 

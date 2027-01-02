@@ -11,6 +11,7 @@ import (
 
 	"github.com/k-kohey/axe/internal/nethook"
 	"github.com/k-kohey/axe/internal/preview/codegen"
+	pb "github.com/k-kohey/axe/internal/preview/previewproto"
 	"github.com/k-kohey/axe/internal/preview/watch"
 )
 
@@ -22,8 +23,8 @@ type eventLoopConfig struct {
 	// Event sources (receive-only channels).
 	// A nil channel blocks forever in select, effectively disabling that case.
 	fileChangeCh   <-chan watch.Change
-	switchFileCh   <-chan string
-	nextPreviewCh  <-chan struct{}
+	showCh         <-chan *pb.Show // in serve
+	nextPreviewCh  <-chan struct{} // in watch
 	forceRebuildCh <-chan struct{}
 	checkCh        <-chan int64 // the numbers of checks (see livePreview.follow)
 	inputs         *inputQueue  // nil if nobody sends any
@@ -41,7 +42,7 @@ type eventLoopConfig struct {
 
 // commandWaits reports whether there is something to do first before a check is answered.
 func (c *eventLoopConfig) commandWaits() bool {
-	return len(c.switchFileCh)+len(c.nextPreviewCh)+len(c.forceRebuildCh)+len(c.fileChangeCh) > 0
+	return len(c.showCh)+len(c.nextPreviewCh)+len(c.forceRebuildCh)+len(c.fileChangeCh) > 0
 }
 
 // fileChangeBuffer is the size of eventLoopConfig.fileChangeCh. The watcher drops events when it is
@@ -82,12 +83,10 @@ func (p *livePreview) runEventLoop(ctx context.Context, cfg *eventLoopConfig) er
 	// Undoing an edit that does not compile needs no reload, but the client has to know.
 	reportRecovery := func() {
 		if p.ws.failure != nil && !p.ws.failedUnedited && p.ws.upToDate() {
-			p.ws.updatePreviewCount()
+			p.ws.updatePreviews()
 			p.sendResult(nil)
 		}
-		if p.ws.previewCount != p.sentCount {
-			p.sendStarted()
-		}
+		p.sendPreviews()
 	}
 	// Finds changes from before the watcher was started, and those of dropped events.
 	catchUp := func() {
@@ -150,9 +149,9 @@ func (p *livePreview) runEventLoop(ctx context.Context, cfg *eventLoopConfig) er
 			p.sendChecked(check, problem)
 			check = 0
 
-		case newFile := <-cfg.switchFileCh:
+		case show := <-cfg.showCh:
 			before := p.ws.target.sourceFile
-			p.handleSwitchFileCmd(ctx, newFile)
+			p.handleShowCmd(ctx, show)
 			if p.ws.target.sourceFile != before {
 				db.Reset() // the new preview is up to date
 			}
@@ -287,8 +286,7 @@ func runStreamLoop(ctx context.Context, s *stream, p *livePreview, runtimeErrCh 
 	return p.runEventLoop(ctx, &eventLoopConfig{
 		hid:            s.hid,
 		fileChangeCh:   s.fileChangeCh,
-		switchFileCh:   s.switchFileCh,
-		nextPreviewCh:  s.nextPreviewCh,
+		showCh:         s.showCh,
 		forceRebuildCh: s.forceRebuildCh,
 		checkCh:        s.checkCh,
 		inputs:         s.inputs,

@@ -6,6 +6,7 @@ const device = find(".device");
 const image = find(".preview-image");
 const typing = find("#typing");
 const fileMenu = find("#file");
+const previewMenu = find("#preview");
 const deviceMenu = find("#device");
 
 /** The ID of the only preview that the page may show, if its address names one. Else it shows the oldest. */
@@ -119,7 +120,8 @@ function showPreview() {
 	displayed = shown;
 	const hasChanged = (...names) =>
 		names.some((name) => shown[name] !== before[name]);
-	find(".btn-next").hidden = shown.previewCount <= 1;
+	// Without an app, axe refuses to go on to the next one. The menu works also then.
+	find(".btn-next").hidden = shown.previewCount <= 1 || !shown.deviceUdid;
 	if (hasChanged("deviceName")) {
 		guessScreen(shown.deviceName);
 		showSize();
@@ -334,7 +336,7 @@ const baseName = (path) => path.split("/").pop();
 const deviceKey = ({ deviceType, runtime }) =>
 	JSON.stringify([deviceType, runtime]);
 
-/** Shows the choice on the button, with its group if the name alone does not tell which one it is. */
+/** Shows the chosen file or device on the button, with its group if the name alone does not tell which one it is. */
 function showChoice(menu) {
 	const text = menu.selectedOptions[0]?.text ?? "";
 	const group = menu.selectedOptions[0]?.closest("optgroup")?.label ?? "";
@@ -350,8 +352,40 @@ function showChoice(menu) {
 	menu.title = `${title}: ${choice.filter(Boolean).join(isDevice ? ", " : "/")}`;
 }
 
+/** Shows the title of the chosen preview, and which one of how many it is. */
+function showPreviewChoice() {
+	const { text = "" } = previewMenu.selectedOptions[0] ?? {};
+	const count = previewMenu.options.length;
+	const button = previewMenu.parentElement;
+	button.querySelector(".choice").textContent = text;
+	button.querySelector(".detail").textContent =
+		`${previewMenu.selectedIndex + 1}/${count}`;
+	previewMenu.title = `Preview to show: ${text}, ${previewMenu.selectedIndex + 1} of ${count}`;
+}
+
+/** Lists the previews of the file, and shows which one is chosen. */
+function showPreviewsOfFile() {
+	const titles = shown?.previewTitles ?? [];
+	previewMenu.parentElement.hidden = titles.length <= 1;
+	const labels = titles.map((title, i) => title || `Preview ${i + 1}`);
+	const listed = [...previewMenu.options].map((option) => option.text);
+	// Replacing them would close an open menu.
+	if (JSON.stringify(labels) !== JSON.stringify(listed)) {
+		previewMenu.replaceChildren(...labels.map((l, i) => new Option(l, i)));
+	}
+	previewMenu.value = String(shown?.previewIndex ?? 0);
+	showPreviewChoice();
+}
+
 const choices = () =>
-	JSON.stringify([shown?.id, shown?.file, shown?.deviceType, shown?.runtime]);
+	JSON.stringify([
+		shown?.id,
+		shown?.file,
+		shown?.deviceType,
+		shown?.runtime,
+		shown?.previewIndex,
+		shown?.previewTitles,
+	]);
 let choicesInMenus;
 
 /** Shows what is chosen, which also undoes a choice that axe did not accept. */
@@ -359,6 +393,7 @@ function showInMenus() {
 	choicesInMenus = choices();
 	const chosen = shown?.deviceType ? shown : (chosenDevice ?? defaultDevice);
 	select(fileMenu, shown?.file ?? "", baseName(shown?.file ?? ""));
+	showPreviewsOfFile();
 	// Without a choice of axe, there is a hint in the menu, or nothing yet.
 	if (chosen) select(deviceMenu, deviceKey(chosen), chosen.deviceName ?? "");
 	else {
@@ -447,6 +482,13 @@ fileMenu.addEventListener("change", () => {
 	showChoice(fileMenu);
 	// Without a device, axe takes the simulator that the user prefers, not just any one of its kind.
 	send({ change: { file: fileMenu.value, ...(!shown && chosenDevice) } });
+	typeIntoApp();
+});
+previewMenu.addEventListener("change", () => {
+	showPreviewChoice();
+	// With the file, because another client can have gone on to another one in the meantime.
+	const previewIndex = Number(previewMenu.value);
+	send({ change: { file: shown.file, previewIndex } });
 	typeIntoApp();
 });
 deviceMenu.addEventListener("change", () => {

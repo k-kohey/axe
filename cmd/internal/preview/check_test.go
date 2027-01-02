@@ -254,7 +254,7 @@ func TestCheck(t *testing.T) {
 		"a switch to another file": func(t *testing.T, f *watchFixture) {
 			f.expect(func() {
 				f.checks <- 1
-				f.switches <- f.fugaPath
+				f.switches <- &pb.Show{File: f.fugaPath}
 				f.checks <- 2
 			}, "reload")
 			if problem := f.answer(2).GetProblem(); problem != "" || !f.shows("FugaView()") {
@@ -362,11 +362,12 @@ func TestCheck_UnknownDependencyDeletedForTwoStreams(t *testing.T) {
 func TestCheck_UnknownDependencyDeletedBeforeSwitch(t *testing.T) {
 	t.Parallel()
 	f := newWatchFixture(t)
+	piyo := f.addView("PiyoView", "import SwiftUI\nstruct PiyoView: View {\n    var body: some View { Text(\"piyo\") }\n}\n#Preview { PiyoView() }\n")
 	f.cache.Set(nil)
 	f.watch(true)
 	f.waitUntilIdle()
 	f.remove(f.fugaPath)
-	f.switchTo(f.hogePath, "reload", "build", "launch")
+	f.switchTo(piyo, "reload", "build", "launch")
 	if problem := f.check(1); problem != "" {
 		t.Errorf("problem = %q", problem)
 	}

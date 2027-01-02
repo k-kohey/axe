@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -46,9 +47,21 @@ struct HogeView: View {
 }
 `
 
+// choicesSource has a yellow preview and a blue one.
+const choicesSource = `
+
+#Preview("Yellow") {
+    Color(red: 1, green: 1, blue: 0).ignoresSafeArea()
+}
+
+#Preview("Blue") {
+    Color(red: 0, green: 0, blue: 1).ignoresSafeArea()
+}
+`
+
 // TestServeShowsThePreview does over HTTP what an AI agent and the page do, with one file on two devices.
 func TestServeShowsThePreview(t *testing.T) {
-	env := newEnvironment(t, cloneTimeout+2*launchTimeout+8*stepTimeout+5*screenTimeout+stopTimeout)
+	env := newEnvironment(t, cloneTimeout+2*launchTimeout+11*stepTimeout+5*screenTimeout+stopTimeout)
 	env.clone(t)
 	s := startServe(t, env)
 
@@ -93,7 +106,16 @@ func TestServeShowsThePreview(t *testing.T) {
 	s.send(t, first, `{"touchDown":{"x":0.5,"y":0.1}}`, `{"touchMove":{"x":0.5,"y":0.2}}`, `{"touchMove":{"x":0.5,"y":0.3}}`, `{"touchUp":{"x":0.5,"y":0.4}}`)
 	s.waitForFrame(t, first, "drag", color{1, 1, 1})
 
-	s.expectScreen(t, second, "inputs to first", screen{red, green})
+	// A client goes on to another preview at once, before axe may have noticed the edit.
+	env.writeSource(t, hogeView, inputSource+choicesSource)
+	chosen := s.ask(t, http.MethodPatch, first.path(), `{"previewIndex":2}`, stepTimeout)
+	s.expectCurrent(t, chosen, "third preview", screen{blue, blue})
+	if want := []string{"", "Yellow", "Blue"}; chosen.PreviewIndex != 2 || !slices.Equal(chosen.PreviewTitles, want) {
+		s.fatalf(t, "the chosen preview is %d of %q, want 2 of %q", chosen.PreviewIndex, chosen.PreviewTitles, want)
+	}
+	s.expectCurrent(t, s.ask(t, http.MethodPost, first.path()+"/next", "", stepTimeout), "first preview after the last", screen{red, green})
+
+	s.expectCurrent(t, s.preview(t, second), "choice of first", screen{red, green})
 	s.send(t, second, tap...)
 	s.waitForFrame(t, second, "tap on second", yellow)
 }
@@ -112,6 +134,8 @@ type serve struct {
 type servedPreview struct {
 	ID, DeviceUdid, Phase, Diagnostic string
 	Current                           bool
+	PreviewIndex                      int
+	PreviewTitles                     []string
 }
 
 func (p servedPreview) path() string { return "previews/" + p.ID }

@@ -81,10 +81,12 @@ func (x *Hello) GetUrl() string {
 
 // PreviewRequest says what to show. What it leaves out stays as it is, or is up to axe.
 type PreviewRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	File          string                 `protobuf:"bytes,1,opt,name=file,proto3" json:"file,omitempty"`
-	DeviceType    string                 `protobuf:"bytes,2,opt,name=device_type,json=deviceType,proto3" json:"device_type,omitempty"` // e.g. "com.apple.CoreSimulator.SimDeviceType.iPhone-16-Pro"
-	Runtime       string                 `protobuf:"bytes,3,opt,name=runtime,proto3" json:"runtime,omitempty"`                         // e.g. "com.apple.CoreSimulator.SimRuntime.iOS-18-2"
+	state      protoimpl.MessageState `protogen:"open.v1"`
+	File       string                 `protobuf:"bytes,1,opt,name=file,proto3" json:"file,omitempty"`
+	DeviceType string                 `protobuf:"bytes,2,opt,name=device_type,json=deviceType,proto3" json:"device_type,omitempty"` // e.g. "com.apple.CoreSimulator.SimDeviceType.iPhone-16-Pro"
+	Runtime    string                 `protobuf:"bytes,3,opt,name=runtime,proto3" json:"runtime,omitempty"`                         // e.g. "com.apple.CoreSimulator.SimRuntime.iOS-18-2"
+	// The #Preview block of the file, from 0 on. Another file starts with its first one.
+	PreviewIndex  *int32 `protobuf:"varint,4,opt,name=preview_index,json=previewIndex,proto3,oneof" json:"preview_index,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -140,6 +142,13 @@ func (x *PreviewRequest) GetRuntime() string {
 	return ""
 }
 
+func (x *PreviewRequest) GetPreviewIndex() int32 {
+	if x != nil && x.PreviewIndex != nil {
+		return *x.PreviewIndex
+	}
+	return 0
+}
+
 // Preview is the state of a preview.
 type Preview struct {
 	state      protoimpl.MessageState `protogen:"open.v1"`
@@ -158,7 +167,12 @@ type Preview struct {
 	InputError   string `protobuf:"bytes,11,opt,name=input_error,json=inputError,proto3" json:"input_error,omitempty"` // why touches and text do not reach the app
 	PreviewCount int32  `protobuf:"varint,12,opt,name=preview_count,json=previewCount,proto3" json:"preview_count,omitempty"`
 	// Whether the simulator shows the code on disk. Only in answers to requests that wait for that.
-	Current       *bool `protobuf:"varint,13,opt,name=current,proto3,oneof" json:"current,omitempty"`
+	Current *bool `protobuf:"varint,13,opt,name=current,proto3,oneof" json:"current,omitempty"`
+	// The #Preview block that was asked for last, from 0 on.
+	PreviewIndex int32 `protobuf:"varint,14,opt,name=preview_index,json=previewIndex,proto3" json:"preview_index,omitempty"`
+	// Those of all #Preview blocks of the file, "" for one without a title. Like
+	// preview_count, it is empty until the app has run with the file.
+	PreviewTitles []string `protobuf:"bytes,15,rep,name=preview_titles,json=previewTitles,proto3" json:"preview_titles,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -282,6 +296,20 @@ func (x *Preview) GetCurrent() bool {
 		return *x.Current
 	}
 	return false
+}
+
+func (x *Preview) GetPreviewIndex() int32 {
+	if x != nil {
+		return x.PreviewIndex
+	}
+	return 0
+}
+
+func (x *Preview) GetPreviewTitles() []string {
+	if x != nil {
+		return x.PreviewTitles
+	}
+	return nil
 }
 
 // Previews is the event "previews" of /events: all there are, the oldest first. It comes at the start and
@@ -648,12 +676,14 @@ const file_preview_proto_rawDesc = "" +
 	"\rpreview.proto\x12\vaxe.preview\"D\n" +
 	"\x05Hello\x12)\n" +
 	"\x10protocol_version\x18\x01 \x01(\x05R\x0fprotocolVersion\x12\x10\n" +
-	"\x03url\x18\x02 \x01(\tR\x03url\"_\n" +
+	"\x03url\x18\x02 \x01(\tR\x03url\"\x9b\x01\n" +
 	"\x0ePreviewRequest\x12\x12\n" +
 	"\x04file\x18\x01 \x01(\tR\x04file\x12\x1f\n" +
 	"\vdevice_type\x18\x02 \x01(\tR\n" +
 	"deviceType\x12\x18\n" +
-	"\aruntime\x18\x03 \x01(\tR\aruntime\"\x8a\x03\n" +
+	"\aruntime\x18\x03 \x01(\tR\aruntime\x12(\n" +
+	"\rpreview_index\x18\x04 \x01(\x05H\x00R\fpreviewIndex\x88\x01\x01B\x10\n" +
+	"\x0e_preview_index\"\xd6\x03\n" +
 	"\aPreview\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
 	"\x04file\x18\x02 \x01(\tR\x04file\x12\x1f\n" +
@@ -675,7 +705,9 @@ const file_preview_proto_rawDesc = "" +
 	"\vinput_error\x18\v \x01(\tR\n" +
 	"inputError\x12#\n" +
 	"\rpreview_count\x18\f \x01(\x05R\fpreviewCount\x12\x1d\n" +
-	"\acurrent\x18\r \x01(\bH\x00R\acurrent\x88\x01\x01B\n" +
+	"\acurrent\x18\r \x01(\bH\x00R\acurrent\x88\x01\x01\x12#\n" +
+	"\rpreview_index\x18\x0e \x01(\x05R\fpreviewIndex\x12%\n" +
+	"\x0epreview_titles\x18\x0f \x03(\tR\rpreviewTitlesB\n" +
 	"\n" +
 	"\b_current\"<\n" +
 	"\bPreviews\x120\n" +
@@ -743,6 +775,7 @@ func file_preview_proto_init() {
 	if File_preview_proto != nil {
 		return
 	}
+	file_preview_proto_msgTypes[1].OneofWrappers = []any{}
 	file_preview_proto_msgTypes[2].OneofWrappers = []any{}
 	file_preview_proto_msgTypes[6].OneofWrappers = []any{
 		(*Input_TouchDown)(nil),

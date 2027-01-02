@@ -34,7 +34,7 @@ func TestSwitchFile_NonexistentPath(t *testing.T) {
 	pc, _ := NewProjectConfig("dummy.xcodeproj", "", "Scheme", "")
 	p := &livePreview{pc: pc, bs: &build.Settings{}, ws: newTestWatchState(nil)}
 
-	err := p.switchFile(context.Background(), "/nonexistent/path/File.swift")
+	err := p.switchFile(context.Background(), "/nonexistent/path/File.swift", 0)
 	if err == nil {
 		t.Fatal("expected error for nonexistent file, got nil")
 	}
@@ -131,7 +131,7 @@ struct V: View {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	err := p.switchFile(ctx, sourcePath)
+	err := p.switchFile(ctx, sourcePath, 0)
 	if err == nil {
 		t.Fatal("expected error for cancelled context, got nil")
 	}
@@ -213,7 +213,7 @@ func TestSwitchFile_BuildInfoCompileFailureKeepsOriginalError(t *testing.T) {
 		ws: newTestWatchState(newSharedIndexCache(cache)),
 	}
 
-	err := p.switchFile(context.Background(), sourcePath)
+	err := p.switchFile(context.Background(), sourcePath, 0)
 	if !errors.Is(err, errCompile) {
 		t.Fatalf("expected the original compile error, got %v", err)
 	}
