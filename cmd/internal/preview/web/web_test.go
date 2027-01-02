@@ -305,6 +305,13 @@ func TestEndsWithItsOwner(t *testing.T) {
 	_, closeOwner := f.connect("/events?owner=true")
 	closeOther()
 	_, _ = io.Copy(io.Discard, other)
+	// With --port, a website knows the address.
+	if resp := f.do("GET", f.url+"/events?owner=true", "", http.Header{"Sec-Fetch-Site": {"cross-site"}}, ""); resp.status != http.StatusForbidden {
+		t.Errorf("status of a website = %d", resp.status)
+	}
+	if resp := f.do("OPTIONS", f.url+"/events?owner=true", "", http.Header{"Origin": {"https://evil.example"}}, ""); resp.status < 400 {
+		t.Errorf("status of a preflight request = %d", resp.status)
+	}
 	select {
 	case err := <-f.ended:
 		t.Fatalf("the server has ended with another client: %v", err)

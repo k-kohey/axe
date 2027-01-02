@@ -120,7 +120,7 @@
       "parameters": [{ "$ref": "#/components/parameters/id" }, { "$ref": "#/components/parameters/wait" }],
       "post": {
         "summary": "Build the app again and start it",
-        "description": "Edits of Swift files do not need this. Changes of other files do, such as images and texts, and so does an app that has crashed.",
+        "description": "Edits of Swift files do not need this, except conformances that they add to types from outside of the project. Changes of other files do, such as images and texts, and so does an app that has crashed. If another build system builds the app (see --build-info), the preview starts again with what it has built last.",
         "responses": {
           "200": { "$ref": "#/components/responses/Preview" },
           "400": { "$ref": "#/components/responses/Error" },
@@ -194,7 +194,7 @@
           "previewCount": { "type": "integer", "description": "Number of #Preview blocks in the file" },
           "current": {
             "type": "boolean",
-            "description": "Only in answers to requests with wait: whether the simulator shows the preview with the Swift code that was on disk at the time of the answer. Errors in files that the preview does not use make no difference."
+            "description": "Only in answers to requests with wait: whether the simulator shows the preview with the Swift code that was on disk when axe looked last, right before the answer. Not noticed are changes that need a rebuild request, see there."
           }
         }
       },

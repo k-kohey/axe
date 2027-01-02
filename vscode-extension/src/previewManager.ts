@@ -74,6 +74,11 @@ interface Session {
 	client?: AxeClient;
 	/** The previews as axe has reported them last. */
 	reported: Preview[];
+	/**
+	 * Those that axe has created, but not reported yet. A report from before, such as the first one,
+	 * can arrive after the answer.
+	 */
+	created: Preview[];
 	/** The IDs of those that the user has closed. An event from before that can still contain them. */
 	closed: Set<string>;
 	/** The last request. One at a time keeps their order, which matters for touches. */
@@ -107,14 +112,17 @@ export class PreviewManager {
 
 	/** What the user sees, the oldest first. */
 	get previews(): Preview[] {
-		const reported = this.session?.reported ?? [];
-		return [
-			...reported.filter((p) => !this.session?.closed.has(p.id)),
-			...this.requested,
-		].map((p) => ({
+		return [...this.existing, ...this.requested].map((p) => ({
 			...p,
 			deviceName: this.deviceNames.get(p.deviceType) ?? p.deviceName,
 		}));
+	}
+
+	/** The previews that axe has. */
+	private get existing(): Preview[] {
+		if (!this.session) return [];
+		const { reported, created, closed } = this.session;
+		return [...reported, ...created].filter((p) => !closed.has(p.id));
 	}
 
 	/**
@@ -205,15 +213,14 @@ export class PreviewManager {
 
 	/** Show the next #Preview of the file. */
 	next(id: string): void {
-		const preview = this.session?.reported.find((p) => p.id === id);
-		if (preview && preview.phase !== "stopped") {
+		if (this.existing.some((p) => p.id === id && p.phase !== "stopped")) {
 			this.send("POST", `previews/${id}/next`);
 		}
 	}
 
 	/** Build the app again and start it, also after an error. */
 	rebuild(id: string): void {
-		if (this.session?.reported.some((p) => p.id === id)) {
+		if (this.existing.some((p) => p.id === id)) {
 			this.send("POST", `previews/${id}/rebuild`);
 		}
 	}
@@ -333,13 +340,9 @@ export class PreviewManager {
 	): void {
 		const wasClosed = !this.requested.includes(preview);
 		this.requested = this.requested.filter((p) => p !== preview);
-		session.reported = session.newer ?? session.reported;
-		session.newer = undefined;
 		if (created) {
 			const { id } = created;
-			if (!session.reported.some((p) => p.id === id)) {
-				session.reported = [...session.reported, created];
-			}
+			session.created.push(created);
 			// What the user has done since the request.
 			if (wasClosed) {
 				this.remove(id);
@@ -347,6 +350,8 @@ export class PreviewManager {
 				this.send("PATCH", `previews/${id}`, requestOf(preview));
 			}
 		}
+		takeReport(session, session.newer ?? session.reported);
+		session.newer = undefined;
 		this.update();
 		this.stopIfUnused();
 	}
@@ -374,6 +379,7 @@ export class PreviewManager {
 		const session: Session = {
 			process,
 			reported: [],
+			created: [],
 			closed: new Set(),
 			queue: Promise.resolve(),
 			isCreating: false,
@@ -405,11 +411,10 @@ export class PreviewManager {
 			}
 		});
 		process.on("exit", (code: number | null, signal: string | null) => {
-			if (signal) {
-				this.ended(session, `terminated by ${signal}`);
-			} else {
-				this.ended(session, code ? `exited with code ${code}` : undefined);
-			}
+			this.ended(
+				session,
+				signal ? `terminated by ${signal}` : `exited with code ${code}`,
+			);
 		});
 	}
 
@@ -444,7 +449,7 @@ export class PreviewManager {
 					session.newer = previews;
 					return;
 				}
-				session.reported = previews;
+				takeReport(session, previews);
 				if (session === this.session) this.update();
 			},
 			onFrame: (frame) => {
@@ -461,26 +466,27 @@ export class PreviewManager {
 		}
 	}
 
-	/** The process is gone, because of a failure or because it had nothing to do anymore. */
-	private ended(session: Session, failure?: string): void {
-		if (failure) {
-			this.outputChannel.appendLine(`[axe] ${failure}`);
-		}
+	/** The process is gone, or of no use. */
+	private ended(session: Session, failure: string): void {
+		this.outputChannel.appendLine(`[axe] ${failure}`);
 		if (session !== this.session) {
 			return; // Stopped on purpose.
 		}
 		this.session = null;
 		this.requested = [];
-		if (failure) {
-			this.statusBar.showError();
-			void vscode.window.showErrorMessage(
-				`axe stopped: ${failure}. See the output "SwiftUI Preview with axe".`,
-			);
-		} else {
-			this.statusBar.hide();
-		}
+		this.statusBar.showError();
+		void vscode.window.showErrorMessage(
+			`axe stopped: ${failure}. See the output "SwiftUI Preview with axe".`,
+		);
 		this.update();
 	}
+}
+
+function takeReport(session: Session, previews: Preview[]): void {
+	session.reported = previews;
+	session.created = session.created.filter(
+		({ id }) => !previews.some((p) => p.id === id),
+	);
 }
 
 function requestOf({ file, deviceType, runtime }: Preview): PreviewRequest {

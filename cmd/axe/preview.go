@@ -43,8 +43,8 @@ var previewCmd = &cobra.Command{
 	  3. PROJECT / WORKSPACE in .axerc
 
 	--network-rules (or NETWORK_RULES in .axerc) names a JSON file that stubs, fails or
-	proxies the app's URLSession requests without changing its code. In watch,
-	web and serve mode, saving the file relaunches the app with the new rules.
+	proxies the app's URLSession requests without changing its code. In watch
+	and serve mode, saving the file relaunches the app with the new rules.
 
 	--stored-values (or STORED_VALUES in .axerc) names a JSON file with UserDefaults and
 	keychain items, for example the token of a login session. They are stored before the
@@ -55,7 +55,7 @@ var previewCmd = &cobra.Command{
 	    "keychain": [{ "service": "com.example.app", "account": "token", "valueFile": "~/token.txt" }]
 	  }
 
-	While watch, web or serve shows a preview, 'axe preview defaults' and 'axe preview keychain'
+	While watch or serve shows a preview, 'axe preview defaults' and 'axe preview keychain'
 	read and write what the app has stored.
 
 	By default the command runs in oneshot mode: build, launch, capture a screenshot
@@ -73,8 +73,7 @@ var previewCmd = &cobra.Command{
 	Subcommands:
 	  build     — build the project (xcodebuild phase only)
 	  watch     — watch a source file and hot-reload on changes
-	  serve     — run as multi-stream IDE backend (JSON Lines protocol)
-	  web       — show previews with hot reload in the browser (experimental)
+	  serve     — show previews in the browser and to other programs over HTTP
 	  report    — capture screenshots of all #Preview blocks
 	  defaults  — read and write the UserDefaults of a running preview
 	  keychain  — read and write the keychain items of a running preview

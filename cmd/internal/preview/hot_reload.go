@@ -69,7 +69,7 @@ func (p *livePreview) showCurrentCode(ctx context.Context, postpone func() bool)
 			return
 		}
 		plan = ws.plan(job, ws.target, ws.seen, true)
-		plan.needsRebuild = true
+		plan.needsRebuild = len(ws.unbuilt) > 0
 	}
 	if plan.added > 0 && ws.incrementalCount >= defaultStaleThreshold {
 		plan.missing = fmt.Errorf("the dependencies may be outdated after %d incremental reloads", ws.incrementalCount)
@@ -237,7 +237,11 @@ func (p *livePreview) switchFile(ctx context.Context, newSourceFile string) erro
 	case plan.missing != nil && p.pc.UsesBuildInfo():
 		slog.Warn("Rebuild error", "err", errNeedsRebuild)
 		ws.acceptUnbuiltCode(plan.rejected, code, p.bs.SwiftFlagsModule)
-		p.sendNeedsRebuild()
+		if ws.upToDate() {
+			p.sendNeedsRebuild()
+		} else { // an edit was undone
+			p.showCurrentCode(ctx, func() bool { return false })
+		}
 		return nil
 	case buildErr != nil:
 		reportLastBuildShown(buildErr)

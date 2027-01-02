@@ -254,6 +254,14 @@ func TestChange(t *testing.T) {
 			}
 			f.expectStream(hogeFile, iPhone, "")
 		},
+		"rebuild of an app that axe cannot build": func(t *testing.T, f *serveFake, id, stream string) {
+			f.cannotBuild = true
+			if _, err := f.rebuild(id); err != nil {
+				t.Fatal(err)
+			}
+			f.expectEnd(stream)
+			f.expectStream(hogeFile, iPhone, "")
+		},
 		"next": func(t *testing.T, f *serveFake, id, stream string) {
 			if _, err := f.next(id); err != nil {
 				t.Fatal(err)
@@ -438,6 +446,12 @@ func TestWait(t *testing.T) {
 		}
 		return command.GetCheck().GetNumber()
 	}
+	// still answers the check that follows once the screen is still.
+	still := func(t *testing.T, f *serveFake, stream string) {
+		t.Helper()
+		time.Sleep(stillInterval)
+		f.checked(stream, check(t, f), "")
+	}
 	for name, test := range map[string]func(t *testing.T, f *serveFake, id, stream string){
 		"shows the code": func(t *testing.T, f *serveFake, id, stream string) {
 			answer := f.startWaiting(id, time.Minute)
@@ -445,7 +459,8 @@ func TestWait(t *testing.T) {
 			f.draw(stream, "a")
 			answer.expect(t, f, second, "nothing")
 			f.checked(stream, number, "")
-			answer.expect(t, f, second, `current=true running ""`)
+			still(t, f, stream)
+			answer.expect(t, f, 0, `current=true running ""`)
 		},
 		"is still moving": func(t *testing.T, f *serveFake, id, stream string) {
 			answer := f.startWaiting(id, time.Minute)
@@ -453,8 +468,10 @@ func TestWait(t *testing.T) {
 			for i := range 20 { // a fade of 2 s
 				f.draw(stream, fmt.Sprint(i))
 				answer.expect(t, f, second/10, "nothing")
+				f.expectNoCommand()
 			}
-			answer.expect(t, f, second/2, `current=true running ""`)
+			still(t, f, stream)
+			answer.expect(t, f, 0, `current=true running ""`)
 		},
 		"never stops moving": func(t *testing.T, f *serveFake, id, stream string) {
 			answer := f.startWaiting(id, time.Minute)
@@ -463,6 +480,7 @@ func TestWait(t *testing.T) {
 				f.draw(stream, fmt.Sprint(i))
 				time.Sleep(second / 10)
 			}
+			f.checked(stream, check(t, f), "")
 			answer.expect(t, f, 0, `current=true running ""`)
 		},
 		"cannot show the code": func(t *testing.T, f *serveFake, id, stream string) {
@@ -487,6 +505,42 @@ func TestWait(t *testing.T) {
 			answer := f.startWaiting(id, time.Minute)
 			f.fail(stream, "runtime_error", "gone", "")
 			answer.expect(t, f, 0, `current=false stopped "gone"`)
+		},
+		"stops after the check": func(t *testing.T, f *serveFake, id, stream string) {
+			answer := f.startWaiting(id, time.Minute)
+			f.draw(stream, "a")
+			f.checked(stream, check(t, f), "")
+			synctest.Wait()
+			f.fail(stream, "runtime_error", "gone", "")
+			answer.expect(t, f, second, `current=false stopped "gone"`)
+		},
+		"is built after the check": func(t *testing.T, f *serveFake, id, stream string) {
+			answer := f.startWaiting(id, time.Minute)
+			f.draw(stream, "a")
+			f.checked(stream, check(t, f), "")
+			synctest.Wait()
+			f.status(stream, "building", "") // the user has saved a file
+			f.draw(stream, "a")
+			time.Sleep(second)
+			number := check(t, f)
+			answer.expect(t, f, 10*second, "nothing")
+			f.status(stream, "running", "")
+			f.draw(stream, "b")
+			f.checked(stream, number, "")
+			still(t, f, stream)
+			answer.expect(t, f, 0, `current=true running ""`)
+		},
+		"crashes after the check": func(t *testing.T, f *serveFake, id, stream string) {
+			answer := f.startWaiting(id, time.Minute)
+			f.draw(stream, "a")
+			f.checked(stream, check(t, f), "")
+			synctest.Wait()
+			f.draw(stream, "the home screen")
+			time.Sleep(second)
+			number := check(t, f)
+			f.status(stream, "running", "the app did not survive")
+			f.checked(stream, number, "the app did not survive")
+			answer.expect(t, f, 0, `current=false running "the app did not survive"`)
 		},
 		"is removed": func(t *testing.T, f *serveFake, id, _ string) {
 			answer := f.startWaiting(id, time.Minute)
@@ -518,7 +572,8 @@ func TestWait(t *testing.T) {
 				t.Error("no command for the other file")
 			}
 			f.checked(stream, check(t, f), "")
-			answer.expect(t, f, second, `current=true running ""`)
+			still(t, f, stream)
+			answer.expect(t, f, 0, `current=true running ""`)
 			if answer.state.GetFile() != fugaFile {
 				t.Errorf("the answer is about %s", answer.state.GetFile())
 			}
@@ -535,7 +590,8 @@ func TestWait(t *testing.T) {
 			f.started(next)
 			f.draw(next, "a")
 			f.checked(next, number, "")
-			answer.expect(t, f, second, `current=true running ""`)
+			still(t, f, next)
+			answer.expect(t, f, 0, `current=true running ""`)
 		},
 		"two wait": func(t *testing.T, f *serveFake, id, stream string) {
 			first, second := f.startWaiting(id, time.Minute), f.startWaiting(id, time.Minute)
@@ -555,7 +611,21 @@ func TestWait(t *testing.T) {
 			f.started(next)
 			f.checked(next, check(t, f), "")
 			f.draw(next, "a")
-			answer.expect(t, f, second, `current=true running ""`)
+			still(t, f, next)
+			answer.expect(t, f, 0, `current=true running ""`)
+		},
+		// The build is about the code from before the edit.
+		"stops and has an edit": func(t *testing.T, f *serveFake, id, stream string) {
+			answer := f.startWaiting(id, time.Minute)
+			check(t, f)
+			f.saved = true
+			f.fail(stream, "build_error", "", "error: old typo")
+			next := f.expectStream(hogeFile, iPhone, "")
+			check(t, f)
+			answer.expect(t, f, second, "nothing")
+			f.fail(next, "build_error", "", "error: new typo") // only once
+			answer.expect(t, f, 0, `current=false stopped "error: new typo"`)
+			f.expectNoCommand()
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -628,6 +698,10 @@ func TestManyInputs(t *testing.T) {
 		}
 		if err := f.input(id, inputs[:1]); !errors.Is(err, errBusy) {
 			t.Errorf("error = %v, want that axe is busy", err)
+		}
+		touchUp := &pb.Input{Event: &pb.Input_TouchUp{TouchUp: &pb.TouchEvent{}}}
+		if err := f.input(id, []*pb.Input{touchUp}); err != nil { // or the finger stays on the screen
+			t.Error(err)
 		}
 		if _, err := f.next(id); err != nil {
 			t.Error(err)

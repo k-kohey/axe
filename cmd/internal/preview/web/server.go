@@ -48,6 +48,9 @@ type server struct {
 	lastID   int
 	commands []*pb.Command // for Serve
 	queued   chan struct{} // has room for one signal that there are commands
+	// cannotBuild is set if another build system builds the app (see --build-info). A new stream uses what
+	// it has built last.
+	cannotBuild bool
 
 	version     int           // grows with every change that clients see
 	listVersion int           // the version in which the list of previews has changed last
@@ -92,6 +95,8 @@ type shownPreview struct {
 	asked    int64 // number of the last check
 	answered int64
 	problem  string // from the last answer
+	// turns grows with everything after which the screen can show something else, except what the app does.
+	turns int
 }
 
 func newServer(sources sources) *server {
@@ -175,7 +180,7 @@ func (s *server) next(id string) (*pb.Preview, error) {
 
 func (s *server) rebuild(id string) (*pb.Preview, error) {
 	return s.with(id, func(p *shownPreview) error {
-		if p.state.GetPhase() == phaseStopped {
+		if p.state.GetPhase() == phaseStopped || s.cannotBuild {
 			s.start(p)
 			return nil
 		}
@@ -189,7 +194,7 @@ func (s *server) input(id string, inputs []*pb.Input) error {
 		if p.state.GetPhase() == phaseStopped {
 			return errStopped
 		}
-		if len(s.commands)+len(inputs) > maxWaitingInput {
+		if len(s.commands)+len(inputs) > maxWaitingInput && !slices.ContainsFunc(inputs, isTouchUp) {
 			return errBusy
 		}
 		for _, input := range inputs {
@@ -199,6 +204,9 @@ func (s *server) input(id string, inputs []*pb.Input) error {
 	})
 	return err
 }
+
+// isTouchUp tells inputs without which a finger would stay on the screen.
+func isTouchUp(input *pb.Input) bool { return input.GetTouchUp() != nil }
 
 func (s *server) remove(id string) error {
 	_, err := s.with(id, func(p *shownPreview) error {
@@ -289,11 +297,13 @@ func (s *server) end(p *shownPreview) {
 		s.send(p.streamID, &pb.Command{Payload: &pb.Command_RemoveStream{RemoveStream: &pb.RemoveStream{}}})
 	}
 	p.streamID, p.udid = "", ""
+	p.turns++
 }
 
 // stopped records that p has no stream anymore, and why.
 func (s *server) stopped(p *shownPreview, message, diagnostic string) {
 	p.streamID, p.udid = "", ""
+	p.turns++
 	p.reset(phaseStopped)
 	p.state.Message, p.state.Diagnostic = message, diagnostic
 	s.listChanged()
@@ -303,6 +313,7 @@ func (s *server) stopped(p *shownPreview, message, diagnostic string) {
 // before worthless.
 func (s *server) command(p *shownPreview, command *pb.Command) {
 	s.send(p.streamID, command)
+	p.turns++
 	if p.waiting > 0 {
 		s.check(p)
 	}
@@ -372,6 +383,7 @@ func (s *server) handle(event *pb.Event) {
 
 	case event.GetStreamStarted() != nil:
 		started := event.GetStreamStarted()
+		p.turns++
 		p.state.PreviewCount, p.state.DeviceUdid, p.state.DeviceSet = started.GetPreviewCount(), started.GetDeviceUdid(), started.GetDeviceSet()
 		// What can end the stream from now on, such as that the simulator is gone, is not about a file.
 		p.startedFile = p.state.GetFile()
@@ -381,6 +393,7 @@ func (s *server) handle(event *pb.Event) {
 
 	case event.GetStreamStatus() != nil:
 		p.state.Phase, p.state.Diagnostic = event.GetStreamStatus().GetPhase(), event.GetStreamStatus().GetDiagnostic()
+		p.turns++
 		p.state.InputError = "" // was about what the app has shown before
 		p.frame = nil           // clients wait for the next one, even if it is equal
 
@@ -464,34 +477,41 @@ func frameJSON(id string, jpeg []byte) []byte {
 // wait returns the state of a preview once the simulator shows the code that is on disk now, or it is clear that
 // it will not, or ctx is done. Its field current tells which.
 func (s *server) wait(ctx context.Context, id string) (*pb.Preview, error) {
-	if err := s.startAfterEdit(ctx, id); err != nil {
-		return nil, err
-	}
-	var target *shownPreview
-	if _, err := s.with(id, func(p *shownPreview) error {
-		target = p
-		p.waiting++
-		s.check(p)
-		return nil
-	}); err != nil {
-		return nil, err
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	defer func() { target.waiting-- }()
+	p := s.find(func(p *shownPreview) bool { return p.state.GetId() == id })
+	if p == nil {
+		return nil, errUnknownPreview
+	}
+	p.waiting++
+	defer func() { p.waiting-- }()
+	s.check(p)
+
+	stillSince := -1 // p.turns when the screen was still, which the last check was asked after
+	startedAgain := false
 	for {
-		answered := target.answered == target.asked
+		isStopped := p.state.GetPhase() == phaseStopped
+		isAnswered := p.answered == p.asked
 		switch {
-		case !slices.Contains(s.previews, target):
+		case !slices.Contains(s.previews, p):
 			return nil, errUnknownPreview
-		case target.state.GetPhase() == phaseStopped, answered && target.problem != "", ctx.Err() != nil:
-			return withCurrent(target.state, false), nil
-		case answered && s.waitUntilStill(ctx, target):
-			return withCurrent(target.state, true), nil
-		case answered:
-			continue // there was another command
+		case ctx.Err() != nil:
+			return withCurrent(p.state, false), nil
+		case isStopped && !startedAgain:
+			// Only once: a build that fails and writes Swift files itself would never end.
+			startedAgain = true
+			s.startAfterEdit(ctx, p)
+		case isStopped, isAnswered && p.problem != "":
+			return withCurrent(p.state, false), nil
+		case !isAnswered:
+			s.waitForChange(ctx)
+		case p.turns == stillSince:
+			return withCurrent(p.state, true), nil
+		case s.waitUntilStill(ctx, p):
+			// The app can have crashed since the last check, and then the home screen is still.
+			stillSince = p.turns
+			s.check(p)
 		}
-		s.waitForChange(ctx)
 	}
 }
 
@@ -501,28 +521,17 @@ func withCurrent(state *pb.Preview, current bool) *pb.Preview {
 	return state
 }
 
-// startAfterEdit starts a preview again that has stopped, if Swift files were saved since its last start. Without a
-// stream, nothing else follows them. The first build often fails.
-func (s *server) startAfterEdit(ctx context.Context, id string) error {
-	var stoppedSince time.Time
-	if _, err := s.with(id, func(p *shownPreview) error {
-		if p.state.GetPhase() == phaseStopped {
-			stoppedSince = p.startedAt
-		}
-		return nil
-	}); err != nil {
-		return err
+// startAfterEdit starts p again, which has stopped, if Swift files were saved since its last start. Without a
+// stream, nothing else follows them. The first build often fails. The lock is released meanwhile.
+func (s *server) startAfterEdit(ctx context.Context, p *shownPreview) {
+	startedAt := p.startedAt
+	s.mu.Unlock()
+	isSaved := s.sources.savedSince(ctx, startedAt)
+	s.mu.Lock()
+	// Another client can have started or removed it in the meantime.
+	if isSaved && p.startedAt.Equal(startedAt) && slices.Contains(s.previews, p) {
+		s.start(p)
 	}
-	if stoppedSince.IsZero() || !s.sources.savedSince(ctx, stoppedSince) {
-		return nil
-	}
-	_, err := s.with(id, func(p *shownPreview) error {
-		if p.startedAt.Equal(stoppedSince) { // not by another client in the meantime
-			s.start(p)
-		}
-		return nil
-	})
-	return err
 }
 
 // Pace of waitUntilStill. A view that appears with an animation takes well under a second; the timeout is for
@@ -533,16 +542,15 @@ const (
 )
 
 // waitUntilStill waits until the screen has stopped changing, so that a screenshot does not show the app fading in.
-// It returns false if there was another command, whose result is still to come, or if p was removed.
+// It returns false if something else has happened to p, whose result is still to come.
 //
 // A view that takes longer than stillInterval before it changes, for example because it loads data, passes for a
 // still one. Nothing tells when such a view is complete.
 func (s *server) waitUntilStill(ctx context.Context, p *shownPreview) bool {
 	ctx, cancel := context.WithTimeout(ctx, stillTimeout)
 	defer cancel()
-	asked := p.asked
-	isCurrent := func() bool { return p.asked == asked && slices.Contains(s.previews, p) }
-	for ctx.Err() == nil && isCurrent() {
+	turns := p.turns
+	for ctx.Err() == nil && p.turns == turns {
 		before := p.frameVersion
 		s.mu.Unlock()
 		select {
@@ -554,7 +562,7 @@ func (s *server) waitUntilStill(ctx context.Context, p *shownPreview) bool {
 			break
 		}
 	}
-	return isCurrent()
+	return p.turns == turns
 }
 
 // waitForChange waits with the lock released.

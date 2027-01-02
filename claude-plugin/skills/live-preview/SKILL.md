@@ -2,7 +2,7 @@
 name: live-preview
 description: Show a live SwiftUI preview in the browser panel with axe preview serve, which follows every edit, and operate the app in it. Use when the user wants to watch a View while you work on it, when you edit a View several times and check each edit, or when a View has to be tapped, scrolled or typed into.
 argument-hint: <file.swift>
-allowed-tools: Bash(axe *), Bash(curl -s "http://127.0.0.1:*/*), Bash(xcrun simctl --set * io * screenshot *), Read, Glob, Grep
+allowed-tools: Bash(axe *), Bash(curl -sS "http://127.0.0.1:*/*), Bash(xcrun simctl --set * io * screenshot *), Read, Glob, Grep
 ---
 
 # Live SwiftUI Preview
@@ -34,7 +34,7 @@ Keep the address as it is, with the slash at the end. The random part works like
 ### 2. Show the View
 
 ```bash
-curl -s "<url>previews?wait=600" -d '{"file":"<path/to/File.swift>"}'
+curl -sS "<url>previews?wait=600" -d '{"file":"<path/to/File.swift>"}'
 ```
 
 The answer comes when the View is on the screen, or when it is clear that it will not get there. This can take minutes, so give the command enough time or run it in the background.
@@ -46,11 +46,17 @@ If you have a browser, open `<url>` in it now, without waiting for the answer. T
 Save your edit, then ask for the preview with the `id` from the answer:
 
 ```bash
-curl -s "<url>previews/<id>?wait=120"
+curl -sS "<url>previews/<id>?wait=120"
 ```
 
 - `"current": true` — the simulator shows the code that is on disk. Only now take a screenshot.
-- `"current": false` — `diagnostic` says what is wrong, for example the error of the compiler. Fix it and ask again. If `diagnostic` is empty, axe is still working, as `phase` tells. Ask again.
+- `"current": false` — `diagnostic` or `message` says what is wrong, for example the error of the compiler. Fix it and ask again. If both are empty, axe is still working, as `phase` tells. Ask again.
+
+axe only follows Swift files. After a change of images, localized texts or other resources, and after adding a conformance to a type from outside of the project (`extension String: Identifiable`), have the app built again:
+
+```bash
+curl -sS "<url>previews/<id>/rebuild?wait=600" -X POST
+```
 
 Take the screenshot with `deviceSet` and `deviceUdid` from the same answer. Quote both, because the path of the set contains a space:
 
@@ -65,19 +71,19 @@ Read it with the Read tool. Do not use a screenshot of the web page for details,
 Click and type on the page in the browser as the user would: clicks are taps, drags are swipes, and typed text goes into the text field that has the focus. If you have no browser, or need exact positions, send inputs. Positions go from 0 to 1, from the top left corner:
 
 ```bash
-curl -s "<url>previews/<id>/input" -d '{"inputs":[{"touchDown":{"x":0.5,"y":0.3}},{"touchUp":{"x":0.5,"y":0.3}}]}'
-curl -s "<url>previews/<id>/input" -d '{"inputs":[{"text":{"value":"Hello"}}]}'
+curl -sS "<url>previews/<id>/input" -d '{"inputs":[{"touchDown":{"x":0.5,"y":0.3}},{"touchUp":{"x":0.5,"y":0.3}}]}'
+curl -sS "<url>previews/<id>/input" -d '{"inputs":[{"text":{"value":"Hello"}}]}'
 ```
 
 An edit can reset the state of the app, such as an opened sheet or a typed text. Repeat the inputs then.
 
 ### 5. Stop
 
-When the user no longer needs the preview, stop the background command. Otherwise axe ends by itself 10 minutes after the last client has gone.
+When the user no longer needs the preview, stop the background command. Otherwise axe ends by itself 10 minutes after the last client has gone. If `curl` cannot connect anymore, start again with step 1. The address is another one then.
 
 ## Everything else
 
-`curl -s "<url>openapi.json"` describes all requests, for example to show another file in the same preview (`curl -s "<url>previews/<id>?wait=120" -X PATCH -d '{"file":"…"}'`, much faster than another preview), to choose another device, or to go to the next `#Preview` of a file.
+`curl -sS "<url>openapi.json"` describes all requests, for example to show another file in the same preview (`curl -sS "<url>previews/<id>?wait=120" -X PATCH -d '{"file":"…"}'`, much faster than another preview), to choose another device, or to go to the next `#Preview` of a file.
 
 Other tools work with the simulator, too: `axe view --app <name> --simulator <deviceUdid>` prints the view hierarchy, and `axe preview defaults` and `axe preview keychain` change stored values.
 

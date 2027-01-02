@@ -341,6 +341,28 @@ suite("extension", () => {
 			assert.strictEqual(card("Fuga")?.deviceName, "iPad");
 		});
 
+		test("a card can get its ID from axe while the user chooses a simulator", async () => {
+			let answer = () => {};
+			server.beforeAnswer = () =>
+				new Promise((resolve) => {
+					answer = resolve;
+				});
+			open("Hoge");
+			for (const q of host.questions.splice(0)) q.answer();
+			await settle();
+			host.runCommand("axe.showPreview");
+			await pickSimulator();
+			await waitFor("the request", () => server.requests.length > 0);
+			panel().send({ type: "changeDevice", id: card("Hoge")?.id as string });
+			const device = await question(/device type/);
+			server.beforeAnswer = async () => {};
+			answer();
+			await shown("Hoge");
+			device.answer("iPad");
+			(await question(/runtime/)).answer("iOS 26");
+			await waitFor("the device", () => card("Hoge")?.deviceName === "iPad");
+		});
+
 		test("a card that is gone before the choice of a simulator stays gone", async () => {
 			const id = await preview("Hoge");
 			panel().send({ type: "changeDevice", id });

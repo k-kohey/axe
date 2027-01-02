@@ -99,6 +99,7 @@ type watchFixture struct {
 	mountReply   string   // of the loader when it has to show a preview ("" = the app crashes)
 	mounting     bool     // the app was launched, and has not been told to show its preview yet
 	crashed      bool     // the app no longer answers
+	onPing       func()   // called once, when axe asks whether the app answers
 	actions      []string // "build", "launch" and "reload", in order
 }
 
@@ -156,6 +157,11 @@ func (f *watchFixture) newSession() {
 		}
 		f.mu.Lock()
 		if request.Text() == "PING" {
+			onPing := f.onPing
+			f.onPing = nil
+			if onPing != nil {
+				onPing()
+			}
 			if !f.crashed {
 				_, _ = fmt.Fprintln(conn, "OK")
 			}

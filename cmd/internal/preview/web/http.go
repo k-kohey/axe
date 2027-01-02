@@ -76,7 +76,11 @@ func (s *server) handler(prefix string, end func()) http.Handler {
 		if route.path == "/" {
 			pattern += "{$}"
 		}
-		mux.Handle(pattern, ownPageOnly(route, answerErrors(route.handle)))
+		handle := route.handle
+		if route.path == "/events" {
+			handle = endWithOwner(handle, end)
+		}
+		mux.Handle(pattern, ownPageOnly(route, answerErrors(handle)))
 	}
 	mux.Handle("/", answerErrors(func(_ http.ResponseWriter, r *http.Request) error {
 		return &httpError{http.StatusNotFound, fmt.Errorf("there is no %s %s, see openapi.json", r.Method, r.URL.Path)}
@@ -92,10 +96,18 @@ func (s *server) handler(prefix string, end func()) http.Handler {
 		w.Header().Set("Cache-Control", "no-store")
 		defer s.begin()()
 		mux.ServeHTTP(w, r)
-		if r.URL.Path == prefix+"/events" && r.URL.Query().Get("owner") == "true" {
-			end()
-		}
 	}))
+}
+
+// endWithOwner calls end after a connection of the program that has started axe. Refused requests, such as those of
+// websites, must not get here.
+func endWithOwner(handle func(http.ResponseWriter, *http.Request) error, end func()) func(http.ResponseWriter, *http.Request) error {
+	return func(w http.ResponseWriter, r *http.Request) error {
+		if r.URL.Query().Get("owner") == "true" {
+			defer end()
+		}
+		return handle(w, r)
+	}
 }
 
 // ownPageOnly rejects what websites load from here, except the page, to which they may link. They cannot read it,

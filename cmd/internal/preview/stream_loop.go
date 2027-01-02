@@ -143,7 +143,11 @@ func (p *livePreview) runEventLoop(ctx context.Context, cfg *eventLoopConfig) er
 				catchUp()
 				continue // there can be changes again, or commands
 			}
-			p.sendChecked(check, p.problem(ctx))
+			problem := p.problem(ctx)
+			if !p.ws.upToDate() && p.ws.changedSinceTry(nil) {
+				continue // edited while the app was asked
+			}
+			p.sendChecked(check, problem)
 			check = 0
 
 		case newFile := <-cfg.switchFileCh:
@@ -188,10 +192,13 @@ func (p *livePreview) runEventLoop(ctx context.Context, cfg *eventLoopConfig) er
 // been tried without success. isPending tells that it has not been tried yet.
 //
 // It also looks where the watcher need not: a file that the preview uses only since a hot reload is not among
-// its dependencies, so the app can have an older version of it.
+// its dependencies, so the app can have an older version of it. Without a dependency graph, any file may be one.
 func (p *livePreview) follow(ctx context.Context, isPending bool) bool {
 	ws := p.ws
 	projectFiles := func() []string { return projectFiles(ctx, p.sources, p.pc.ProjectRoot()) }
+	if ws.target.depGraph == nil && ws.noticeChanges(projectFiles()) {
+		isPending = true
+	}
 	switch {
 	case !ws.upToDate():
 		if !isPending && !ws.changedSinceTry(projectFiles()) {

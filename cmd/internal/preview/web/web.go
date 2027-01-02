@@ -70,6 +70,7 @@ func Run(opts Options) error {
 		choose:     func() (platform.DeviceChoice, error) { return platform.ChooseDevice(ctx, simctl, opts.PreferredDevice) },
 		savedSince: func(ctx context.Context, t time.Time) bool { return preview.SavedSince(ctx, opts.PC, t) },
 	})
+	s.cannotBuild = opts.PC.UsesBuildInfo()
 	if opts.RequireDevice {
 		if _, err := s.sources.choose(); err != nil {
 			_ = listener.Close()

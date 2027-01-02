@@ -1,6 +1,7 @@
 package preview
 
 import (
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -147,6 +148,14 @@ func TestCheck(t *testing.T) {
 				t.Errorf("problem after starting it again = %q", problem)
 			}
 		},
+		"an edit while the app is asked": func(t *testing.T, f *watchFixture) {
+			f.mu.Lock()
+			f.onPing = func() { f.write(f.hogePath, faded) }
+			f.mu.Unlock()
+			if problem := f.check(1, "reload"); problem != "" || !f.shows("opacity(0.5)") {
+				t.Errorf("problem = %q, shows the edit = %v", problem, f.shows("opacity(0.5)"))
+			}
+		},
 		"a switch to another file": func(t *testing.T, f *watchFixture) {
 			f.expect(func() {
 				f.checks <- 1
@@ -168,6 +177,82 @@ func TestCheck(t *testing.T) {
 			f.watch(true)
 			test(t, f)
 		})
+	}
+}
+
+// Without the Index Store, the preview may depend on any file.
+func TestCheck_UnknownDependencies(t *testing.T) {
+	t.Parallel()
+	f := newWatchFixture(t)
+	f.cache.Set(nil)
+	_, p := f.watch(true)
+	if p.ws.target.depGraph != nil {
+		t.Fatal("the dependencies are known")
+	}
+	if problem := f.check(1); problem != "" {
+		t.Errorf("problem before the edit = %q", problem)
+	}
+	edited := addProperty(t, fugaSource, "n")
+	f.write(f.fugaPath, edited)
+	if problem := f.check(2, "build", "launch"); problem != "" {
+		t.Errorf("problem = %q", problem)
+	}
+	f.expect(func() { f.save(f.fugaPath, edited) }) // the watcher reports it only now
+
+	// Reacting to this would never end.
+	f.duringBuild = func(int) {
+		f.write(filepath.Join(f.dirs.Root, "Generated.swift"), fmt.Sprintf("// %v\n", time.Now()))
+	}
+	f.write(f.fugaPath, addProperty(t, fugaSource, "m"))
+	if problem := f.check(3, "build", "launch"); problem != "" {
+		t.Errorf("problem with a generated file = %q", problem)
+	}
+}
+
+func TestCheck_BuildInfoAfterUndo(t *testing.T) {
+	t.Parallel()
+	f := newWatchFixture(t)
+	f.pc.BuildInfoPath = filepath.Join(f.dirs.Root, "build-info.json")
+	f.watch(true)
+	faded := change(t, hogeSource, "Text(title)", "Text(title).opacity(0.5)")
+	for i, edit := range []struct {
+		hoge    string
+		actions []string
+		want    string
+	}{
+		{hogeSource, nil, ""},
+		{addProperty(t, hogeSource, "n"), nil, errNeedsRebuild.Error()},
+		{addProperty(t, faded, "n"), []string{"reload"}, errNeedsRebuild.Error()},
+		{hogeSource, []string{"reload"}, ""}, // without the opacity
+		{hogeSource, nil, ""},
+		{addProperty(t, hogeSource, "n"), nil, errNeedsRebuild.Error()},
+	} {
+		f.write(f.hogePath, edit.hoge)
+		if problem := f.check(int64(i+1), edit.actions...); problem != edit.want {
+			t.Errorf("problem %d = %q, want %q", i+1, problem, edit.want)
+		}
+		if i == 3 && f.shows("opacity") {
+			t.Error("the app still shows the edit")
+		}
+	}
+}
+
+// The switch comes before the watcher reports the undo.
+func TestCheck_BuildInfoSwitchAfterUndo(t *testing.T) {
+	t.Parallel()
+	f := newWatchFixture(t)
+	f.pc.BuildInfoPath = filepath.Join(f.dirs.Root, "build-info.json")
+	f.refer(f.fugaPath, "HogeView")
+	f.appBuiltNow() // after all files were written
+	f.watch(true)
+	f.write(f.hogePath, addProperty(t, hogeSource, "n"))
+	if problem := f.check(1); problem != errNeedsRebuild.Error() {
+		t.Errorf("problem after the edit = %q", problem)
+	}
+	f.write(f.hogePath, hogeSource)
+	f.switchTo(f.fugaPath, "reload", "reload")
+	if problem := f.check(2); problem != "" {
+		t.Errorf("problem after the switch = %q", problem)
 	}
 }
 

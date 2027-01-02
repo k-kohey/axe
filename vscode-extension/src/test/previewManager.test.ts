@@ -24,13 +24,19 @@ const settle = () => new Promise((resolve) => setImmediate(resolve));
 
 suite("PreviewManager", () => {
 	let server: FakeServer;
+	let started: FakeProcess[];
 
 	setup(async () => {
 		host.reset();
+		started = [];
 		server = new FakeServer();
 		await server.start();
 	});
-	teardown(() => server.stop());
+	teardown(() => {
+		server.stop();
+		// Otherwise the timers that kill them keep the test run from ending.
+		for (const process of started) process.exit(0);
+	});
 
 	function createManager(deps?: PreviewManagerDeps) {
 		const processes: FakeProcess[] = [];
@@ -39,6 +45,7 @@ suite("PreviewManager", () => {
 			output: "",
 			status: "",
 			previews: [] as Preview[],
+			reports: 0,
 			frames: [] as Frame[],
 			/** Whether two cards were on the screen for one preview. */
 			hadTwins: false,
@@ -62,12 +69,15 @@ suite("PreviewManager", () => {
 			{
 				spawn: (command, args) => {
 					spawned.push({ command, args });
-					processes.push(new FakeProcess());
-					return processes[processes.length - 1];
+					const process = new FakeProcess();
+					processes.push(process);
+					started.push(process);
+					return process;
 				},
 				getConfig: () => config,
 				onChange: (previews) => {
 					seen.previews = previews;
+					seen.reports++;
 					const files = previews.map((p) => p.file);
 					seen.hadTwins ||= new Set(files).size < files.length;
 				},
@@ -247,10 +257,30 @@ suite("PreviewManager", () => {
 		assert.deepStrictEqual(files(), ["/Fuga.swift"]);
 	});
 
+	test("a new preview survives a report from before it", async () => {
+		const { manager, processes, seen, ids } = createManager();
+		server.sendPreviews = () => {}; // the test decides when they arrive
+		await manager.show("/Hoge.swift", iPhone);
+		processes[0].stdout.write(server.hello);
+		await waitFor("the answer", () => ids().includes("1"));
+		const report = async (previews: Preview[], phase: string) => {
+			const before = seen.reports;
+			server.send("previews", { previews });
+			await waitFor("the report", () => seen.reports > before);
+			assert.deepStrictEqual(
+				seen.previews.map((p) => `${p.id} ${p.phase}`),
+				phase ? [`1 ${phase}`] : [],
+			);
+		};
+		await report([], "preparing");
+		await report([{ ...server.previews[0], phase: "running" }], "running");
+		await report([], ""); // axe has ended it
+	});
+
 	test("axe ends with the last preview", async () => {
-		const { manager, processes, seen, files } = await createRunning();
+		const { manager, processes, seen, files, ids } = await createRunning();
 		await manager.show("/Fuga.swift", iPhone);
-		await waitFor("the other preview", () => server.previews.length === 2);
+		await waitFor("the other preview", () => ids().includes("2"));
 		manager.remove("unknown");
 		manager.remove("1");
 		assert.deepStrictEqual(processes[0].signals, []);
@@ -496,6 +526,11 @@ suite("PreviewManager", () => {
 			["an exit code", /code 2/, (process) => process.exit(2)],
 			["a crash", /SIGSEGV/, (process) => process.exit(null, "SIGSEGV")],
 			[
+				"an end without a reason",
+				/exited with code 0/,
+				(process) => process.exit(0),
+			],
+			[
 				"an executable that does not start",
 				/spawn axe ENOENT/,
 				(process) => {
@@ -519,14 +554,6 @@ suite("PreviewManager", () => {
 				assert.strictEqual(processes.length, 2);
 			});
 		}
-
-		test("without a failure is no error", async () => {
-			const { processes, seen, files } = await createRunning();
-			processes[0].exit(0);
-			assert.strictEqual(seen.status, "");
-			assert.deepStrictEqual(files(), []);
-			assert.deepStrictEqual(host.questions, []);
-		});
 
 		test("an old process does not disturb the next one", async () => {
 			const { manager, processes, seen, files } = createManager();

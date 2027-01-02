@@ -270,14 +270,17 @@ async function pickDeviceAndShow(file: string): Promise<void> {
 
 /** Handle "Change Device" button from WebView card. */
 async function handleChangeDevice(id: string): Promise<void> {
+	const find = (isWanted: (preview: Preview) => boolean) =>
+		previewManager.previews.find(isWanted);
+	const file = find((p) => p.id === id)?.file;
 	const device = await pickDevice();
-	// The card can be gone by the time the user has chosen.
-	const preview = previewManager.previews.find((p) => p.id === id);
+	// By the time the user has chosen, the card can be gone, or have the ID that axe has given it.
+	const preview = find((p) => p.id === id) ?? find((p) => p.file === file);
 	if (!device || !preview) {
 		return;
 	}
 	lastDevice = device;
-	previewManager.change(id, preview.file, device);
+	previewManager.change(preview.id, preview.file, device);
 }
 
 /** Show a file in the panel, in place of other previews and of an older one of the file. */

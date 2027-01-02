@@ -33,9 +33,9 @@ type watchState struct {
 
 	// built is the code that the running app was built from.
 	built *baseline
-	// unbuilt holds the clean paths of files for which built has code that the app lacks (see
-	// acceptUnbuiltCode).
-	unbuilt map[string]bool
+	// unbuilt holds the files for which built has code that the app lacks (see acceptUnbuiltCode), by clean
+	// path, with the code that the app was really built from, or nil if that is not known.
+	unbuilt map[string][]byte
 	// buildErr is why the last build has failed, if one has since then. It can have replaced modules
 	// that thunks are compiled against.
 	buildErr error
@@ -96,7 +96,7 @@ func newWatchState(thunk *launchThunk, previewErr error, selector string, indexC
 // replaceApp records that an app that was built from code runs now.
 func (ws *watchState) replaceApp(code *baseline) {
 	ws.built = code
-	ws.unbuilt = make(map[string]bool)
+	ws.unbuilt = make(map[string][]byte)
 	ws.buildErr = nil
 	ws.shown = make(map[string][]byte)
 	if ws.previewFailed {
@@ -238,11 +238,29 @@ func (ws *watchState) relevantChanges(changes []watch.Change) []string {
 		slog.Debug("Ignoring file changes that do not affect the preview", "paths", paths)
 		return nil
 	}
-	// The app lacks changes, so the cause may be in any file. Saving a file is enough to try
-	// again, but builds write files too, and reacting to those would never end.
-	return slices.DeleteFunc(paths, func(path string) bool {
-		return !ws.builds.savedSinceBuild(path) && !ws.changedSinceSeen(path)
-	})
+	// The app lacks changes, so the cause may be in any file.
+	return slices.DeleteFunc(paths, func(path string) bool { return !ws.isEdit(path) })
+}
+
+// isEdit reports whether to react to a change of the file at path. Saving a file is enough to try again, but builds
+// write files too, and reacting to those would never end.
+func (ws *watchState) isEdit(path string) bool {
+	return ws.builds.savedSinceBuild(path) || ws.changedSinceSeen(path)
+}
+
+// noticeChanges does what relevantChanges does without a dependency graph, for changes that the watcher has yet to
+// report: it makes those of the given files sources of the preview that have changed. It returns whether there are any.
+func (ws *watchState) noticeChanges(files []string) bool {
+	known := ws.built.paths()
+	found := false
+	for _, path := range files {
+		path = filepath.Clean(path)
+		if !slices.Contains(known, path) && !modTime(path).Before(ws.built.start) && ws.isEdit(path) {
+			ws.built.content(path)
+			found = true
+		}
+	}
+	return found
 }
 
 func (ws *watchState) changedSinceSeen(path string) bool {
@@ -386,7 +404,10 @@ func (ws *watchState) plan(job thunkJob, target *previewTarget, code *baseline, 
 // whose current code the app was built from. No thunk has replaced them, so the app shows that code.
 func (ws *watchState) unreplacedMembers(path string) map[int]bool {
 	path = filepath.Clean(path)
-	if _, replaced := ws.shown[path]; replaced || ws.unbuilt[path] {
+	if _, replaced := ws.shown[path]; replaced {
+		return nil
+	}
+	if _, lacks := ws.unbuilt[path]; lacks {
 		return nil
 	}
 	return ws.built.sameMembers(path)
@@ -461,12 +482,23 @@ func (ws *watchState) reloaded(p *reloadPlan) {
 }
 
 // acceptUnbuiltCode makes code the one that later edits of the files at paths are compared with,
-// although the running app was built from an older one.
+// although the running app was built from an older one. If the user has undone their edits, it is the code of the
+// app again, but earlier thunks can have replaced some of it, so upToDate is false until a reload.
 func (ws *watchState) acceptUnbuiltCode(paths []string, code *baseline, flagsModule string) {
 	for _, path := range paths {
-		ws.built.set(path, code.content(path))
-		ws.unbuilt[path] = true
-		delete(ws.shown, path)
+		original, known := ws.unbuilt[path]
+		if !known {
+			original = ws.built.content(path)
+		}
+		content := code.content(path)
+		ws.built.set(path, content)
+		if original != nil && bytes.Equal(content, original) {
+			delete(ws.unbuilt, path)
+			ws.shown[path] = nil
+		} else {
+			ws.unbuilt[path] = original
+			delete(ws.shown, path)
+		}
 	}
 
 	var mapped, kept []analysis.FileThunkData
