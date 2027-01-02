@@ -64,6 +64,15 @@ func AxeDeviceSetPath() (string, error) {
 	return filepath.Join(home, "Library", "Developer", axeDeviceSet), nil
 }
 
+// XcodeDeviceSetPath returns the path to the device set that Xcode and simctl use.
+func XcodeDeviceSetPath() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("resolving home directory: %w", err)
+	}
+	return filepath.Join(home, "Library", "Developer", "CoreSimulator", "Devices"), nil
+}
+
 // ensureAxeDeviceSet returns AxeDeviceSetPath and creates the directory on first use, because
 // simctl does not accept a device set that does not exist.
 func ensureAxeDeviceSet() (string, error) {

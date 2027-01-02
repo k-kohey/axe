@@ -5,6 +5,7 @@ import (
 )
 
 var (
+	servePort          int
 	serveStrict        bool
 	serveFresh         bool
 	serveMaxThunkFiles int
@@ -12,27 +13,46 @@ var (
 )
 
 var previewServeCmd = &cobra.Command{
-	Use:   "serve",
-	Short: "Run as multi-stream IDE backend (JSON Lines protocol)",
-	Long: `Run as a multi-stream IDE backend. No source file argument is needed;
-	streams are managed via JSON Lines commands on stdin (AddStream/RemoveStream),
-	and events (Frame/StreamStarted/StreamStopped/StreamStatus) are emitted on stdout.
-	AddStream names the device, so there is no --device.
+	Use:   "serve [source-file.swift]",
+	Short: "Show previews in the browser and to other programs over HTTP",
+	Long: `Show previews over HTTP, with hot reload. axe prints the address of a page that follows every edit
+	and passes clicks and text on to the app. The page also works in the browser panel of an AI agent,
+	but not in panels that put it into a frame, like the Simple Browser of VS Code. Without a source file,
+	it starts with a choice of one.
 
-	This mode is used by the VS Code / Cursor extension for real-time preview.
+	Programs use the same server: below the address, openapi.json describes what they can send. For example,
+	an agent can have a file shown, wait until an edit is on the screen and then take a screenshot
+	with simctl. The VS Code / Cursor extension works the same way. Without a terminal, axe prints
+	{"hello":{"url":"..."}} on stdout.
+
+	A preview starts on the simulator that --device or DEVICE in .axerc names, or else on that of 'axe
+	preview simulator default', or on another one like it if that is in use. Without either, it starts on
+	any simulator of the latest iPhone. Clients can choose another device.
+
+	Only this Mac can connect. The address contains a random part that works like a password. With --port,
+	which makes the address predictable, there is none: then any program of any user on this Mac can use the
+	server, and run Swift code as you. Websites cannot do so in either case.
+
+	axe ends after 10 minutes without a client, unless it runs in a terminal.
 
 	Requires idb_companion (install via: brew install facebook/fb/idb-companion).`,
-	Args: cobra.NoArgs,
-	RunE: func(cmd *cobra.Command, args []string) error {
-		return runServeLogic(serveStrict, serveFresh, serveMaxThunkFiles, servePreThunkDepth)
+	Args: cobra.MaximumNArgs(1),
+	RunE: func(_ *cobra.Command, args []string) error {
+		var source string
+		if len(args) > 0 {
+			source = args[0]
+		}
+		return runServeLogic(source, servePort, serveStrict, serveFresh, serveMaxThunkFiles, servePreThunkDepth)
 	},
 }
 
 func init() {
+	previewServeCmd.Flags().IntVar(&servePort, "port", 0, "port of the server, which then needs no password (0 = any free port)")
 	previewServeCmd.Flags().BoolVar(&serveStrict, "strict", false, "fail instead of excluding code that cannot be hot-reloaded")
 	previewServeCmd.Flags().IntVar(&serveMaxThunkFiles, "max-thunk-files", defaultMaxThunkFiles, "maximum number of tracked files for incremental thunk generation")
 	previewServeCmd.Flags().IntVar(&servePreThunkDepth, "pre-thunk-depth", 0, "dependency depth for initial thunk generation (0=target only, 1=direct deps)")
 	addAppFlags(previewServeCmd)
+	addDeviceFlag(previewServeCmd)
 	addFreshFlag(previewServeCmd, &serveFresh, isCI())
 	previewCmd.AddCommand(previewServeCmd)
 }

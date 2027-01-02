@@ -3,13 +3,11 @@ package preview
 import (
 	"cmp"
 	"context"
-	"log/slog"
 	"strings"
 
 	"github.com/k-kohey/axe/internal/nethook"
 	"github.com/k-kohey/axe/internal/preview/build"
 	pb "github.com/k-kohey/axe/internal/preview/previewproto"
-	"github.com/k-kohey/axe/internal/preview/protocol"
 )
 
 // livePreview is a preview in a running app that follows its source, in watch and serve. Only the
@@ -25,7 +23,8 @@ type livePreview struct {
 	networkRules *nethook.Rules // the rules at launch, whose file the loop follows
 	ws           *watchState
 
-	device string // UDID of the simulator, for other axe commands
+	device    string // UDID of the simulator
+	deviceSet string // path of the device set that contains it, if there is a client
 	streamClient
 	sentCount int // the number of #Preview blocks that the client knows
 }
@@ -83,58 +82,61 @@ func startPreview(ctx context.Context, cfg launchConfig, thunk *launchThunk, app
 		networkRules: attached.rules,
 		ws:           newWatchState(thunk, previewErr, cfg.selector, cfg.indexCache, cfg.builds, cfg.opts.MaxThunkFiles, cfg.opts.PreThunkDepth),
 		device:       cfg.device,
+		deviceSet:    cfg.deviceSet,
 		streamClient: cfg.streamClient,
 	}, nil
 }
 
-// streamClient tells the client of serve about a stream. The zero value, in watch, tells nobody.
+// streamClient tells the client of Serve about a stream. The zero value, in watch, tells nobody.
 type streamClient struct {
 	streamID string
-	ew       *protocol.EventWriter
+	emit     func(*pb.Event)
+}
+
+// send passes on an event, whose ID it sets.
+func (c streamClient) send(event *pb.Event) {
+	if c.emit != nil {
+		event.StreamId = c.streamID
+		c.emit(event)
+	}
 }
 
 func (c streamClient) sendStatus(phase string) { c.sendProblem(phase, nil) }
 
 // sendProblem sends a status with what is wrong, unless problem is nil.
 func (c streamClient) sendProblem(phase string, problem error) {
-	if c.ew == nil {
-		return
-	}
 	status := &pb.StreamStatus{Phase: phase}
 	if problem != nil {
 		status.Diagnostic = limitDiagnostic(problem.Error())
 	}
-	if err := c.ew.Send(&pb.Event{
-		StreamId: c.streamID,
-		Payload:  &pb.Event_StreamStatus{StreamStatus: status},
-	}); err != nil {
-		slog.Warn("Failed to send StreamStatus", "streamId", c.streamID, "phase", phase, "err", err)
-	}
+	c.send(&pb.Event{Payload: &pb.Event_StreamStatus{StreamStatus: status}})
 }
 
 // sendInputStatus tells why input does not reach the app, or with nil that it does again.
 func (c streamClient) sendInputStatus(problem error) {
-	if c.ew == nil {
-		return
-	}
 	status := &pb.InputStatus{}
 	if problem != nil {
-		status.Error = problem.Error()
+		status.Error = limitDiagnostic(problem.Error())
 	}
-	if err := c.ew.Send(&pb.Event{
-		StreamId: c.streamID,
-		Payload:  &pb.Event_InputStatus{InputStatus: status},
-	}); err != nil {
-		slog.Warn("Failed to send InputStatus", "streamId", c.streamID, "err", err)
+	c.send(&pb.Event{Payload: &pb.Event_InputStatus{InputStatus: status}})
+}
+
+// sendChecked answers the checks up to number. problem is why the simulator does not show the current code.
+func (c streamClient) sendChecked(number int64, problem error) {
+	checked := &pb.Checked{Number: number}
+	if problem != nil {
+		checked.Problem = limitDiagnostic(problem.Error())
 	}
+	c.send(&pb.Event{Payload: &pb.Event_Checked{Checked: checked}})
 }
 
 // maxDiagnostic is about what a user would still read. Clients keep the text and show it as a whole.
 const maxDiagnostic = 64 << 10
 
 // limitDiagnostic shortens the output of a compiler. The first error matters most, and a project with
-// many warnings can have them all before it.
+// many warnings can have them all before it. Clients need valid UTF-8, unlike the source that swiftc quotes.
 func limitDiagnostic(text string) string {
+	text = strings.ToValidUTF8(text, "\uFFFD")
 	if len(text) <= maxDiagnostic {
 		return text
 	}
@@ -147,18 +149,11 @@ func limitDiagnostic(text string) string {
 	return text
 }
 
-// sendStarted tells how many #Preview blocks the file of the stream has.
+// sendStarted tells where the app runs, and how many #Preview blocks the file of the stream has.
 func (p *livePreview) sendStarted() {
 	p.sentCount = p.ws.previewCount
-	if p.ew == nil {
-		return
-	}
-	if err := p.ew.Send(&pb.Event{
-		StreamId: p.streamID,
-		Payload:  &pb.Event_StreamStarted{StreamStarted: &pb.StreamStarted{PreviewCount: int32(p.sentCount)}},
-	}); err != nil {
-		slog.Warn("Failed to send StreamStarted", "streamId", p.streamID, "err", err)
-	}
+	started := &pb.StreamStarted{PreviewCount: int32(p.sentCount), DeviceUdid: p.device, DeviceSet: p.deviceSet}
+	p.send(&pb.Event{Payload: &pb.Event_StreamStarted{StreamStarted: started}})
 }
 
 // resultPhase returns the phase after a launch, reload or rebuild. buildErr is why the current code
@@ -172,13 +167,13 @@ func resultPhase(buildErr error) string {
 
 // sendResult ends the progress that the client shows. buildErr is as for resultPhase.
 func (p *livePreview) sendResult(buildErr error) {
-	p.ws.reportedFailure, p.ws.failedUnedited = buildErr != nil, false
+	p.ws.failure, p.ws.failedUnedited = buildErr, false
 	p.sendProblem(resultPhase(buildErr), cmp.Or(buildErr, p.ws.previewErr))
 }
 
 // sendNeedsRebuild is sendResult for a preview that lacks a change which axe cannot build. The change
 // counts as built from then on, so there is no failure that could end.
 func (p *livePreview) sendNeedsRebuild() {
-	p.ws.reportedFailure = false
+	p.ws.failure = nil
 	p.sendProblem(resultPhase(nil), errNeedsRebuild)
 }

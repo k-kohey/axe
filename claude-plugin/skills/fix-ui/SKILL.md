@@ -43,6 +43,8 @@ axe preview report "$0" --fresh=false --wait <duration> --output <output.png>
 
 If the file has multiple `#Preview` blocks, select the relevant one with `--preview <title|index>`.
 
+If the user wants to watch the changes, use the skill `live-preview` for this step and step 7 instead.
+
 If the file has no `#Preview`, pass a Swift expression that creates the View instead of adding a `#Preview`:
 
 ```bash

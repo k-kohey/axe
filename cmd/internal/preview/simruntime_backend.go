@@ -2,7 +2,6 @@ package preview
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -110,7 +109,7 @@ func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream
 	p.sendStarted()
 
 	runtimeErrCh := make(chan error, 1)
-	go relaySimRuntimeVideo(ctx, s.simulators, info.ID, s.ew, s.streamID, info.DeviceUDID, s.file, runtimeErrCh)
+	go relaySimRuntimeVideo(ctx, s.simulators, info.ID, s.streamClient, runtimeErrCh)
 	go relaySimRuntimeEvents(ctx, s.simulators, info.ID, runtimeErrCh)
 
 	sm.watcher.AddListener(s.streamID, s.fileChangeCh)
@@ -130,7 +129,7 @@ func (sm *StreamManager) bootAndBuild(ctx context.Context, s *stream) (info *sim
 	booted := make(chan struct{})
 	g.Go(func() (err error) {
 		defer catchPanic(&err)
-		if s.simulators, err = sm.runtimeFor(gctx, s.deviceUDID); err != nil {
+		if s.simulators, s.deviceSet, err = sm.runtimeFor(gctx, s.deviceUDID); err != nil {
 			return &startError{"resource_error", err}
 		}
 		info, err = s.simulators.CreateSession(gctx, simruntime.CreateSessionRequest{
@@ -208,6 +207,7 @@ func (sm *StreamManager) launchConfig(s *stream, device string, bs *build.Settin
 		builds:       sm.builds,
 		justBuilt:    justBuilt,
 		device:       device,
+		deviceSet:    s.deviceSet,
 		hooks:        sm.latestHooks,
 		streamClient: s.streamClient,
 	}
@@ -234,7 +234,7 @@ func (sm *StreamManager) latestHooks() hooks {
 	return hooks{rules: rules, values: values, live: true}
 }
 
-func relaySimRuntimeVideo(ctx context.Context, manager simruntime.Manager, sessionID string, ew eventSender, streamID, device, file string, errCh chan<- error) {
+func relaySimRuntimeVideo(ctx context.Context, manager simruntime.Manager, sessionID string, client streamClient, errCh chan<- error) {
 	frames, err := manager.WatchVideo(ctx, sessionID, 30)
 	if err != nil {
 		reportSimRuntimeRelayError(ctx, errCh, err)
@@ -249,14 +249,7 @@ func relaySimRuntimeVideo(ctx context.Context, manager simruntime.Manager, sessi
 				reportSimRuntimeRelayError(ctx, errCh, fmt.Errorf("runtime video stream ended unexpectedly"))
 				return
 			}
-			encoded := base64.StdEncoding.EncodeToString(frame.JPEG)
-			if err := ew.Send(&pb.Event{
-				StreamId: streamID,
-				Payload:  &pb.Event_Frame{Frame: &pb.Frame{Device: device, File: file, Data: encoded}},
-			}); err != nil {
-				reportSimRuntimeRelayError(ctx, errCh, fmt.Errorf("frame send: %w", err))
-				return
-			}
+			client.send(&pb.Event{Payload: &pb.Event_Jpeg{Jpeg: frame.JPEG}})
 		}
 	}
 }
@@ -297,8 +290,4 @@ func reportSimRuntimeRelayError(ctx context.Context, errCh chan<- error, err err
 	case errCh <- err:
 	case <-ctx.Done():
 	}
-}
-
-type eventSender interface {
-	Send(*pb.Event) error
 }

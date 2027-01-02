@@ -29,7 +29,7 @@ If the file has no `#Preview`, do not add one just for the review. Pass a Swift 
 axe preview <path/to/File.swift> --expr 'HogeView(title: "a", isOn: .constant(true))' > <output.png>
 ```
 
-Read the View's initializer first, and use realistic sample values, because they are part of what you review. Provide every environment object that the View reads, for example with `.environmentObject(...)`, or the preview crashes. To review another state, such as a long text or an empty list, capture again with other arguments.
+Read the View's initializer first, and use realistic sample values, because they are part of what you review. Provide every environment object that the View reads, for example with `.environmentObject(...)`, or the preview crashes. To review another state, such as a long text or an empty list, capture again with other arguments. If the state needs taps or typed text, use the skill `live-preview`.
 
 Read the captured image with the Read tool.
 

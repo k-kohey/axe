@@ -21,8 +21,8 @@ var (
 var previewKeychainCmd = &cobra.Command{
 	Use:   "keychain",
 	Short: "Read and write the keychain items of a running preview",
-	Long: `Read and write the keychain items of the app in a running preview, which watch, web,
-	serve or the VS Code extension shows. Only generic passwords are supported.
+	Long: `Read and write the keychain items of the app in a running preview, which watch, serve
+	or the VS Code extension shows. Only generic passwords are supported.
 
 	iOS does not tell an app that a keychain item has changed. set and delete therefore
 	restart the app, which takes a few seconds:

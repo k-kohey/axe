@@ -14,7 +14,8 @@ bash .mise/generate-idb.sh
 protoc \
   --go_out=cmd --go_opt=module="$GO_MODULE" \
   --proto_path=cmd/internal/preview/proto \
-  cmd/internal/preview/proto/preview.proto
+  cmd/internal/preview/proto/preview.proto \
+  cmd/internal/preview/proto/stream.proto
 
 # --- analysis proto -> Go ---
 protoc \

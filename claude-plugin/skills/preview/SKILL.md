@@ -9,6 +9,8 @@ allowed-tools: Bash(axe *), Bash(cat *), Read
 
 Capture a screenshot of a SwiftUI View's `#Preview` block using `axe preview`, or `axe preview report` for several previews at once.
 
+To check a View after each of several edits, to tap or type in it, or to let the user watch, use the skill `live-preview` instead.
+
 ## Steps
 
 1. Resolve `$ARGUMENTS` to a `.swift` file path. `$ARGUMENTS` may contain only a View name (e.g. `ContentView`), so use Glob to find the actual path (e.g. `TodoApp/ContentView.swift`).

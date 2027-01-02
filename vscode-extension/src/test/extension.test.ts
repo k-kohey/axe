@@ -2,24 +2,27 @@ import * as assert from "node:assert";
 import * as path from "node:path";
 import type * as vscode from "vscode";
 import { activate, deactivate } from "../extension";
+import type { Preview } from "../generated/preview";
 import { FakeAxe } from "./fakeAxe";
 import { FakeProcess } from "./fakeProcess";
+import { FakeServer } from "./fakeServer";
 import { host, type Question } from "./fakeVscode";
 import { waitFor } from "./waitFor";
 
-interface Card {
-	streamId: string;
-	fileName: string;
-	deviceName: string;
-	[state: string]: unknown;
-}
-
 suite("extension", () => {
+	const remembered = new Map<string, unknown>();
 	const context = {
 		extensionPath: path.join(__dirname, "..", ".."),
 		subscriptions: [] as vscode.Disposable[],
+		globalState: {
+			get: (key: string, fallback: unknown) => remembered.get(key) ?? fallback,
+			update: async (key: string, value: unknown) => {
+				remembered.set(key, value);
+			},
+		},
 	};
 	let axe: FakeAxe;
+	let server: FakeServer;
 	let processes: FakeProcess[];
 	let commandsOfSpawn: string[];
 
@@ -29,8 +32,10 @@ suite("extension", () => {
 	});
 	suiteTeardown(() => axe.remove());
 
-	setup(() => {
+	setup(async () => {
 		host.reset();
+		server = new FakeServer();
+		await server.start();
 		axe.setDevices(
 			JSON.stringify(
 				["iPhone", "iPad"].map((name) => ({
@@ -53,7 +58,8 @@ suite("extension", () => {
 		activate(context as unknown as vscode.ExtensionContext, (command) => {
 			commandsOfSpawn.push(command);
 			processes.push(new FakeProcess());
-			return processes[processes.length - 1];
+			current().stdout.write(server.hello);
+			return current();
 		});
 	function stop() {
 		for (const disposable of context.subscriptions.splice(0)) {
@@ -65,6 +71,7 @@ suite("extension", () => {
 	teardown(() => {
 		stop();
 		for (const process of processes) process.exit(0);
+		server.stop();
 	});
 
 	const settle = () => new Promise((resolve) => setImmediate(resolve));
@@ -84,58 +91,52 @@ suite("extension", () => {
 		(await question(/runtime/)).answer(runtime);
 	}
 
-	/** Runs "axe: Show Preview" for a file, and returns its streamId. */
+	/** Runs "axe: Show Preview" for a file, and returns the ID of its preview. */
 	async function preview(name: string, device?: string): Promise<string> {
 		open(name);
 		for (const q of host.questions.splice(0)) q.answer();
 		await settle();
 		host.runCommand("axe.showPreview");
 		await pickSimulator(device);
-		await waitFor("the card", () => card(name));
-		await settle();
-		return card(name)?.streamId as string;
+		await shown(name);
+		server.take();
+		return card(name)?.id as string;
 	}
 
-	/** The cards that the page shows after the messages that it got. */
-	function cards(): Card[] {
-		const shown = new Map<unknown, Card>();
-		for (const { type, streamId, event, ...rest } of panel()?.posted ?? []) {
-			if (type === "event") {
-				const { streamId, ...payload } = event as Record<string, unknown>;
-				Object.assign(shown.get(streamId) ?? {}, payload);
-			} else if (type === "addCard") {
-				shown.set(streamId, { streamId, ...rest } as Card);
-			} else if (type === "removeCard") {
-				shown.delete(streamId);
-			} else if (type === "setFile") {
-				Object.assign(shown.get(streamId) ?? {}, rest);
-			} else {
-				assert.fail(`the page does not know ${type}`);
-			}
-		}
-		return [...shown.values()];
+	/** The cards that the page shows. */
+	function cards(): Preview[] {
+		const messages = panel()?.posted ?? [];
+		const last = messages.filter((m) => m.type === "previews").pop();
+		return panel()?.disposed ? [] : ((last?.previews as Preview[]) ?? []);
 	}
-	const card = (name: string) =>
-		cards().find((c) => c.fileName === `${name}.swift`);
-	const fileNames = () => cards().map((c) => c.fileName);
+	const card = (name: string) => cards().find((c) => c.file === fileOf(name));
+	/** Waits until axe shows these files, and the page too. */
+	const shown = (...names: string[]) =>
+		waitFor(`cards for ${names}`, () => {
+			const list = (all: Preview[]) => all.map((p) => [p.id, p.file]).join();
+			const files = server.previews.map((p) => p.file);
+			return (
+				files.join() === names.map(fileOf).join() &&
+				list(cards()) === list(server.previews)
+			);
+		});
 	const panel = () => host.panels[host.panels.length - 1];
 	const current = () => processes[processes.length - 1];
 	const errors = () =>
 		host.questions.filter((q) => q.kind === "error").map((q) => q.text);
+	const nothingHappens = () =>
+		new Promise((resolve) => setTimeout(resolve, 30));
 
-	async function emit(event: object): Promise<void> {
-		current().stdout.write(`${JSON.stringify(event)}\n`);
-		await settle();
+	/** Changes what axe reports about a preview. */
+	async function change(id: string, state: Partial<Preview>): Promise<void> {
+		server.change(id, state);
+		const [[name, value]] = Object.entries(state);
+		await waitFor("the change", () =>
+			cards().some((c) => c.id === id && c[name as keyof Preview] === value),
+		);
 	}
-	const fail = (streamId: string) =>
-		emit({
-			streamId,
-			streamStopped: {
-				reason: "build_error",
-				message: "Build failed",
-				diagnostic: "error: no such module",
-			},
-		});
+	const fail = (id: string) =>
+		change(id, { phase: "stopped", message: "Build failed" });
 
 	test("starts with the file that is already open, and leaves nothing behind", async () => {
 		stop();
@@ -143,11 +144,10 @@ suite("extension", () => {
 		start();
 		(await question(/Hoge\.swift/)).answer("Select Simulator");
 		await pickSimulator();
-		await waitFor("the process", () => current());
-		await settle();
+		await shown("Hoge");
 
 		stop();
-		assert.ok(current().stdin.writableEnded);
+		assert.deepStrictEqual(current().signals, ["SIGTERM"]);
 		assert.ok(panel().disposed);
 		assert.strictEqual(host.statusBar.visible, false);
 		open("Fuga");
@@ -160,102 +160,45 @@ suite("extension", () => {
 			open("Hoge");
 			(await question(/Hoge\.swift/)).answer("Select Simulator");
 			await pickSimulator("iPad", "iOS 26");
-			await waitFor("the process", () => current());
-			await settle();
-			const device = { deviceType: "type.iPad", runtime: "runtime.26" };
-			const [{ addStream }] = current().commands();
-			assert.deepStrictEqual(addStream, { file: fileOf("Hoge"), ...device });
+			await shown("Hoge");
 			assert.strictEqual(card("Hoge")?.deviceName, "iPad");
 
 			open("Fuga");
 			(await question(/Fuga\.swift/)).answer("Add");
-			await settle();
-			const [added, ...others] = current().commands();
-			assert.deepStrictEqual(added.addStream, {
-				file: fileOf("Fuga"),
-				...device,
-			});
-			assert.deepStrictEqual(others, []);
-			assert.deepStrictEqual(fileNames(), ["Hoge.swift", "Fuga.swift"]);
+			await waitFor("the other file", () => server.previews.length === 2);
+			const device = { deviceType: "type.iPad", runtime: "runtime.26" };
+			assert.deepStrictEqual(
+				server.requests.map((r) => r.body),
+				[
+					{ file: fileOf("Hoge"), ...device },
+					{ file: fileOf("Fuga"), ...device },
+				],
+			);
+			await shown("Hoge", "Fuga");
 			assert.strictEqual(processes.length, 1);
 		});
 
 		test("can replace the other previews", async () => {
-			const old = await preview("Hoge");
-			current().commands();
+			await preview("Piyo", "iPad");
+			open("Hoge");
+			host.runCommand("axe.showPreview");
+			await pickSimulator("iPhone");
+			await shown("Piyo", "Hoge");
+			server.take();
+
+			for (const q of host.questions.splice(0)) q.answer();
+			await settle();
 			open("Fuga");
 			(await question(/Fuga\.swift/)).answer("Clear & Add");
-			await settle();
-			assert.deepStrictEqual(fileNames(), ["Fuga.swift"]);
-			const [removed, added] = current().commands();
-			assert.deepStrictEqual(removed, { streamId: old, removeStream: {} });
-			assert.strictEqual(added.streamId, card("Fuga")?.streamId);
-		});
-
-		const started = (streamId: string, previewCount = 1) =>
-			emit({ streamId, streamStarted: { previewCount } });
-		const fuga = { switchFile: { file: fileOf("Fuga") } };
-
-		test("goes on to the file in a preview that runs", async () => {
-			const other = await preview("Piyo", "iPad");
-			const running = await preview("Hoge", "iPhone");
-			await started(other);
-			await started(running, 2);
-			current().commands();
-
-			open("Fuga");
-			(await question(/Fuga\.swift/)).answer("Clear & Add");
-			await settle();
-			assert.deepStrictEqual(current().commands(), [
-				{ streamId: other, removeStream: {} },
-				{ streamId: running, ...fuga },
+			await shown("Fuga");
+			assert.deepStrictEqual(server.take(), [
+				"DELETE previews/1",
+				"PATCH previews/2",
 			]);
-			assert.deepStrictEqual(fileNames(), ["Fuga.swift"]);
-			assert.strictEqual(card("Fuga")?.streamId, running);
-			await started(running);
-			assert.deepStrictEqual(card("Fuga")?.streamStarted, { previewCount: 1 });
 
 			open("Fuga");
 			await settle();
 			assert.deepStrictEqual(host.questions, [], "the file is previewed now");
-		});
-
-		test("starts again if the running preview cannot show the file", async () => {
-			const old = await preview("Hoge");
-			await started(old);
-			open("Fuga");
-			(await question(/Fuga\.swift/)).answer("Clear & Add");
-			await settle();
-			current().commands();
-
-			await emit({ streamId: old, streamStatus: { phase: "switch_failed" } });
-			const [removed, added, ...others] = current().commands();
-			assert.deepStrictEqual(removed, { streamId: old, removeStream: {} });
-			assert.strictEqual(
-				(added.addStream as { file: string }).file,
-				fileOf("Fuga"),
-			);
-			assert.deepStrictEqual(others, []);
-			assert.strictEqual(card("Fuga")?.streamId, added.streamId);
-			assert.deepStrictEqual(fileNames(), ["Fuga.swift"]);
-		});
-
-		test("starts again on another simulator", async () => {
-			const old = await preview("Hoge", "iPad");
-			await started(old);
-			const failed = await preview("Piyo", "iPhone");
-			await fail(failed);
-			current().commands();
-			open("Fuga");
-			(await question(/Fuga\.swift/)).answer("Clear & Add");
-			await settle();
-			assert.ok(
-				current()
-					.commands()
-					.every((c) => !("switchFile" in c)),
-			);
-			assert.strictEqual(card("Fuga")?.deviceName, "iPhone");
-			assert.deepStrictEqual(fileNames(), ["Fuga.swift"]);
 		});
 
 		test("starts nothing when the user dismisses the question", async () => {
@@ -267,8 +210,8 @@ suite("extension", () => {
 			await preview("Hoge");
 			open("Fuga");
 			(await question(/Fuga\.swift/)).answer();
-			await settle();
-			assert.deepStrictEqual(fileNames(), ["Hoge.swift"]);
+			await nothingHappens();
+			assert.deepStrictEqual(server.take(), []);
 		});
 
 		test("does not ask about files without a new preview", async () => {
@@ -290,15 +233,14 @@ suite("extension", () => {
 			hoge.answer("Select Simulator");
 			(await question(/Fuga\.swift/)).answer("Select Simulator");
 			await pickSimulator();
-			await waitFor("the card", () => card("Fuga"));
+			await shown("Fuga");
 
 			open("Hoge");
 			const again = await question(/Hoge\.swift/);
 			open("Piyo");
 			again.answer("Add");
 			(await question(/Piyo\.swift/)).answer("Add");
-			await settle();
-			assert.deepStrictEqual(fileNames(), ["Fuga.swift", "Piyo.swift"]);
+			await shown("Fuga", "Piyo");
 		});
 
 		test("takes the answer when the user comes back to the file", async () => {
@@ -308,7 +250,7 @@ suite("extension", () => {
 			open("Hoge");
 			asked.answer("Select Simulator");
 			await pickSimulator();
-			await waitFor("the card", () => card("Hoge"));
+			await shown("Hoge");
 		});
 	});
 
@@ -316,92 +258,119 @@ suite("extension", () => {
 		test("closing it ends axe, and the next file starts again", async () => {
 			await preview("Hoge");
 			panel().dispose();
-			assert.ok(current().stdin.writableEnded);
+			assert.deepStrictEqual(current().signals, ["SIGTERM"]);
 
+			server.previews = [];
 			open("Fuga");
 			await waitFor("another process", () => processes.length === 2);
-			await settle();
+			await shown("Fuga");
 			assert.strictEqual(host.panels.length, 2);
-			assert.deepStrictEqual(fileNames(), ["Fuga.swift"]);
+		});
+
+		test("remembers the sizes of the devices", async () => {
+			await preview("Hoge");
+			panel().send({ type: "sizes", sizes: { iPhone: 500 } });
+			panel().dispose();
+			server.previews = [];
+			open("Fuga");
+			await shown("Fuga");
+			assert.strictEqual(host.panels.length, 2);
+			assert.deepStrictEqual(
+				panel().posted.find((m) => m.type === "sizes"),
+				{ type: "sizes", sizes: { iPhone: 500 } },
+			);
 		});
 
 		test("removing the last card closes it and ends axe", async () => {
 			const hoge = await preview("Hoge");
-			const fuga = await preview("Fuga");
+			open("Fuga");
+			(await question(/Fuga\.swift/)).answer("Add");
+			await shown("Hoge", "Fuga");
 
-			panel().send({ type: "removeStream", streamId: hoge });
-			await emit({
-				streamId: hoge,
-				streamStopped: { reason: "removed", message: "", diagnostic: "" },
-			});
-			assert.deepStrictEqual(fileNames(), ["Fuga.swift"]);
+			panel().send({ type: "remove", id: hoge });
+			await shown("Fuga");
 			assert.strictEqual(panel().disposed, false);
 			assert.strictEqual(host.statusBar.text, "$(eye) axe: Fuga.swift");
 			assert.strictEqual(host.statusBar.visible, true);
 
-			panel().send({ type: "removeStream", streamId: fuga });
-			await settle();
+			panel().send({ type: "remove", id: card("Fuga")?.id });
 			assert.strictEqual(panel().disposed, true);
-			assert.ok(current().stdin.writableEnded);
+			assert.deepStrictEqual(current().signals, ["SIGTERM"]);
 			assert.strictEqual(host.statusBar.visible, false);
 		});
 
-		test("its buttons and touches reach the stream", async () => {
-			const streamId = await preview("Hoge");
-			current().commands();
-			panel().send({ type: "nextPreview", streamId });
-			panel().send({ type: "forceRebuild", streamId });
-			panel().send({ type: "touchDown", streamId, x: 0.5, y: 0.25 });
-			panel().send({ type: "text", streamId, value: "a" });
-			assert.deepStrictEqual(current().commands(), [
-				{ streamId, nextPreview: {} },
-				{ streamId, forceRebuild: {} },
-				{ streamId, input: { touchDown: { x: 0.5, y: 0.25 } } },
-				{ streamId, input: { text: { value: "a" } } },
+		test("its buttons and touches reach axe", async () => {
+			const id = await preview("Hoge");
+			panel().send({ type: "next", id });
+			panel().send({ type: "rebuild", id });
+			panel().send({ type: "touchDown", id, x: 0.5, y: 0.25 });
+			await waitFor("the requests", () => server.requests.length === 3);
+			const [, , touch] = server.requests;
+			assert.deepStrictEqual(touch.body, {
+				inputs: [{ touchDown: { x: 0.5, y: 0.25 } }],
+			});
+			assert.deepStrictEqual(server.take(), [
+				`POST previews/${id}/next`,
+				`POST previews/${id}/rebuild`,
+				`POST previews/${id}/input`,
 			]);
 		});
 
-		test("the status bar names a file that is still shown", async () => {
-			await preview("Hoge");
-			const fuga = await preview("Fuga");
-			panel().send({ type: "removeStream", streamId: fuga });
-			await settle();
-			assert.strictEqual(host.statusBar.text, "$(eye) axe: Hoge.swift");
-		});
-
-		test("another simulator replaces the card, not the panel", async () => {
-			const old = await preview("Hoge");
-			current().commands();
-			panel().send({ type: "changeDevice", streamId: old });
+		test("another simulator replaces the one of the card", async () => {
+			const id = await preview("Hoge");
+			panel().send({ type: "changeDevice", id });
 			await pickSimulator("iPad", "iOS 26");
-			await waitFor("the new card", () => card("Hoge")?.deviceName === "iPad");
-			await settle();
-
-			const [removed, added] = current().commands();
-			assert.deepStrictEqual(removed, { streamId: old, removeStream: {} });
-			assert.deepStrictEqual(added.addStream, {
-				file: fileOf("Hoge"),
-				deviceType: "type.iPad",
-				runtime: "runtime.26",
-			});
-			assert.deepStrictEqual(fileNames(), ["Hoge.swift"]);
+			await waitFor("the device", () => card("Hoge")?.deviceName === "iPad");
+			assert.deepStrictEqual(server.requests, [
+				{
+					method: "PATCH",
+					path: `previews/${id}`,
+					body: {
+						file: fileOf("Hoge"),
+						deviceType: "type.iPad",
+						runtime: "runtime.26",
+					},
+				},
+			]);
 			assert.strictEqual(host.panels.length, 1);
 			assert.strictEqual(processes.length, 1);
 
 			open("Fuga");
 			(await question(/Fuga\.swift/)).answer("Add");
-			await settle();
+			await shown("Hoge", "Fuga");
 			assert.strictEqual(card("Fuga")?.deviceName, "iPad");
 		});
 
+		test("a card can get its ID from axe while the user chooses a simulator", async () => {
+			let answer = () => {};
+			server.beforeAnswer = () =>
+				new Promise((resolve) => {
+					answer = resolve;
+				});
+			open("Hoge");
+			for (const q of host.questions.splice(0)) q.answer();
+			await settle();
+			host.runCommand("axe.showPreview");
+			await pickSimulator();
+			await waitFor("the request", () => server.requests.length > 0);
+			panel().send({ type: "changeDevice", id: card("Hoge")?.id as string });
+			const device = await question(/device type/);
+			server.beforeAnswer = async () => {};
+			answer();
+			await shown("Hoge");
+			device.answer("iPad");
+			(await question(/runtime/)).answer("iOS 26");
+			await waitFor("the device", () => card("Hoge")?.deviceName === "iPad");
+		});
+
 		test("a card that is gone before the choice of a simulator stays gone", async () => {
-			const streamId = await preview("Hoge");
-			panel().send({ type: "changeDevice", streamId });
+			const id = await preview("Hoge");
+			panel().send({ type: "changeDevice", id });
 			const device = await question(/device type/);
 			panel().dispose();
 			device.answer("iPad");
 			(await question(/runtime/)).answer("iOS 26");
-			await settle();
+			await nothingHappens();
 			assert.strictEqual(host.panels.length, 1);
 			assert.strictEqual(processes.length, 1);
 		});
@@ -409,21 +378,28 @@ suite("extension", () => {
 
 	suite("commands", () => {
 		test("showing a file again replaces its card", async () => {
-			const old = await preview("Hoge");
-			const streamId = await preview("Hoge", "iPad");
-			assert.notStrictEqual(streamId, old);
-			assert.deepStrictEqual(fileNames(), ["Hoge.swift"]);
-			assert.strictEqual(card("Hoge")?.deviceName, "iPad");
+			const id = await preview("Hoge");
+			host.runCommand("axe.showPreview");
+			await pickSimulator("iPad");
+			await waitFor("the device", () => card("Hoge")?.deviceName === "iPad");
+			assert.deepStrictEqual(server.take(), [`PATCH previews/${id}`]);
+			await shown("Hoge");
 		});
 
-		test("next and rebuild reach every stream", async () => {
-			const ids = [await preview("Hoge"), await preview("Fuga")];
-			current().commands();
+		test("next and rebuild reach every preview", async () => {
+			await preview("Hoge");
+			open("Fuga");
+			(await question(/Fuga\.swift/)).answer("Add");
+			await shown("Hoge", "Fuga");
+			server.take();
 			host.runCommand("axe.nextPreview");
 			host.runCommand("axe.rebuildPreview");
-			assert.deepStrictEqual(current().commands(), [
-				...ids.map((streamId) => ({ streamId, nextPreview: {} })),
-				...ids.map((streamId) => ({ streamId, forceRebuild: {} })),
+			await waitFor("the requests", () => server.requests.length === 4);
+			assert.deepStrictEqual(server.take(), [
+				"POST previews/1/next",
+				"POST previews/2/next",
+				"POST previews/1/rebuild",
+				"POST previews/2/rebuild",
 			]);
 		});
 
@@ -466,95 +442,59 @@ suite("extension", () => {
 		});
 	});
 
-	suite("events of axe", () => {
-		test("everything about a stream appears on its card", async () => {
-			const streamId = await preview("Hoge");
-			for (const payload of [
-				{ streamStatus: { phase: "building", diagnostic: "" } },
-				{ streamStarted: { previewCount: 2 } },
-				{ frame: { device: "", file: "", data: "AAAA" } },
-				{ inputStatus: { error: "no text field has the focus" } },
-			]) {
-				await emit({ streamId, ...payload });
-				const [[name, value]] = Object.entries(payload);
-				assert.deepStrictEqual(card("Hoge")?.[name], value);
-			}
-		});
-
-		test("a failed stream says why", async () => {
-			const streamId = await preview("Hoge");
-			await fail(streamId);
-			assert.match(
-				JSON.stringify(card("Hoge")),
-				/Build failed.*error: no such module/,
+	suite("what axe reports", () => {
+		test("appears on the card", async () => {
+			const id = await preview("Hoge");
+			await change(id, { phase: "build_failed", diagnostic: "error: typo" });
+			assert.strictEqual(card("Hoge")?.diagnostic, "error: typo");
+			server.send("frame", { id, jpeg: "AAAA" });
+			await waitFor("the frame", () =>
+				panel().posted.some((m) => m.type === "frame"),
 			);
-			assert.match(host.output, /Stream stopped: build_error/);
+			assert.deepStrictEqual(panel().posted.pop(), {
+				type: "frame",
+				id,
+				jpeg: "AAAA",
+			});
 		});
 
 		test("the user learns about a crash", async () => {
 			await preview("Hoge");
 			current().exit(2);
 			await question(/axe stopped.*code 2/);
-			assert.deepStrictEqual(fileNames(), []);
+			assert.ok(panel().disposed);
 			assert.strictEqual(host.statusBar.text, "$(error) axe: error");
 			assert.strictEqual(host.statusBar.visible, true);
 		});
 
-		test("warns about another version of the protocol", async () => {
-			await preview("Hoge");
-			await emit({ hello: { protocolVersion: 1 } });
-			assert.deepStrictEqual(host.questions, []);
-			await emit({ hello: { protocolVersion: 2 } });
-			await question(/protocol version \(2\)/);
-		});
-
-		test("other output goes to the output channel", async () => {
-			await preview("Hoge");
-			current().stdout.write("panic: oh no\n");
-			await emit({ protocolError: { message: "invalid command" } });
-			assert.match(host.output, /panic: oh no/);
-			assert.match(host.output, /invalid command/);
-		});
-
-		test("a failed stream starts again with its file", async () => {
-			await fail(await preview("Hoge"));
+		test("a preview that has stopped makes room for the next file", async () => {
+			const id = await preview("Hoge");
+			await fail(id);
 			open("Fuga");
-			await waitFor("the card", () => card("Fuga"));
-			assert.deepStrictEqual(fileNames(), ["Fuga.swift"]);
-
-			await fail(card("Fuga")?.streamId as string);
+			await shown("Fuga");
+			await fail(id);
 			open("Hoge");
-			await waitFor("the card", () => card("Hoge"));
-			assert.deepStrictEqual(fileNames(), ["Hoge.swift"]);
+			await shown("Hoge");
+			assert.deepStrictEqual(server.take(), [
+				`PATCH previews/${id}`,
+				`PATCH previews/${id}`,
+			]);
 		});
 
-		test("the buttons of a failed stream start it again", async () => {
-			const failed = await preview("Hoge");
-			await fail(failed);
-			current().commands();
-
-			panel().send({ type: "forceRebuild", streamId: failed });
-			await settle();
-			const again = card("Hoge")?.streamId as string;
-			const [, added] = current().commands();
-			assert.strictEqual(added?.streamId, again);
-			assert.deepStrictEqual(added.addStream, {
-				file: fileOf("Hoge"),
-				deviceType: "type.iPhone",
-				runtime: "runtime.18",
-			});
-
-			await fail(again);
-			panel().send({ type: "changeDevice", streamId: again });
-			await pickSimulator("iPad");
-			await waitFor("the new card", () => card("Hoge")?.deviceName === "iPad");
-			assert.deepStrictEqual(fileNames(), ["Hoge.swift"]);
+		test("the button of one that has stopped starts it again", async () => {
+			const id = await preview("Hoge");
+			await fail(id);
+			host.runCommand("axe.nextPreview"); // has nothing to go on from
+			panel().send({ type: "rebuild", id });
+			await waitFor("the start", () => card("Hoge")?.phase === "building");
+			assert.deepStrictEqual(server.take(), [`POST previews/${id}/rebuild`]);
 		});
 	});
 
 	test("uses a changed path of the executable for the next start", async () => {
 		await preview("Hoge");
 		panel().dispose();
+		server.previews = [];
 		const other = new FakeAxe();
 		host.changeSetting("axe.executablePath", other.path);
 		await preview("Fuga");

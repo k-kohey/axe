@@ -8,7 +8,8 @@ result also says where the time goes.
 
   looptime.py --axe before=/path/to/old/bin --axe after=/path/to/new/bin --rounds 5
 
-Each --axe names a folder with axe, axe-parser and axe-index-reader. Simulators and caches go to
+Each --axe names a folder with axe, axe-parser and axe-index-reader, all of them from a version after 0.0.18, whose
+serve did not speak HTTP yet (--steps without serve and screen-... works with older ones). Simulators and caches go to
 $HOME/Library like those of axe always do, so set HOME to a separate (short) path. Needs Xcode and
 idb_companion. Writes looptime.json, the logs of axe and the traces to --out.
 """
@@ -30,6 +31,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.request
 
 HERE = pathlib.Path(__file__).resolve().parent
 SAMPLE = HERE.parent / "testdata" / "HogeApp"
@@ -231,7 +233,7 @@ class Process:
     def read(self, pipe):
         for raw in pipe:
             at, line = time.time(), raw.decode(errors="replace").rstrip("\n")
-            if '"frame"' not in line:
+            if '"jpeg"' not in line and line not in ("", "event: frame"):
                 self.log.write("%.3f %s\n" % (at - self.start, line))
                 self.log.flush()
             self.lines.put((at, line))
@@ -462,39 +464,61 @@ def round_of(variant, simulator, recorder, number, args):
 
 
 class Served:
-    """axe serve, as the VS Code extension uses it."""
+    """axe preview serve, as the VS Code extension uses it."""
 
     def __init__(self, variant, simulator, log):
         self.variant, self.simulator, self.log = variant, simulator, log
         self.axe = Process(variant.command("serve", *variant.flags, "-v"), variant, log)
+        self.url = None
 
-    def send(self, stream, **payload):
-        self.axe.process.stdin.write((json.dumps(dict(payload, streamId=stream)) + "\n").encode())
-        self.axe.process.stdin.flush()
+        def is_hello(line):
+            if line.startswith('{"hello"'):
+                self.url = json.loads(line)["hello"]["url"]
+            return self.url is not None
+        try:
+            self.axe.wait_for(is_hello, 60)
+            # With an answer that does not end, read like the output of axe.
+            self.events = urllib.request.urlopen(self.url + "events?owner=true", timeout=1200)
+        except Exception:
+            self.axe.stop()
+            raise
+        self.axe.readers.append(threading.Thread(target=self.axe.read, args=(self.events,), daemon=True))
+        self.axe.readers[-1].start()
 
-    def add(self, stream, source):
-        self.send(stream, addStream={"file": str(source.path), "deviceType": self.simulator.type, "runtime": self.simulator.runtime})
+    def request(self, method, path, body=None):
+        data = None if body is None else json.dumps(body).encode()
+        with urllib.request.urlopen(urllib.request.Request(self.url + path, data, method=method), timeout=60) as answer:
+            return json.loads(answer.read() or "null")
 
-    def wait_for_picture(self, stream, source, timeout=1200):
+    def add(self, source):
+        """Returns the ID of a new preview."""
+        return self.request("POST", "previews", {
+            "file": str(source.path), "deviceType": self.simulator.type, "runtime": self.simulator.runtime})["id"]
+
+    def show(self, preview, source):
+        self.request("PATCH", "previews/" + preview, {"file": str(source.path)})
+
+    def remove(self, preview):
+        self.request("DELETE", "previews/" + preview)
+
+    def wait_for_picture(self, preview, source, timeout=1200):
         """Returns when the first picture that shows source arrives. Pictures before it can show another view."""
         picture = self.log.with_suffix(".jpg")
 
         def shows(line):
-            if not line.startswith("{"):
+            if not line.startswith("data: "):
                 return False
-            event = json.loads(line)
-            if event.get("streamId") != stream:
+            event = json.loads(line[len("data: "):])
+            for state in event.get("previews", []):
+                if state["id"] == preview and state["phase"] in ("stopped", "build_failed"):
+                    raise RuntimeError("no preview of %s: %s, see %s" % (source.path.name, state, self.log))
+            if event.get("id") != preview or "jpeg" not in event:
                 return False
-            if "streamStopped" in event:
-                raise RuntimeError("the preview of %s ended: %s, see %s" % (source.path.name, event["streamStopped"], self.log))
-            if "frame" not in event:
-                return False
-            picture.write_bytes(base64.b64decode(event["frame"]["data"]))
+            picture.write_bytes(base64.b64decode(event["jpeg"]))
             return Simulator.colors_of(picture) == (source.color, self.variant.dependency.color)
         return self.axe.wait_for(shows, timeout)
 
     def stop(self):
-        self.axe.process.stdin.close()
         self.axe.stop()
 
 
@@ -502,32 +526,30 @@ def serve(variant, simulator, recorder, log, warmup, wanted):
     """Starts a preview and goes on to another screen in each way that the protocol has for it."""
     served = Served(variant, simulator, log)
     try:
-        served.add("a", variant.view)
-        recorder.add(variant, "serve", served.axe.start, served.wait_for_picture("a", variant.view), warmup)
+        first = served.add(variant.view)
+        recorder.add(variant, "serve", served.axe.start, served.wait_for_picture(first, variant.view), warmup)
         if wanted("screen-switch"):
-            # "Clear & Add" in VS Code.
+            # "Clear & Add" in VS Code, and the menu of files on the page.
             for source in (variant.other, variant.view):
                 time.sleep(1)
                 start = time.time()
-                served.send("a", switchFile={"file": str(source.path)})
-                recorder.add(variant, "screen-switch", start, served.wait_for_picture("a", source), warmup)
+                served.show(first, source)
+                recorder.add(variant, "screen-switch", start, served.wait_for_picture(first, source), warmup)
         if wanted("screen-clear-add"):
-            # What "Clear & Add" does if the running app cannot show the file.
+            # A preview that ends and another one right after it.
             time.sleep(1)
             start = time.time()
-            served.send("a", removeStream={})
-            served.add("b", variant.other)
-            recorder.add(variant, "screen-clear-add", start, served.wait_for_picture("b", variant.other), warmup)
-            served.send("b", removeStream={})
-            served.add("a", variant.view)
-            served.wait_for_picture("a", variant.view)
+            served.remove(first)
+            second = served.add(variant.other)
+            recorder.add(variant, "screen-clear-add", start, served.wait_for_picture(second, variant.other), warmup)
+            served.remove(second)
+            served.wait_for_picture(served.add(variant.view), variant.view)
         if wanted("screen-add"):
             # The first one goes on, so this one gets a simulator of its own, which has to boot.
             time.sleep(1)
             before = set(simulator.devices())
             start = time.time()
-            served.add("c", variant.other)
-            recorder.add(variant, "screen-add", start, served.wait_for_picture("c", variant.other), warmup)
+            recorder.add(variant, "screen-add", start, served.wait_for_picture(served.add(variant.other), variant.other), warmup)
             simulator.extra |= set(simulator.devices()) - before
     finally:
         served.stop()

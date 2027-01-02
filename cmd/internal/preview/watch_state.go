@@ -33,9 +33,12 @@ type watchState struct {
 
 	// built is the code that the running app was built from.
 	built *baseline
-	// unbuilt holds the clean paths of files for which built has code that the app lacks (see
-	// acceptUnbuiltCode).
-	unbuilt map[string]bool
+	// unbuilt holds the files for which built has code that the app lacks (see acceptUnbuiltCode), by clean
+	// path, with what the app was really built from.
+	unbuilt map[string]builtFile
+	// mustRestart is true when earlier thunks may have replaced members that the next one does not. Only a restart
+	// of the app brings back the code that it was built from.
+	mustRestart bool
 	// buildErr is why the last build has failed, if one has since then. It can have replaced modules
 	// that thunks are compiled against.
 	buildErr error
@@ -52,10 +55,10 @@ type watchState struct {
 	shown map[string][]byte
 	// seen is the code that the loop last tried to show, which the app lacks after an error.
 	seen *baseline
-	// reportedFailure is true when serve clients were told last that the code does not compile.
-	reportedFailure bool
-	// failedUnedited is true when that was a build that the user has asked for while the app showed the
-	// current code. Undoing an edit does not end such a failure.
+	// failure is why the code does not compile, as serve clients were told last, or nil.
+	failure error
+	// failedUnedited is true when that was a build while the app showed the current code, because the user has
+	// asked for it or because of files that are no dependencies. Undoing an edit does not end such a failure.
 	failedUnedited bool
 
 	builds *buildLog
@@ -74,12 +77,12 @@ type watchState struct {
 // does not show its preview.
 func newWatchState(thunk *launchThunk, previewErr error, selector string, indexCache *sharedIndexCache, builds *buildLog, maxThunkFiles, preThunkDepth int) *watchState {
 	ws := &watchState{
-		reloadCounter:   1, // 0 was used for the initial launch
-		reportedFailure: thunk.buildErr != nil,
-		indexCache:      indexCache,
-		builds:          builds,
-		maxThunkFiles:   maxThunkFiles,
-		preThunkDepth:   preThunkDepth,
+		reloadCounter: 1, // 0 was used for the initial launch
+		failure:       thunk.buildErr,
+		indexCache:    indexCache,
+		builds:        builds,
+		maxThunkFiles: maxThunkFiles,
+		preThunkDepth: preThunkDepth,
 	}
 	ws.runs(thunk.dylibPath, previewErr)
 	if thunk.buildErr != nil {
@@ -96,7 +99,7 @@ func newWatchState(thunk *launchThunk, previewErr error, selector string, indexC
 // replaceApp records that an app that was built from code runs now.
 func (ws *watchState) replaceApp(code *baseline) {
 	ws.built = code
-	ws.unbuilt = make(map[string]bool)
+	ws.unbuilt = make(map[string]builtFile)
 	ws.buildErr = nil
 	ws.shown = make(map[string][]byte)
 	if ws.previewFailed {
@@ -154,6 +157,7 @@ func (ws *watchState) adopt(target *previewTarget, selector string) {
 			ws.shown[path] = nil
 		}
 	}
+	ws.loseMembers()
 	ws.previewSelector, ws.previewIndex, ws.previewCount = selector, 0, 0
 	if blocks, err := analysis.PreviewBlocks(target.sourceFile); err == nil {
 		ws.previewCount = len(blocks)
@@ -193,7 +197,7 @@ func (ws *watchState) knownFiles(target *previewTarget) []string {
 
 // readCode reads the current code of target.
 func (ws *watchState) readCode(target *previewTarget) *baseline {
-	return readBaseline(ws.knownFiles(target))
+	return ws.builds.readCode(ws.knownFiles(target))
 }
 
 // outdated reports whether the app shows other code of the file at path than it has now.
@@ -220,7 +224,7 @@ func (ws *watchState) reportGenerated(code *baseline) {
 }
 
 func (ws *watchState) upToDate() bool {
-	return !ws.previewFailed && !slices.ContainsFunc(ws.sources(ws.target), ws.outdated)
+	return !ws.previewFailed && !ws.mustRestart && !slices.ContainsFunc(ws.sources(ws.target), ws.outdated)
 }
 
 // relevantChanges returns the paths of those changes that the loop has to react to.
@@ -245,6 +249,30 @@ func (ws *watchState) relevantChanges(changes []watch.Change) []string {
 	})
 }
 
+// noticeChanges does what relevantChanges does without a dependency graph, for changes that the watcher has yet to
+// report: it makes those of the given files sources of the preview that have changed, and those that were deleted. It
+// returns whether there are any. Those that a build generates are among them until a few builds in a row have changed
+// them.
+func (ws *watchState) noticeChanges(files []string) bool {
+	known := ws.built.paths()
+	found := false
+	for _, path := range files {
+		path = filepath.Clean(path)
+		if !slices.Contains(known, path) && !modTime(path).Before(ws.built.start) && !ws.builds.generated(path) {
+			ws.built.content(path)
+			found = true
+		}
+	}
+	for _, path := range ws.built.deleted() {
+		if !slices.Contains(known, path) {
+			ws.built.content(path)
+			ws.seen.set(path, nil) // it may have been read after that, but nothing has been tried
+			found = true
+		}
+	}
+	return found
+}
+
 func (ws *watchState) changedSinceSeen(path string) bool {
 	return ws.seen.changed(path) && !ws.builds.generated(path)
 }
@@ -252,11 +280,34 @@ func (ws *watchState) changedSinceSeen(path string) bool {
 // missedChanges returns the files that have changed since the loop last tried to show them. The
 // watcher drops events while the loop is busy.
 func (ws *watchState) missedChanges() []string {
+	code := ws.readCode(ws.target) // before the comparison, or an edit in between would pass for shown
+	if ws.target.depGraph == nil {
+		ws.noticeChanges(nil) // code no longer has the files that were deleted
+	}
 	if ws.upToDate() {
-		ws.seen = ws.readCode(ws.target) // the app shows it
+		if !ws.failedUnedited {
+			ws.seen = code
+		}
 		return nil
 	}
+	return ws.changesSinceTry()
+}
+
+// changesSinceTry is missedChanges for a preview that is not up to date.
+func (ws *watchState) changesSinceTry() []string {
 	return slices.DeleteFunc(ws.knownFiles(ws.target), func(path string) bool { return !ws.changedSinceSeen(path) })
+}
+
+// changedSinceTry reports whether files that the preview depends on, or any of the given ones, have changed
+// since the loop last tried to show them, or others were deleted, so that another try can have a better result.
+func (ws *watchState) changedSinceTry(files []string) bool {
+	if len(ws.changesSinceTry()) > 0 || slices.ContainsFunc(ws.seen.deleted(), ws.changedSinceSeen) {
+		return true
+	}
+	return slices.ContainsFunc(files, func(path string) bool {
+		path = filepath.Clean(path)
+		return !modTime(path).Before(ws.seen.start) && ws.changedSinceSeen(path)
+	})
 }
 
 // reloadPlan is what hot reload can do to show the current code of a preview.
@@ -370,7 +421,10 @@ func (ws *watchState) plan(job thunkJob, target *previewTarget, code *baseline, 
 // whose current code the app was built from. No thunk has replaced them, so the app shows that code.
 func (ws *watchState) unreplacedMembers(path string) map[int]bool {
 	path = filepath.Clean(path)
-	if _, replaced := ws.shown[path]; replaced || ws.unbuilt[path] {
+	if _, replaced := ws.shown[path]; replaced {
+		return nil
+	}
+	if _, lacks := ws.unbuilt[path]; lacks {
 		return nil
 	}
 	return ws.built.sameMembers(path)
@@ -445,30 +499,151 @@ func (ws *watchState) reloaded(p *reloadPlan) {
 }
 
 // acceptUnbuiltCode makes code the one that later edits of the files at paths are compared with,
-// although the running app was built from an older one.
+// although the running app was built from an older one. Files that hot reload can show again, because
+// the user has undone edits, are compared with the code of the app instead. Thunks still replace some of it, so
+// upToDate is false then.
 func (ws *watchState) acceptUnbuiltCode(paths []string, code *baseline, flagsModule string) {
-	for _, path := range paths {
-		ws.built.set(path, code.content(path))
-		ws.unbuilt[path] = true
-		delete(ws.shown, path)
-	}
-
 	var mapped, kept []analysis.FileThunkData
-	for i, old := range ws.target.files {
-		if !slices.Contains(paths, filepath.Clean(old.AbsPath)) {
+	for _, path := range paths {
+		i := slices.Index(ws.target.paths(), path) // -1 if thunks do not replace the file now
+		original, lacks := ws.unbuilt[path]
+		if lacks && ws.restore(path, original, code.content(path), flagsModule) {
+			ws.shown[path] = nil
+			if original.hasLostMembers || i < 0 {
+				delete(ws.shown, path)
+				ws.mustRestart = true
+			}
+			delete(ws.unbuilt, path)
 			continue
 		}
-		file, err := analysis.DependencyFile(old.AbsPath, ws.indexCache.Get(), flagsModule)
-		if err != nil {
-			slog.Warn("Cannot parse source file", "path", old.AbsPath, "err", err)
-			continue
+		if !lacks {
+			original.content = ws.built.content(path)
+			if i >= 0 {
+				file := ws.target.files[i]
+				original.members = &file
+			}
 		}
-		// The compiler may have rejected the other members when the thunk was first compiled.
-		file = file.RestrictToNamesIn(old)
-		ws.target.files[i] = file.Restrict(file.Positions())
-		mapped, kept = append(mapped, file), append(kept, ws.target.files[i])
+		ws.built.set(path, code.content(path))
+		delete(ws.shown, path)
+		if i >= 0 {
+			old := ws.target.files[i]
+			if file, err := analysis.DependencyFile(old.AbsPath, ws.indexCache.Get(), flagsModule); err != nil {
+				slog.Warn("Cannot parse source file", "path", old.AbsPath, "err", err)
+			} else {
+				// The compiler may have rejected the other members when the thunk was first compiled.
+				file = file.RestrictToNamesIn(old)
+				ws.target.files[i] = file.Restrict(file.Positions())
+				mapped, kept = append(mapped, file), append(kept, ws.target.files[i])
+				if len(ws.target.files[i].Positions()) < len(old.Positions()) {
+					original.hasLostMembers = true
+				}
+			}
+		}
+		ws.unbuilt[path] = original
 	}
 	reportExcluded(mapped, kept)
+}
+
+// builtFile is a file as it was when the app was built.
+type builtFile struct {
+	content []byte // nil if not known
+	// members are those that thunks could replace before the first edit that needs a rebuild, or nil if the
+	// preview has not tracked the file then.
+	members *analysis.FileThunkData
+	// hasLostMembers is true if thunks may have replaced members since then that they no longer replace.
+	hasLostMembers bool
+}
+
+// loseMembers records that thunks for an earlier target may have replaced other members than those for this one.
+func (ws *watchState) loseMembers() {
+	for path, original := range ws.unbuilt {
+		original.hasLostMembers = true
+		ws.unbuilt[path] = original
+	}
+}
+
+// restore compares later edits of the file at path with original again, if hot reload can get from there to
+// content, the current code. If not, it changes nothing and returns false.
+func (ws *watchState) restore(path string, original builtFile, content []byte, flagsModule string) bool {
+	if original.content == nil {
+		return false
+	}
+	var candidates []analysis.FileThunkData
+	if original.members != nil {
+		candidates = append(candidates, *original.members)
+	}
+	// Otherwise, or if the members were those of an edited file, the Index Store tells what is in the app.
+	if file, err := analysis.DependencyFile(path, ws.indexCache.Get(), flagsModule); err == nil {
+		candidates = append(candidates, file.Restrict(file.Positions()))
+	}
+	code := &baseline{}
+	code.set(path, original.content)
+	for _, file := range candidates {
+		if _, err := file.Update(); err != nil || code.differsOnlyIn(file.Positions(), path, content) != nil {
+			continue
+		}
+		ws.built.set(path, original.content)
+		if i := slices.Index(ws.target.paths(), path); i >= 0 {
+			ws.target.files[i] = file
+		}
+		return true
+	}
+	return false
+}
+
+// mayUseOtherFiles reports whether the preview may use files that are not among its sources, because hot reload
+// has changed it since the build that told them.
+func (ws *watchState) mayUseOtherFiles() bool {
+	return slices.ContainsFunc(ws.sources(ws.target), func(path string) bool {
+		_, replaced := ws.shown[path]
+		return replaced
+	})
+}
+
+// noticeUndone looks for files that the preview may use although they are no sources of it, and whose code is that of
+// the app again. The app has to restart for those that thunks have replaced. It returns whether there are any.
+func (ws *watchState) noticeUndone(flagsModule string) bool {
+	if !ws.mayUseOtherFiles() {
+		return false
+	}
+	found := false
+	for _, path := range ws.replacedElsewhere() {
+		if _, lacks := ws.unbuilt[path]; !lacks && ws.built.matches(path, readSource(path)) {
+			delete(ws.shown, path)
+			ws.mustRestart, found = true, true
+		}
+	}
+	sources := ws.sources(ws.target)
+	var paths []string
+	for path, original := range ws.unbuilt {
+		if !slices.Contains(sources, path) && original.content != nil && bytes.Equal(original.content, readSource(path)) {
+			paths = append(paths, path)
+		}
+	}
+	before := len(ws.unbuilt)
+	ws.acceptUnbuiltCode(paths, readBaseline(paths), flagsModule)
+	return found || len(ws.unbuilt) < before
+}
+
+// lacksUnbuiltCode reports whether the app lacks code that the preview uses or may use, and that only a build can
+// bring in.
+func (ws *watchState) lacksUnbuiltCode() bool {
+	if len(ws.unbuilt) > 0 && ws.mayUseOtherFiles() {
+		return true
+	}
+	return slices.ContainsFunc(ws.sources(ws.target), func(path string) bool {
+		_, lacks := ws.unbuilt[path]
+		return lacks
+	})
+}
+
+// replacedElsewhere returns the paths of files that are no sources of the preview, that thunks for an earlier one have
+// replaced, and that the app shows other code of than they have now.
+func (ws *watchState) replacedElsewhere() []string {
+	sources := ws.sources(ws.target)
+	return slices.DeleteFunc(slices.Collect(maps.Keys(ws.shown)), func(path string) bool {
+		return slices.Contains(sources, path) || !ws.outdated(path)
+	})
 }
 
 // otherFilesChanged reports whether Swift files of the project that the preview does not depend on
@@ -478,13 +653,17 @@ func (ws *watchState) otherFilesChanged(ctx context.Context, sources SourceListe
 	for _, path := range ws.sources(ws.target) {
 		dependencies[resolveSymlinks(path)] = true
 	}
+	isOther := func(path string) bool { return !dependencies[resolveSymlinks(path)] }
+	if slices.ContainsFunc(ws.built.deleted(), isOther) {
+		return true
+	}
 	return slices.ContainsFunc(projectFiles(ctx, sources, root), func(path string) bool {
 		path = filepath.Clean(path)
 		if ws.built.hasMoved(path) {
 			return true
 		}
 		modified := modTime(path)
-		if modified.Before(ws.built.appBuilt) || dependencies[resolveSymlinks(path)] {
+		if modified.Before(ws.built.appBuilt) || !isOther(path) {
 			return false
 		}
 		return modified.Before(ws.built.start) || ws.built.changed(path) && !ws.builds.generated(path)

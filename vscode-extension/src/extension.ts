@@ -1,37 +1,23 @@
-import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as vscode from "vscode";
 import { BinaryResolver, UserActionPendingError } from "./binaryResolver";
+import type { Preview } from "./generated/preview";
 import { containsPreview } from "./previewDetector";
 import { PreviewManager, type SpawnFn } from "./previewManager";
-import {
-	isHello,
-	isProtocolError,
-	isStreamStopped,
-	parseEvent,
-	supportedProtocolVersion,
-} from "./protocol";
 import { type DeviceSelection, selectDevice } from "./simulatorPicker";
 import { SimulatorWebviewPanel } from "./simulatorWebview";
 import { StatusBar } from "./statusBar";
 
+/** The key for the sizes of the devices. They are the same in all projects. */
+const sizesKey = "sizes";
+
+let memory: vscode.Memento;
 let previewManager: PreviewManager;
 let statusBar: StatusBar;
 let webviewPanel: SimulatorWebviewPanel;
 let resolver: BinaryResolver;
 
-interface Card {
-	file: string;
-	device: DeviceSelection;
-	/** The preview is on the screen, so the stream can go on to another file. */
-	started: boolean;
-	/** The stream has ended with an error, which the card still shows. */
-	failed: boolean;
-}
-
-/** The cards in the panel by the ID of their stream. A file has at most one. */
-const cards = new Map<string, Card>();
 let lastDevice: DeviceSelection | null = null;
 /** The file that the user is being asked about. */
 let askedFile: string | null = null;
@@ -46,6 +32,7 @@ export function activate(
 		"SwiftUI Preview with axe",
 	);
 	statusBar = new StatusBar();
+	memory = context.globalState;
 
 	resolver = new BinaryResolver();
 
@@ -59,82 +46,35 @@ export function activate(
 	previewManager = new PreviewManager(outputChannel, statusBar, {
 		spawn,
 		resolveExecutablePath: () => resolver.resolve(),
-		onStdoutLine: (line) => {
-			const event = parseEvent(line);
-			if (!event) {
-				outputChannel.appendLine(
-					`[axe] Unrecognized output: ${line.substring(0, 200)}`,
-				);
-				return;
-			}
-
-			if (isHello(event)) {
-				const v = event.hello.protocolVersion;
-				outputChannel.appendLine(`[axe] CLI protocol version: ${v}`);
-				if (v !== supportedProtocolVersion) {
-					void vscode.window.showWarningMessage(
-						`axe CLI protocol version (${v}) differs from extension (${supportedProtocolVersion}). Some features may not work correctly. Please update the axe CLI or extension.`,
-					);
-				}
-			} else if (isProtocolError(event)) {
-				outputChannel.appendLine(
-					`[axe] Protocol error: ${event.protocolError.message}`,
-				);
-			} else if (isStreamStopped(event)) {
-				// axe itself prints the details.
-				outputChannel.appendLine(
-					`[axe] Stream stopped: ${event.streamStopped.reason}`,
-				);
-
-				// Without a card, the user has removed the stream.
-				const card = cards.get(event.streamId);
-				if (card) {
-					webviewPanel.postEvent(event);
-					card.failed = true;
-				}
-			} else {
-				const card = cards.get(event.streamId);
-				if (card && event.streamStatus?.phase === "switch_failed") {
-					// A new stream builds the app again, and reports what is wrong if that does not help.
-					void startStream(card.file, card.device, [event.streamId]);
-					return;
-				}
-				if (card && event.streamStarted) {
-					card.started = true;
-				}
-				webviewPanel.postEvent(event);
+		onChange: (previews) => {
+			webviewPanel.showPreviews(previews);
+			if (previews.length === 0) {
+				webviewPanel.dispose();
 			}
 		},
-		onPreviewStop: (failure) => {
-			if (failure) {
-				void vscode.window.showErrorMessage(
-					`axe stopped: ${failure}. See the output "SwiftUI Preview with axe".`,
-				);
-			}
-			removeCards(cards.keys());
-		},
+		onFrame: (frame) => webviewPanel.showFrame(frame),
 	});
 
 	webviewPanel.setMessageHandler((msg) => {
 		switch (msg.type) {
-			case "removeStream":
-				previewManager.removeStream(msg.streamId);
-				removeCards([msg.streamId]);
-				if (cards.size === 0) {
-					webviewPanel.dispose();
-				}
+			case "remove":
+				previewManager.remove(msg.id);
 				break;
 			case "changeDevice":
-				void handleChangeDevice(msg.streamId);
+				void handleChangeDevice(msg.id);
 				break;
-			case "nextPreview":
-				previewManager.nextPreview(msg.streamId);
+			case "next":
+				previewManager.next(msg.id);
 				break;
-			case "forceRebuild":
-				rebuild(msg.streamId);
+			case "rebuild":
+				previewManager.rebuild(msg.id);
 				break;
-			default:
-				previewManager.sendInput(msg);
+			case "sizes":
+				void memory.update(sizesKey, msg.sizes);
+				break;
+			case "input":
+				previewManager.sendInput(msg.id, msg.input);
+				break;
 		}
 	});
 
@@ -146,7 +86,7 @@ export function activate(
 		void handleEditor(editor);
 	});
 
-	// Register showPreview command — explicit device picker + addStream.
+	// Register showPreview command — explicit device picker.
 	const showPreviewCmd = vscode.commands.registerCommand(
 		"axe.showPreview",
 		() => {
@@ -155,26 +95,26 @@ export function activate(
 				return;
 			}
 			const file = editor.document.uri.fsPath;
-			showDevicePickerAndAddStream(file);
+			pickDeviceAndShow(file);
 		},
 	);
 
-	// Register nextPreview command — cycle preview in all active streams.
+	// Register nextPreview command — go on in all previews.
 	const nextPreviewCmd = vscode.commands.registerCommand(
 		"axe.nextPreview",
 		() => {
-			for (const streamId of cards.keys()) {
-				previewManager.nextPreview(streamId);
+			for (const { id } of previewManager.previews) {
+				previewManager.next(id);
 			}
 		},
 	);
 
-	// Register rebuildPreview command — force rebuild in all active streams.
+	// Register rebuildPreview command — in all previews.
 	const rebuildPreviewCmd = vscode.commands.registerCommand(
 		"axe.rebuildPreview",
 		() => {
-			for (const streamId of [...cards.keys()]) {
-				rebuild(streamId);
+			for (const { id } of previewManager.previews) {
+				previewManager.rebuild(id);
 			}
 		},
 	);
@@ -208,15 +148,10 @@ export function activate(
 	}
 }
 
-function removeCards(streamIds: Iterable<string>): void {
-	for (const streamId of streamIds) {
-		cards.delete(streamId);
-		webviewPanel.removeCard(streamId);
-	}
-}
+const hasStopped = (preview: Preview) => preview.phase === "stopped";
 
 function isPreviewed(file: string): boolean {
-	return [...cards.values()].some((card) => card.file === file && !card.failed);
+	return previewManager.previews.some((p) => p.file === file && !hasStopped(p));
 }
 
 /** Show device picker using the resolved binary. */
@@ -234,22 +169,12 @@ async function pickDevice(): Promise<DeviceSelection | undefined> {
 	return selectDevice(execPath, cwd);
 }
 
-/** Build the app again. A failed stream is gone in axe, so it needs a new one. */
-function rebuild(streamId: string): void {
-	const card = cards.get(streamId);
-	if (card?.failed) {
-		void startStream(card.file, card.device, [streamId]);
-	} else {
-		previewManager.forceRebuild(streamId);
-	}
-}
-
 /**
- * Auto-detect #Preview files and manage streams.
+ * Show a file that has previews.
  * Uses the last device selection for auto-start, and asks for one if there is none yet.
  *
- * When other streams are active, prompts the user to choose between
- * replacing all streams ("Clear & Add") or adding alongside ("Add").
+ * When there are other previews, prompts the user to choose between
+ * replacing all of them ("Clear & Add") or adding alongside ("Add").
  */
 async function handleEditor(editor: vscode.TextEditor): Promise<void> {
 	const doc = editor.document;
@@ -304,15 +229,16 @@ async function processFile(file: string): Promise<void> {
 		if (choice !== "Select Simulator") {
 			return;
 		}
-		await showDevicePickerAndAddStream(file);
+		await pickDeviceAndShow(file);
 		return;
 	}
 
-	if ([...cards.values()].every((card) => card.failed)) {
-		// No active streams — start fresh.
-		await startStream(file, lastDevice, cards.keys());
+	const { previews } = previewManager;
+	if (previews.every(hasStopped)) {
+		// Nothing runs — start fresh.
+		await show(file, lastDevice, previews);
 	} else {
-		// Other streams are active — ask the user.
+		// There are other previews — ask the user.
 		const fileName = path.basename(file);
 		const choice = await vscode.window.showInformationMessage(
 			`Preview: ${fileName}`,
@@ -323,97 +249,56 @@ async function processFile(file: string): Promise<void> {
 			return;
 		}
 		if (choice === "Clear & Add") {
-			await replaceStreams(file, lastDevice);
+			await show(file, lastDevice, previewManager.previews);
 		} else if (choice === "Add") {
-			await startStream(file, lastDevice);
+			await show(file, lastDevice);
 		}
 		// Cancel → no-op.
 	}
 }
 
-/** Show device picker and add a stream for the given file. */
-async function showDevicePickerAndAddStream(file: string): Promise<void> {
+/** Show device picker and then the file. */
+async function pickDeviceAndShow(file: string): Promise<void> {
 	const device = await pickDevice();
 	if (!device) {
 		return;
 	}
 	lastDevice = device;
 
-	await startStream(file, device);
+	await show(file, device);
 }
 
 /** Handle "Change Device" button from WebView card. */
-async function handleChangeDevice(streamId: string): Promise<void> {
+async function handleChangeDevice(id: string): Promise<void> {
+	const find = (isWanted: (preview: Preview) => boolean) =>
+		previewManager.previews.find(isWanted);
+	const file = find((p) => p.id === id)?.file;
 	const device = await pickDevice();
-	// The card can be gone by the time the user has chosen.
-	const card = cards.get(streamId);
-	if (!device || !card) {
+	// By the time the user has chosen, the card can be gone, or have the ID that axe has given it.
+	const preview = find((p) => p.id === id) ?? find((p) => p.file === file);
+	if (!device || !preview) {
 		return;
 	}
 	lastDevice = device;
-	await startStream(card.file, device, [streamId]);
+	previewManager.change(preview.id, preview.file, device);
 }
 
-/**
- * Show only the file. A preview that runs on the device goes on to it, because the app contains
- * the other files as well. A new stream would start the app again.
- */
-async function replaceStreams(
+/** Show a file in the panel, in place of other previews and of an older one of the file. */
+async function show(
 	file: string,
 	device: DeviceSelection,
+	replaced: Preview[] = [],
 ): Promise<void> {
-	const running = [...cards].find(
-		([, card]) =>
-			card.started &&
-			!card.failed &&
-			card.device.deviceType === device.deviceType &&
-			card.device.runtime === device.runtime,
-	);
-	if (!running) {
-		await startStream(file, device, cards.keys());
-		return;
-	}
-	const [streamId, card] = running;
-	const others = [...cards.keys()].filter((id) => id !== streamId);
-	removeCards(others);
-	card.file = file;
-	webviewPanel.setFile(streamId, path.basename(file));
-	previewManager.switchFile(streamId, file, others);
-}
-
-/** Show a new card for the file, in place of the cards in replaced and of an older one for the file. */
-async function startStream(
-	file: string,
-	device: DeviceSelection,
-	replaced: Iterable<string> = [],
-): Promise<void> {
-	const streamId = crypto.randomUUID();
-	const old = new Set(replaced);
-	for (const [id, card] of cards) {
-		if (card.file === file) {
-			old.add(id);
-		}
-	}
-	removeCards(old);
-
-	webviewPanel.show(() => {
-		// WebView panel closed by user — stop all streams.
-		previewManager.stopPreview();
-		cards.clear();
-	});
-	webviewPanel.addCard(streamId, device.name, path.basename(file));
-	cards.set(streamId, { file, device, started: false, failed: false });
-
+	webviewPanel.show(() => previewManager.stop()); // once the user closes it
+	webviewPanel.showSizes(memory.get(sizesKey, {}));
 	try {
-		const { deviceType, runtime } = device;
-		await previewManager.addStream(
-			streamId,
-			{ file, deviceType, runtime },
-			old,
+		await previewManager.show(
+			file,
+			device,
+			replaced.map(({ id }) => id),
 		);
 	} catch (err) {
-		// Process spawn failed — clean up the ghost card.
-		removeCards([streamId]);
+		// There is no axe to start.
 		if (!(err instanceof UserActionPendingError)) {
 			vscode.window.showErrorMessage(`Failed to start preview: ${err}`);
 		}
@@ -423,7 +308,6 @@ async function startStream(
 export function deactivate(): void {
 	// Resource disposal (previewManager, webviewPanel, statusBar, outputChannel)
 	// is handled by context.subscriptions. Only reset module-level state here.
-	cards.clear();
 	lastDevice = null;
 	askedFile = null;
 	pendingFile = null;

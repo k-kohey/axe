@@ -1,19 +1,24 @@
-// Package web shows previews on a local web page, as the VS Code extension does in the editor.
+// Package web shows previews over HTTP: on a page, to the VS Code extension and to AI agents.
 package web
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
+
+	"golang.org/x/term"
 
 	"github.com/k-kohey/axe/internal/platform"
 	"github.com/k-kohey/axe/internal/preview"
@@ -21,65 +26,121 @@ import (
 	"github.com/k-kohey/axe/internal/procgroup"
 )
 
+// protocolVersion is for programs that start axe. Version 1 were commands and events as JSON Lines on stdin and
+// stdout.
+const protocolVersion = 2
+
+// maxUnused is how long axe stays without anybody who uses the previews. Agents start it in the background and do
+// not always end it.
+const maxUnused = 10 * time.Minute
+
 // Options are the parameters of Run.
 type Options struct {
 	preview.Options
-	SourceFile string // if empty, the user chooses one on the page
-	// PreferredDevice is the UDID of the simulator to use, until the user chooses another kind of device
-	// on the page. If empty, platform.ChooseDevice chooses.
+	SourceFile string // to show at once, if not empty
+	// PreferredDevice is the UDID of the simulator for previews whose client names no device. If empty,
+	// platform.ChooseDevice chooses.
 	PreferredDevice string
-	Port            int // 0 for any free port
+	RequireDevice   bool // fail at once if PreferredDevice cannot be used
+	Port            int  // 0 for any free port
 }
 
-// Run shows previews on a web page until the user stops it.
+// Run shows previews until the user stops it, or nobody uses them anymore.
 func Run(opts Options) error {
 	ctx, stop := procgroup.NotifyContext(context.Background())
 	defer stop()
+	// A program that has started axe may be gone, and with it the other end of stderr. By default, the next line there
+	// would end axe before it has given the simulators back. Unlike with Ignore, other programs that axe starts
+	// do not inherit this.
+	signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
 
-	// Only this Mac can connect, because the server has no authentication.
+	// Only this Mac can connect.
 	var lc net.ListenConfig
 	listener, err := lc.Listen(ctx, "tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(opts.Port)))
 	if err != nil {
-		return fmt.Errorf("opening the port of the page: %w", err)
+		return fmt.Errorf("opening the port: %w", err)
 	}
 	simctl := &platform.RealSimctlRunner{}
-	device, err := platform.ChooseDevice(ctx, simctl, opts.PreferredDevice)
-	if err != nil {
-		_ = listener.Close()
-		return fmt.Errorf("choosing a simulator: %w", err)
-	}
-
-	s := newServer(device, sources{
+	s := newServer(sources{
 		files: func(ctx context.Context) []file { return previewFiles(ctx, opts.PC) },
 		devices: func(context.Context) ([]platform.AvailableDeviceType, error) {
 			all, err := platform.ListAvailable(simctl)
 			return iOSDevices(all), err
 		},
+		choose:     func() (platform.DeviceChoice, error) { return platform.ChooseDevice(ctx, simctl, opts.PreferredDevice) },
+		savedSince: func(ctx context.Context, t time.Time) bool { return preview.SavedSince(ctx, opts.PC, t) },
+		builtAt:    func() time.Time { return preview.BuiltElsewhereAt(opts.PC) },
 	})
-	if opts.SourceFile != "" {
-		if err := s.handle(&pb.Command{Payload: &pb.Command_AddStream{AddStream: &pb.AddStream{File: opts.SourceFile}}}); err != nil {
+	if opts.RequireDevice {
+		if _, err := s.sources.choose(); err != nil {
 			_ = listener.Close()
-			return err
+			return fmt.Errorf("choosing a simulator: %w", err)
 		}
 	}
-	fmt.Fprintf(os.Stderr, "Preview at http://%s/ (Ctrl+C to stop)\n", listener.Addr())
-	return serve(ctx, listener, s, func(ctx context.Context, in io.Reader, out io.Writer) error {
-		return preview.Serve(ctx, opts.Options, in, out)
+	if opts.SourceFile != "" {
+		s.create(&pb.PreviewRequest{File: opts.SourceFile})
+	}
+
+	prefix := ""
+	if opts.Port == 0 {
+		// Other users of this Mac can connect, too, and a preview runs the code of any file as this user. So the address
+		// contains a password, except with a port that the user has chosen to know the address beforehand.
+		prefix = "/" + strings.ToLower(rand.Text())
+	}
+	url := fmt.Sprintf("http://%s%s/", listener.Addr(), prefix)
+	isWatched := term.IsTerminal(int(os.Stderr.Fd())) // the user sees what axe prints there
+	greet(os.Stdout, os.Stderr, url, term.IsTerminal(int(os.Stdout.Fd())), isWatched)
+
+	limit := maxUnused
+	if isWatched {
+		limit = 0
+	}
+	return serve(ctx, listener, s, prefix, limit, func(ctx context.Context, commands <-chan *pb.Command) error {
+		return preview.Serve(ctx, opts.Options, commands, s.handle)
 	})
 }
 
-// serve runs the web server and run, which stands for preview.Serve, until one of them fails or ctx is
-// done.
-func serve(ctx context.Context, listener net.Listener, s *server, run func(ctx context.Context, in io.Reader, out io.Writer) error) error {
+// greet tells the address to the program that has started axe, on stdout, and to a person in a terminal. What does not
+// go to a terminal may be kept as a log, where the password in the address does not belong.
+func greet(stdout, stderr io.Writer, url string, outIsTerminal, errIsTerminal bool) {
+	text := fmt.Sprintf("Previews at %s (Ctrl+C to stop)\n", url)
+	if errIsTerminal {
+		_, _ = fmt.Fprint(stderr, text)
+	}
+	if !outIsTerminal {
+		_, _ = fmt.Fprintf(stdout, `{"hello":%s}`+"\n", toJSON(&pb.Hello{ProtocolVersion: protocolVersion, Url: url}))
+	} else if !errIsTerminal {
+		_, _ = fmt.Fprint(stdout, text)
+	}
+}
+
+// errOver ends serve without an error.
+var errOver = errors.New("nobody uses the previews anymore")
+
+// serve runs the web server and run, which stands for preview.Serve, until one of them fails, ctx is done or
+// nobody has used the server for maxUnused (0 = no limit).
+func serve(ctx context.Context, listener net.Listener, s *server, prefix string, maxUnused time.Duration, run func(context.Context, <-chan *pb.Command) error) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 
-	in, commands := io.Pipe()
-	defer func() { _ = in.Close() }()
+	commands := make(chan *pb.Command)
 	go s.forwardCommands(ctx, commands)
+	if maxUnused > 0 {
+		go func() {
+			for unused := time.Duration(0); unused < maxUnused; unused = s.unusedFor() {
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(maxUnused / 20):
+				}
+			}
+			fmt.Fprintf(os.Stderr, "Nobody has used the previews for %s, so axe ends.\n", maxUnused)
+			cancel(errOver)
+		}()
+	}
 
 	httpServer := &http.Server{
-		Handler:           s.handler(),
+		Handler:           s.handler(prefix, func() { cancel(errOver) }),
 		ReadHeaderTimeout: 5 * time.Second,
 		BaseContext:       func(net.Listener) context.Context { return ctx }, // ends the streams of events
 	}
@@ -91,7 +152,7 @@ func serve(ctx context.Context, listener net.Listener, s *server, run func(ctx c
 		}
 	}()
 
-	err := run(ctx, in, s)
+	err := run(ctx, commands)
 	if cause := context.Cause(ctx); errors.Is(cause, webErr) {
 		return cause
 	}
@@ -100,7 +161,7 @@ func serve(ctx context.Context, listener net.Listener, s *server, run func(ctx c
 
 // previewFiles returns the files that the page offers, by their path in the project.
 func previewFiles(ctx context.Context, pc preview.ProjectConfig) []file {
-	files := []file{} // [] instead of null for the page
+	files := []file{} // [] instead of null for clients
 	for _, path := range preview.FilesWithPreviews(ctx, pc) {
 		name, err := filepath.Rel(pc.ProjectRoot(), path)
 		if err != nil {

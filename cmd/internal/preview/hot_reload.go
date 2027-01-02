@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 
 	"github.com/k-kohey/axe/internal/preview/analysis"
@@ -69,7 +70,7 @@ func (p *livePreview) showCurrentCode(ctx context.Context, postpone func() bool)
 			return
 		}
 		plan = ws.plan(job, ws.target, ws.seen, true)
-		plan.needsRebuild = true
+		plan.needsRebuild = len(ws.unbuilt) > 0
 	}
 	if plan.added > 0 && ws.incrementalCount >= defaultStaleThreshold {
 		plan.missing = fmt.Errorf("the dependencies may be outdated after %d incremental reloads", ws.incrementalCount)
@@ -199,10 +200,17 @@ func (p *livePreview) switchFile(ctx context.Context, newSourceFile string) erro
 	// Compiled before a build is tried, because a failed one can leave behind a module that is
 	// newer than the running app.
 	var dylibPath string
+	var mistaken []string
 	if p.pc.UsesBuildInfo() {
 		// There is no rebuild to fall back to, so show what compiles, even of the missing changes.
 		dylibPath, plan.files, err = job.compileExcludingFailures(ctx, plan.target.files)
-		plan.target.files = plan.files
+		rejected := allMembersOf(plan.target.files)
+		plan.target.files, mistaken = retryMembers(plan.target.files, plan.files, func(path string) map[int]bool {
+			if slices.Contains(plan.rejected, filepath.Clean(path)) {
+				return rejected(path) // it needs a rebuild anyway
+			}
+			return ws.unreplacedMembers(path)
+		}, job.sourceFile)
 	} else {
 		dylibPath, err = p.compilePlan(ctx, job, plan)
 	}
@@ -233,13 +241,25 @@ func (p *livePreview) switchFile(ctx context.Context, newSourceFile string) erro
 	ws.reloaded(plan)
 	ws.seen = code
 	cleanOldDylibs(p.dirs.Thunk, job.counter-1)
-	switch {
-	case plan.missing != nil && p.pc.UsesBuildInfo():
-		slog.Warn("Rebuild error", "err", errNeedsRebuild)
-		ws.acceptUnbuiltCode(plan.rejected, code, p.bs.SwiftFlagsModule)
-		p.sendNeedsRebuild()
-		return nil
-	case buildErr != nil:
+	if p.pc.UsesBuildInfo() {
+		for _, path := range mistaken {
+			ws.shown[path], ws.mustRestart = nil, true
+		}
+		if plan.missing != nil {
+			slog.Warn("Rebuild error", "err", errNeedsRebuild)
+			ws.acceptUnbuiltCode(plan.rejected, code, p.bs.SwiftFlagsModule)
+			ws.loseMembers()
+		}
+		if !ws.upToDate() { // there is a mistake, or an edit was undone
+			p.showCurrentCode(ctx, func() bool { return false })
+			return nil
+		}
+		if plan.missing != nil {
+			p.sendNeedsRebuild()
+			return nil
+		}
+	}
+	if buildErr != nil {
 		reportLastBuildShown(buildErr)
 	}
 	p.sendResult(cmp.Or(buildErr, plan.missing))
@@ -409,14 +429,14 @@ func (p *livePreview) handleSwitchFileCmd(ctx context.Context, newFile string) {
 func (p *livePreview) handleForceRebuildCmd(ctx context.Context) {
 	if p.pc.UsesBuildInfo() {
 		slog.Warn("Rebuild error", "err", build.ErrRebuildUnsupported)
-		if !p.ws.reportedFailure { // the client shows something more important
+		if p.ws.failure == nil { // the client shows something more important
 			p.sendProblem(resultPhase(nil), build.ErrRebuildUnsupported)
 		}
 		return
 	}
 	unedited := p.ws.upToDate()
 	p.rebuildAndRelaunch(ctx)
-	p.ws.failedUnedited = unedited && p.ws.reportedFailure
+	p.ws.failedUnedited = unedited && p.ws.failure != nil
 }
 
 // handleNextPreviewCmd cycles to the next preview index and hot-reloads.

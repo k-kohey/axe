@@ -1,0 +1,299 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "axe preview serve",
+    "version": "2",
+    "description": "Shows previews of SwiftUI views in simulators. Every preview follows edits by itself.\n\nTo see an edit, save it and then GET previews/{id}?wait=120. If current is true in the answer, the simulator shows the code that is on disk, and a screenshot of it is worth taking. If it is false, diagnostic tells what is wrong, or phase what axe is still doing.\n\nThere is nothing here for screenshots and the like, because simctl and other tools can use the simulator: xcrun simctl --set \"<deviceSet>\" io <deviceUdid> screenshot out.png. Quote the device set, whose path contains a space.\n\nAnswers can get new fields in later versions. Requests with unknown fields are refused. Errors are {\"error\": \"...\"}."
+  },
+  "servers": [{ "url": "./" }],
+  "paths": {
+    "/": {
+      "get": {
+        "summary": "Page for people",
+        "description": "Shows a preview, passes clicks and text on to the app, and offers the files and devices.",
+        "parameters": [
+          { "name": "preview", "in": "query", "description": "ID of the preview to show. Without it, the page shows the oldest one.", "schema": { "type": "string" } }
+        ],
+        "responses": { "200": { "description": "The page", "content": { "text/html": {} } } }
+      }
+    },
+    "/bridge.js": {
+      "get": {
+        "summary": "Script of the page",
+        "responses": { "200": { "description": "The script", "content": { "text/javascript": {} } } }
+      }
+    },
+    "/openapi.json": {
+      "get": {
+        "summary": "This description",
+        "responses": { "200": { "description": "The description", "content": { "application/json": {} } } }
+      }
+    },
+    "/files": {
+      "get": {
+        "summary": "Files of the project that have previews",
+        "responses": {
+          "200": { "description": "The files", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Files" } } } }
+        }
+      }
+    },
+    "/devices": {
+      "get": {
+        "summary": "Devices that can show a preview",
+        "responses": {
+          "200": { "description": "The devices", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Devices" } } } },
+          "500": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/events": {
+      "get": {
+        "summary": "Everything that happens, as server-sent events",
+        "description": "The event \"previews\" has the schema Previews. It comes at the start and after every change, always with all previews. The event \"frame\" has the schema Frame and tells what a screen shows.",
+        "parameters": [
+          { "name": "owner", "in": "query", "description": "With true, axe ends with this connection. For a program that has started axe for itself.", "schema": { "type": "boolean" } }
+        ],
+        "responses": { "200": { "description": "The events", "content": { "text/event-stream": {} } } }
+      }
+    },
+    "/previews": {
+      "get": {
+        "summary": "All previews, the oldest first",
+        "responses": {
+          "200": { "description": "The previews", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Previews" } } } }
+        }
+      },
+      "post": {
+        "summary": "Show another preview",
+        "description": "Each one needs a simulator of its own. To show another file, PATCH a preview that is there instead.",
+        "parameters": [{ "$ref": "#/components/parameters/wait" }],
+        "requestBody": { "$ref": "#/components/requestBodies/PreviewRequest" },
+        "responses": {
+          "201": { "$ref": "#/components/responses/Preview" },
+          "400": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/previews/{id}": {
+      "parameters": [{ "$ref": "#/components/parameters/id" }, { "$ref": "#/components/parameters/wait" }],
+      "get": {
+        "summary": "State of a preview",
+        "description": "With wait, a preview that has stopped starts again if a Swift file of the project was saved since its last start.",
+        "responses": {
+          "200": { "$ref": "#/components/responses/Preview" },
+          "400": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" }
+        }
+      },
+      "patch": {
+        "summary": "Show another file, or on another device",
+        "description": "Another file usually takes a moment. Another device needs another simulator.",
+        "requestBody": { "$ref": "#/components/requestBodies/PreviewRequest" },
+        "responses": {
+          "200": { "$ref": "#/components/responses/Preview" },
+          "400": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" }
+        }
+      },
+      "delete": {
+        "summary": "End a preview and give its simulator back",
+        "responses": {
+          "204": { "description": "Done" },
+          "404": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/previews/{id}/next": {
+      "parameters": [{ "$ref": "#/components/parameters/id" }, { "$ref": "#/components/parameters/wait" }],
+      "post": {
+        "summary": "Show the next #Preview of the file, after the last one the first",
+        "responses": {
+          "200": { "$ref": "#/components/responses/Preview" },
+          "400": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" },
+          "409": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/previews/{id}/rebuild": {
+      "parameters": [{ "$ref": "#/components/parameters/id" }, { "$ref": "#/components/parameters/wait" }],
+      "post": {
+        "summary": "Build the app again and start it",
+        "description": "Edits of Swift files do not need this, except conformances that they add to types from outside of the project. Changes of other files do, such as images and texts, and so does an app that has crashed. If another build system builds the app (see --build-info), the preview starts again once it has built the app since the last start. Until then, axe can only try to show the code, and diagnostic tells if that needs a build.",
+        "responses": {
+          "200": { "$ref": "#/components/responses/Preview" },
+          "400": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/previews/{id}/input": {
+      "parameters": [{ "$ref": "#/components/parameters/id" }],
+      "post": {
+        "summary": "Touch the screen or type",
+        "description": "For the page. The inputs of one request reach the app in their order.",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/InputRequest" } } } },
+        "responses": {
+          "204": { "description": "On its way. If it does not reach the app, inputError tells why." },
+          "400": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" },
+          "409": { "$ref": "#/components/responses/Error" },
+          "503": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    }
+  },
+  "components": {
+    "parameters": {
+      "id": { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } },
+      "wait": {
+        "name": "wait",
+        "in": "query",
+        "description": "For how many seconds the answer may take until the simulator shows the current code, or it is clear that it will not. The first build of an app can take minutes. Without it, or with 0, the answer comes at once and does not contain current.",
+        "schema": { "type": "number", "minimum": 0, "maximum": 3600 }
+      }
+    },
+    "requestBodies": {
+      "PreviewRequest": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PreviewRequest" } } } }
+    },
+    "responses": {
+      "Preview": { "description": "The preview", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Preview" } } } },
+      "Error": { "description": "What is wrong", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+    },
+    "schemas": {
+      "PreviewRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "What to show. For a new preview, file is required. Without a device, axe chooses the one that the user prefers. A preview that is there keeps what is left out.",
+        "properties": {
+          "file": { "type": "string", "description": "Path of a Swift file with a #Preview. A relative one starts at the folder in which axe was started." },
+          "deviceType": { "type": "string", "description": "Identifier of a device from GET devices. Only together with runtime." },
+          "runtime": { "type": "string", "description": "Identifier of a runtime of that device." }
+        }
+      },
+      "Preview": {
+        "type": "object",
+        "required": ["id", "file", "deviceType", "runtime", "deviceName", "deviceUdid", "deviceSet", "phase", "message", "diagnostic", "inputError", "previewCount"],
+        "properties": {
+          "id": { "type": "string" },
+          "file": { "type": "string" },
+          "deviceType": { "type": "string" },
+          "runtime": { "type": "string" },
+          "deviceName": { "type": "string", "description": "For people" },
+          "deviceUdid": { "type": "string", "description": "UDID of the simulator, for simctl and other tools. Empty while the app does not run in one." },
+          "deviceSet": { "type": "string", "description": "Path of the device set with the simulator, for the option --set of simctl. Other axe commands find the simulator by its UDID alone." },
+          "phase": {
+            "type": "string",
+            "description": "What axe is doing, usually in this order. Nothing is in progress in running (also if the preview has a problem, see diagnostic), in build_failed (the code does not compile, and the simulator still shows the last version that did), and in stopped (there is no simulator anymore). Later versions can have others.",
+            "enum": ["preparing", "booting", "reusing_build", "building", "compiling_thunk", "installing", "running", "build_failed", "stopped"]
+          },
+          "message": { "type": "string", "description": "Why the preview has stopped" },
+          "diagnostic": { "type": "string", "description": "What is wrong, often the output of the compiler" },
+          "inputError": { "type": "string", "description": "Why touches and text do not reach the app" },
+          "previewCount": { "type": "integer", "description": "Number of #Preview blocks in the file" },
+          "current": {
+            "type": "boolean",
+            "description": "Only in answers to requests with wait: whether the simulator shows the preview with the Swift code that was on disk when axe looked last, right before the answer. Not noticed are changes that need a rebuild request, see there. If another build system builds the app (see --build-info), axe takes the code from the start of the preview for that of the app."
+          }
+        }
+      },
+      "Previews": {
+        "type": "object",
+        "required": ["previews"],
+        "properties": { "previews": { "type": "array", "items": { "$ref": "#/components/schemas/Preview" } } }
+      },
+      "Frame": {
+        "type": "object",
+        "required": ["id", "jpeg"],
+        "properties": {
+          "id": { "type": "string", "description": "ID of the preview" },
+          "jpeg": { "type": "string", "contentEncoding": "base64", "contentMediaType": "image/jpeg" }
+        }
+      },
+      "InputRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["inputs"],
+        "properties": { "inputs": { "type": "array", "items": { "$ref": "#/components/schemas/Input" } } }
+      },
+      "Input": {
+        "type": "object",
+        "additionalProperties": false,
+        "minProperties": 1,
+        "maxProperties": 1,
+        "properties": {
+          "touchDown": { "$ref": "#/components/schemas/TouchEvent" },
+          "touchMove": { "$ref": "#/components/schemas/TouchEvent" },
+          "touchUp": { "$ref": "#/components/schemas/TouchEvent" },
+          "text": { "$ref": "#/components/schemas/TextEvent" }
+        }
+      },
+      "TouchEvent": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "x": { "type": "number", "description": "From 0 at the left edge of the screen to 1" },
+          "y": { "type": "number", "description": "From 0 at the top edge to 1" }
+        }
+      },
+      "TextEvent": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "value": { "type": "string", "description": "Text for the text field that has the focus. \"\\n\" is the key Return, \"\\b\" the key Delete." }
+        }
+      },
+      "Files": {
+        "type": "object",
+        "required": ["files"],
+        "properties": {
+          "files": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["path", "name"],
+              "properties": { "path": { "type": "string" }, "name": { "type": "string", "description": "Path in the project" } }
+            }
+          }
+        }
+      },
+      "Devices": {
+        "type": "object",
+        "required": ["devices", "default"],
+        "properties": {
+          "devices": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["identifier", "name", "runtimes"],
+              "properties": {
+                "identifier": { "type": "string", "description": "A deviceType" },
+                "name": { "type": "string" },
+                "runtimes": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": ["identifier", "name"],
+                    "properties": { "identifier": { "type": "string", "description": "A runtime" }, "name": { "type": "string" } }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "type": "object",
+            "description": "What a preview gets whose request names no device",
+            "required": ["deviceType", "runtime"],
+            "properties": { "deviceType": { "type": "string" }, "runtime": { "type": "string" } }
+          }
+        }
+      },
+      "Error": {
+        "type": "object",
+        "required": ["error"],
+        "properties": { "error": { "type": "string" } }
+      }
+    }
+  }
+}

@@ -6,14 +6,13 @@ import (
 	"time"
 
 	"github.com/k-kohey/axe/internal/preview/build"
-	"github.com/k-kohey/axe/internal/preview/protocol"
 	"github.com/k-kohey/axe/internal/preview/watch"
 )
 
 // newTestStream creates a stream with initialized channels for testing the event loop.
 func newTestStream(id string) *stream {
 	return &stream{
-		streamClient:  streamClient{streamID: id, ew: protocol.NewEventWriter(&syncBuffer{})},
+		streamClient:  streamClient{streamID: id},
 		switchFileCh:  make(chan string, 1),
 		nextPreviewCh: make(chan struct{}),
 		inputs:        newInputQueue(),

@@ -22,15 +22,15 @@ const (
 // and for other dependencies (full rebuild).
 //
 // It belongs to one event loop, which calls HandleFileChange for each change and receives from
-// TrackedCh and DepCh. Both are the channels of timers, so a signal that the loop has not received
-// yet disappears when a later change or Reset makes it obsolete.
+// TrackedCh and DepCh, and then calls Received. Both are the channels of timers, so a signal that the loop
+// has not received yet disappears when a later change or Reset makes it obsolete.
 type Debouncer struct {
-	TrackedCh <-chan time.Time
-	DepCh     <-chan time.Time // call ClearDepTimer after receiving from it
+	TrackedCh, DepCh <-chan time.Time
 
 	tracked, dep *time.Timer
-	depPending   bool // until the loop has received the signal, which may be later than the timer
-	settled      bool // the last signal came late enough for a rebuild
+	// At most one signal is pending, until the loop has received it, which may be later than the timer.
+	trackedPending, depPending bool
+	settled                    bool // the last signal came late enough for a rebuild
 }
 
 // NewDebouncer creates a Debouncer without any pending signal.
@@ -47,7 +47,7 @@ func NewDebouncer() *Debouncer {
 func (d *Debouncer) HandleFileChange(cleanPath string, trackedSet map[string]bool) {
 	if !trackedSet[cleanPath] {
 		d.tracked.Stop()
-		d.depPending = true
+		d.trackedPending, d.depPending = false, true
 		d.settled = true
 		d.dep.Reset(DepDebounceDelay)
 		return
@@ -55,6 +55,7 @@ func (d *Debouncer) HandleFileChange(cleanPath string, trackedSet map[string]boo
 	// A pending rebuild will include this change too.
 	if !d.depPending {
 		d.settled = false
+		d.trackedPending = true
 		d.tracked.Reset(TrackedDebounceDelay)
 	}
 }
@@ -67,20 +68,23 @@ func (d *Debouncer) PostponeRebuild() bool {
 		return false
 	}
 	d.settled = true
+	d.trackedPending = true
 	d.tracked.Reset(TrackedRebuildDelay - TrackedDebounceDelay)
 	return true
 }
 
-// ClearDepTimer lets tracked changes use the fast path again, after the signal of DepCh
-// has been received.
-func (d *Debouncer) ClearDepTimer() { d.depPending = false }
+// Received records that the loop has received a signal. Tracked changes use the fast path again.
+func (d *Debouncer) Received() { d.trackedPending, d.depPending = false, false }
+
+// Pending reports whether the loop has yet to react to a change.
+func (d *Debouncer) Pending() bool { return d.trackedPending || d.depPending }
 
 // Reset drops all pending signals. Use this on file switch
 // to prevent changes of the old file from updating the new one.
 func (d *Debouncer) Reset() {
 	d.tracked.Stop()
 	d.dep.Stop()
-	d.depPending = false
+	d.Received()
 }
 
 // Stop releases the timers. Call this when the event loop exits.
