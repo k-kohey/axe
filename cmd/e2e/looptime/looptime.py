@@ -10,8 +10,8 @@ result also says where the time goes.
 
 Each --axe names a folder with axe, axe-parser and axe-index-reader, all of them from a version after 0.0.18, whose
 serve did not speak HTTP yet (--steps without serve and screen-... works with older ones). Simulators and caches go to
-$HOME/Library like those of axe always do, so set HOME to a separate (short) path. Needs Xcode and
-idb_companion. Writes looptime.json, the logs of axe and the traces to --out.
+$HOME/Library like those of axe always do, so set HOME to a separate (short) path. Needs Xcode.
+Writes looptime.json, the logs of axe and the traces to --out.
 """
 
 import argparse
@@ -35,7 +35,7 @@ import urllib.request
 
 HERE = pathlib.Path(__file__).resolve().parent
 SAMPLE = HERE.parent / "testdata" / "HogeApp"
-TRACED = ["xcodebuild", "xcrun", "codesign", "cp", "git", "idb_companion"]
+TRACED = ["xcodebuild", "xcrun", "codesign", "cp", "git"]
 COLORS = [(1, 1, 0), (0, 0, 1), (1, 0, 1), (0, 1, 1), (0, 1, 0), (1, 0, 0)]
 
 LAUNCHED = " for changes (Enter to cycle previews"

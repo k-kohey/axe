@@ -9,8 +9,10 @@ the daemon can move to a separate module later.
 - `proto/simulator/v1` is the external contract.
 - `pkg/simulatorapi/v1` contains generated protobuf and gRPC types intended for
   external Go clients.
-- `internal/simruntime` owns simulator lifecycle, idb companion processes,
-  video frames, and HID input.
+- `internal/simruntime` owns simulator lifecycle, installing and launching apps,
+  video frames, and input.
+- `internal/simdevice` boots a simulator and talks to it through a small helper program in
+  Objective-C, which axe compiles on first use.
 - `internal/simulatorserver` adapts the runtime to gRPC and HTTP.
 - `simulator-server` is the daemon binary.
 

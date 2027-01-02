@@ -44,8 +44,11 @@ jobs:
           key: swift-analysis-${{ hashFiles('cmd/internal/preview/analysis/swift-analysis/Package.resolved') }}
           restore-keys: swift-analysis-
 
-      - name: Install idb_companion
-        run: if ! command -v idb_companion >/dev/null; then brew install facebook/fb/idb-companion; fi
+      # The private frameworks that axe uses change with these.
+      - name: Show the versions of Xcode and CoreSimulator
+        run: |
+          xcodebuild -version
+          defaults read /Library/Developer/PrivateFrameworks/CoreSimulator.framework/Resources/Info CFBundleVersion
 
       - name: Run E2E tests
         id: first-attempt

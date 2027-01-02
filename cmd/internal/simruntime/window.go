@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 
+	"github.com/k-kohey/axe/internal/platform"
 	"github.com/k-kohey/axe/internal/procgroup"
 )
 
@@ -18,11 +18,11 @@ var errNoSimulatorApp = errors.New("this Xcode has no Simulator app to show the 
 
 // showWindow shows a booted device of the given set in the Simulator app, until ctx is done.
 func showWindow(ctx context.Context, udid, deviceSetPath string) error {
-	out, err := procgroup.Command(ctx, "xcode-select", "-p").Output()
+	developerDir, err := platform.DeveloperDir(ctx)
 	if err != nil {
-		return fmt.Errorf("locating Xcode: %w", err)
+		return err
 	}
-	app := simulatorApp(strings.TrimSpace(string(out)))
+	app := simulatorApp(developerDir)
 	if app == "" {
 		return errNoSimulatorApp
 	}

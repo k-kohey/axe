@@ -330,7 +330,7 @@ func (sm *StreamManager) cleanupStreamResources(s *stream) {
 }
 
 // StopAll stops all active streams. It also waits for those that have ended by themselves, and may still
-// have to end the app and idb_companion. No stream may start anymore.
+// have to end the app and the simulator helper. No stream may start anymore.
 func (sm *StreamManager) StopAll() {
 	sm.mu.Lock()
 	for _, s := range sm.streams {

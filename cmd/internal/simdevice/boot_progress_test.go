@@ -1,4 +1,4 @@
-package idb
+package simdevice
 
 import (
 	"bytes"
@@ -19,18 +19,17 @@ func TestBootProgress_Phases(t *testing.T) {
 		name, written, phase string
 		progress             bool
 	}{
-		{"other output", "Booting ABCD-1234 with verification\n", "starting", false},
-		{"first status", "[ABCD-1234] Boot Status Changed: Booting | Elapsed 1.000000\n", "Booting", true},
-		{"incomplete line", "[ABCD-1234] Boot Status Changed: WaitingOnDataMigration | Elapsed 2.000000 | Migration Ph", "Booting", false},
-		{"rest of the line", "ase 'Running plugin com.apple.locationd.migrator (CoreLocationMigrator.migrator)' | Migration Elapsed 0.2\n",
-			"WaitingOnDataMigration Running plugin com.apple.locationd.migrator (CoreLocationMigrator.migrator)", true},
-		{"only the time goes on", "[ABCD-1234] Boot Status Changed: WaitingOnDataMigration | Elapsed 3.000000 | Migration Phase 'Running plugin com.apple.locationd.migrator (CoreLocationMigrator.migrator)' | Migration Elapsed 1.2\n",
-			"WaitingOnDataMigration Running plugin com.apple.locationd.migrator (CoreLocationMigrator.migrator)", false},
-		{"no change", "[ABCD-1234] Boot Status has not changed from 'WaitingOnBackboard | Elapsed 234.000000' for 3.647663 seconds\n",
-			"WaitingOnDataMigration Running plugin com.apple.locationd.migrator (CoreLocationMigrator.migrator)", false},
-		{"two lines at once", "[ABCD-1234] Boot Status Changed: WaitingOnBackboard | Elapsed 4.000000\n[ABCD-1234] Boot Status Changed: WaitingOnSystemApp | Elapsed 5.000000\n",
-			"WaitingOnSystemApp", true},
-		{"back to an earlier phase", "[ABCD-1234] Boot Status Changed: WaitingOnBackboard | Elapsed 6.000000\n", "WaitingOnBackboard", false},
+		{"other output", "Monitoring boot status for Hoge (ABCD-1234).\n", "starting", false},
+		{"first status", "[2027-01-02 01:14:33 +0000] Status=1, isTerminal=NO, Elapsed=00:04.\n\tWaiting on BackBoard\n\n", "Waiting on BackBoard", true},
+		{"incomplete line", "[2027-01-02 01:14:35 +0000] Status=2, isTerminal=NO, Elapsed=00:06.\n\tWaiting on Data Mig", "Waiting on BackBoard", false},
+		{"rest of the line", "ration\n", "Waiting on Data Migration", true},
+		{"without a reason", "\t\tReason:(null)\n\t\tMigration Elapsed:00:01 seconds\n", "Waiting on Data Migration", false},
+		{"with a reason", "\tWaiting on Data Migration\n\t\tReason:Running plugin com.apple.locationd.migrator (CoreLocationMigrator.migrator)\n\t\tMigration Elapsed:00:02 seconds\n",
+			"Waiting on Data Migration: Running plugin com.apple.locationd.migrator (CoreLocationMigrator.migrator)", true},
+		{"only the time goes on", "[2027-01-02 01:14:36 +0000] Status=2, isTerminal=NO, Elapsed=00:07.\n\tWaiting on Data Migration\n\t\tReason:Running plugin com.apple.locationd.migrator (CoreLocationMigrator.migrator)\n\t\tMigration Elapsed:00:03 seconds\n",
+			"Waiting on Data Migration: Running plugin com.apple.locationd.migrator (CoreLocationMigrator.migrator)", false},
+		{"two phases at once", "\tWaiting on System App\n\n\tWaiting on Hoge\n", "Waiting on Hoge", true},
+		{"back to an earlier phase", "\tWaiting on System App\n", "Waiting on System App", false},
 	}
 	for _, tt := range tests {
 		p.since = long
@@ -66,10 +65,10 @@ func TestBootProgress_Watch(t *testing.T) {
 				p := newBootProgress()
 				ctx, stop := context.WithCancelCause(t.Context())
 				defer stop(nil)
-				go p.watch(ctx, "ABCD-1234", defaultBootLimits, stop)
+				go p.watch(ctx, "ABCD-1234", defaultBootLimits, func(context.Context) bool { return false }, stop)
 				minute := 0
 				for ; minute < minutes && ctx.Err() == nil; minute++ {
-					if _, err := fmt.Fprintf(p, "[ABCD-1234] Boot Status Changed: %s | Elapsed %d.0\n", tt.phase(minute), minute*60); err != nil {
+					if _, err := fmt.Fprintf(p, "[2027-01-02 01:14:33 +0000] Status=2, isTerminal=NO, Elapsed=%d:00.\n\tWaiting on %s\n", minute, tt.phase(minute)); err != nil {
 						t.Fatal(err)
 					}
 					time.Sleep(time.Minute)

@@ -160,8 +160,6 @@ func (f *fakeSimctl) Delete(_ context.Context, udid, setPath string) error {
 	return nil
 }
 
-func (f *fakeSimctl) Boot(context.Context, string) error { return nil }
-
 func (f *fakeSimctl) ListAllDevices(context.Context, bool) ([]byte, error) {
 	if f.fail["ListAllDevices"] {
 		return nil, errSimctl

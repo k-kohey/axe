@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/k-kohey/axe/internal/platform"
 	"github.com/k-kohey/axe/internal/preview/report"
 	"github.com/spf13/cobra"
 )
@@ -68,7 +67,7 @@ var previewReportCmd = &cobra.Command{
 			return fmt.Errorf("--output is required")
 		}
 
-		if err := platform.CheckIDBCompanion(); err != nil {
+		if err := prepareSimulators(); err != nil {
 			return err
 		}
 		data, err := loadPreviewData()

@@ -8,6 +8,7 @@ import (
 	"os"
 
 	"github.com/k-kohey/axe/internal/procgroup"
+	"github.com/k-kohey/axe/internal/simdevice"
 	"github.com/k-kohey/axe/internal/simruntime"
 	"github.com/k-kohey/axe/internal/simulatorserver"
 )
@@ -32,6 +33,10 @@ func main() {
 	ctx, stop := procgroup.NotifyContext(context.Background())
 	defer stop()
 
+	if err := simdevice.Prepare(ctx); err != nil {
+		slog.Error("cannot use simulators", "err", err)
+		os.Exit(1)
+	}
 	opts := []simruntime.Option{}
 	if *deviceSetPath != "" {
 		opts = append(opts, simruntime.WithDeviceSetPath(*deviceSetPath))

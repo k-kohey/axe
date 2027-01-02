@@ -18,17 +18,19 @@ import (
 )
 
 // inputSource turns yellow when a tap on its upper half has given the field the focus, and green when the
-// user then types 日本.
+// user then types 日本. A drag over the upper half adds blue.
 const inputSource = `import SwiftUI
 
 struct HogeView: View {
     @State private var text = ""
+    @State private var isDragged = false
     @FocusState private var isFocused: Bool
 
     var body: some View {
         VStack(spacing: 0) {
-            Color(red: text == "日本" ? 0 : 1, green: isFocused ? 1 : 0, blue: 0)
+            Color(red: text == "日本" ? 0 : 1, green: isFocused ? 1 : 0, blue: isDragged ? 1 : 0)
                 .onTapGesture { isFocused = true }
+                .gesture(DragGesture(minimumDistance: 50).onEnded { isDragged = $0.translation.height > 100 })
             TextField("", text: $text)
                 .focused($isFocused)
                 .frame(maxHeight: .infinity)
@@ -46,7 +48,7 @@ struct HogeView: View {
 
 // TestServeShowsThePreview does over HTTP what an AI agent and the page do.
 func TestServeShowsThePreview(t *testing.T) {
-	env := newEnvironment(t, launchTimeout+4*stepTimeout+2*screenTimeout+stopTimeout)
+	env := newEnvironment(t, launchTimeout+4*stepTimeout+4*screenTimeout+stopTimeout)
 	s := startServe(t, env)
 
 	file, err := json.Marshal(map[string]string{"file": env.path(hogeView)})
@@ -76,6 +78,10 @@ func TestServeShowsThePreview(t *testing.T) {
 	s.waitForFrame(t, "tap", yellow)
 	s.send(t, `{"text":{"value":"日本"}}`)
 	s.waitForFrame(t, "text", green)
+	s.send(t, `{"text":{"value":"\b\b"}}`)
+	s.waitForFrame(t, "delete", yellow)
+	s.send(t, `{"touchDown":{"x":0.5,"y":0.1}}`, `{"touchMove":{"x":0.5,"y":0.2}}`, `{"touchMove":{"x":0.5,"y":0.3}}`, `{"touchUp":{"x":0.5,"y":0.4}}`)
+	s.waitForFrame(t, "drag", color{1, 1, 1})
 }
 
 // serve is a running `axe preview serve`.

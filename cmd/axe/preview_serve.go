@@ -33,9 +33,7 @@ var previewServeCmd = &cobra.Command{
 	which makes the address predictable, there is none: then any program of any user on this Mac can use the
 	server, and run Swift code as you. Websites cannot do so in either case.
 
-	axe ends after 10 minutes without a client, unless it runs in a terminal.
-
-	Requires idb_companion (install via: brew install facebook/fb/idb-companion).`,
+	axe ends after 10 minutes without a client, unless it runs in a terminal.`,
 	Args: cobra.MaximumNArgs(1),
 	RunE: func(_ *cobra.Command, args []string) error {
 		var source string

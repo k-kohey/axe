@@ -129,6 +129,7 @@ func invoke(t *testing.T, args ...string) invocation {
 		calls++
 		got.rules, got.values, got.reuse = rules != nil, values != nil, reuse != nil
 	}
+	backend.prepareSimulators = nothingToPrepare
 	backend.run = func(o preview.RunOptions) error {
 		note(o.NetworkRules, o.StoredValues, o.Reuse)
 		o.NetworkRules, o.StoredValues, o.Reuse, o.OnScreenshot = nil, nil, nil, nil
@@ -255,6 +256,7 @@ func TestPreviewDataReachesTheBackend(t *testing.T) {
 func TestPreviewCommandsReject(t *testing.T) {
 	replaceBackend(t)
 	called := errors.New("the command has started")
+	backend.prepareSimulators = nothingToPrepare
 	backend.run = func(preview.RunOptions) error { return called }
 	backend.report = func(report.ReportOptions) error { return called }
 	backend.build = func(preview.ProjectConfig) error { return called }
@@ -285,10 +287,11 @@ func TestPreviewCommandsReject(t *testing.T) {
 				reject(t, file.wantErr, args...)
 			})
 		}
-		t.Run(name+" without idb_companion", func(t *testing.T) {
+		t.Run(name+" without Xcode", func(t *testing.T) {
 			project(t)
-			t.Setenv("PATH", "")
-			reject(t, "brew install facebook/fb/idb-companion", args...)
+			backend.prepareSimulators = func(context.Context) error { return errors.New("no compiler") }
+			defer func() { backend.prepareSimulators = nothingToPrepare }()
+			reject(t, "no compiler", args...)
 		})
 	}
 	for name, args := range map[string][]string{
@@ -339,6 +342,7 @@ func TestPreviewCommandsReject(t *testing.T) {
 func TestOneshotPrintsTheScreenshot(t *testing.T) {
 	project(t)
 	replaceBackend(t)
+	backend.prepareSimulators = nothingToPrepare
 	backend.run = func(o preview.RunOptions) error { return o.OnScreenshot(context.Background(), []byte("png")) }
 	if out, err := axe(t, "preview", "HogeView.swift"); err != nil || out != "png" {
 		t.Errorf("output = %q, %v, want only the image", out, err)

@@ -19,9 +19,6 @@ type SimctlRunner interface {
 	Create(ctx context.Context, name, deviceType, runtime, setPath string) (string, error)
 	Shutdown(ctx context.Context, udid, setPath string) error
 	Delete(ctx context.Context, udid, setPath string) error
-	// Boot boots a simulator in the default (standard) device set.
-	// Returns nil if the device is already booted.
-	Boot(ctx context.Context, udid string) error
 
 	// ListAllDevices returns raw JSON for all simulator devices (no --set filter).
 	// If onlyAvailable is true, only available devices are listed.
@@ -94,16 +91,6 @@ func (r *RealSimctlRunner) Shutdown(ctx context.Context, udid, setPath string) e
 func (r *RealSimctlRunner) Delete(ctx context.Context, udid, setPath string) error {
 	if _, err := RunSimctl(ctx, nil, "--set", setPath, "delete", udid); err != nil {
 		return fmt.Errorf("simctl delete: %w", err)
-	}
-	return nil
-}
-
-func (r *RealSimctlRunner) Boot(ctx context.Context, udid string) error {
-	_, err := RunSimctl(ctx, nil, "boot", udid)
-	// "Unable to boot device in current state: Booted" means it is
-	// already running — treat as success.
-	if err != nil && !strings.Contains(err.Error(), "current state: Booted") {
-		return fmt.Errorf("simctl boot: %w", err)
 	}
 	return nil
 }

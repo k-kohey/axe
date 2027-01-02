@@ -9,7 +9,7 @@ import (
 )
 
 // inputQueueSize is how many input events may wait for the simulator. The first touch of
-// a session takes over a second, because idb_companion connects to the simulator for it.
+// a session can take over a second, because the input connects to the simulator for it.
 const inputQueueSize = 64
 
 var errInputLost = errors.New("some of it was lost, because the simulator does not keep up")

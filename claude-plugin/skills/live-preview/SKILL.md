@@ -90,7 +90,7 @@ Other tools work with the simulator, too: `axe view --app <name> --simulator <de
 ## Notes
 
 - If the View shows a spinner or an error because it loads data, start the server with `--network-rules <file.json>`. If it needs a login or other stored state, use `--stored-values <file.json>`. The skill `preview` explains the second one, the axe README both.
-- If the server ends at once, read its error output. Common causes: `.axerc` or `--scheme` is missing, or `axe` or `idb_companion` is not installed.
+- If the server ends at once, read its error output. Common causes: `.axerc` or `--scheme` is missing, or `axe` is not installed.
 
 ## Prerequisites
 

@@ -134,7 +134,7 @@ func (m *RuntimeManager) CreateSession(ctx context.Context, req CreateSessionReq
 		return nil, err
 	}
 	sessionCtx, cancel := context.WithCancel(context.Background())
-	s := newSession(sessionCtx, id, req.DeviceType, req.Runtime, cancel)
+	s := newSession(id, req.DeviceType, req.Runtime, cancel)
 
 	m.mu.Lock()
 	m.sessions[id] = s
@@ -206,11 +206,11 @@ func (m *RuntimeManager) acquireDevice(ctx context.Context, s *Session, req Crea
 	return nil
 }
 
-// startDevice boots the simulator, unless it runs already, and connects idb to it.
+// startDevice boots the simulator, unless it runs already, and connects to it.
 func (m *RuntimeManager) startDevice(ctx context.Context, s *Session) error {
 	if s.reusesDevice() {
 		reusedCtx, cancel := context.WithTimeout(ctx, reusedTimeout)
-		err := m.connectIDB(reusedCtx, s)
+		err := m.connect(reusedCtx, s)
 		if err == nil {
 			err = m.checkResponds(reusedCtx, s.deviceUDID)
 		}
@@ -229,12 +229,14 @@ func (m *RuntimeManager) startDevice(ctx context.Context, s *Session) error {
 	if err := m.boot(ctx, s.deviceUDID); err != nil {
 		return fmt.Errorf("booting simulator: %w", err)
 	}
-	return m.connectIDB(ctx, s)
+	return m.connect(ctx, s)
 }
 
 // restartDevice replaces a simulator that another session left running by a fresh one.
 func (m *RuntimeManager) restartDevice(ctx context.Context, s *Session) error {
-	s.disconnectIDB()
+	if err := s.disconnect(); err != nil {
+		slog.Debug("the simulator was not released properly", "udid", s.deviceUDID, "err", err)
+	}
 	s.setReusedDevice(false)
 	if err := m.shutdownDevice(ctx, s.deviceUDID); err != nil {
 		return err
@@ -250,15 +252,13 @@ func (m *RuntimeManager) shutdownDevice(ctx context.Context, udid string) error 
 
 func (m *RuntimeManager) boot(ctx context.Context, udid string) error {
 	if m.deviceSetPath == "" {
-		ctx, cancel := withLimit(ctx, stepTimeout)
-		defer cancel()
-		// A device of Xcode's own set may run already.
-		return reasonOf(ctx, m.simctl.Boot(ctx, udid))
+		// The simulator is not axe's own, so nothing but the user may shut it down for another try.
+		return m.tools.boot(ctx, udid, "")
 	}
 	return m.bootWithRetry(ctx, udid)
 }
 
-// checkResponds notices a simulator that hangs. idb connects to it all the same, but the
+// checkResponds notices a simulator that hangs. axe can connect to it all the same, but the
 // processes that launch and end apps do not answer. So this asks them to end an app that
 // does not exist, which a working simulator refuses at once.
 func (m *RuntimeManager) checkResponds(ctx context.Context, udid string) error {
@@ -268,22 +268,14 @@ func (m *RuntimeManager) checkResponds(ctx context.Context, udid string) error {
 	return nil
 }
 
-func (m *RuntimeManager) connectIDB(ctx context.Context, s *Session) error {
-	s.publish(Event{SessionID: s.id, Time: time.Now(), Status: &StatusEvent{Phase: "starting_idb"}})
-	companion, client, err := m.tools.connect(ctx, s.deviceUDID, m.deviceSetPath)
+func (m *RuntimeManager) connect(ctx context.Context, s *Session) error {
+	s.publish(Event{SessionID: s.id, Time: time.Now(), Status: &StatusEvent{Phase: "connecting"}})
+	device, err := m.tools.connect(ctx, s.deviceUDID, m.deviceSetPath)
 	if err != nil {
 		return err
 	}
-	sizeCtx, cancel := withLimit(ctx, stepTimeout)
-	defer cancel()
-	w, h, err := client.ScreenSize(sizeCtx)
-	if err != nil {
-		_ = client.Close()
-		_ = companion.Stop()
-		return fmt.Errorf("asking idb_companion for the screen size: %w", reasonOf(sizeCtx, err))
-	}
-	s.connectIDB(companion, client, w, h)
-	go m.watchCompanion(s, companion)
+	s.connect(device)
+	go m.watchDevice(s, device)
 	return nil
 }
 
@@ -405,6 +397,8 @@ func (m *RuntimeManager) SendInput(ctx context.Context, id string, input InputEv
 	if err != nil {
 		return err
 	}
+	ctx, cancel := withLimit(ctx, stepTimeout)
+	defer cancel()
 	return s.sendInput(ctx, input)
 }
 
@@ -413,15 +407,15 @@ func (m *RuntimeManager) Screenshot(ctx context.Context, id string) ([]byte, err
 	if err != nil {
 		return nil, err
 	}
-	client := s.idbClient()
-	if client == nil {
+	device := s.connectedDevice()
+	if device == nil {
 		return nil, fmt.Errorf("session is not ready for screenshot")
 	}
 	ctx, cancel := withLimit(ctx, stepTimeout)
 	defer cancel()
-	png, err := client.Screenshot(ctx)
+	png, err := device.Screenshot(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("asking idb_companion for a screenshot: %w", reasonOf(ctx, err))
+		return nil, fmt.Errorf("taking a screenshot: %w", reasonOf(ctx, err))
 	}
 	return png, nil
 }
@@ -439,55 +433,16 @@ func (m *RuntimeManager) WatchVideo(ctx context.Context, id string, fps int) (<-
 	if err != nil {
 		return nil, err
 	}
-	if fps <= 0 {
-		fps = 30
-	}
-	client := s.idbClient()
-	if client == nil {
+	device := s.connectedDevice()
+	if device == nil {
 		return nil, fmt.Errorf("session is not ready for video")
 	}
-	rawCh, err := client.VideoStream(ctx, fps)
-	if err != nil {
-		return nil, err
+	if fps <= 0 || fps > maxFPS {
+		fps = maxFPS
 	}
-	out := make(chan VideoFrame, 2)
-	go func() {
-		defer close(out)
-		var encoder frameEncoder
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case data, ok := <-rawCh:
-				if !ok {
-					return
-				}
-			drain:
-				for {
-					select {
-					case newer, ok := <-rawCh:
-						if !ok {
-							return
-						}
-						data = newer
-					default:
-						break drain
-					}
-				}
-				jpeg, err := encoder.encode(data, s.screenWidth, s.screenHeight)
-				if err != nil {
-					slog.Debug("skipping invalid frame", "session", id, "err", err)
-					continue
-				}
-				select {
-				case out <- VideoFrame{SessionID: id, JPEG: jpeg, Width: encoder.width, Height: encoder.height, Time: time.Now()}:
-				case <-ctx.Done():
-					return
-				}
-			}
-		}
-	}()
-	return out, nil
+	frames := make(chan VideoFrame)
+	go watchVideo(ctx, device, id, fps, frames)
+	return frames, nil
 }
 
 func (m *RuntimeManager) Shutdown(ctx context.Context) {
@@ -526,7 +481,10 @@ func (m *RuntimeManager) cleanupSession(ctx context.Context, s *Session) {
 			works = !errors.Is(err, context.DeadlineExceeded)
 		}
 	}
-	s.disconnectIDB()
+	if err := s.disconnect(); err != nil {
+		slog.Debug("the simulator is not left to the next session", "session", s.id, "err", err)
+		works = false
+	}
 	if info.DeviceUDID == "" {
 		return
 	}
@@ -541,15 +499,15 @@ func (m *RuntimeManager) cleanupSessionWithTimeout(parent context.Context, s *Se
 	m.cleanupSession(ctx, s)
 }
 
-// watchCompanion reports that idb_companion ended, which it also does when the simulator
-// goes away, unless the session is done with it.
-func (m *RuntimeManager) watchCompanion(s *Session, companion companion) {
-	<-companion.Done()
-	if !s.isConnectedTo(companion) {
+// watchDevice reports that the connection ended, which it also does when the simulator goes away,
+// unless the session is done with it.
+func (m *RuntimeManager) watchDevice(s *Session, device device) {
+	<-device.Done()
+	if s.connectedDevice() != device {
 		return
 	}
-	message := "idb_companion ended, probably together with the simulator"
-	if err := companion.Err(); err != nil {
+	message := "the connection to the simulator has ended"
+	if err := device.Err(); err != nil {
 		message = err.Error()
 	}
 	s.publish(Event{SessionID: s.id, Time: time.Now(), Error: &ErrorEvent{Message: message}})

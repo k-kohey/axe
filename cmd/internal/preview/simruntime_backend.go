@@ -5,12 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
-	"github.com/k-kohey/axe/internal/idb"
 	"github.com/k-kohey/axe/internal/preview/analysis"
 	"github.com/k-kohey/axe/internal/preview/build"
 	"github.com/k-kohey/axe/internal/preview/codegen"
 	pb "github.com/k-kohey/axe/internal/preview/previewproto"
+	"github.com/k-kohey/axe/internal/simdevice"
 	"github.com/k-kohey/axe/internal/simruntime"
 	"golang.org/x/sync/errgroup"
 )
@@ -58,7 +59,7 @@ func (h *simRuntimeInputHandler) HandleInput(ctx context.Context, input *pb.Inpu
 	}
 	// A view without a text field can react to keys.
 	err := h.manager.SendInput(ctx, h.sessionID, inputToRuntimeEvent(input))
-	if isText && errors.Is(err, idb.ErrNoKey) {
+	if isText && errors.Is(err, simdevice.ErrNoKey) {
 		return codegen.ErrNoFocus
 	}
 	return err
@@ -246,7 +247,12 @@ func relaySimRuntimeVideo(ctx context.Context, manager simruntime.Manager, sessi
 			return
 		case frame, ok := <-frames:
 			if !ok {
-				reportSimRuntimeRelayError(ctx, errCh, fmt.Errorf("runtime video stream ended unexpectedly"))
+				// Mostly the simulator is gone. The event that says why arrives at about the same time.
+				select {
+				case <-ctx.Done():
+				case <-time.After(time.Second):
+					reportSimRuntimeRelayError(ctx, errCh, fmt.Errorf("runtime video stream ended unexpectedly"))
+				}
 				return
 			}
 			client.send(&pb.Event{Payload: &pb.Event_Jpeg{Jpeg: frame.JPEG}})
