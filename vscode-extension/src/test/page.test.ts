@@ -69,14 +69,15 @@ class Page {
 		return this.isVisible(".preview-image") && !this.progress;
 	}
 
-	mouse(type: string, x: number, y: number): void {
+	mouse(type: string, x: number, y: number, timeStamp = 0): void {
 		const image = this.find(".preview-image");
 		image.getBoundingClientRect = () =>
 			({ left: 10, top: 20, width: 100, height: 200 }) as DOMRect;
 		const { MouseEvent } = this.window;
-		image.dispatchEvent(
-			new MouseEvent(type, { clientX: x, clientY: y, cancelable: true }),
-		);
+		const init = { clientX: x, clientY: y, cancelable: true };
+		const event = new MouseEvent(type, init);
+		Object.defineProperty(event, "timeStamp", { value: timeStamp });
+		image.dispatchEvent(event);
 	}
 
 	touch(): void {
@@ -361,7 +362,7 @@ suite("simulator.html", () => {
 		assert.ok(!page.isVisible(".input-error"), "is about another screen");
 	});
 
-	test("the extension understands what the page sends", async () => {
+	test("the extension understands what the page sends", () => {
 		const { page, sent } = openCard();
 		const streamId = "a";
 		for (const name of ["remove", "device", "rebuild", "next"]) {
@@ -369,15 +370,15 @@ suite("simulator.html", () => {
 		}
 		page.mouse("mousemove", 10, 20); // no button pressed
 		page.mouse("mousedown", 60, 70);
-		page.mouse("mousemove", 35, 120);
-		page.mouse("mousemove", 36, 121); // same frame
-		await waitFor("the move", () => sent.length === 6);
-		page.mouse("mouseup", 110, 20);
-		page.mouse("mouseleave", 500, 20); // already up
-		page.mouse("mousedown", 10, 20);
-		page.mouse("mousemove", 35, 120); // the finger is up before the page sends this
-		page.mouse("mouseleave", 500, -5);
-		await new Promise((done) => page.window.requestAnimationFrame(done));
+		// Nothing here waits for an animation frame, of which a hidden page has too few.
+		page.mouse("mousemove", 35, 120, 100);
+		page.mouse("mousemove", 36, 121, 108); // too soon after the last one
+		page.mouse("mousemove", 60, 120, 116);
+		page.mouse("mouseup", 110, 20, 117);
+		page.mouse("mouseleave", 500, 20, 118); // already up
+		page.mouse("mousedown", 10, 20, 119);
+		page.mouse("mousemove", 35, 120, 120); // the first one of this touch
+		page.mouse("mouseleave", 500, -5, 121);
 		page.press("a");
 
 		assert.deepStrictEqual(sent.map(parseMessage), [
@@ -387,8 +388,10 @@ suite("simulator.html", () => {
 			{ type: "nextPreview", streamId },
 			{ type: "touchDown", streamId, x: 0.5, y: 0.25 },
 			{ type: "touchMove", streamId, x: 0.25, y: 0.5 },
+			{ type: "touchMove", streamId, x: 0.5, y: 0.5 },
 			{ type: "touchUp", streamId, x: 1, y: 0 },
 			{ type: "touchDown", streamId, x: 0, y: 0 },
+			{ type: "touchMove", streamId, x: 0.25, y: 0.5 },
 			{ type: "touchUp", streamId, x: 1, y: 0 },
 			{ type: "text", streamId, value: "a" },
 		]);

@@ -240,6 +240,8 @@
 
     // Track per-card drag state.
     const dragStates = {};
+    // More moves than a screen with 60 Hz shows are only load for the simulator.
+    const minMoveInterval = 10; // ms, less than a frame, whose length varies a little
 
     /** Find a card element by streamId, optionally narrowing to a child selector. */
     function queryCard(streamId, childSelector) {
@@ -409,20 +411,18 @@
         e.preventDefault();
         typingStreamId = streamId;
         focusTyping();
-        dragStates[streamId] = { moveScheduled: false };
+        dragStates[streamId] = { movedAt: -Infinity };
         const { x, y } = normalizedCoords(e, img);
         vscode.postMessage({ type: 'touchDown', streamId, x, y });
       });
       img.addEventListener('mousemove', (e) => {
         const state = dragStates[streamId];
-        if (!state || state.moveScheduled) return;
-        state.moveScheduled = true;
+        if (!state || e.timeStamp - state.movedAt < minMoveInterval) return;
+        state.movedAt = e.timeStamp;
         const { x, y } = normalizedCoords(e, img);
-        requestAnimationFrame(() => {
-          if (dragStates[streamId] !== state) return; // the finger is up again
-          vscode.postMessage({ type: 'touchMove', streamId, x, y });
-          state.moveScheduled = false;
-        });
+        // At once, not in the next animation frame: a hidden page, which an agent can still use, has
+        // about one per second, so the finger would be up before it moves.
+        vscode.postMessage({ type: 'touchMove', streamId, x, y });
       });
       img.addEventListener('mouseup', (e) => {
         if (!dragStates[streamId]) return;
