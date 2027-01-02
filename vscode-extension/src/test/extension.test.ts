@@ -320,7 +320,8 @@ suite("extension", () => {
 			const id = await preview("Hoge");
 			panel().send({ type: "changeDevice", id });
 			await pickSimulator("iPad", "iOS 26");
-			await waitFor("the device", () => card("Hoge")?.deviceName === "iPad");
+			await waitFor("the request", () => server.requests.length > 0);
+			assert.strictEqual(card("Hoge")?.deviceName, "iPad");
 			assert.deepStrictEqual(server.requests, [
 				{
 					method: "PATCH",
@@ -381,7 +382,8 @@ suite("extension", () => {
 			const id = await preview("Hoge");
 			host.runCommand("axe.showPreview");
 			await pickSimulator("iPad");
-			await waitFor("the device", () => card("Hoge")?.deviceName === "iPad");
+			await waitFor("the request", () => server.requests.length > 0);
+			assert.strictEqual(card("Hoge")?.deviceName, "iPad");
 			assert.deepStrictEqual(server.take(), [`PATCH previews/${id}`]);
 			await shown("Hoge");
 		});
