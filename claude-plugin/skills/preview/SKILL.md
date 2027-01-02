@@ -1,6 +1,6 @@
 ---
 name: preview
-description: Capture a SwiftUI preview screenshot using axe CLI. Use when the user wants to see the current appearance of a SwiftUI View, check layout, or verify changes visually.
+description: Capture a SwiftUI preview screenshot using axe CLI. Use when the user wants to see the current appearance of a SwiftUI View, check layout, get a UI review, match a View to a design image, or verify changes visually.
 argument-hint: <file.swift> [--preview <title|index>] [--expr <swift expression>] [--reuse-build] [--wait <duration>]
 allowed-tools: Bash(axe *), Bash(cat *), Read
 ---
@@ -22,7 +22,7 @@ axe preview <path/to/File.swift> > <output.png>
 ```
 
    - If the file contains multiple `#Preview` blocks, select one with `--preview <title|index>`.
-   - If the file has no `#Preview`, or you need other arguments than its `#Preview` uses, pass a Swift expression with `--expr` instead of editing the file:
+   - If the file has no `#Preview`, or you need other arguments than its `#Preview` uses, pass a Swift expression with `--expr` instead of adding a `#Preview` just for the capture. Use realistic sample values, or the texts and values of the design image if there is one:
 
 ```bash
 axe preview <path/to/File.swift> --expr 'HogeView(title: "a", isOn: .constant(true))' > <output.png>

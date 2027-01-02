@@ -59,7 +59,7 @@ Add the action to a macOS job of a `pull_request` workflow:
 CLI-first design enables AI agents to operate SwiftUI Previews directly.
 
 Since every operation is available through the CLI, AI agents such as Claude Code can use axe without a GUI. The simulator runs headlessly.
-A Claude Code plugin is provided with skills for capturing previews, working on a view with a live preview, reviewing UI, and inspecting view hierarchies — all driven autonomously by the agent. Files with multiple `#Preview` blocks are fully supported.
+A Claude Code plugin is provided with skills for capturing previews, working on a view with a live preview, and inspecting view hierarchies — all driven autonomously by the agent. Files with multiple `#Preview` blocks are fully supported.
 
 Install the Claude Code plugin:
 ```bash
