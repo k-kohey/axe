@@ -1,0 +1,72 @@
+name: Merge Dependabot PRs
+
+# GitHub's own auto-merge needs required checks. Those do not work here: the workflows have path
+# filters, and a required check that never starts blocks a pull request forever. So this runs after
+# each workflow and merges when nothing is left that is pending or failed.
+#
+# This runs with a write token. It must never check out or run code of the pull request.
+on:
+  workflow_run:
+    # Every workflow that runs for pull requests. If one is missing here and finishes last, the
+    # pull request stays open.
+    workflows:
+      - Check
+      - Check Vulnerabilities
+      - Test E2E
+      - Test Go CLI
+      - Test Swift CLI
+      - Test VSCode Extension
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  merge:
+    # The actor is not Dependabot if someone else pushed to its branch.
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.actor.login == 'dependabot[bot]' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    # Two workflows can finish at the same time.
+    concurrency: dependabot-merge-${{ github.event.workflow_run.head_branch }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write # to start the E2E tests
+      checks: read
+      contents: write
+      pull-requests: write
+      statuses: read
+    steps:
+      - name: Merge if all checks passed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          TESTED_COMMIT: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          pr=$(gh pr view "$BRANCH" --json number,state,author,baseRefName,headRefOid,statusCheckRollup,files)
+
+          # A check run has a conclusion, which is empty until it ends. A commit status has a state.
+          verdict=$(jq -r --arg commit "$TESTED_COMMIT" '
+            if .state != "OPEN" or .baseRefName != "main" then "not an open pull request to main"
+            elif .author.login != "app/dependabot" then "not by Dependabot"
+            elif .headRefOid != $commit then "has newer commits"
+            elif (.statusCheckRollup | length) == 0 then "has no checks"
+            elif all(.statusCheckRollup[]; (.conclusion // .state) | IN("SUCCESS", "SKIPPED", "NEUTRAL")) then "merge"
+            else "has checks that are pending or failed"
+            end' <<< "$pr")
+          number=$(jq -r .number <<< "$pr")
+          if [ "$verdict" != merge ]; then
+            echo "Pull request $number is not merged: $verdict"
+            exit 0
+          fi
+
+          gh pr merge "$number" --merge --match-head-commit "$TESTED_COMMIT"
+
+          # A merge with this token starts no workflows on main. The E2E tests are the only ones that
+          # did not run for the pull request.
+          if jq -e 'any(.files[]; .path | startswith("cmd/"))' <<< "$pr" > /dev/null; then
+            gh workflow run test-e2e.yml --ref main
+          fi

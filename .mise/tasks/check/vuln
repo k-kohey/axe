@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+#MISE description="Look for known vulnerabilities in the Go code, its dependencies and the standard library"
+#MISE depends=["proto"]
+
+set -euo pipefail
+cd cmd && govulncheck ./...

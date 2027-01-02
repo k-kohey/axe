@@ -11,6 +11,7 @@ protoc = "33.4"
 "go:google.golang.org/protobuf/cmd/protoc-gen-go" = "v1.36.11"
 "go:google.golang.org/grpc/cmd/protoc-gen-go-grpc" = "v1.6.1"
 "go:golang.org/x/tools/cmd/deadcode" = "v0.54.0"
+"go:golang.org/x/vuln/cmd/govulncheck" = "v1.11.0"
 golangci-lint = "2.10"
 
 [env]
