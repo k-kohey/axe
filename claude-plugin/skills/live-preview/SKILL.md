@@ -1,6 +1,6 @@
 ---
 name: live-preview
-description: Show a live SwiftUI preview in the browser panel with axe preview serve, which follows every edit, and operate the app in it. Use when the user wants to watch a View while you work on it, when you edit a View several times and check each edit, or when a View has to be tapped, scrolled or typed into.
+description: Show a live SwiftUI preview next to the chat and keep it up to date with every edit, using axe preview serve. Useful in tools with a browser panel, such as Claude, Codex and Visual Studio Code, where the user sees the result while talking with you about a View. Use when building, changing or fixing a SwiftUI View or screen together with the user, when they want to see or watch the result, when you edit a View several times and check each edit, or when a View has to be tapped, scrolled or typed into.
 argument-hint: <file.swift>
 allowed-tools: Bash(axe *), Bash(curl -sS "http://127.0.0.1:*/*), Bash(xcrun simctl --set * io * screenshot *), Read, Glob, Grep
 ---
@@ -8,6 +8,8 @@ allowed-tools: Bash(axe *), Bash(curl -sS "http://127.0.0.1:*/*), Bash(xcrun sim
 # Live SwiftUI Preview
 
 `axe preview serve` keeps a preview running on a simulator, shows it on a local web page and updates it after every edit. The first build takes as long as a build in Xcode, later edits mostly a few seconds.
+
+This is useful in tools that can show a web page next to the chat, such as Claude, Codex and Visual Studio Code: the user sees each change as you make it, can try it out, and can tell you what to change next. It also works without a browser, to check your own edits.
 
 For a single picture of a View, use `axe preview` instead (see the skill `preview`).
 
