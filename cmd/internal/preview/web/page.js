@@ -354,20 +354,22 @@ function showChoice(menu) {
 
 /** Shows the title of the chosen preview, and which one of how many it is. */
 function showPreviewChoice() {
-	const { text = "" } = previewMenu.selectedOptions[0] ?? {};
-	const count = previewMenu.options.length;
+	const { selectedIndex: index, options } = previewMenu;
+	const position = index + 1;
+	const count = options.length;
+	// The number that the menu adds would only repeat the position.
+	const text = index < 0 ? "" : shown.previewTitles[index] || "Untitled";
 	const button = previewMenu.parentElement;
 	button.querySelector(".choice").textContent = text;
-	button.querySelector(".detail").textContent =
-		`${previewMenu.selectedIndex + 1}/${count}`;
-	previewMenu.title = `Preview to show: ${text}, ${previewMenu.selectedIndex + 1} of ${count}`;
+	button.querySelector(".detail").textContent = `${position}/${count}`;
+	previewMenu.title = `Preview to show: ${text}, ${position} of ${count}`;
 }
 
 /** Lists the previews of the file, and shows which one is chosen. */
 function showPreviewsOfFile() {
 	const titles = shown?.previewTitles ?? [];
 	previewMenu.parentElement.hidden = titles.length <= 1;
-	const labels = titles.map((title, i) => title || `Preview ${i + 1}`);
+	const labels = titles.map((title, i) => title || `Untitled ${i + 1}`);
 	const listed = [...previewMenu.options].map((option) => option.text);
 	// Replacing them would close an open menu.
 	if (JSON.stringify(labels) !== JSON.stringify(listed)) {

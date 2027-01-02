@@ -538,7 +538,9 @@ suite("the page", () => {
 		assert.ok(page.isVisible("#preview"));
 		assert.strictEqual(page.chosen(/Preview/), "Light 1/3");
 		show({ previewCount: 3, previewTitles, previewIndex: 1 });
-		assert.strictEqual(page.chosen(/Preview/), "Preview 2 2/3");
+		assert.strictEqual(page.chosen(/Preview/), "Untitled 2/3");
+		const listed = [...page.menu(/Preview/).options].map((o) => o.text);
+		assert.deepStrictEqual(listed, ["Light", "Untitled 2", "Light"]);
 		show({ previewCount: 3, previewTitles, previewIndex: 2 });
 		assert.strictEqual(page.chosen(/Preview/), "Light 3/3");
 		assert.match(page.find("#preview").title, /Light, 3 of 3/);
@@ -844,15 +846,15 @@ suite("the page and axe", () => {
 		const { page, list, commands, settle } = await openWith(several);
 		const menu = page.menu(/Preview/);
 		const options = [...menu.options];
-		page.choose(/Preview/, "Preview 3");
+		page.choose(/Preview/, "Untitled 3");
 		list({ ...several, phase: "compiling_thunk" }); // about something else
-		assert.strictEqual(page.chosen(/Preview/), "Preview 3 3/3");
+		assert.strictEqual(page.chosen(/Preview/), "Untitled 3/3");
 		await settle();
 		assert.deepStrictEqual(commands, [
 			["PATCH previews/1", { file: hoge.file, previewIndex: 2 }],
 		]);
 		list({ ...several, previewIndex: 2 });
-		assert.strictEqual(page.chosen(/Preview/), "Preview 3 3/3");
+		assert.strictEqual(page.chosen(/Preview/), "Untitled 3/3");
 		// Others would close the menu while it is open.
 		assert.deepStrictEqual([...menu.options], options);
 	});
