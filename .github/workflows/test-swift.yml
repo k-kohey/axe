@@ -18,7 +18,12 @@ concurrency:
 
 jobs:
   test:
-    runs-on: macos-latest
+    # The same as in test-go.yml.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, xcode-27]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -26,8 +31,9 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: cmd/internal/preview/analysis/swift-analysis/.build
-          key: swift-analysis-${{ hashFiles('cmd/internal/preview/analysis/swift-analysis/Package.resolved') }}
-          restore-keys: swift-analysis-
+          # Not below swift-analysis-, or test-e2e.yml would restore what another Swift has built.
+          key: swift-test-${{ matrix.os }}-${{ hashFiles('cmd/internal/preview/analysis/swift-analysis/Package.resolved') }}
+          restore-keys: swift-test-${{ matrix.os }}-
 
       - name: Run Swift tests
         run: swift test --package-path cmd/internal/preview/analysis/swift-analysis
