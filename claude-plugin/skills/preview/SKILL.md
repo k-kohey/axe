@@ -76,7 +76,7 @@ To change values while `axe preview watch` shows the View, run `axe preview defa
   - The file does not contain a `#Preview` block (use `--expr`)
   - The `--expr` expression does not compile: the compiler error names `--expr:<line>`
   - Missing `.axerc` or `--scheme` not specified
-  - `axe` or `idb_companion` not installed
+  - `axe` or Xcode not installed
 - The screenshot reflects the current state of the source code on disk. If the user has unsaved edits, remind them to save first.
 - Clean up generated screenshots after they are no longer needed.
 

@@ -6,7 +6,6 @@ go = "1.26.12"
 # Node and pnpm are for the VS Code extension
 nodejs = "24.24.0"
 pnpm = "10.34.10"
-# idb_companion is required for preview (install via: brew install facebook/fb/idb-companion)
 # Protocol Buffers compiler and Go plugins
 protoc = "33.4"
 "go:google.golang.org/protobuf/cmd/protoc-gen-go" = "v1.36.11"

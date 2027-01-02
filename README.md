@@ -101,7 +101,6 @@ Processing images is generally slower than processing text. The `axe view` comma
 
 - macOS 15 or later (Apple Silicon)
 - Xcode (command-line tools), in a [supported version](#supported-versions)
-- [`idb_companion`](https://github.com/facebook/idb) — for headless simulator management
 
 On first use, axe compiles a small helper program, which shows the screen of the simulator and passes touches and keys on to it. It stays in `~/Library/Caches/axe`.
 
@@ -122,12 +121,6 @@ The iOS row is about the simulator that runs the preview. Your app can have a lo
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/k-kohey/axe/main/install.sh | sh
-```
-
-The installer also installs `idb_companion` via Homebrew if not present. To install it manually:
-
-```bash
-brew install facebook/fb/idb-companion
 ```
 
 Or download a binary from the [Releases](https://github.com/k-kohey/axe/releases) page.
@@ -494,8 +487,7 @@ installs the CLI of that release. A full commit SHA also works if you need an im
 reference, but the CLI is then built from source, which takes longer.
 
 The runner must select a [supported Xcode version](#supported-versions). A self-hosted runner
-also needs `python3`, the [GitHub CLI](https://cli.github.com) and `idb_companion` or
-[Homebrew](https://brew.sh) to install it. Building the CLI from source needs Go and Homebrew.
+also needs `python3` and the [GitHub CLI](https://cli.github.com). Building the CLI from source needs Go.
 
 With `v0.0.16`, a workflow had one job to capture and another one to post. There is no `mode` input
 and no `captured` output anymore: replace both jobs by the one below.
@@ -718,7 +710,6 @@ Point axe at the file with `--build-info <file>` or `BUILD_INFO=<file>` in `.axe
 
 - **`#Preview(traits:)` traits are ignored**: The preview itself is shown, but `.landscapeLeft`, `.sizeThatFitsLayout` etc. have no effect. `.modifier(...)` is not applied either; axe prints a warning, because the content may depend on it.
 - **`PreviewProvider`, widget previews and `#Preview(arguments:)` are not supported**.
-- **Touches and typed text do not reach the preview with Xcode 27 and `idb_companion` 1.1.8**: Run `brew upgrade idb-companion`.
 
 ### Platform
 
@@ -732,7 +723,7 @@ Contributions are welcome! Bug reports, feature requests, and pull requests are 
 mise install   # Set up dependencies
 mise run test  # Run tests
 mise run check # Lint
-mise run test:e2e # Test hot reload in a real simulator (needs Xcode and idb_companion)
+mise run test:e2e # Test hot reload in a real simulator (needs Xcode)
 ```
 
 Running `mise install` sets up the full development environment.

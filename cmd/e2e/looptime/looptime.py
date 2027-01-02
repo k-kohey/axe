@@ -9,8 +9,8 @@ result also says where the time goes.
   looptime.py --axe before=/path/to/old/bin --axe after=/path/to/new/bin --rounds 5
 
 Each --axe names a folder with axe, axe-parser and axe-index-reader. Simulators and caches go to
-$HOME/Library like those of axe always do, so set HOME to a separate (short) path. Needs Xcode and
-idb_companion. Writes looptime.json, the logs of axe and the traces to --out.
+$HOME/Library like those of axe always do, so set HOME to a separate (short) path. Needs Xcode.
+Writes looptime.json, the logs of axe and the traces to --out.
 """
 
 import argparse
@@ -33,7 +33,7 @@ import time
 
 HERE = pathlib.Path(__file__).resolve().parent
 SAMPLE = HERE.parent / "testdata" / "HogeApp"
-TRACED = ["xcodebuild", "xcrun", "codesign", "cp", "git", "idb_companion"]
+TRACED = ["xcodebuild", "xcrun", "codesign", "cp", "git"]
 COLORS = [(1, 1, 0), (0, 0, 1), (1, 0, 1), (0, 1, 1), (0, 1, 0), (1, 0, 0)]
 
 LAUNCHED = " for changes (Enter to cycle previews"

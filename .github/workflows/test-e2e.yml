@@ -44,9 +44,6 @@ jobs:
           key: swift-analysis-${{ hashFiles('cmd/internal/preview/analysis/swift-analysis/Package.resolved') }}
           restore-keys: swift-analysis-
 
-      - name: Install idb_companion
-        run: if ! command -v idb_companion >/dev/null; then brew install facebook/fb/idb-companion; fi
-
       - name: Run E2E tests
         id: first-attempt
         continue-on-error: true

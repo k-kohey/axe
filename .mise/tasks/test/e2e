@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Run E2E tests with a real simulator (needs Xcode and idb_companion)"
+#MISE description="Run E2E tests with a real simulator (needs Xcode)"
 
 set -euo pipefail
 

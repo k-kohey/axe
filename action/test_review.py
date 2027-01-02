@@ -392,11 +392,10 @@ class SetupTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name).resolve() / "my runner"
         action, tools, log = root / "action", root / "tools", root / "log"
-        (action / ".mise").mkdir(parents=True)
+        action.mkdir(parents=True)
         shutil.copy(Path(review.__file__).parent.parent / "install.sh", action)
-        (action / ".mise" / "generate-idb.sh").write_text('echo generate-idb >> "$LOG"')
         tools.mkdir()
-        for tool in ("curl", "go", "brew", "idb_companion", "protoc"):
+        for tool in ("curl", "go", "brew"):
             # Writes the file after -o, as curl and "go build" do.
             (tools / tool).write_text(f"""#!/bin/sh
 echo "{tool} $*" >> "$LOG"
@@ -423,4 +422,4 @@ while [ $# -gt 0 ]; do [ "$1" = -o ] && echo {tool} > "$2"; shift; done
                 source, log = self.run_setup(version)
                 self.assertEqual(source, "go")
                 self.assertNotIn("curl", log)
-                self.assertLess(log.index("generate-idb"), log.index("go build"))
+                self.assertNotIn("brew", log)

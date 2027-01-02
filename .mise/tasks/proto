@@ -1,14 +1,8 @@
 #!/usr/bin/env bash
-#MISE description="Generate Go/TS code from proto files (idb + preview + analysis)"
+#MISE description="Generate Go/TS code from proto files (preview + analysis)"
 #MISE depends=["vscode-deps"]
-# NOTE: sources/outputs caching is intentionally omitted.
-# idb.proto is fetched from a remote URL (not tracked in git),
-# so mise cannot detect changes correctly.
-# On CI, the generated files do not exist and caching would skip generation.
 
 set -euo pipefail
-
-bash .mise/generate-idb.sh
 
 # --- preview proto -> Go ---
 protoc \
