@@ -1,7 +1,7 @@
 ---
 name: preview
-description: Capture a SwiftUI preview screenshot using axe CLI. Use when the user wants to see the current appearance of a SwiftUI View, check layout, get a UI review, match a View to a design image, or verify changes visually.
-argument-hint: <file.swift> [--preview <title|index>] [--expr <swift expression>] [--reuse-build] [--wait <duration>]
+description: Capture screenshots of SwiftUI previews using axe CLI, of one View, of several files, or of all previews that a change affects, also as a Markdown or HTML report. Use when the user wants to see the current appearance of a SwiftUI View, check layout, get a UI review, match a View to a design image, verify changes visually, or show them in a pull request.
+argument-hint: '[<file.swift>...] [--preview <title|index>] [--expr <swift expression>] [--reuse-build] [--wait <duration>]'
 allowed-tools: Bash(axe *), Bash(cat *), Read
 ---
 
@@ -36,12 +36,21 @@ axe preview <path/to/File.swift> --expr '@Previewable @State var isOn = true; Ho
 `axe preview` keeps the simulator running for the next capture. It captures as soon as the screen stops changing, after 3 seconds at the latest. `axe preview report` waits a fixed time (`--wait`, default 10s) before each capture. Use it in these cases:
 
 - The View needs longer than 3 seconds, for example because it loads data.
-- You need all `#Preview` blocks of one or more files. `--output` must be a directory then, and each screenshot is saved as `<basename>--preview-<index>.png`.
+- You need all `#Preview` blocks of one or more files. Each file has to contain one, or the command fails. `--output` must be a directory then, and each screenshot is saved as `<basename>--preview-<index>.png`.
 
 ```bash
 axe preview report <path/to/File.swift> --fresh=false --output <output.png>
 axe preview report <path/to/File.swift> --fresh=false --output <directory>/
 ```
+
+- You want the previews that a change affects. Instead of files, `--affected-by` takes a Git revision: `HEAD` for the uncommitted changes, or for example `origin/main` for a branch. If nothing is written, the change affects no preview of the app. Untracked files, and previews in local packages, widgets and other targets are left out, so name those files instead.
+- You want a report to share. `--format md` writes `axe_swiftui_preview_report.md` with the screenshots in `axe_swiftui_preview_report_assets/`, and `--format html` a page to browse them.
+
+```bash
+axe preview report --affected-by HEAD --format md --output <directory>/
+```
+
+`-j <n>` captures on several simulators at the same time.
 
 ## Options
 
