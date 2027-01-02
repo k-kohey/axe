@@ -29,6 +29,10 @@
         "title": "axe: Show Preview"
       },
       {
+        "command": "axe.showPreviewInNewTab",
+        "title": "axe: Show Preview in New Tab"
+      },
+      {
         "command": "axe.nextPreview",
         "title": "axe: Next Preview"
       },

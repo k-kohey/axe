@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <title>axe Preview</title>
+  <meta name="viewport" content="width=device-width">
+  <link rel="stylesheet" href="page.css">
+  <script src="page.js" defer blocking="render"></script>
+</head>
+<body>
+  <header class="bar">
+    <div class="menus">
+      <h1>Preview a SwiftUI view</h1>
+      <p>Choose a file with a #Preview.<br>It updates whenever you save.</p>
+      <!-- Each menu is one of the system, over what looks like a button of the page. -->
+      <span class="menu">
+        <span class="choice" aria-hidden="true"></span><span class="detail" aria-hidden="true"></span>
+        <svg viewBox="0 0 16 16"><use href="#arrows"/></svg>
+        <select id="file"></select>
+      </span>
+      <span class="menu">
+        <span class="choice" aria-hidden="true"></span><span class="detail" aria-hidden="true"></span>
+        <svg viewBox="0 0 16 16"><use href="#arrows"/></svg>
+        <select id="device"></select>
+      </span>
+    </div>
+    <div class="actions">
+      <!-- Shown if the file has several previews. -->
+      <button class="btn-next" title="Next preview" aria-label="Next preview" hidden><svg viewBox="0 0 16 16"><path d="m6 3.5 4.5 4.5L6 12.5"/></svg></button>
+      <button class="btn-rebuild" title="Rebuild" aria-label="Rebuild"><svg viewBox="0 0 16 16"><path d="M13.2 8.6A5.2 5.2 0 1 1 11.9 4.5M12.4 1.8v3.1H9.3"/></svg></button>
+    </div>
+  </header>
+
+  <main class="stage">
+    <div class="device">
+      <div class="frame" title="Drag to resize, double-click to fit"></div>
+      <img class="preview-image" alt="Preview" hidden>
+      <div class="progress" role="status">
+        <svg class="spinner" viewBox="0 0 16 16"><path d="M8 1.5v3"/><path d="M8 1.5v3" transform="rotate(45 8 8)" opacity=".2"/><path d="M8 1.5v3" transform="rotate(90 8 8)" opacity=".25"/><path d="M8 1.5v3" transform="rotate(135 8 8)" opacity=".35"/><path d="M8 1.5v3" transform="rotate(180 8 8)" opacity=".45"/><path d="M8 1.5v3" transform="rotate(225 8 8)" opacity=".55"/><path d="M8 1.5v3" transform="rotate(270 8 8)" opacity=".7"/><path d="M8 1.5v3" transform="rotate(315 8 8)" opacity=".85"/></svg>
+        <span class="progress-text"></span>
+      </div>
+    </div>
+  </main>
+
+  <section class="problem" role="alert" hidden>
+    <svg viewBox="0 0 16 16"><use href="#warning"/></svg>
+    <div><h2 class="problem-title"></h2><p class="problem-text"></p></div>
+    <button class="btn-rebuild">Rebuild</button>
+    <pre class="diagnostic" tabindex="0" hidden></pre>
+  </section>
+  <div class="notice" id="input-error" role="status" hidden>
+    <svg viewBox="0 0 16 16"><use href="#warning"/></svg>
+    <span></span>
+  </div>
+  <div class="notice" id="axe" role="status" hidden>
+    <svg viewBox="0 0 16 16"><use href="#warning"/></svg>
+    <span></span>
+  </div>
+
+  <textarea id="typing" tabindex="-1" aria-label="Text for the app" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
+
+  <svg hidden>
+    <symbol id="warning" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.5"/><path d="M8 4.75v3.75M8 11.2v.05"/></symbol>
+    <symbol id="arrows" viewBox="0 0 16 16"><path d="m5.25 6 2.75-2.75L10.75 6M5.25 10 8 12.75 10.75 10"/></symbol>
+  </svg>
+</body>
+</html>

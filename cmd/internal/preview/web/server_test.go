@@ -218,11 +218,11 @@ func TestChange(t *testing.T) {
 			next := f.expectStream(hogeFile, iPad, "")
 			f.expect(id, &pb.Preview{File: hogeFile, DeviceType: iPad, Runtime: iOS, DeviceName: "iPad mini", Phase: "preparing"})
 			f.draw(stream, "late")
-			if updates, _, _ := f.since(0); len(updates) != 1 {
+			if updates, _, _ := f.since(0, allFrames); len(updates) != 1 {
 				t.Errorf("updates = %s, want no frame of the old device", updates)
 			}
 			f.draw(next, "new")
-			if updates, _, _ := f.since(0); len(updates) != 2 {
+			if updates, _, _ := f.since(0, allFrames); len(updates) != 2 {
 				t.Errorf("updates = %s, want a frame of the new device", updates)
 			}
 		},
@@ -758,11 +758,13 @@ func TestWait(t *testing.T) {
 	}
 }
 
+func allFrames(string) bool { return true }
+
 // A client that is slow gets the last frame of each preview, not all of them.
 func TestSince(t *testing.T) {
 	t.Parallel()
 	inBubble(t, func(t *testing.T, f *serveFake) {
-		updates, version, changed := f.since(0)
+		updates, version, changed := f.since(0, allFrames)
 		if len(updates) != 1 || string(updates[0].data) != `{"previews":[]}` {
 			t.Errorf("updates = %s, want an empty list", updates)
 		}
@@ -778,7 +780,7 @@ func TestSince(t *testing.T) {
 			t.Error("the change was not noticed")
 		}
 		names := func(version int) (names []string, next int) {
-			updates, next, _ := f.since(version)
+			updates, next, _ := f.since(version, allFrames)
 			for _, u := range updates {
 				names = append(names, u.name+" "+string(bytes.TrimPrefix(u.data, []byte(`{"previews"`))))
 			}

@@ -1,6 +1,6 @@
 # SwiftUI Preview with axe — VS Code Extension
 
-A VS Code / Cursor extension that runs `axe preview` when you open a Swift file containing `#Preview`. Supports multiple simultaneous previews with interactive simulator control.
+A VS Code / Cursor extension that shows the previews of the Swift files that you open. A tab beside the editor contains the page of [`axe preview serve`](https://github.com/k-kohey/axe#axe-preview-serve), which the extension starts and ends for you.
 
 ![demo](https://raw.githubusercontent.com/k-kohey/axe/main/docs/demo.gif)
 
@@ -19,12 +19,12 @@ Download the `.vsix` from the [Releases](https://github.com/k-kohey/axe/releases
 
 ## Features
 
-- **Auto-start**: Opening a Swift file with `#Preview` starts the preview automatically. On first launch you are prompted to select a simulator; subsequent files reuse the last selection.
-- **Multi-stream**: Preview multiple files simultaneously — when another preview is already running, choose "Add" to keep it or "Clear & Add" to go on to the new file. The latter keeps the simulator and the app, so it needs no build if the app already contains the file
+- **Follows you**: Open a Swift file with a `#Preview` and choose "Start Preview". From then on, the tab goes on to each file with a `#Preview` that you open. It keeps the simulator and the app, so it needs no build if the app already contains the file. Files outside of the folders of your workspace only start with a command
+- **Several previews**: `axe: Show Preview in New Tab` opens another tab, for example to see two files side by side, or one file on two devices. The files that you open then go to the tab that you used last, unless a tab shows them already
 - **Interactive simulator**: Clicks and drags on the preview are touches, and what you type goes into the text field that has the focus, also from an input method
-- **Any size**: Drag an edge or a corner of the device to resize it, and double-click the edge to fit it into the panel again
-- **Errors in the panel**: When the code does not build, or the preview crashes while axe brings it up, the panel shows why below the last preview that worked
-- **Change Device**: Switch the simulator for a running preview without restarting
+- **Any size**: Drag an edge or a corner of the device to resize it, and double-click the edge to fit it into the tab again
+- **Errors in the tab**: When the code does not build, or the preview crashes while axe brings it up, the tab shows why below the last preview that worked
+- **Any device**: Choose another device in the menu of the tab. The preview starts on the simulator that axe prefers: that of `DEVICE` in `.axerc`, or of `axe preview simulator default`, else the latest iPhone
 - **Next Preview**: Cycle through multiple `#Preview` blocks in the same file
 - **Status bar**: Shows the currently previewed file name or error state
 - **Output channel**: All CLI output is streamed to the "SwiftUI Preview with axe" output channel
@@ -54,11 +54,12 @@ To start previews with UserDefaults and keychain items, such as a login session,
 
 | Command | Description |
 |---------|-------------|
-| `axe: Show Preview` | Select a simulator and start previewing the current file |
-| `axe: Next Preview` | Go on to the next `#Preview` block in all previews |
-| `axe: Rebuild Preview` | Build the app again and restart the preview |
+| `axe: Show Preview` | Show the current file in the tab that you used last, and bring that tab to the front |
+| `axe: Show Preview in New Tab` | Show the current file in another tab, with a simulator of its own |
+| `axe: Next Preview` | Go on to the next `#Preview` block, in the tab that you used last |
+| `axe: Rebuild Preview` | Build the app again and restart the preview, in the tab that you used last |
 
-You can bind this command to a keyboard shortcut via `keybindings.json`:
+You can bind them to keyboard shortcuts via `keybindings.json`:
 
 ```json
 {

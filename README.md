@@ -231,13 +231,13 @@ Show the preview on a local web page, whose address axe prints. Like `watch`, it
 
 The preview starts on the simulator that `--device` or `DEVICE` in `.axerc` names, or else on that of `axe preview simulator default`, or on another one like it if that is in use. Without either, it starts on any simulator of the latest iPhone, and for another device that you choose, axe also takes any simulator with that device type and iOS version.
 
-Only this Mac can connect, and websites cannot use the server through your browser. The address contains a random part that works like a password. With `--port`, which makes the address predictable, there is none: then any program of any user on this Mac can use the server, and run Swift code as you.
+Only this Mac can connect, and websites cannot use the server through your browser or show the page in a frame. The address contains a random part that works like a password. With `--port`, which makes the address predictable, there is none: then any program of any user on this Mac can use the server, and run Swift code as you.
 
 axe ends after 10 minutes without a client, unless it runs in a terminal.
 
 ##### Other clients
 
-The VS Code / Cursor extension and AI agents use the same server as the page. Without a terminal, axe prints one line with its address on stdout:
+The VS Code / Cursor extension, which shows this page in a tab, and AI agents use the same server. Without a terminal, axe prints one line with its address on stdout:
 
 ```json
 {"hello":{"protocolVersion":2,"url":"http://127.0.0.1:49415/<random>/"}}

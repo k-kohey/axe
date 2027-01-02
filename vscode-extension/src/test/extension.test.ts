@@ -1,30 +1,19 @@
 import * as assert from "node:assert";
-import * as path from "node:path";
+import { JSDOM } from "jsdom";
 import type * as vscode from "vscode";
 import { activate, deactivate } from "../extension";
-import type { Preview } from "../generated/preview";
 import { FakeAxe } from "./fakeAxe";
 import { FakeProcess } from "./fakeProcess";
 import { FakeServer } from "./fakeServer";
-import { host, type Question } from "./fakeVscode";
+import { env, host, type Question, workspace } from "./fakeVscode";
 import { waitFor } from "./waitFor";
 
 suite("extension", () => {
-	const remembered = new Map<string, unknown>();
-	const context = {
-		extensionPath: path.join(__dirname, "..", ".."),
-		subscriptions: [] as vscode.Disposable[],
-		globalState: {
-			get: (key: string, fallback: unknown) => remembered.get(key) ?? fallback,
-			update: async (key: string, value: unknown) => {
-				remembered.set(key, value);
-			},
-		},
-	};
+	const subscriptions: vscode.Disposable[] = [];
 	let axe: FakeAxe;
 	let server: FakeServer;
 	let processes: FakeProcess[];
-	let commandsOfSpawn: string[];
+	let spawned: { command: string; args: string[] }[];
 
 	// One for all tests, because macOS checks every new executable, which takes long.
 	suiteSetup(() => {
@@ -36,35 +25,24 @@ suite("extension", () => {
 		host.reset();
 		server = new FakeServer();
 		await server.start();
-		axe.setDevices(
-			JSON.stringify(
-				["iPhone", "iPad"].map((name) => ({
-					identifier: `type.${name}`,
-					name,
-					runtimes: [
-						{ identifier: "runtime.18", name: "iOS 18" },
-						{ identifier: "runtime.26", name: "iOS 26" },
-					],
-				})),
-			),
-		);
 		host.settings["axe.executablePath"] = axe.path;
 		processes = [];
-		commandsOfSpawn = [];
+		spawned = [];
 		start();
 	});
 
 	const start = () =>
-		activate(context as unknown as vscode.ExtensionContext, (command) => {
-			commandsOfSpawn.push(command);
-			processes.push(new FakeProcess());
-			current().stdout.write(server.hello);
-			return current();
-		});
+		activate(
+			{ subscriptions } as unknown as vscode.ExtensionContext,
+			(command, args) => {
+				spawned.push({ command, args });
+				processes.push(new FakeProcess());
+				current().stdout.write(server.hello);
+				return current();
+			},
+		);
 	function stop() {
-		for (const disposable of context.subscriptions.splice(0)) {
-			disposable.dispose();
-		}
+		for (const disposable of subscriptions.splice(0)) disposable.dispose();
 		deactivate();
 	}
 
@@ -74,12 +52,14 @@ suite("extension", () => {
 		server.stop();
 	});
 
-	const selectSimulator = /Select a simulator/;
-	const previewFile = /Preview this file/;
 	const settle = () => new Promise((resolve) => setImmediate(resolve));
+	const nothingHappens = () =>
+		new Promise((resolve) => setTimeout(resolve, 30));
 	const fileOf = (name: string) => `/my app/${name}.swift`;
-	const open = (name: string) =>
-		host.openFile(fileOf(name), "import SwiftUI\n#Preview { HogeView() }");
+	const text = "import SwiftUI\n#Preview { HogeView() }";
+	const open = (name: string) => host.openFile(fileOf(name), text);
+	const current = () => processes[processes.length - 1];
+	const panel = () => host.panels[host.panels.length - 1];
 
 	/** Waits for a question to the user, and takes it off the screen. */
 	async function question(text: RegExp): Promise<Question> {
@@ -87,68 +67,38 @@ suite("extension", () => {
 		await waitFor(`the question ${text}`, () => find() >= 0);
 		return host.questions.splice(find(), 1)[0];
 	}
+	const offer = /^This file contains #Preview/;
+	const accept = async () => (await question(offer)).answer("Start Preview");
 
-	async function pickSimulator(device = "iPhone", runtime = "iOS 18") {
-		(await question(/device type/)).answer(device);
-		(await question(/runtime/)).answer(runtime);
-	}
-
-	/** Runs "axe: Show Preview" for a file, and returns the ID of its preview. */
-	async function preview(name: string, device?: string): Promise<string> {
-		open(name);
-		for (const q of host.questions.splice(0)) q.answer();
-		await settle();
-		host.runCommand("axe.showPreview");
-		await pickSimulator(device);
-		await shown(name);
-		server.take();
-		return card(name)?.id as string;
-	}
-
-	/** The cards that the page shows. */
-	function cards(): Preview[] {
-		const messages = panel()?.posted ?? [];
-		const last = messages.filter((m) => m.type === "previews").pop();
-		return panel()?.disposed ? [] : ((last?.previews as Preview[]) ?? []);
-	}
-	const card = (name: string) => cards().find((c) => c.file === fileOf(name));
-	/** Waits until axe shows these files, and the page too. */
+	/** Waits until axe shows these files, each in its tab. */
 	const shown = (...names: string[]) =>
-		waitFor(`cards for ${names}`, () => {
-			const list = (all: Preview[]) => all.map((p) => [p.id, p.file]).join();
+		waitFor(`previews of ${names}`, () => {
 			const files = server.previews.map((p) => p.file);
 			return (
 				files.join() === names.map(fileOf).join() &&
-				list(cards()) === list(server.previews)
+				host.panels.filter((p) => !p.disposed && p.url).length === names.length
 			);
 		});
-	const panel = () => host.panels[host.panels.length - 1];
-	const current = () => processes[processes.length - 1];
-	const errors = () =>
-		host.questions.filter((q) => q.kind === "error").map((q) => q.text);
-	const nothingHappens = () =>
-		new Promise((resolve) => setTimeout(resolve, 30));
 
-	/** Changes what axe reports about a preview. */
-	async function change(id: string, state: Partial<Preview>): Promise<void> {
-		server.change(id, state);
-		const [[name, value]] = Object.entries(state);
-		await waitFor("the change", () =>
-			cards().some((c) => c.id === id && c[name as keyof Preview] === value),
-		);
+	/** Opens the first file of a window. */
+	async function preview(name: string): Promise<void> {
+		open(name);
+		await accept();
+		await shown(name);
+		server.take();
 	}
-	const fail = (id: string) =>
-		change(id, { phase: "stopped", message: "Build failed" });
 
 	test("starts with the file that is already open, and leaves nothing behind", async () => {
 		stop();
 		open("Hoge");
 		start();
-		(await question(selectSimulator)).answer("Select Simulator");
-		await pickSimulator();
+		await accept();
 		await shown("Hoge");
+		assert.strictEqual(host.statusBar.text, "$(eye) axe: Hoge.swift");
+		assert.strictEqual(host.statusBar.visible, true);
 
 		stop();
+		await settle();
 		assert.deepStrictEqual(current().signals, ["SIGTERM"]);
 		assert.ok(panel().disposed);
 		assert.strictEqual(host.statusBar.visible, false);
@@ -157,98 +107,89 @@ suite("extension", () => {
 		assert.deepStrictEqual(host.questions, []);
 	});
 
+	test("starts axe with the settings of the user", async () => {
+		host.settings["axe.project"] = "/my app/App.xcodeproj";
+		await preview("Hoge");
+		const project = ["--project", "/my app/App.xcodeproj"];
+		assert.deepStrictEqual(spawned, [
+			{ command: axe.path, args: ["preview", "serve", ...project] },
+		]);
+	});
+
 	suite("opening a file", () => {
-		test("asks for a simulator once, and then uses it for other files", async () => {
-			open("Hoge");
-			(await question(selectSimulator)).answer("Select Simulator");
-			await pickSimulator("iPad", "iOS 26");
-			await shown("Hoge");
-			assert.strictEqual(card("Hoge")?.deviceName, "iPad");
-
+		test("asks once, and then the tab goes on to each file", async () => {
+			await preview("Hoge");
 			open("Fuga");
-			(await question(previewFile)).answer("Add");
-			await waitFor("the other file", () => server.previews.length === 2);
-			const device = { deviceType: "type.iPad", runtime: "runtime.26" };
-			assert.deepStrictEqual(
-				server.requests.map((r) => r.body),
-				[
-					{ file: fileOf("Hoge"), ...device },
-					{ file: fileOf("Fuga"), ...device },
-				],
-			);
-			await shown("Hoge", "Fuga");
-			assert.strictEqual(processes.length, 1);
-		});
-
-		test("can replace the other previews", async () => {
-			await preview("Piyo", "iPad");
-			open("Hoge");
-			host.runCommand("axe.showPreview");
-			await pickSimulator("iPhone");
-			await shown("Piyo", "Hoge");
-			server.take();
-
-			for (const q of host.questions.splice(0)) q.answer();
-			await settle();
-			open("Fuga");
-			(await question(previewFile)).answer("Clear & Add");
 			await shown("Fuga");
-			assert.deepStrictEqual(server.take(), [
-				"DELETE previews/1",
-				"PATCH previews/2",
-			]);
-
-			open("Fuga");
-			await settle();
-			assert.deepStrictEqual(host.questions, [], "the file is previewed now");
+			assert.deepStrictEqual(server.take(), ["PATCH previews/1"]);
+			assert.deepStrictEqual(host.questions, []);
+			assert.strictEqual(processes.length, 1);
+			assert.strictEqual(host.panels.length, 1);
 		});
 
 		test("starts nothing when the user dismisses the question", async () => {
 			open("Hoge");
-			(await question(selectSimulator)).answer();
+			(await question(offer)).answer();
 			await settle();
 			assert.strictEqual(processes.length, 0);
-
-			await preview("Hoge");
-			open("Fuga");
-			(await question(previewFile)).answer();
-			await nothingHappens();
-			assert.deepStrictEqual(server.take(), []);
+			assert.strictEqual(host.panels.length, 0);
 		});
 
-		test("does not ask about files without a new preview", async () => {
+		test("does nothing for files without a new preview", async () => {
 			await preview("Hoge");
-			host.openFile("/app/Text.swift", "struct Text {}");
-			host.openFile("/app/notes.md", "#Preview", "markdown");
+			host.openFile("/my app/Text.swift", "struct Text {}");
+			host.openFile("/my app/notes.md", text, "markdown");
+			host.openFile("Untitled-1", text, "swift", "untitled");
+			host.openFile("/my app/Fuga.swift", text, "swift", "git");
 			host.leaveEditor();
 			open("Hoge");
-			await settle();
+			await nothingHappens();
+			assert.deepStrictEqual(server.take(), []);
 			assert.deepStrictEqual(host.questions, []);
+		});
+
+		test("leaves out the ones of other projects, unless the user asks", async () => {
+			workspace.workspaceFolders = [{ uri: { fsPath: "/my app" } }];
+			await preview("Hoge");
+			host.openFile("/other/Fuga.swift", text);
+			await nothingHappens();
+			assert.deepStrictEqual(server.take(), []);
+			host.runCommand("axe.showPreview");
+			await waitFor("the request", () => server.requests.length);
+			assert.strictEqual(server.previews[0].file, "/other/Fuga.swift");
 		});
 
 		test("asks about the newest file when the user moves on", async () => {
 			open("Hoge");
 			open("Fuga");
-			(await question(selectSimulator)).answer("Select Simulator");
-			await pickSimulator();
+			assert.strictEqual(host.questions.length, 1, "one question at a time");
+			await accept();
 			await shown("Fuga");
+		});
 
+		test("takes an answer for the file that the user is at", async () => {
 			open("Hoge");
+			const first = await question(offer);
+			open("Fuga");
+			host.questions = [];
 			open("Piyo");
-			(await question(previewFile)).answer("Add");
-			await shown("Fuga", "Piyo");
-			assert.deepStrictEqual(host.questions, [], "one question at a time");
+			await accept();
+			first.answer("Start Preview"); // VS Code has dismissed it
+			await shown("Piyo");
 
-			open("Hoge");
-			open("Foo");
-			open("Hoge");
-			(await question(previewFile)).answer("Add");
-			await shown("Fuga", "Piyo", "Hoge");
+			stop();
+			server.previews = [];
+			host.questions = [];
+			start();
+			const answer = await question(offer);
+			host.openFile("/my app/notes.md", "", "markdown");
+			answer.answer("Start Preview");
+			await shown("Piyo");
 		});
 
 		test("does not ask again when only the focus comes back", async () => {
 			open("Hoge");
-			(await question(selectSimulator)).answer();
+			(await question(offer)).answer();
 			host.leaveEditor();
 			open("Hoge");
 			host.openFile("axe", "[axe] terminated", "Log", "output");
@@ -258,244 +199,98 @@ suite("extension", () => {
 
 			host.closeFile(fileOf("Hoge"));
 			open("Hoge");
-			await question(selectSimulator);
-		});
-
-		test("takes an answer for the file that the user is at", async () => {
-			await preview("Hoge");
-			open("Fuga");
-			open("Hoge");
-			(await question(previewFile)).answer("Clear & Add");
-			await settle();
-			assert.deepStrictEqual(
-				server.previews.map((p) => p.file),
-				[fileOf("Hoge")],
-			);
-
-			open("Fuga");
-			host.openFile("/app/notes.md", "", "markdown");
-			(await question(previewFile)).answer("Add");
-			await shown("Hoge", "Fuga");
+			await question(offer);
 		});
 	});
 
-	suite("the panel", () => {
-		test("closing it ends axe, and the next file starts again", async () => {
+	suite("the tab", () => {
+		test("starts again with the next file after the user has closed it", async () => {
 			await preview("Hoge");
 			panel().dispose();
+			await waitFor("the signal", () => current().signals.length);
 			assert.deepStrictEqual(current().signals, ["SIGTERM"]);
 
 			server.previews = [];
 			open("Fuga");
-			await waitFor("another process", () => processes.length === 2);
 			await shown("Fuga");
+			assert.strictEqual(processes.length, 2);
 			assert.strictEqual(host.panels.length, 2);
 		});
 
 		test("stays closed when the focus comes back from it", async () => {
 			await preview("Hoge");
-			host.leaveEditor();
+			panel().click();
 			panel().dispose();
 			open("Hoge");
-			await settle();
-			assert.strictEqual(processes.length, 1);
-			assert.strictEqual(host.panels.length, 1);
-		});
-
-		test("remembers the sizes of the devices", async () => {
-			await preview("Hoge");
-			panel().send({ type: "sizes", sizes: { iPhone: 500 } });
-			panel().dispose();
-			server.previews = [];
-			open("Fuga");
-			await shown("Fuga");
-			assert.strictEqual(host.panels.length, 2);
-			assert.deepStrictEqual(
-				panel().posted.find((m) => m.type === "sizes"),
-				{ type: "sizes", sizes: { iPhone: 500 } },
-			);
-		});
-
-		test("removing the last card closes it and ends axe", async () => {
-			const hoge = await preview("Hoge");
-			open("Fuga");
-			(await question(previewFile)).answer("Add");
-			await shown("Hoge", "Fuga");
-
-			panel().send({ type: "remove", id: hoge });
-			await shown("Fuga");
-			assert.strictEqual(panel().disposed, false);
-			assert.strictEqual(host.statusBar.text, "$(eye) axe: Fuga.swift");
-			assert.strictEqual(host.statusBar.visible, true);
-
-			panel().send({ type: "remove", id: card("Fuga")?.id });
-			assert.strictEqual(panel().disposed, true);
-			assert.deepStrictEqual(current().signals, ["SIGTERM"]);
-			assert.strictEqual(host.statusBar.visible, false);
-		});
-
-		test("its buttons and touches reach axe", async () => {
-			const id = await preview("Hoge");
-			panel().send({ type: "next", id });
-			panel().send({ type: "rebuild", id });
-			panel().send({ type: "touchDown", id, x: 0.5, y: 0.25 });
-			await waitFor("the requests", () => server.requests.length === 3);
-			const [, , touch] = server.requests;
-			assert.deepStrictEqual(touch.body, {
-				inputs: [{ touchDown: { x: 0.5, y: 0.25 } }],
-			});
-			assert.deepStrictEqual(server.take(), [
-				`POST previews/${id}/next`,
-				`POST previews/${id}/rebuild`,
-				`POST previews/${id}/input`,
-			]);
-		});
-
-		test("another simulator replaces the one of the card", async () => {
-			const id = await preview("Hoge");
-			panel().send({ type: "changeDevice", id });
-			await pickSimulator("iPad", "iOS 26");
-			await waitFor("the request", () => server.requests.length > 0);
-			assert.strictEqual(card("Hoge")?.deviceName, "iPad");
-			assert.deepStrictEqual(server.requests, [
-				{
-					method: "PATCH",
-					path: `previews/${id}`,
-					body: {
-						file: fileOf("Hoge"),
-						deviceType: "type.iPad",
-						runtime: "runtime.26",
-					},
-				},
-			]);
-			assert.strictEqual(host.panels.length, 1);
-			assert.strictEqual(processes.length, 1);
-
-			open("Fuga");
-			(await question(previewFile)).answer("Add");
-			await shown("Hoge", "Fuga");
-			assert.strictEqual(card("Fuga")?.deviceName, "iPad");
-		});
-
-		test("a card can get its ID from axe while the user chooses a simulator", async () => {
-			let answer = () => {};
-			server.beforeAnswer = () =>
-				new Promise((resolve) => {
-					answer = resolve;
-				});
-			open("Hoge");
-			for (const q of host.questions.splice(0)) q.answer();
-			await settle();
-			host.runCommand("axe.showPreview");
-			await pickSimulator();
-			await waitFor("the request", () => server.requests.length > 0);
-			panel().send({ type: "changeDevice", id: card("Hoge")?.id as string });
-			const device = await question(/device type/);
-			server.beforeAnswer = async () => {};
-			answer();
-			await shown("Hoge");
-			device.answer("iPad");
-			(await question(/runtime/)).answer("iOS 26");
-			await waitFor("the device", () => card("Hoge")?.deviceName === "iPad");
-		});
-
-		test("a card that is gone before the choice of a simulator stays gone", async () => {
-			const id = await preview("Hoge");
-			panel().send({ type: "changeDevice", id });
-			const device = await question(/device type/);
-			panel().dispose();
-			device.answer("iPad");
-			(await question(/runtime/)).answer("iOS 26");
 			await nothingHappens();
-			assert.strictEqual(host.panels.length, 1);
 			assert.strictEqual(processes.length, 1);
+			assert.strictEqual(host.panels.length, 1);
+		});
+
+		test("becomes current with its file, also when the user comes back to that", async () => {
+			await preview("Hoge");
+			host.runCommand("axe.showPreviewInNewTab");
+			await shown("Hoge", "Hoge");
+			open("Fuga"); // in the second one
+			await shown("Hoge", "Fuga");
+			server.take();
+			host.panels[0].click();
+			open("Fuga"); // only gets the focus
+			host.runCommand("axe.nextPreview");
+			await waitFor("the request", () => server.requests.length);
+			assert.deepStrictEqual(server.take(), ["POST previews/2/next"]);
 		});
 	});
 
 	suite("commands", () => {
-		test("showing a file again replaces its card", async () => {
-			const id = await preview("Hoge");
+		test("show the file again, and start without a question", async () => {
+			open("Hoge");
 			host.runCommand("axe.showPreview");
-			await pickSimulator("iPad");
-			await waitFor("the request", () => server.requests.length > 0);
-			assert.strictEqual(card("Hoge")?.deviceName, "iPad");
-			assert.deepStrictEqual(server.take(), [`PATCH previews/${id}`]);
 			await shown("Hoge");
+			server.take();
+			panel().visible = false;
+			host.runCommand("axe.showPreview");
+			assert.ok(panel().visible);
+			open("Fuga");
+			await shown("Fuga");
+			assert.deepStrictEqual(server.take(), ["PATCH previews/1"]);
 		});
 
-		test("next and rebuild reach every preview", async () => {
+		test("open another tab, also while the focus is in one", async () => {
 			await preview("Hoge");
-			open("Fuga");
-			(await question(previewFile)).answer("Add");
-			await shown("Hoge", "Fuga");
-			server.take();
-			host.runCommand("axe.nextPreview");
+			panel().click();
+			host.runCommand("axe.showPreviewInNewTab");
+			await shown("Hoge", "Hoge");
 			host.runCommand("axe.rebuildPreview");
-			await waitFor("the requests", () => server.requests.length === 4);
+			await waitFor("the request", () => server.requests.length === 2);
 			assert.deepStrictEqual(server.take(), [
-				"POST previews/1/next",
-				"POST previews/2/next",
-				"POST previews/1/rebuild",
+				"POST previews",
 				"POST previews/2/rebuild",
 			]);
 		});
 
-		for (const step of [/device type/, /runtime/]) {
-			test(`nothing starts without a choice of ${step.source}`, async () => {
-				open("Hoge");
-				host.runCommand("axe.showPreview");
-				if (step.source === "runtime") {
-					(await question(/device type/)).answer("iPhone");
-				}
-				(await question(step)).answer();
-				await settle();
-				assert.strictEqual(processes.length, 0);
-				assert.strictEqual(host.panels.length, 0);
-				assert.deepStrictEqual(errors(), []);
-			});
-		}
-
-		test("showing a preview needs a file", async () => {
-			host.leaveEditor();
-			host.runCommand("axe.showPreview");
-			await settle();
-			assert.deepStrictEqual(host.questions, []);
-			assert.strictEqual(host.panels.length, 0);
+		test("are about the preview that the user is at", async () => {
+			await preview("Hoge");
+			open("Fuga");
+			await shown("Fuga");
+			server.change("1", { file: fileOf("Piyo") }); // in the menu of the page
+			await waitFor("the title", () => /Piyo/.test(panel().title));
+			panel().click();
+			host.runCommand("axe.showPreviewInNewTab");
+			await shown("Piyo", "Piyo");
 		});
 
-		test("the user learns why there are no simulators", async () => {
-			open("Hoge");
-			axe.setDevices("[]");
+		test("need a file", async () => {
 			host.runCommand("axe.showPreview");
-			await question(/No available device types/);
-
-			axe.setDevices("not json");
-			host.runCommand("axe.showPreview");
-			await question(/Failed to list available device types/);
-
-			host.changeSetting("axe.executablePath", "/missing/axe");
-			host.runCommand("axe.showPreview");
-			await question(/Failed to list .*ENOENT/);
+			await question(/Open a Swift file/);
+			host.runCommand("axe.nextPreview");
+			host.runCommand("axe.rebuildPreview");
+			assert.strictEqual(processes.length, 0);
 		});
 	});
 
-	suite("what axe reports", () => {
-		test("appears on the card", async () => {
-			const id = await preview("Hoge");
-			await change(id, { phase: "build_failed", diagnostic: "error: typo" });
-			assert.strictEqual(card("Hoge")?.diagnostic, "error: typo");
-			server.send("frame", { id, jpeg: "AAAA" });
-			await waitFor("the frame", () =>
-				panel().posted.some((m) => m.type === "frame"),
-			);
-			assert.deepStrictEqual(panel().posted.pop(), {
-				type: "frame",
-				id,
-				jpeg: "AAAA",
-			});
-		});
-
-		test("the user learns about a crash", async () => {
+	suite("axe", () => {
+		test("that crashes is an error in the status bar", async () => {
 			await preview("Hoge");
 			current().exit(2);
 			await question(/axe stopped.*code 2/);
@@ -504,38 +299,155 @@ suite("extension", () => {
 			assert.strictEqual(host.statusBar.visible, true);
 		});
 
-		test("a preview that has stopped makes room for the next file", async () => {
-			const id = await preview("Hoge");
-			await fail(id);
+		test("can move between two starts", async () => {
+			await preview("Hoge");
+			panel().dispose();
+			server.previews = [];
+			const other = new FakeAxe();
+			host.changeSetting("axe.executablePath", other.path);
 			open("Fuga");
 			await shown("Fuga");
-			await fail(id);
-			open("Hoge");
-			await shown("Hoge");
-			assert.deepStrictEqual(server.take(), [
-				`PATCH previews/${id}`,
-				`PATCH previews/${id}`,
-			]);
-		});
-
-		test("the button of one that has stopped starts it again", async () => {
-			const id = await preview("Hoge");
-			await fail(id);
-			host.runCommand("axe.nextPreview"); // has nothing to go on from
-			panel().send({ type: "rebuild", id });
-			await waitFor("the start", () => card("Hoge")?.phase === "building");
-			assert.deepStrictEqual(server.take(), [`POST previews/${id}/rebuild`]);
+			assert.deepStrictEqual(
+				spawned.map(({ command }) => command),
+				[axe.path, other.path],
+			);
+			other.remove();
 		});
 	});
 
-	test("uses a changed path of the executable for the next start", async () => {
-		await preview("Hoge");
-		panel().dispose();
-		server.previews = [];
-		const other = new FakeAxe();
-		host.changeSetting("axe.executablePath", other.path);
-		await preview("Fuga");
-		assert.deepStrictEqual(commandsOfSpawn, [axe.path, other.path]);
-		other.remove();
+	suite("the content of the tab", () => {
+		/** Runs the page around that of axe, as VS Code does. */
+		async function load(theme: string) {
+			await preview("Hoge");
+			const { window } = new JSDOM(panel().webview.html, {
+				runScripts: "outside-only",
+			});
+			const { document } = window;
+			document.body.className = theme;
+			const [script] = document.scripts;
+			Object.defineProperty(window.navigator, "platform", {
+				value: "MacIntel",
+			});
+			window.acquireVsCodeApi = () => ({
+				postMessage: (message: unknown) => panel().send(message),
+			});
+			window.eval(script.text);
+			const frame = document.querySelector("iframe") as HTMLIFrameElement;
+			/** Delivers a message that this window has sent. */
+			const receive = (from: unknown, data: unknown) => {
+				const source = from as MessageEventSource;
+				const event = new window.MessageEvent("message", { source, data });
+				window.dispatchEvent(event);
+			};
+			return { window, document, frame, receive };
+		}
+
+		for (const [theme, color] of [
+			["vscode-light", "light"],
+			["vscode-dark", "dark"],
+			["vscode-high-contrast", "dark"],
+			["vscode-high-contrast vscode-high-contrast-light", "light"],
+		]) {
+			test(`has the colors of ${theme}`, async () => {
+				const { document, frame } = await load(theme);
+				const url = `${server.url}?preview=1`;
+				assert.strictEqual(frame.src, `${url}#${color}`);
+				document.body.className =
+					color === "light" ? "vscode-dark" : "vscode-light";
+				await settle();
+				const other = color === "light" ? "dark" : "light";
+				assert.strictEqual(frame.src, `${url}#${other}`);
+			});
+		}
+
+		test("allows only the page of axe and its own script", async () => {
+			const { document } = await load("vscode-dark");
+			const policy = document.querySelector("meta")?.content ?? "";
+			const { nonce } = document.scripts[0];
+			assert.strictEqual(
+				policy,
+				`default-src 'none'; frame-src ${new URL(server.url).origin}; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}'`,
+			);
+			assert.match(nonce ?? "", /^\w{32}$/);
+		});
+
+		test("passes the keys of axe's page on to VS Code, and no others", async () => {
+			const { window, frame, receive } = await load("vscode-dark");
+			const keys: string[] = [];
+			for (const type of ["keydown", "keyup"] as const) {
+				window.addEventListener(type, (e) =>
+					keys.push(`${type} ${e.key} ${e.code} ${e.metaKey} ${e.shiftKey}`),
+				);
+			}
+			const init = { key: "v", code: "KeyV", metaKey: true, shiftKey: true };
+			const data = { type: "keydown", ...init };
+			const { contentWindow } = frame;
+			if (contentWindow) contentWindow.postMessage = () => {};
+			for (const from of [window, null, contentWindow]) receive(from, data);
+			receive(contentWindow, { ...data, type: "keyup", shiftKey: false });
+			assert.deepStrictEqual(keys, [
+				"keydown v KeyV true true",
+				"keyup v KeyV true false",
+			]);
+			assert.deepStrictEqual(panel().posted, []);
+		});
+
+		test("gives the text from the clipboard to the page of axe", async () => {
+			const { frame, receive } = await load("vscode-dark");
+			const contentWindow = frame.contentWindow as Window;
+			for (const key of [
+				{ type: "keyup", key: "v", metaKey: true },
+				{ key: "v" },
+				{ key: "v", ctrlKey: true },
+				{ key: "V", metaKey: true, shiftKey: true },
+				{ key: "v", metaKey: true, altKey: true },
+				{ key: "c", metaKey: true },
+			]) {
+				receive(contentWindow, { type: "keydown", ...key });
+			}
+			await nothingHappens();
+			assert.deepStrictEqual(panel().posted, []);
+			receive(contentWindow, { type: "keydown", key: "v", metaKey: true });
+			await waitFor("the text", () => panel().posted.length);
+			const received: unknown[][] = [];
+			contentWindow.postMessage = (...message: unknown[]) =>
+				received.push(message);
+			receive(null, panel().posted[0]); // VS Code hides its own window
+			const { origin } = new URL(server.url);
+			assert.deepStrictEqual(received, [["from the clipboard", origin]]);
+
+			panel().send("paste");
+			panel().dispose();
+			await settle();
+			assert.strictEqual(panel().posted.length, 1);
+		});
+
+		test("gives the focus to the page of axe", async () => {
+			const { window, frame } = await load("vscode-dark");
+			let hasFocus = false;
+			(frame.contentWindow as Window).focus = () => {
+				hasFocus = true;
+			};
+			window.dispatchEvent(new window.FocusEvent("focus"));
+			await waitFor("the focus", () => hasFocus);
+		});
+
+		test("comes from the address that the user's computer reaches", async () => {
+			env.remote = "127.0.0.1:7777"; // Remote - SSH forwards the port
+			await preview("Hoge");
+			assert.strictEqual(
+				panel().url?.href,
+				"http://127.0.0.1:7777/secret/?preview=1",
+			);
+			assert.match(panel().webview.html, /frame-src http:\/\/127.0.0.1:7777;/);
+
+			env.remote = "https://hoge.example";
+			host.runCommand("axe.showPreviewInNewTab");
+			await shown("Hoge", "Hoge");
+			assert.strictEqual(
+				panel().url?.href,
+				"https://hoge.example/secret/?preview=2",
+			);
+		});
 	});
 });

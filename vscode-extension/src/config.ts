@@ -27,7 +27,7 @@ export function getConfig(): AxeConfig {
 
 /**
  * Build CLI arguments for axe preview serve.
- * Files and devices are not among them: PreviewManager asks for each preview over HTTP.
+ * Files and devices are not among them: PreviewTabs asks for each preview over HTTP.
  */
 export function buildArgs(config: AxeConfig): string[] {
 	const args = ["preview", "serve"];

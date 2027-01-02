@@ -462,15 +462,15 @@ type update struct {
 }
 
 // since returns what has changed after a version, the current version, and a channel that is closed by the next
-// change. A client that is slow skips frames instead of falling behind.
-func (s *server) since(version int) (updates []update, current int, changed <-chan struct{}) {
+// change. A client that is slow skips frames instead of falling behind. wantsFrames gets the ID of a preview.
+func (s *server) since(version int, wantsFrames func(id string) bool) (updates []update, current int, changed <-chan struct{}) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.listVersion > version || version == 0 {
 		updates = append(updates, update{"previews", toJSON(s.states())})
 	}
 	for _, p := range s.previews {
-		if p.frame != nil && p.frameVersion > version {
+		if p.frame != nil && p.frameVersion > version && wantsFrames(p.state.GetId()) {
 			updates = append(updates, update{"frame", frameJSON(p.state.GetId(), p.frame)})
 		}
 	}
