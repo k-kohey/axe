@@ -46,50 +46,66 @@ struct HogeView: View {
 }
 `
 
-// TestServeShowsThePreview does over HTTP what an AI agent and the page do.
+// TestServeShowsThePreview does over HTTP what an AI agent and the page do, with one file on two devices.
 func TestServeShowsThePreview(t *testing.T) {
-	env := newEnvironment(t, launchTimeout+4*stepTimeout+4*screenTimeout+stopTimeout)
+	env := newEnvironment(t, cloneTimeout+2*launchTimeout+8*stepTimeout+5*screenTimeout+stopTimeout)
+	env.clone(t)
 	s := startServe(t, env)
 
-	file, err := json.Marshal(map[string]string{"file": env.path(hogeView)})
-	if err != nil {
-		t.Fatal(err)
+	// One after the other, because two simulators that boot at once are too much for a CI runner.
+	file := env.path(hogeView)
+	first := s.open(t, map[string]string{"file": file})
+	if first.DeviceUdid != env.udid {
+		t.Fatalf("the preview is on %s, not on the simulator of --device", first.DeviceUdid)
 	}
-	p := s.ask(t, http.MethodPost, "previews", string(file), launchTimeout)
-	if p.DeviceUdid != env.udid {
-		t.Fatalf("the preview is on %s, not on the simulator of --device", p.DeviceUdid)
+	s.expectCurrent(t, first, "launch", screen{red, green})
+	second := s.open(t, map[string]string{"file": file, "deviceType": env.deviceType, "runtime": env.runtime})
+	if second.DeviceUdid == first.DeviceUdid {
+		t.Fatalf("both previews are on %s", first.DeviceUdid)
 	}
-	s.expectCurrent(t, p, "launch", screen{red, green})
-	s.path = "previews/" + p.ID
+	s.expectCurrent(t, second, "launch of second", screen{red, green})
+	expectOnBoth := func(name string, want screen) {
+		t.Helper()
+		s.expectCurrent(t, s.preview(t, first), name, want)
+		s.expectCurrent(t, s.preview(t, second), name+" on second", want)
+	}
 
 	env.write(t, version{view: hogeView, color: yellow})
-	s.expectCurrent(t, s.preview(t), "edit body", screen{yellow, green})
+	expectOnBoth("edit body", screen{yellow, green})
 	env.write(t, version{view: fugaView, color: blue})
-	s.expectCurrent(t, s.preview(t), "edit package", screen{yellow, blue})
+	expectOnBoth("edit package", screen{yellow, blue})
 
 	env.write(t, version{view: hogeView, color: blue, property: brokenProperty})
-	if p := s.preview(t); p.Current || p.Phase != "build_failed" || !strings.Contains(p.Diagnostic, "MissingType") {
-		s.fatalf(t, "the code does not compile, but the answer is %+v", p)
+	for _, p := range []servedPreview{first, second} {
+		if p := s.preview(t, p); p.Current || p.Phase != "build_failed" || !strings.Contains(p.Diagnostic, "MissingType") {
+			s.fatalf(t, "the code does not compile, but the answer is %+v", p)
+		}
 	}
 
 	env.writeSource(t, hogeView, inputSource)
-	s.expectCurrent(t, s.preview(t), "input", screen{red, green})
-	s.send(t, `{"touchDown":{"x":0.5,"y":0.25}}`, `{"touchUp":{"x":0.5,"y":0.25}}`)
-	s.waitForFrame(t, "tap", yellow)
-	s.send(t, `{"text":{"value":"日本"}}`)
-	s.waitForFrame(t, "text", green)
-	s.send(t, `{"text":{"value":"\b\b"}}`)
-	s.waitForFrame(t, "delete", yellow)
-	s.send(t, `{"touchDown":{"x":0.5,"y":0.1}}`, `{"touchMove":{"x":0.5,"y":0.2}}`, `{"touchMove":{"x":0.5,"y":0.3}}`, `{"touchUp":{"x":0.5,"y":0.4}}`)
-	s.waitForFrame(t, "drag", color{1, 1, 1})
+	expectOnBoth("input", screen{red, green})
+	s.send(t, first, tap...)
+	s.waitForFrame(t, first, "tap", yellow)
+	s.send(t, first, `{"text":{"value":"日本"}}`)
+	s.waitForFrame(t, first, "text", green)
+	s.send(t, first, `{"text":{"value":"\b\b"}}`)
+	s.waitForFrame(t, first, "delete", yellow)
+	s.send(t, first, `{"touchDown":{"x":0.5,"y":0.1}}`, `{"touchMove":{"x":0.5,"y":0.2}}`, `{"touchMove":{"x":0.5,"y":0.3}}`, `{"touchUp":{"x":0.5,"y":0.4}}`)
+	s.waitForFrame(t, first, "drag", color{1, 1, 1})
+
+	s.expectScreen(t, second, "inputs to first", screen{red, green})
+	s.send(t, second, tap...)
+	s.waitForFrame(t, second, "tap on second", yellow)
 }
+
+// tap is on the middle of the upper half.
+var tap = []string{`{"touchDown":{"x":0.5,"y":0.25}}`, `{"touchUp":{"x":0.5,"y":0.25}}`}
 
 // serve is a running `axe preview serve`.
 type serve struct {
 	env     environment
 	logPath string
 	url     string
-	path    string // of the preview
 }
 
 // servedPreview has the fields of a preview that the test uses.
@@ -97,6 +113,8 @@ type servedPreview struct {
 	ID, DeviceUdid, Phase, Diagnostic string
 	Current                           bool
 }
+
+func (p servedPreview) path() string { return "previews/" + p.ID }
 
 // startServe starts axe with env's simulator.
 func startServe(t *testing.T, env environment) *serve {
@@ -137,10 +155,20 @@ func startServe(t *testing.T, env environment) *serve {
 	return s
 }
 
-// preview returns the state of the preview as soon as it shows the code on disk, or cannot.
-func (s *serve) preview(t *testing.T) servedPreview {
+// open starts another preview, and returns its state as soon as it shows the code on disk, or cannot.
+func (s *serve) open(t *testing.T, request map[string]string) servedPreview {
 	t.Helper()
-	return s.ask(t, http.MethodGet, s.path, "", stepTimeout)
+	body, err := json.Marshal(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s.ask(t, http.MethodPost, "previews", string(body), launchTimeout)
+}
+
+// preview returns the state of p as soon as it shows the code on disk, or cannot.
+func (s *serve) preview(t *testing.T, p servedPreview) servedPreview {
+	t.Helper()
+	return s.ask(t, http.MethodGet, p.path(), "", stepTimeout)
 }
 
 // expectCurrent takes a screenshot at once, because current promises that it shows the code on disk.
@@ -149,8 +177,13 @@ func (s *serve) expectCurrent(t *testing.T, p servedPreview, name string, want s
 	if !p.Current {
 		s.fatalf(t, "%s: the preview is not current: %+v", name, p)
 	}
+	s.expectScreen(t, p, name, want)
+}
+
+func (s *serve) expectScreen(t *testing.T, p servedPreview, name string, want screen) {
+	t.Helper()
 	path := filepath.Join(t.ArtifactDir(), strings.ReplaceAll(name, " ", "-")+".png")
-	got, err := s.env.screenshot(path)
+	got, err := screenshot(p.DeviceUdid, path)
 	if err != nil {
 		s.fatalf(t, "%s: %v", name, err)
 	}
@@ -172,10 +205,10 @@ func (s *serve) ask(t *testing.T, method, path, body string, wait time.Duration)
 	return p
 }
 
-// send passes inputs on to the app.
-func (s *serve) send(t *testing.T, inputs ...string) {
+// send passes inputs on to the app of p.
+func (s *serve) send(t *testing.T, p servedPreview, inputs ...string) {
 	t.Helper()
-	s.request(t, http.MethodPost, s.path+"/input", `{"inputs":[`+strings.Join(inputs, ",")+`]}`, commandTimeout)
+	s.request(t, http.MethodPost, p.path()+"/input", `{"inputs":[`+strings.Join(inputs, ",")+`]}`, commandTimeout)
 }
 
 // request returns the body of the answer, which has to be complete after limit.
@@ -199,10 +232,10 @@ func (s *serve) request(t *testing.T, method, path, body string, limit time.Dura
 	return resp.Body
 }
 
-// waitForFrame waits until the upper half of the screen has the color. The keyboard can cover the lower half.
-func (s *serve) waitForFrame(t *testing.T, name string, want color) {
+// waitForFrame waits until the upper half of p's screen has the color. The keyboard can cover the lower half.
+func (s *serve) waitForFrame(t *testing.T, p servedPreview, name string, want color) {
 	t.Helper()
-	path := filepath.Join(t.ArtifactDir(), name+".jpg")
+	path := filepath.Join(t.ArtifactDir(), strings.ReplaceAll(name, " ", "-")+".jpg")
 	events := bufio.NewReader(s.request(t, http.MethodGet, "events", "", screenTimeout))
 	isFrame := false
 	for {
@@ -217,9 +250,15 @@ func (s *serve) waitForFrame(t *testing.T, name string, want color) {
 		if !ok || !isFrame {
 			continue
 		}
-		var frame struct{ JPEG []byte }
+		var frame struct {
+			ID   string
+			JPEG []byte
+		}
 		if err := json.Unmarshal([]byte(data), &frame); err != nil {
 			s.fatalf(t, "%s: cannot read %.200q: %v", name, data, err)
+		}
+		if frame.ID != p.ID {
+			continue
 		}
 		if err := os.WriteFile(path, frame.JPEG, 0o644); err != nil {
 			t.Fatal(err)

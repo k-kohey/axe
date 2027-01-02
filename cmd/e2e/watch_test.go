@@ -33,6 +33,7 @@ const (
 	stopTimeout      = time.Minute
 	commandTimeout   = time.Minute
 	firstBootTimeout = 10 * time.Minute
+	cloneTimeout     = 3 * commandTimeout // with the deletion at the end
 )
 
 // outcome is how axe handled the last change, identified by what it prints to stderr.
@@ -209,7 +210,7 @@ func newEnvironment(t *testing.T, longest time.Duration) environment {
 		t.Skip("needs a simulator and AXE_E2E_BIN, the path of the axe binary; run: mise run test:e2e")
 	}
 	checkDeadline(t, 5*commandTimeout+firstBootTimeout+longest)
-	return environment{axe: axe, project: copyProject(t), udid: createSimulator(t, axe)}
+	return environment{axe: axe, project: copyProject(t), simulator: createSimulator(t, axe)}
 }
 
 // checkDeadline makes sure that a wait of the test times out before the test binary does,
@@ -224,7 +225,7 @@ func checkDeadline(t *testing.T, longest time.Duration) {
 type environment struct {
 	axe     string
 	project string // directory
-	udid    string
+	simulator
 }
 
 func (e environment) path(v view) string { return filepath.Join(e.project, v.path) }
@@ -364,7 +365,7 @@ func (w *watch) expectScreen(t *testing.T, name string, want screen) {
 	path := filepath.Join(t.ArtifactDir(), strings.ReplaceAll(name, " ", "-")+".png")
 	timeout := time.After(screenTimeout)
 	for {
-		got, err := w.env.screenshot(path)
+		got, err := screenshot(w.env.udid, path)
 		if err == nil && want.matches(got) {
 			t.Logf("%s: screen shows %v for %v", name, got, want)
 			return
@@ -380,15 +381,15 @@ func (w *watch) expectScreen(t *testing.T, name string, want screen) {
 // screenPixels holds a pixel from the middle of each view.
 type screenPixels struct{ hoge, fuga pixel }
 
-// screenshot saves the screen to path and returns the pixels to compare.
-func (e environment) screenshot(path string) (screenPixels, error) {
+// screenshot saves the screen of a simulator to path and returns the pixels to compare.
+func screenshot(udid, path string) (screenPixels, error) {
 	deviceSet, err := platform.AxeDeviceSetPath()
 	if err != nil {
 		return screenPixels{}, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), screenTimeout/2)
 	defer cancel()
-	data, err := platform.Screenshot(ctx, e.udid, deviceSet)
+	data, err := platform.Screenshot(ctx, udid, deviceSet)
 	if err != nil {
 		return screenPixels{}, err
 	}
@@ -446,8 +447,11 @@ func copyProject(t *testing.T) string {
 	return dir
 }
 
+// simulator is one of axe's simulators.
+type simulator struct{ udid, name, deviceType, runtime string }
+
 // createSimulator adds a simulator that only this test uses.
-func createSimulator(t *testing.T, axe string) string {
+func createSimulator(t *testing.T, axe string) simulator {
 	t.Helper()
 	deviceSet, err := platform.AxeDeviceSetPath()
 	if err != nil {
@@ -467,33 +471,54 @@ func createSimulator(t *testing.T, axe string) string {
 		t.Fatalf("no iPhone simulator is available: %v", available)
 	}
 
-	var simulator platform.ManagedSimulator
-	runJSON(t, &simulator, axe, "preview", "simulator", "add", "--device-type", deviceType, "--runtime", runtime, "--json")
-	t.Logf("created simulator %s, %s", simulator.Name, simulator.Runtime)
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*commandTimeout)
-		defer cancel()
-		simctl := &platform.RealSimctlRunner{}
-		// The state is unknown when a session failed, so only the deletion has to succeed.
-		shutdownErr := simctl.Shutdown(ctx, simulator.UDID, deviceSet)
-		if err := simctl.Delete(ctx, simulator.UDID, deviceSet); err != nil {
-			t.Errorf("removing simulator %s: %v", simulator.UDID, errors.Join(shutdownErr, err))
-		}
-	})
+	var added platform.ManagedSimulator
+	runJSON(t, &added, axe, "preview", "simulator", "add", "--device-type", deviceType, "--runtime", runtime, "--json")
+	t.Logf("created simulator %s, %s", added.Name, added.Runtime)
+	deleteAfterTest(t, added.UDID, deviceSet)
 
 	// A new simulator sets itself up during its first boot. On CI that takes longer than axe
 	// waits for a boot.
 	start := time.Now()
 	ctx, cancel := context.WithTimeout(t.Context(), firstBootTimeout)
 	defer cancel()
-	for _, args := range [][]string{{"bootstatus", simulator.UDID, "-b"}, {"shutdown", simulator.UDID}} {
+	for _, args := range [][]string{{"bootstatus", added.UDID, "-b"}, {"shutdown", added.UDID}} {
 		cmd := exec.CommandContext(ctx, "xcrun", append([]string{"simctl", "--set", deviceSet}, args...)...)
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("%v: %v\n%s", cmd, err, out)
 		}
 	}
 	t.Logf("first boot: %v", time.Since(start).Round(time.Second))
-	return simulator.UDID
+	return simulator{added.UDID, added.Name, deviceType, runtime}
+}
+
+// clone adds another simulator of the type of s, which must not run. It has the first boot behind it,
+// unlike one that axe would add for a second preview.
+func (s simulator) clone(t *testing.T) {
+	t.Helper()
+	deviceSet, err := platform.AxeDeviceSetPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), commandTimeout)
+	defer cancel()
+	udid, err := (&platform.RealSimctlRunner{}).Clone(ctx, s.udid, s.name+" clone", deviceSet)
+	if err != nil {
+		t.Fatalf("cloning simulator %s: %v", s.udid, err)
+	}
+	deleteAfterTest(t, udid, deviceSet)
+}
+
+func deleteAfterTest(t *testing.T, udid, deviceSet string) {
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*commandTimeout)
+		defer cancel()
+		simctl := &platform.RealSimctlRunner{}
+		// The state is unknown when a session failed, so only the deletion has to succeed.
+		shutdownErr := simctl.Shutdown(ctx, udid, deviceSet)
+		if err := simctl.Delete(ctx, udid, deviceSet); err != nil {
+			t.Errorf("removing simulator %s: %v", udid, errors.Join(shutdownErr, err))
+		}
+	})
 }
 
 // runJSON runs a command and decodes its stdout into result.
