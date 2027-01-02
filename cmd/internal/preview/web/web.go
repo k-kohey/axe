@@ -25,7 +25,8 @@ import (
 type Options struct {
 	preview.Options
 	SourceFile string // if empty, the user chooses one on the page
-	// PreferredDevice is the UDID of a simulator. The previews run on any one of the same kind.
+	// PreferredDevice is the UDID of the simulator to use, until the user chooses another kind of device
+	// on the page. If empty, platform.ChooseDevice chooses.
 	PreferredDevice string
 	Port            int // 0 for any free port
 }
@@ -42,13 +43,13 @@ func Run(opts Options) error {
 		return fmt.Errorf("opening the port of the page: %w", err)
 	}
 	simctl := &platform.RealSimctlRunner{}
-	deviceType, runtime, err := platform.DeviceSpec(ctx, simctl, opts.PreferredDevice)
+	device, err := platform.ChooseDevice(ctx, simctl, opts.PreferredDevice)
 	if err != nil {
 		_ = listener.Close()
 		return fmt.Errorf("choosing a simulator: %w", err)
 	}
 
-	s := newServer(deviceType, runtime, sources{
+	s := newServer(device, sources{
 		files: func(ctx context.Context) []file { return previewFiles(ctx, opts.PC) },
 		devices: func(context.Context) ([]platform.AvailableDeviceType, error) {
 			all, err := platform.ListAvailable(simctl)

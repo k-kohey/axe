@@ -102,6 +102,14 @@ func (l *DeviceLocks) Unlock(udid string) {
 	}
 }
 
+// holds reports whether this process has taken the device's lock through l.
+func (l *DeviceLocks) holds(udid string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	_, ok := l.files[udid]
+	return ok
+}
+
 // IsHeld reports whether some process currently holds the device's lock.
 // It tries to acquire the lock in non-blocking mode; if that succeeds, the
 // controlling process is gone.

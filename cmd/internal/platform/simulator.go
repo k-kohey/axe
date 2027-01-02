@@ -142,10 +142,7 @@ func ResolveAxeSimulator(ctx context.Context, simctl SimctlRunner, preferredUDID
 	}
 
 	locks := NewDeviceLocks(deviceSetPath)
-	isUnused := func(d simDevice) bool {
-		// A device that is shutting down is about to become unused; the session waits for it.
-		return d.State == stateShuttingDown || !locks.IsHeld(d.UDID)
-	}
+	isUnused := func(d simDevice) bool { return isUnused(locks, d) }
 	if selected, ok := selectAvailableSimulator(devices, defaultUDID, isUnused); ok {
 		slog.Info("Using simulator", "udid", selected)
 		return selected, deviceSetPath, false, nil
@@ -165,6 +162,11 @@ func ResolveAxeSimulator(ctx context.Context, simctl SimctlRunner, preferredUDID
 		return "", "", false, fmt.Errorf("creating simulator: %w", err)
 	}
 	return createdUDID, deviceSetPath, false, nil
+}
+
+func isUnused(locks *DeviceLocks, d simDevice) bool {
+	// A device that is shutting down is about to become unused; the session waits for it.
+	return d.State == stateShuttingDown || !locks.IsHeld(d.UDID)
 }
 
 // findSimulator looks for a simulator in the axe device set first, which listing has given devices or
@@ -218,9 +220,19 @@ func selectAvailableSimulator(devices []simDevice, defaultUDID string, isUnused 
 	return "", false
 }
 
-// DeviceSpec returns the device type and runtime for previews that run on any simulator of a kind: that
-// of the simulator preferredUDID, else of the default one of the user, else of the latest iPhone.
-func DeviceSpec(ctx context.Context, simctl SimctlRunner, preferredUDID string) (deviceType, runtime string, err error) {
+// DeviceChoice is what the user wants to see a preview on.
+type DeviceChoice struct {
+	UDID                string // "" for any simulator of the kind
+	DeviceType, Runtime string
+}
+
+// ChooseDevice returns the simulator preferredUDID, else the default one of the user, else the kind of the
+// latest iPhone. Of a default simulator that is in use, it is only the kind, too.
+func ChooseDevice(ctx context.Context, simctl SimctlRunner, preferredUDID string) (DeviceChoice, error) {
+	latestIPhone := func() (c DeviceChoice, err error) {
+		c.DeviceType, c.Runtime, err = FindDefaultDeviceSpec(ctx, simctl)
+		return c, err
+	}
 	udid := preferredUDID
 	if udid == "" {
 		if store, err := NewConfigStore(); err == nil {
@@ -228,21 +240,29 @@ func DeviceSpec(ctx context.Context, simctl SimctlRunner, preferredUDID string) 
 		}
 	}
 	if udid == "" {
-		return FindDefaultDeviceSpec(ctx, simctl)
+		return latestIPhone()
 	}
 	listCtx, cancel := context.WithTimeout(ctx, simctlTimeout)
 	defer cancel()
 	devices, axeSetErr := listAxeDevices(listCtx, simctl)
 	d, _, err := findSimulator(ctx, simctl, udid, devices, axeSetErr)
-	switch {
-	case err == nil:
-		return d.DeviceTypeIdentifier, d.RuntimeID, nil
-	case preferredUDID != "":
-		return "", "", err
-	default:
-		slog.Warn("Using the latest iPhone instead of the default simulator", "err", err)
-		return FindDefaultDeviceSpec(ctx, simctl)
+	choice := DeviceChoice{udid, d.DeviceTypeIdentifier, d.RuntimeID}
+	if preferredUDID != "" {
+		return choice, err
 	}
+	if err != nil {
+		slog.Warn("Using the latest iPhone instead of the default simulator", "err", err)
+		return latestIPhone()
+	}
+	deviceSetPath, err := AxeDeviceSetPath()
+	if err != nil {
+		return DeviceChoice{}, err
+	}
+	if !isUnused(NewDeviceLocks(deviceSetPath), d) {
+		slog.Warn("Default simulator is in use, using another one like it", "udid", udid)
+		choice.UDID = ""
+	}
+	return choice, nil
 }
 
 // FindDefaultDeviceSpec returns the device type and runtime identifiers

@@ -55,6 +55,9 @@ type server struct {
 	sources  sources
 	board    *board
 	commands chan *pb.Command
+	// preferred is what the first card is for. If it names a simulator, every card for this kind of device
+	// uses that one.
+	preferred platform.DeviceChoice
 
 	mu   sync.Mutex // also for sending to commands
 	card card
@@ -85,9 +88,9 @@ type card struct {
 }
 
 // newServer returns a server for pages that show no file yet.
-func newServer(deviceType, runtime string, sources sources) *server {
-	s := &server{sources: sources, board: newBoard(), commands: make(chan *pb.Command, commandQueueSize)}
-	s.card = s.card.on(deviceType, runtime)
+func newServer(preferred platform.DeviceChoice, sources sources) *server {
+	s := &server{sources: sources, preferred: preferred, board: newBoard(), commands: make(chan *pb.Command, commandQueueSize)}
+	s.card = s.card.on(preferred.DeviceType, preferred.Runtime)
 	s.showCard()
 	return s
 }
@@ -331,9 +334,11 @@ func (s *server) start(next card, limit int) error {
 	if old.StreamID != "" && !old.failed {
 		commands = append(commands, &pb.Command{StreamId: old.StreamID, Payload: &pb.Command_RemoveStream{RemoveStream: &pb.RemoveStream{}}})
 	}
-	commands = append(commands, &pb.Command{StreamId: next.StreamID, Payload: &pb.Command_AddStream{AddStream: &pb.AddStream{
-		File: next.File, DeviceType: next.DeviceType, Runtime: next.Runtime,
-	}}})
+	add := &pb.AddStream{File: next.File, DeviceType: next.DeviceType, Runtime: next.Runtime}
+	if p := s.preferred; p.UDID != "" && p.DeviceType == next.DeviceType && p.Runtime == next.Runtime {
+		add.DeviceUdid = &p.UDID
+	}
+	commands = append(commands, &pb.Command{StreamId: next.StreamID, Payload: &pb.Command_AddStream{AddStream: add}})
 	if err := s.send(limit, commands...); err != nil {
 		return err
 	}

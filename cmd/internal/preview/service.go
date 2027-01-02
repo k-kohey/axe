@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/k-kohey/axe/internal/platform"
@@ -104,6 +105,46 @@ type shownError struct {
 func (e *shownError) Error() string { return e.part + " failed" }
 
 func (e *shownError) Unwrap() error { return e.err }
+
+// simulatorSets has a runtime for the simulators of axe and, once a stream asks for one of them, another
+// one for those of Xcode.
+type simulatorSets struct {
+	deps serviceDeps
+	axe  simruntime.Manager
+
+	mu    sync.Mutex
+	xcode simruntime.Manager // nil until it is needed
+}
+
+// runtimeFor returns the runtime for the simulator udid, or for any simulator if that is empty.
+func (s *simulatorSets) runtimeFor(ctx context.Context, udid string) (simruntime.Manager, error) {
+	if udid == "" {
+		return s.axe, nil
+	}
+	_, deviceSetPath, isExternal, err := s.deps.resolveDevice(ctx, udid)
+	if err != nil || !isExternal {
+		return s.axe, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.xcode == nil {
+		created, err := s.deps.newRuntime(ctx, deviceSetPath)
+		if err != nil {
+			return nil, fmt.Errorf("creating simulator runtime: %w", err)
+		}
+		s.xcode = created
+	}
+	return s.xcode, nil
+}
+
+func (s *simulatorSets) shutDown() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.xcode != nil {
+		shutDown(s.xcode)
+	}
+	shutDown(s.axe)
+}
 
 // shutDown gives the simulators back. It does not use the context of the caller, which has ended by
 // then if the user stopped axe.
@@ -326,7 +367,8 @@ func runServeWithDeps(ctx context.Context, opts Options, deps serviceDeps) error
 	if err != nil {
 		return fmt.Errorf("creating simulator runtime: %w", err)
 	}
-	defer shutDown(runtime)
+	simulators := &simulatorSets{deps: deps, axe: runtime}
+	defer simulators.shutDown()
 
 	projDirs, err := build.NewProjectDirs(opts.PC.PrimaryPath())
 	if err != nil {
@@ -340,7 +382,7 @@ func runServeWithDeps(ctx context.Context, opts Options, deps serviceDeps) error
 
 	builds := &buildLog{}
 	preparer := build.NewPreparer(opts.PC, projDirs, true, builds.runner(deps.runners.build))
-	sm := newStreamManager(runtime, ew, opts, deps.runners, preparer, builds, watcher)
+	sm := newStreamManager(simulators.runtimeFor, ew, opts, deps.runners, preparer, builds, watcher)
 
 	// Read commands from stdin. When stdin closes (extension crash/exit),
 	// the loop returns and we proceed to cleanup.

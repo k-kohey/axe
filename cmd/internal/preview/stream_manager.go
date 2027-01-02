@@ -23,6 +23,7 @@ type stream struct {
 	file             string
 	deviceType       string
 	runtime          string
+	deviceUDID       string // of the simulator to use, or "" for any one of deviceType and runtime
 	runtimeSessionID string
 	cancel           context.CancelFunc
 	done             chan struct{} // closed when stream goroutine exits
@@ -35,9 +36,10 @@ type stream struct {
 	fileChangeCh   chan watch.Change // from shared watcher
 
 	// Runtime state (set during stream initialization in the launcher).
-	dirs      previewDirs
-	hid       inputHandler
-	appRunner AppRunner
+	simulators simruntime.Manager
+	dirs       previewDirs
+	hid        inputHandler
+	appRunner  AppRunner
 
 	// Prevents duplicate StreamStopped events.
 	stoppedOnce sync.Once
@@ -81,10 +83,10 @@ func (s *stream) sendStartError(ctx context.Context, err error) {
 // StreamManager manages multiple preview streams.
 // It routes commands to the appropriate stream and coordinates shared resources.
 type StreamManager struct {
-	mu      sync.Mutex
-	streams map[string]*stream
-	runtime simruntime.Manager
-	ew      *protocol.EventWriter
+	mu         sync.Mutex
+	streams    map[string]*stream
+	runtimeFor runtimeFunc
+	ew         *protocol.EventWriter
 	// opts are for every stream. Each one follows changes of the network rules by itself, so streams
 	// share nothing that changes.
 	opts Options
@@ -106,12 +108,15 @@ type StreamManager struct {
 	watcher *watch.SharedWatcher // of the files of all streams
 }
 
+// runtimeFunc returns the runtime for the simulator udid, or for any simulator if that is empty.
+type runtimeFunc func(ctx context.Context, udid string) (simruntime.Manager, error)
+
 // newStreamManager creates a StreamManager backed by simruntime.Manager.
-func newStreamManager(runtime simruntime.Manager, ew *protocol.EventWriter, opts Options, tools runners,
+func newStreamManager(runtimeFor runtimeFunc, ew *protocol.EventWriter, opts Options, tools runners,
 	preparer *build.Preparer, builds *buildLog, watcher *watch.SharedWatcher) *StreamManager {
 	return &StreamManager{
 		streams:    make(map[string]*stream),
-		runtime:    runtime,
+		runtimeFor: runtimeFor,
 		ew:         ew,
 		opts:       opts,
 		runners:    tools,
@@ -156,6 +161,7 @@ func (sm *StreamManager) handleAddStream(ctx context.Context, streamID string, a
 		file:           add.GetFile(),
 		deviceType:     add.GetDeviceType(),
 		runtime:        add.GetRuntime(),
+		deviceUDID:     add.GetDeviceUdid(),
 		cancel:         cancel,
 		done:           make(chan struct{}),
 		switchFileCh:   make(chan string, 1),
@@ -292,7 +298,7 @@ func (sm *StreamManager) cleanupStreamResources(s *stream) {
 	// An app that does not end must not use up the time for this.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if err := sm.runtime.StopSession(ctx, s.runtimeSessionID); err != nil {
+	if err := s.simulators.StopSession(ctx, s.runtimeSessionID); err != nil {
 		slog.Warn("Failed to stop simruntime session", "streamId", s.streamID, "sessionId", s.runtimeSessionID, "err", err)
 	}
 }

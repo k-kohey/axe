@@ -35,6 +35,8 @@ export interface AddStream {
   deviceType: string;
   /** e.g. "com.apple.CoreSimulator.SimRuntime.iOS-18-2" */
   runtime: string;
+  /** Simulator to use, instead of any one with device_type and runtime */
+  deviceUdid?: string | undefined;
 }
 
 /** RemoveStream stops and removes a preview stream. */

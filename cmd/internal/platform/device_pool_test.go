@@ -364,6 +364,26 @@ func TestAcquireUDID_WaitsForOtherProcesses(t *testing.T) {
 	}
 }
 
+// A preview that does not build gives its simulator back while that is still booting.
+func TestAcquireUDID_WaitsLongerForThisProcess(t *testing.T) {
+	t.Parallel()
+	simctl := newFakeSimctl(t, device("A", stateShutdown))
+	synctest.Test(t, func(t *testing.T) {
+		pool := NewDevicePool(simctl, simctl.setPath, nil)
+		if _, err := pool.AcquireUDID(t.Context(), "A"); err != nil {
+			t.Fatal(err)
+		}
+		time.AfterFunc(20*time.Second, func() {
+			if err := pool.Release(t.Context(), "A", false); err != nil {
+				t.Error(err)
+			}
+		})
+		if _, err := pool.AcquireUDID(t.Context(), "A"); err != nil {
+			t.Error(err)
+		}
+	})
+}
+
 func TestRelease(t *testing.T) {
 	t.Parallel()
 	noExpirer := &Reuse{StartExpirer: func(string) error { return errors.New("no executable") }}

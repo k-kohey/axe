@@ -49,7 +49,9 @@ func TestWebShowsThePreview(t *testing.T) {
 	env := newEnvironment(t, launchTimeout+5*stepTimeout+stopTimeout)
 	w := startWeb(t, env)
 
-	w.waitFor(t, "the preview", launchTimeout, shows(screen{red, green}))
+	w.waitFor(t, "the preview on the simulator of --device", launchTimeout, func(e webEvent) bool {
+		return shows(screen{red, green})(e) && e.Frame.Device == env.udid
+	})
 
 	env.write(t, version{view: hogeView, color: yellow})
 	w.waitFor(t, "the edit", stepTimeout, shows(screen{yellow, green}))
@@ -85,8 +87,11 @@ type web struct {
 }
 
 type webEvent struct {
-	StreamID     string
-	Frame        struct{ Data []byte }
+	StreamID string
+	Frame    struct {
+		Data   []byte
+		Device string
+	}
 	StreamStatus struct{ Phase, Diagnostic string }
 	// A failure of these ends the test.
 	StreamStopped *struct{ Reason, Message, Diagnostic string }
@@ -95,8 +100,7 @@ type webEvent struct {
 	screen *screenPixels // in Frame
 }
 
-// startWeb starts axe with the kind of env's simulator. On a Mac with simulators of axe of the same kind, it
-// can take one of those, which does no harm but may need longer.
+// startWeb starts axe with env's simulator.
 func startWeb(t *testing.T, env environment) *web {
 	t.Helper()
 	w := &web{logPath: filepath.Join(t.ArtifactDir(), "axe.log"), events: make(chan webEvent)}

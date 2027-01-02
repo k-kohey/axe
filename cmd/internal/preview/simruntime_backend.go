@@ -110,8 +110,8 @@ func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream
 	p.sendStarted()
 
 	runtimeErrCh := make(chan error, 1)
-	go relaySimRuntimeVideo(ctx, sm.runtime, info.ID, s.ew, s.streamID, info.DeviceUDID, s.file, runtimeErrCh)
-	go relaySimRuntimeEvents(ctx, sm.runtime, info.ID, runtimeErrCh)
+	go relaySimRuntimeVideo(ctx, s.simulators, info.ID, s.ew, s.streamID, info.DeviceUDID, s.file, runtimeErrCh)
+	go relaySimRuntimeEvents(ctx, s.simulators, info.ID, runtimeErrCh)
 
 	sm.watcher.AddListener(s.streamID, s.fileChangeCh)
 
@@ -130,7 +130,11 @@ func (sm *StreamManager) bootAndBuild(ctx context.Context, s *stream) (info *sim
 	booted := make(chan struct{})
 	g.Go(func() (err error) {
 		defer catchPanic(&err)
-		info, err = sm.runtime.CreateSession(gctx, simruntime.CreateSessionRequest{
+		if s.simulators, err = sm.runtimeFor(gctx, s.deviceUDID); err != nil {
+			return &startError{"resource_error", err}
+		}
+		info, err = s.simulators.CreateSession(gctx, simruntime.CreateSessionRequest{
+			DeviceUDID: s.deviceUDID,
 			DeviceType: s.deviceType,
 			Runtime:    s.runtime,
 		})
@@ -138,11 +142,11 @@ func (sm *StreamManager) bootAndBuild(ctx context.Context, s *stream) (info *sim
 			return &startError{"resource_error", fmt.Errorf("creating simruntime session: %w", err)}
 		}
 		s.runtimeSessionID = info.ID
-		s.appRunner = newSimRuntimeAppRunner(sm.runtime, info.ID)
+		s.appRunner = newSimRuntimeAppRunner(s.simulators, info.ID)
 		if s.dirs, err = newPreviewDirs(sm.opts.PC.PrimaryPath(), info.DeviceUDID); err != nil {
 			return &startError{"resource_error", err}
 		}
-		s.hid = &simRuntimeInputHandler{manager: sm.runtime, sessionID: info.ID, socket: s.dirs.Socket}
+		s.hid = &simRuntimeInputHandler{manager: s.simulators, sessionID: info.ID, socket: s.dirs.Socket}
 		close(booted)
 		return nil
 	})

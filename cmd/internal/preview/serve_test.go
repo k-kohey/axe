@@ -44,6 +44,7 @@ type serveFixture struct {
 	source   string
 	other    string // has the same previews for FugaView
 	runtime  *fakeSimRuntimeManager
+	xcode    *fakeSimRuntimeManager // for XCODE-UDID
 	build    *stepBuildRunner
 	swift    *codeKeepingToolchain
 	commands io.Writer
@@ -107,7 +108,7 @@ func newServeFixture(t *testing.T, configure func(*serveFixture)) *serveFixture 
 	f := &serveFixture{
 		t: t, dir: dir, source: writeFixtureFile(t, dir, "HogeView.swift", serveTestSource),
 		other:   writeFixtureFile(t, dir, "FugaView.swift", strings.ReplaceAll(serveTestSource, "Hoge", "Fuga")),
-		runtime: newFakeSimRuntimeManager(),
+		runtime: newFakeSimRuntimeManager(), xcode: newFakeSimRuntimeManager(),
 		build: &stepBuildRunner{
 			fakeBuildRunner: fakeBuildRunner{fetchOutput: []byte(testModuleSettings)}, onFetch: nothing, onBuild: nothing,
 		},
@@ -123,6 +124,7 @@ func newServeFixture(t *testing.T, configure func(*serveFixture)) *serveFixture 
 		f.loaded <- string(code)
 	}
 	f.runtime.onLaunch = func(launch runtimeLaunchCall) { load(thunkIn(t, launch.env)) }
+	f.xcode.onLaunch = f.runtime.onLaunch
 	for _, udid := range []string{"SIMRUNTIME-UDID", "SIMRUNTIME-UDID-2"} {
 		dirs, err := newPreviewDirs(pc.PrimaryPath(), udid)
 		if err != nil {
@@ -161,7 +163,16 @@ func newServeFixture(t *testing.T, configure func(*serveFixture)) *serveFixture 
 		served <- runServeWithDeps(t.Context(), Options{PC: pc, MaxThunkFiles: 32}, serviceDeps{
 			in: in, out: &f.events,
 			runners: runners{build: f.build, toolchain: f.swift, copier: copier, sources: &errSourceLister{err: errors.New("not a git repository")}},
+			resolveDevice: func(_ context.Context, udid string) (string, string, bool, error) {
+				if !slices.Contains([]string{"AXE-UDID", "XCODE-UDID"}, udid) {
+					return "", "", false, fmt.Errorf("simulator %s not found", udid)
+				}
+				return udid, "", udid == "XCODE-UDID", nil
+			},
 			newRuntime: func(_ context.Context, deviceSet string) (simruntime.Manager, error) {
+				if deviceSet == "" {
+					return f.xcode, nil
+				}
 				if want, err := platform.AxeDeviceSetPath(); err != nil || deviceSet != want {
 					t.Errorf("device set = %q, want %q (%v)", deviceSet, want, err)
 				}
@@ -317,6 +328,44 @@ func TestServe_ShowsAPreview(t *testing.T) {
 	frame := f.wait("a frame", func(e parsedEvent) bool { return e.Frame != nil })
 	if want := map[string]any{"device": "SIMRUNTIME-UDID", "file": f.source, "data": base64.StdEncoding.EncodeToString([]byte("jpeg"))}; !reflect.DeepEqual(frame.Frame, want) {
 		t.Errorf("frame = %v, want %v", frame.Frame, want)
+	}
+}
+
+// A client can ask for one simulator, like the user with --device. Those of Xcode need another runtime.
+func TestServe_UsesTheSimulatorOfTheClient(t *testing.T) {
+	t.Parallel()
+	for udid, runtimeOf := range map[string]func(*serveFixture) (used, other *fakeSimRuntimeManager){
+		"AXE-UDID":   func(f *serveFixture) (used, other *fakeSimRuntimeManager) { return f.runtime, f.xcode },
+		"XCODE-UDID": func(f *serveFixture) (used, other *fakeSimRuntimeManager) { return f.xcode, f.runtime },
+	} {
+		t.Run(udid, func(t *testing.T) {
+			t.Parallel()
+			f := newServeFixture(t, nil)
+			used, other := runtimeOf(f)
+			f.send("a", fmt.Sprintf(`"addStream":{"file":%q,"deviceType":"iPhone-16-Pro","runtime":"iOS-18-2","deviceUdid":%q}`, f.source, udid))
+			f.shows("HogeView()")
+			if got := used.createReqs; len(got) != 1 || got[0].DeviceUDID != udid {
+				t.Errorf("sessions = %+v, want one on %s", got, udid)
+			}
+			if got := other.createReqs; len(got) != 0 {
+				t.Errorf("sessions on the other simulators = %+v", got)
+			}
+			f.send("a", `"removeStream":{}`)
+			f.waitForEnd("a")
+			if err := f.end(); err != nil {
+				t.Error(err)
+			}
+			if !slices.Equal(used.stopped, []string{"session-1"}) || !used.isShutDown() {
+				t.Errorf("stopped sessions = %q, shut down = %v", used.stopped, used.isShutDown())
+			}
+		})
+	}
+
+	f := newServeFixture(t, nil)
+	f.send("a", fmt.Sprintf(`"addStream":{"file":%q,"deviceUdid":"GONE"}`, f.source))
+	f.waitForEnd("a")
+	if got := f.ends("a"); len(got) != 1 || got[0][0] != "resource_error" || !strings.Contains(got[0][1], "GONE not found") {
+		t.Errorf("ends = %q, want that the simulator is not there", got)
 	}
 }
 

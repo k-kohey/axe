@@ -64,7 +64,7 @@ func startEmpty(t *testing.T) *fixture {
 		commands: make(chan *pb.Command, 10), ended: make(chan error, 1),
 		devices: func() ([]platform.AvailableDeviceType, error) { return nil, nil },
 	}
-	f.server = newServer("com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro", "iOS-27-0", sources{
+	f.server = newServer(platform.DeviceChoice{DeviceType: "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro", Runtime: "iOS-27-0"}, sources{
 		files:   func(context.Context) []file { return []file{{hogeFile, "HogeView.swift"}} },
 		devices: func(context.Context) ([]platform.AvailableDeviceType, error) { return f.devices() },
 	})
@@ -352,6 +352,30 @@ func TestChooseTheDeviceBeforeTheFile(t *testing.T) {
 	}
 }
 
+// --device and the default simulator are single ones, which can have the login of the user. The page only
+// knows kinds of devices.
+func TestUsesTheSimulatorOfTheUser(t *testing.T) {
+	t.Parallel()
+	f := startEmpty(t)
+	f.server.preferred.UDID = "UDID"
+	const iPhone = `"deviceType":"com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro"`
+	for _, tt := range []struct{ choice, want string }{
+		{`{"switchFile":{"file":"/app/HogeView.swift"}}`, "UDID"},
+		{`{"addStream":{"deviceType":"SimDeviceType.iPad-mini","runtime":"iOS-27-0"}}`, ""},
+		{`{"addStream":{` + iPhone + `,"runtime":"iOS-26-0"}}`, ""},
+		{`{"addStream":{` + iPhone + `,"runtime":"iOS-27-0"}}`, "UDID"}, // back again
+	} {
+		f.post(tt.choice, http.StatusNoContent)
+		cmd := f.command()
+		if cmd.GetRemoveStream() != nil {
+			cmd = f.command()
+		}
+		if got := cmd.GetAddStream().GetDeviceUdid(); got != tt.want {
+			t.Errorf("after %s: simulator %q, want %q", tt.choice, got, tt.want)
+		}
+	}
+}
+
 // The page does not know the new ID yet when the user is quick.
 func TestChooseFileAndDeviceAtOnce(t *testing.T) {
 	t.Parallel()
@@ -485,7 +509,7 @@ func TestSwitchFileWhileTheStreamStarts(t *testing.T) {
 // Serve reads nothing while it ends a stream. The page must not show what it will never get.
 func TestBusyServe(t *testing.T) {
 	t.Parallel()
-	s := newServer("iPhone", "iOS", sources{})
+	s := newServer(platform.DeviceChoice{}, sources{})
 	if err := s.handle(addStream(hogeFile)); err != nil {
 		t.Fatal(err)
 	}
@@ -620,7 +644,7 @@ func TestServeEndsWithTheWebServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = listener.Close()
-	err = serve(t.Context(), listener, newServer("", "", sources{}), func(ctx context.Context, _ io.Reader, _ io.Writer) error {
+	err = serve(t.Context(), listener, newServer(platform.DeviceChoice{}, sources{}), func(ctx context.Context, _ io.Reader, _ io.Writer) error {
 		<-ctx.Done()
 		return nil
 	})

@@ -185,10 +185,12 @@ func (*Command_ForceRebuild) isCommand_Payload() {}
 // AddStream creates a new preview stream.
 // The CLI allocates a simulator session through simruntime based on device_type + runtime.
 type AddStream struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	File          string                 `protobuf:"bytes,1,opt,name=file,proto3" json:"file,omitempty"`                               // Swift file path to preview
-	DeviceType    string                 `protobuf:"bytes,2,opt,name=device_type,json=deviceType,proto3" json:"device_type,omitempty"` // e.g. "com.apple.CoreSimulator.SimDeviceType.iPhone-16-Pro"
-	Runtime       string                 `protobuf:"bytes,3,opt,name=runtime,proto3" json:"runtime,omitempty"`                         // e.g. "com.apple.CoreSimulator.SimRuntime.iOS-18-2"
+	state      protoimpl.MessageState `protogen:"open.v1"`
+	File       string                 `protobuf:"bytes,1,opt,name=file,proto3" json:"file,omitempty"`                               // Swift file path to preview
+	DeviceType string                 `protobuf:"bytes,2,opt,name=device_type,json=deviceType,proto3" json:"device_type,omitempty"` // e.g. "com.apple.CoreSimulator.SimDeviceType.iPhone-16-Pro"
+	Runtime    string                 `protobuf:"bytes,3,opt,name=runtime,proto3" json:"runtime,omitempty"`                         // e.g. "com.apple.CoreSimulator.SimRuntime.iOS-18-2"
+	// Simulator to use, instead of any one with device_type and runtime
+	DeviceUdid    *string `protobuf:"bytes,4,opt,name=device_udid,json=deviceUdid,proto3,oneof" json:"device_udid,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -240,6 +242,13 @@ func (x *AddStream) GetDeviceType() string {
 func (x *AddStream) GetRuntime() string {
 	if x != nil {
 		return x.Runtime
+	}
+	return ""
+}
+
+func (x *AddStream) GetDeviceUdid() string {
+	if x != nil && x.DeviceUdid != nil {
+		return *x.DeviceUdid
 	}
 	return ""
 }
@@ -1165,12 +1174,15 @@ const file_preview_proto_rawDesc = "" +
 	"\fnext_preview\x18\x05 \x01(\v2\x18.axe.preview.NextPreviewH\x00R\vnextPreview\x12*\n" +
 	"\x05input\x18\x06 \x01(\v2\x12.axe.preview.InputH\x00R\x05input\x12@\n" +
 	"\rforce_rebuild\x18\a \x01(\v2\x19.axe.preview.ForceRebuildH\x00R\fforceRebuildB\t\n" +
-	"\apayload\"Z\n" +
+	"\apayload\"\x90\x01\n" +
 	"\tAddStream\x12\x12\n" +
 	"\x04file\x18\x01 \x01(\tR\x04file\x12\x1f\n" +
 	"\vdevice_type\x18\x02 \x01(\tR\n" +
 	"deviceType\x12\x18\n" +
-	"\aruntime\x18\x03 \x01(\tR\aruntime\"\x0e\n" +
+	"\aruntime\x18\x03 \x01(\tR\aruntime\x12$\n" +
+	"\vdevice_udid\x18\x04 \x01(\tH\x00R\n" +
+	"deviceUdid\x88\x01\x01B\x0e\n" +
+	"\f_device_udid\"\x0e\n" +
 	"\fRemoveStream\" \n" +
 	"\n" +
 	"SwitchFile\x12\x12\n" +
@@ -1295,6 +1307,7 @@ func file_preview_proto_init() {
 		(*Command_Input)(nil),
 		(*Command_ForceRebuild)(nil),
 	}
+	file_preview_proto_msgTypes[1].OneofWrappers = []any{}
 	file_preview_proto_msgTypes[6].OneofWrappers = []any{
 		(*Input_TouchDown)(nil),
 		(*Input_TouchMove)(nil),

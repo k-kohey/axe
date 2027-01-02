@@ -57,6 +57,11 @@ func newFakeSimRuntimeManager() *fakeSimRuntimeManager {
 	}
 }
 
+// forAll is a runtimeFunc.
+func (m *fakeSimRuntimeManager) forAll(context.Context, string) (simruntime.Manager, error) {
+	return m, nil
+}
+
 func (m *fakeSimRuntimeManager) ListDevices(context.Context) ([]simruntime.DeviceType, error) {
 	return nil, nil
 }

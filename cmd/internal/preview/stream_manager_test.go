@@ -83,7 +83,7 @@ func nopRunners() runners {
 func newTestStreamManagerWithRunners(ew *protocol.EventWriter) *StreamManager {
 	tools := nopRunners()
 	preparer := build.NewPreparer(ProjectConfig{}, build.ProjectDirs{}, false, tools.build)
-	return newStreamManager(newFakeSimRuntimeManager(), ew, Options{MaxThunkFiles: 32}, tools, preparer, &buildLog{}, nil)
+	return newStreamManager(newFakeSimRuntimeManager().forAll, ew, Options{MaxThunkFiles: 32}, tools, preparer, &buildLog{}, nil)
 }
 
 // syncBuffer is a thread-safe bytes.Buffer wrapper for use as an io.Writer
@@ -151,7 +151,7 @@ func TestStreamManager_TellsWhatTheStartWaitsFor(t *testing.T) {
 				})
 				var events syncBuffer
 				ew := protocol.NewEventWriter(&events)
-				sm := newStreamManager(runtime, ew, Options{PC: pc}, nopRunners(), preparer, &buildLog{}, nil)
+				sm := newStreamManager(runtime.forAll, ew, Options{PC: pc}, nopRunners(), preparer, &buildLog{}, nil)
 				if _, _, err := sm.bootAndBuild(t.Context(), &stream{streamClient: streamClient{streamID: "a", ew: ew}}); err != nil {
 					t.Fatal(err)
 				}

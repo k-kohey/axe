@@ -241,7 +241,7 @@ axe preview web [source-file.swift] [flags]
 
 Show the preview on a local web page, whose address axe prints. Like `watch`, it follows every edit. When the source does not build, the page shows the error below the last preview that worked. Clicks and drags on the preview are touches. What you type goes into the text field that has the focus, also from an input method for Japanese or Chinese, for example. Menus on the page choose another file or device; for another device, the preview starts again with the first `#Preview`. Without a source file, choose one on the page.
 
-The preview runs on a simulator with the device type and iOS version of the one that `--device` names, but not necessarily on that one. Without `--device`, they are those of `axe preview simulator default`, or else of the latest iPhone.
+The preview starts on the simulator that `--device` names, or else on that of `axe preview simulator default`. Without either, it starts on any simulator of the latest iPhone, and for another device that you choose on the page, axe also takes any simulator with that device type and iOS version.
 
 Only this Mac can open the page, and websites cannot use it through your browser. There is no password, so other programs on this Mac can.
 
@@ -295,7 +295,7 @@ Oneshot mode, `watch`, `web`, `serve` and `report` share these flags, except for
 | `--build-info` | BuildInfo JSON of an app built by another build system, instead of the four flags above (see [Other Build Systems](#other-build-systems-buildinfo)) | |
 | `--network-rules` | JSON file with rules that stub, fail or proxy the app's requests (see [Network Rules](#network-rules)) | |
 | `--stored-values` | JSON file with UserDefaults and keychain items that the app starts with, such as a login session (see [UserDefaults and Keychain](#userdefaults-and-keychain)) | |
-| `--device` | Simulator UDID to use (searches axe set first, then standard Xcode set). `web` uses a simulator of the same kind. `defaults` and `keychain` use it to choose a running preview | also `defaults` and `keychain`, but not `serve`, whose `AddStream` commands name the device |
+| `--device` | Simulator UDID to use (searches axe set first, then standard Xcode set). `defaults` and `keychain` use it to choose a running preview | also `defaults` and `keychain`, but not `serve`, whose `AddStream` commands name the device |
 
 When a flag is not specified, axe uses the value in [`.axerc`](#configuration-axerc). For the project, a single `.xcworkspace` or `.xcodeproj` in the current directory comes before `.axerc`.
 
