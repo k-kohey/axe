@@ -1,7 +1,6 @@
 // A stand-in for the "vscode" module, so that the unit tests run in plain Node. It covers only what
 // the extension uses. The tests in integration/ run against the real one.
 import { EventEmitter } from "node:events";
-import type * as vscode from "vscode";
 
 type Listener<T> = (value: T) => void;
 
@@ -16,9 +15,9 @@ class Signal<T> {
 	}
 }
 
-/** A notification or a list that waits for the user. */
+/** A notification that waits for the user. */
 export interface Question {
-	kind: "info" | "warning" | "error" | "pick";
+	kind: "info" | "warning" | "error";
 	text: string;
 	choices: string[];
 	/** Chooses by label. Without one, the user dismisses the question. */
@@ -26,27 +25,65 @@ export interface Question {
 }
 
 export class FakePanel {
-	posted: Record<string, unknown>[] = [];
 	disposed = false;
-	private readonly messages = new Signal<unknown>();
+	/** In front of the other tabs of its column. */
+	visible = true;
+	/** VS Code says so of every new one at first. */
+	active = true;
 	private readonly disposal = new Signal<void>();
-	constructor(readonly options: unknown) {}
+	private readonly viewState = new Signal<void>();
+	constructor(
+		readonly viewType: string,
+		public title: string,
+		readonly viewColumn: number,
+		readonly options: unknown,
+	) {}
 	readonly onDidDispose = this.disposal.event;
+	readonly onDidChangeViewState = this.viewState.event;
+	private readonly messages = new Signal<unknown>();
 	readonly webview = {
 		html: "",
-		postMessage: async (message: Record<string, unknown>) => {
+		onDidReceiveMessage: this.messages.event,
+		postMessage: async (message: unknown) => {
 			if (this.disposed) throw new Error("Webview is disposed");
 			this.posted.push(message);
 			return true;
 		},
-		onDidReceiveMessage: this.messages.event,
 	};
+	/** What the content of the tab has got. */
+	posted: unknown[] = [];
 
-	/** Delivers a message as the page in the panel would send it. */
+	/** The content of the tab sends a message. */
 	send(message: unknown): void {
 		this.messages.fire(message);
 	}
 
+	/** The address of the page in the tab. */
+	get url(): URL | undefined {
+		const [, url] = this.webview.html.match(/const src = (".*?")/) ?? [];
+		return url ? new URL(JSON.parse(url)) : undefined;
+	}
+
+	reveal(_column: undefined, preserveFocus: boolean): void {
+		if (!preserveFocus) throw new Error("The user types somewhere else");
+		this.visible = true;
+	}
+
+	/** The user clicks into the panel. */
+	click(): void {
+		this.visible = true;
+		host.leaveEditor();
+		host.activate(this);
+	}
+
+	/** VS Code tells only about changes. */
+	setActive(active: boolean): void {
+		if (this.active === active) return;
+		this.active = active;
+		this.viewState.fire();
+	}
+
+	/** The user closes the tab, or the extension does. */
 	dispose(): void {
 		if (this.disposed) return;
 		this.disposed = true;
@@ -99,6 +136,7 @@ export const host = Object.assign(emptyState(), {
 		unanswered = [];
 		window.activeTextEditor = undefined;
 		workspace.workspaceFolders = undefined;
+		env.remote = undefined;
 	},
 
 	openFile(
@@ -110,8 +148,15 @@ export const host = Object.assign(emptyState(), {
 		const uri = { fsPath: path, scheme };
 		window.activeTextEditor = {
 			document: { languageId, uri, getText: () => text },
+			viewColumn: 1,
 		};
+		host.activate(undefined);
 		activeEditor.fire(window.activeTextEditor);
+	},
+
+	/** Gives the focus to a tab with a preview, or to something else. */
+	activate(active: FakePanel | undefined): void {
+		for (const panel of host.panels) panel.setActive(panel === active);
 	},
 
 	/** Moves the focus away from the editor, for example into the panel. */
@@ -141,56 +186,44 @@ export const host = Object.assign(emptyState(), {
 	},
 });
 
-function ask<T>(
-	kind: Question["kind"],
-	text: string,
-	items: readonly T[],
-	label: (item: T) => string,
-): Promise<T | undefined> {
-	return new Promise((resolve) => {
-		const question: Question = {
-			kind,
-			text,
-			choices: items.map(label),
-			answer: (choice) => {
-				unanswered = unanswered.filter((q) => q !== question);
-				resolve(items.find((i) => label(i) === choice));
-			},
-		};
-		if (kind !== "pick") {
+const show =
+	(kind: Question["kind"]) =>
+	(text: string, ...choices: string[]): Promise<string | undefined> =>
+		new Promise((resolve) => {
+			const question: Question = {
+				kind,
+				text,
+				choices,
+				answer: (choice) => {
+					unanswered = unanswered.filter((q) => q !== question);
+					resolve(choices.find((c) => c === choice));
+				},
+			};
 			// VS Code shows the same notification only once, and dismisses the older one.
 			for (const q of unanswered.filter((q) => isSame(q, question))) {
 				q.answer();
 				host.questions = host.questions.filter((other) => other !== q);
 			}
 			unanswered.push(question);
-		}
-		host.questions.push(question);
-	});
-}
+			host.questions.push(question);
+		});
 
 const isSame = (a: Question, b: Question) =>
 	a.kind === b.kind &&
 	a.text === b.text &&
 	a.choices.join() === b.choices.join();
 
-const show =
-	(kind: Question["kind"]) =>
-	(text: string, ...items: string[]) =>
-		ask(kind, text, items, (item) => item);
-
 export const window = {
 	activeTextEditor: undefined as unknown,
-	tabGroups: { onDidChangeTabs: changedTabs.event },
+	tabGroups: {
+		onDidChangeTabs: changedTabs.event,
+		activeTabGroup: { activeTab: undefined },
+	},
 	onDidChangeActiveTextEditor: activeEditor.event,
 	onDidCloseTerminal: closedTerminal.event,
 	showInformationMessage: show("info"),
 	showWarningMessage: show("warning"),
 	showErrorMessage: show("error"),
-	showQuickPick: (
-		items: vscode.QuickPickItem[],
-		options: vscode.QuickPickOptions,
-	) => ask("pick", options.placeHolder ?? "", items, (item) => item.label),
 	createOutputChannel: () => ({
 		append: (text: string) => {
 			host.output += text;
@@ -214,13 +247,17 @@ export const window = {
 			},
 		}),
 	createWebviewPanel: (
-		_type: string,
-		_title: string,
-		_column: unknown,
+		type: string,
+		title: string,
+		show: { viewColumn: number; preserveFocus: boolean },
 		options: unknown,
 	) => {
-		const panel = new FakePanel(options);
+		const { viewColumn, preserveFocus } = show;
+		const column = viewColumn === ViewColumn.Beside ? 2 : viewColumn;
+		const panel = new FakePanel(type, title, column, options);
 		host.panels.push(panel);
+		if (preserveFocus) queueMicrotask(() => panel.setActive(false));
+		else panel.click();
 		return panel;
 	},
 	createTerminal: () => {
@@ -242,6 +279,10 @@ export const commands = {
 
 export const workspace = {
 	workspaceFolders: undefined as { uri: { fsPath: string } }[] | undefined,
+	getWorkspaceFolder: (uri: { fsPath: string }) =>
+		workspace.workspaceFolders?.find((folder) =>
+			uri.fsPath.startsWith(`${folder.uri.fsPath}/`),
+		),
 	onDidChangeConfiguration: changedConfiguration.event,
 	getConfiguration: (section: string) => ({
 		get: (key: string, fallback: unknown) =>
@@ -250,6 +291,20 @@ export const workspace = {
 			host.changeSetting(`${section}.${key}`, value),
 	}),
 };
+
+export const env = {
+	clipboard: { readText: async () => "from the clipboard" },
+	/** The address under which the computer of the user reaches the one where the extension runs. */
+	remote: undefined as string | undefined,
+	asExternalUri: async (uri: URL) => {
+		const { remote } = env;
+		if (remote?.includes("://")) return new URL(uri.pathname, remote); // without the query
+		const url = new URL(uri);
+		if (remote) url.host = remote;
+		return url;
+	},
+};
+export const Uri = { parse: (text: string) => new URL(text) };
 
 export class TabInputText {
 	constructor(readonly uri: { fsPath: string }) {}

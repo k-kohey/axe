@@ -1,14 +1,14 @@
 import * as assert from "node:assert";
 import * as path from "node:path";
 import * as vscode from "vscode";
-import { FakeAxe, fakeDevices } from "../fakeAxe";
+import { FakeAxe } from "../fakeAxe";
 import { FakeServer } from "../fakeServer";
 import { waitFor } from "../waitFor";
-import { clickIntoPanel } from "./click";
+import { clickIntoPage, evaluate, press } from "./input";
 
 // The unit tests use a fake of the "vscode" module. These show that the extension also works with the
 // real module, from the first file to the end of the CLI process, and with what only VS Code itself
-// does: it moves the focus, and it hides questions.
+// does: it moves the focus, hides questions, and shows the page of axe in a frame.
 suite("extension in VS Code", () => {
 	let axe: FakeAxe;
 	let server: FakeServer;
@@ -20,7 +20,7 @@ suite("extension in VS Code", () => {
 	const previewTab = () =>
 		vscode.window.tabGroups.all
 			.flatMap((group) => group.tabs)
-			.find((tab) => tab.label === "axe Preview");
+			.find((tab) => tab.label.startsWith("Preview "));
 
 	setup(async () => {
 		axe = new FakeAxe();
@@ -55,56 +55,179 @@ suite("extension in VS Code", () => {
 	const activeFile = () =>
 		vscode.window.activeTextEditor?.document.uri.fsPath ?? "";
 
-	/** Opens a file and shows it, on the first simulator. */
+	/** Opens a file, and waits until its tab shows the page of axe. */
 	async function preview(name: string): Promise<void> {
 		await open(name);
-		await waitFor(
-			"the request for the file",
-			async () => {
-				// The first test has to choose: it accepts the device and then the runtime, once the lists are open.
-				if (!hasChosen) {
-					hasChosen = true;
-					void run("axe.showPreview");
-				}
-				await run("workbench.action.acceptSelectedQuickOpenItem");
-				return server.requests.length > 0;
-			},
-			15_000,
-		);
+		await waitForPage(name);
 		assert.deepStrictEqual(server.requests.splice(0), [
 			{
 				method: "POST",
 				path: "previews",
-				body: {
-					file: fileOf(name).fsPath,
-					deviceType: fakeDevices[0].identifier,
-					runtime: fakeDevices[0].runtimes[0].identifier,
-				},
+				body: { file: fileOf(name).fsPath },
 			},
 		]);
-		await waitFor("the panel", previewTab);
 	}
-	let hasChosen = false; // The extension remembers the simulator.
-
+	async function waitForPage(name: string): Promise<void> {
+		await waitFor("the tab", () =>
+			previewTab()?.label.startsWith(`Preview ${name}.swift`),
+		);
+		const pages = () =>
+			server.previews.map(({ id }) => `?frames=${id}`).slice(-1);
+		await waitFor(
+			"the page",
+			() => [...server.listeners.values()].includes(pages()[0]),
+			15_000,
+		);
+	}
 	const pause = (ms: number) =>
 		new Promise((resolve) => setTimeout(resolve, ms));
 
-	test("previews a file and ends the CLI with the panel", async () => {
+	const hasFocus = () => evaluate(server.url, "document.hasFocus()");
+	async function clickOnPage(): Promise<void> {
+		await waitFor(
+			"the focus in the page",
+			async () => {
+				// The first click may only bring the window of the tests to the front.
+				await run("workbench.action.focusFirstEditorGroup");
+				await waitFor("the focus in the editor", activeFile);
+				await pause(300); // VS Code does not tell the extension about a click before that
+				await clickIntoPage();
+				for (let i = 0; i < 10; i++) {
+					const isInEditor = vscode.window.activeTextEditor !== undefined;
+					if (!isInEditor && (await hasFocus())) return true;
+					await pause(100); // until VS Code has passed the focus on, and tells it
+				}
+				return false;
+			},
+			15_000,
+		);
+	}
+
+	// The first one, because there is only one question in a window.
+	test("asks again after a question was hidden, and then not anymore", async () => {
+		await open("HogeView");
+		await run("notifications.hideToasts");
+		await open("PiyoView");
+		await waitFor(
+			"the other file",
+			() => activeFile() === fileOf("PiyoView").fsPath,
+		);
+		await waitFor("the tab", async () => {
+			await run("notification.acceptPrimaryAction"); // only one question
+			return previewTab();
+		});
+		await waitForPage("PiyoView");
+		await open("FugaView");
+		await waitForPage("FugaView");
+		assert.deepStrictEqual(server.requests, [
+			{
+				method: "POST",
+				path: "previews",
+				body: { file: fileOf("PiyoView").fsPath },
+			},
+			{
+				method: "PATCH",
+				path: "previews/1",
+				body: { file: fileOf("FugaView").fsPath },
+			},
+		]);
+	});
+
+	test("previews a file and ends the CLI with the tab", async () => {
 		await preview("HogeView");
 		assert.strictEqual(axe.ended, false);
 		await vscode.window.tabGroups.close(previewTab() as vscode.Tab);
 		await waitFor("the end of the CLI", () => axe.ended);
 	});
 
-	suite("the panel stays closed when it had the focus", () => {
+	test("keys in the page reach the app and VS Code", async () => {
+		await preview("HogeView");
+		await clickOnPage();
+		await press("a");
+		await waitFor("the request", () => server.requests.length);
+		assert.deepStrictEqual(server.requests, [
+			{
+				method: "POST",
+				path: "previews/1/input",
+				body: { inputs: [{ text: { value: "a" } }] },
+			},
+		]);
+		await press("w", { command: true });
+		await waitFor("the end of the tab", () => !previewTab());
+	});
+
+	// Only on CI, as it replaces what a user has in the clipboard.
+	const testOnCI = process.env.CI ? test : test.skip;
+	testOnCI("copies from the page and pastes into it", async () => {
+		const { clipboard } = vscode.env;
+		await preview("HogeView");
+		await clickOnPage();
+		await clipboard.writeText("日本 a");
+		await press("v", { command: true });
+		await waitFor("the request", () => server.requests.length);
+		await pause(300); // for a second one, which must not come
+		assert.deepStrictEqual(
+			server.requests.map(({ body }) => body),
+			[{ inputs: [{ text: { value: "日本 a" } }] }],
+		);
+
+		server.change("1", { phase: "build_failed", diagnostic: "error: typo" });
+		await waitFor("the error", () =>
+			evaluate(server.url, `document.querySelector(".diagnostic").textContent`),
+		);
+		await press("a", { command: true });
+		await press("c", { command: true });
+		await waitFor("the copy", async () =>
+			(await clipboard.readText()).includes("error: typo"),
+		);
+		await clipboard.writeText("");
+	});
+
+	test("the page gets the focus when the user goes to the tab", async () => {
+		await preview("HogeView");
+		await clickOnPage(); // the window has to be at the front
+		await run("workbench.action.focusFirstEditorGroup");
+		await waitFor("the focus in the editor", activeFile);
+		await run("workbench.action.focusSecondEditorGroup");
+		await waitFor("the focus in the page", hasFocus);
+	});
+
+	test("shows a file beside another one, and brings back a hidden tab", async () => {
+		await preview("HogeView");
+		await run("axe.showPreviewInNewTab");
+		await waitFor("the other preview", () => server.previews.length === 2);
+		await open("PiyoView");
+		await waitFor(
+			"the change",
+			() => server.previews[1].file === fileOf("PiyoView").fsPath,
+		);
+		const tabs = () =>
+			vscode.window.tabGroups.all.map(({ activeTab }) => activeTab?.label);
+		const expected = ["Hoge", "Piyo"].map(
+			(name) => `Preview ${name}View.swift (iPhone)`,
+		);
+		await waitFor(
+			"both tabs",
+			() => tabs().join() === ["PiyoView.swift", ...expected].join(),
+		);
+
+		const notes = vscode.Uri.file(`${axe.path}.hello`); // any file without a preview
+		await vscode.window.showTextDocument(notes, { viewColumn: Two });
+		assert.notStrictEqual(tabs()[1], expected[0]);
+		await open("HogeView");
+		await waitFor("the hidden tab", () => tabs()[1] === expected[0]);
+		assert.strictEqual(activeFile(), fileOf("HogeView").fsPath);
+	});
+
+	suite("the tab stays closed when it had the focus", () => {
 		const closings = {
 			"the last preview is gone": async () => {
 				server.previews = [];
 				server.sendPreviews();
 			},
-			"the user closes it": () => run("workbench.action.closeActiveEditor"),
+			"the user closes it": () => press("w", { command: true }),
 		};
-		/** Opens something in the group of the panel, and returns the file that is there without the panel. */
+		/** Opens something in the group of the tab, and returns the file that is there without the tab. */
 		const layouts = {
 			"beside the file": async () => "HogeView",
 			"above another file": async () => {
@@ -128,27 +251,16 @@ suite("extension in VS Code", () => {
 				test(`because ${reason}, ${layout}`, async () => {
 					await preview("HogeView");
 					const next = await arrange();
-					await run("workbench.action.focusSecondEditorGroup");
-					await run("workbench.action.openEditorAtIndex1");
-					await waitFor("the panel in front", () => previewTab()?.isActive);
+					await open("HogeView"); // brings the tab to the front again
+					await waitFor("the tab in front", () => previewTab()?.isActive);
+					await waitForPage("HogeView");
 					assert.strictEqual(previewTab()?.group.viewColumn, Two);
 					assert.strictEqual(
 						previewTab()?.group.tabs.length,
 						next === "HogeView" ? 1 : 2,
 					);
-					await waitFor(
-						"the focus in the panel",
-						async () => {
-							// The first click may only bring the window of the tests to the front.
-							await run("workbench.action.focusFirstEditorGroup");
-							await clickIntoPanel();
-							for (let i = 0; i < 10 && vscode.window.activeTextEditor; i++) {
-								await pause(100); // until VS Code tells it
-							}
-							return !vscode.window.activeTextEditor;
-						},
-						15_000,
-					);
+					await clickOnPage();
+					server.requests = [];
 
 					await close();
 					await waitFor(
@@ -163,24 +275,5 @@ suite("extension in VS Code", () => {
 				});
 			}
 		}
-	});
-
-	test("asks again after a question was hidden", async () => {
-		await preview("HogeView");
-		await open("FugaView");
-		await run("notifications.hideToasts");
-		await open("PiyoView");
-		await waitFor(
-			"the other file",
-			() => activeFile() === fileOf("PiyoView").fsPath,
-		);
-		await run("notification.acceptPrimaryAction"); // only one question
-		await waitFor("the change of the file", () => server.requests.length);
-		const [{ method, body }] = server.requests;
-		assert.strictEqual(method, "PATCH");
-		assert.strictEqual(
-			(body as { file: string }).file,
-			fileOf("PiyoView").fsPath,
-		);
 	});
 });

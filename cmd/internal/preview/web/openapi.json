@@ -12,12 +12,18 @@
         "summary": "Page for people",
         "description": "Shows a preview, passes clicks and text on to the app, and offers the files and devices.",
         "parameters": [
-          { "name": "preview", "in": "query", "description": "ID of the preview to show. Without it, the page shows the oldest one.", "schema": { "type": "string" } }
+          { "name": "preview", "in": "query", "description": "ID of the only preview to show. Without it, the page shows the oldest one.", "schema": { "type": "string" } }
         ],
         "responses": { "200": { "description": "The page", "content": { "text/html": {} } } }
       }
     },
-    "/bridge.js": {
+    "/page.css": {
+      "get": {
+        "summary": "Styles of the page",
+        "responses": { "200": { "description": "The styles", "content": { "text/css": {} } } }
+      }
+    },
+    "/page.js": {
       "get": {
         "summary": "Script of the page",
         "responses": { "200": { "description": "The script", "content": { "text/javascript": {} } } }
@@ -51,7 +57,8 @@
         "summary": "Everything that happens, as server-sent events",
         "description": "The event \"previews\" has the schema Previews. It comes at the start and after every change, always with all previews. The event \"frame\" has the schema Frame and tells what a screen shows.",
         "parameters": [
-          { "name": "owner", "in": "query", "description": "With true, axe ends with this connection. For a program that has started axe for itself.", "schema": { "type": "boolean" } }
+          { "name": "owner", "in": "query", "description": "With true, axe ends with this connection. For a program that has started axe for itself.", "schema": { "type": "boolean" } },
+          { "name": "frames", "in": "query", "description": "ID of the only preview whose frames to send, or none. Without it, those of all come.", "schema": { "type": "string" } }
         ],
         "responses": { "200": { "description": "The events", "content": { "text/event-stream": {} } } }
       }
@@ -260,7 +267,7 @@
       },
       "Devices": {
         "type": "object",
-        "required": ["devices", "default"],
+        "required": ["devices"],
         "properties": {
           "devices": {
             "type": "array",
@@ -283,7 +290,7 @@
           },
           "default": {
             "type": "object",
-            "description": "What a preview gets whose request names no device",
+            "description": "What a preview gets whose request names no device. Missing if axe cannot choose one, for example because the simulator that the user prefers is gone",
             "required": ["deviceType", "runtime"],
             "properties": { "deviceType": { "type": "string" }, "runtime": { "type": "string" } }
           }

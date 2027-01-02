@@ -1,13 +1,13 @@
 package web
 
 import (
-	"bytes"
 	"context"
 	"embed"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -23,11 +23,10 @@ import (
 	"github.com/k-kohey/axe/internal/webguard"
 )
 
-// simulator.html is the page of the VS Code extension, whose media folder links to it: go:embed
-// neither follows links nor leaves the module. bridge.js stands in for VS Code. openapi.json describes the
-// server to clients; a test compares it with the code.
+// The page is for browsers and for the VS Code extension, which shows it in a frame. Its tests are in
+// vscode-extension/src/test/page.test.ts. openapi.json describes the server to clients; a test compares it with the code.
 //
-//go:embed simulator.html bridge.js openapi.json
+//go:embed page.html page.css page.js openapi.json
 var assets embed.FS
 
 const (
@@ -43,8 +42,9 @@ type route struct {
 
 func (s *server) routes() []route {
 	return []route{
-		{"GET", "/", servePage},
-		{"GET", "/bridge.js", serveAsset("bridge.js", "text/javascript; charset=utf-8")},
+		{"GET", "/", serveAsset("page.html", "text/html; charset=utf-8")},
+		{"GET", "/page.css", serveAsset("page.css", "text/css; charset=utf-8")},
+		{"GET", "/page.js", serveAsset("page.js", "text/javascript; charset=utf-8")},
 		{"GET", "/openapi.json", serveAsset("openapi.json", "application/json")},
 		{"GET", "/files", s.serveFiles},
 		{"GET", "/devices", s.serveDevices},
@@ -86,9 +86,10 @@ func (s *server) handler(prefix string, end func()) http.Handler {
 		return &httpError{http.StatusNotFound, fmt.Errorf("there is no %s %s, see openapi.json", r.Method, r.URL.Path)}
 	}))
 	return webguard.RejectWebsites(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Without frame-ancestors, a website could show the page in a frame and make the user click on it.
+		// Without frame-ancestors, a website could show the page in a frame and make the user click on it. In VS Code, whose
+		// window and panels have these schemes, no website gets between them: every ancestor has to match.
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; connect-src 'self'; img-src data:; "+
-			"script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; frame-ancestors 'none'")
+			"script-src 'self'; style-src 'self'; frame-ancestors vscode-webview: vscode-file:")
 		// A website that opens the page in a window could otherwise post messages to it.
 		w.Header().Set("Cross-Origin-Opener-Policy", "same-origin")
 		w.Header().Set("Referrer-Policy", "no-referrer") // the address is the password
@@ -196,15 +197,6 @@ func serveAsset(name, contentType string) func(http.ResponseWriter, *http.Reques
 	}
 }
 
-func servePage(w http.ResponseWriter, _ *http.Request) error {
-	page, err := assets.ReadFile("simulator.html")
-	if err != nil {
-		return err
-	}
-	page = bytes.Replace(page, []byte("<head>"), []byte(`<head><title>axe Preview</title><script src="bridge.js"></script>`), 1)
-	return write(w, http.StatusOK, "text/html; charset=utf-8", page)
-}
-
 func (s *server) serveFiles(w http.ResponseWriter, r *http.Request) error {
 	return writeJSON(w, http.StatusOK, filesAnswer{s.sources.files(r.Context())})
 }
@@ -218,16 +210,19 @@ func (s *server) serveDevices(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	choice, err := s.sources.choose()
-	if err != nil {
-		return err
+	answer := devicesAnswer{Devices: devices}
+	// The simulator that the user prefers can be gone. Then they need the list all the more.
+	if choice, err := s.sources.choose(); err != nil {
+		slog.Warn("Cannot choose a simulator", "err", err)
+	} else {
+		answer.Default = &device{choice.DeviceType, choice.Runtime}
 	}
-	return writeJSON(w, http.StatusOK, devicesAnswer{devices, device{choice.DeviceType, choice.Runtime}})
+	return writeJSON(w, http.StatusOK, answer)
 }
 
 type devicesAnswer struct {
 	Devices []platform.AvailableDeviceType `json:"devices"`
-	Default device                         `json:"default"` // for previews whose client names no device
+	Default *device                        `json:"default,omitempty"` // for previews whose client names no device
 }
 
 type device struct {
@@ -237,11 +232,13 @@ type device struct {
 
 // serveEvents sends server-sent events: what there is, and then every change.
 func (s *server) serveEvents(w http.ResponseWriter, r *http.Request) error {
+	query := r.URL.Query()
+	wantsFrames := func(id string) bool { return !query.Has("frames") || query.Get("frames") == id }
 	w.Header().Set("Content-Type", "text/event-stream")
 	stream := http.NewResponseController(w)
 	version := 0
 	for {
-		updates, current, changed := s.since(version)
+		updates, current, changed := s.since(version, wantsFrames)
 		for _, u := range updates {
 			if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", u.name, u.data); err != nil {
 				return nil // the client is gone

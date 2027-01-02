@@ -21,7 +21,7 @@ async function main() {
 		extensionDevelopmentPath,
 		extensionTestsPath,
 		launchArgs: [`--remote-debugging-port=${port}`],
-		extensionTestsEnv: { AXE_TEST_DEBUGGING_PORT: port }, // for clickIntoPanel
+		extensionTestsEnv: { AXE_TEST_DEBUGGING_PORT: port }, // for input.ts
 	});
 }
 

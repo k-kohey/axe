@@ -141,6 +141,12 @@ func TestRequests(t *testing.T) {
 	if got := f.ask("GET", "/devices", "", http.StatusOK); !strings.HasSuffix(got, `"default":{"deviceType":"`+iPhone+`","runtime":"`+iOS+`"}}`) {
 		t.Errorf("devices = %s", got)
 	}
+	f.sources.choose = func() (platform.DeviceChoice, error) {
+		return platform.DeviceChoice{}, errors.New("that of .axerc is gone")
+	}
+	if got := f.ask("GET", "/devices", "", http.StatusOK); !strings.Contains(got, iPhone) || strings.Contains(got, "default") {
+		t.Errorf("devices without a default = %s", got)
+	}
 }
 
 func TestRequestsThatFail(t *testing.T) {
@@ -268,7 +274,9 @@ func TestEvents(t *testing.T) {
 	f.status(stream, "build_failed", long)
 	f.draw(stream, "old")
 
-	first, second := f.open(""), f.open("") // the second page is a reload, or another window
+	first, second := f.open(""), f.open("?frames="+id) // the second page is another window
+	without := f.open("?frames=none")
+	without.expect("previews", "Previews", quote(long))
 	for _, p := range []*page{first, second} {
 		p.expect("previews", "Previews", quote(long))
 		p.expect("frame", "Frame", `{"id":"1","jpeg":"b2xk"}`)
@@ -279,7 +287,9 @@ func TestEvents(t *testing.T) {
 	if err := f.remove(id); err != nil {
 		t.Fatal(err)
 	}
-	first.expect("previews", "Previews", `"previews":[]`)
+	for _, p := range []*page{first, second, without} {
+		p.expect("previews", "Previews", `"previews":[]`)
+	}
 
 	f.stop()
 	expectEnd(t, f.ended) // open pages do not keep the server from ending
@@ -363,17 +373,18 @@ func TestPage(t *testing.T) {
 	t.Parallel()
 	f := start(t)
 	for path, want := range map[string]string{
-		"/":             `<head><title>axe Preview</title><script src="bridge.js"></script>`,
+		"/":             `<script src="page.js"`,
 		"/?preview=1":   "<title>axe Preview</title>",
-		"/bridge.js":    "window.acquireVsCodeApi",
+		"/page.css":     ":root.dark",
+		"/page.js":      "new EventSource(",
 		"/openapi.json": `"openapi"`,
 	} {
 		if body := f.ask("GET", path, "", http.StatusOK); !strings.Contains(body, want) {
 			t.Errorf("GET %s does not contain %s", path, want)
 		}
 		header := f.do("GET", f.url+path, "", nil, "").header
-		if policy := header.Get("Content-Security-Policy"); !strings.Contains(policy, "frame-ancestors 'none'") {
-			t.Errorf("GET %s: policy %q lets websites show the page in a frame", path, policy)
+		if policy := header.Get("Content-Security-Policy"); !strings.HasSuffix(policy, "; frame-ancestors vscode-webview: vscode-file:") {
+			t.Errorf("GET %s: policy %q lets others than VS Code show the page in a frame", path, policy)
 		}
 		if policy := header.Get("Cross-Origin-Opener-Policy"); policy != "same-origin" {
 			t.Errorf("GET %s: policy %q lets websites post messages to the page", path, policy)

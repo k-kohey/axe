@@ -1,5 +1,5 @@
 {
 	"extends": ["../../../../vscode-extension/biome.json"],
 	"vcs": { "enabled": false },
-	"files": { "includes": ["bridge.js"] }
+	"files": { "includes": ["page.js"] }
 }

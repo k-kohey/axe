@@ -1,0 +1,201 @@
+/* The page looks like an app of the system. page.js decides whether it is dark. */
+:root {
+  color-scheme: light;
+  --canvas: #f5f5f7;
+  --raised: #fff;
+  --text: #1d1d1f;
+  --secondary: #6e6e73;
+  --red: #d70015;
+  --focus: #0071e3;
+  --accent: #0071e3;
+  --metal: #a8a8ad;
+  --fill: color-mix(in srgb, var(--text) 7%, transparent);
+  --fill-pressed: color-mix(in srgb, var(--text) 13%, transparent);
+  --separator: color-mix(in srgb, var(--text) 11%, transparent);
+  --bar: 44px;
+}
+:root.dark {
+  color-scheme: dark;
+  --canvas: #1c1c1e;
+  --raised: #2a2a2c;
+  --text: #f5f5f7;
+  --secondary: #a1a1a6;
+  --red: #ff6961;
+  --focus: #2997ff;
+  --metal: #636368;
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html { height: 100%; }
+body {
+  height: 100%; min-height: 320px; margin: 0;
+  display: flex; flex-direction: column;
+  background: var(--canvas); color: var(--text);
+  font: 13px/1.4 -apple-system, BlinkMacSystemFont, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+svg {
+  flex: none; width: 16px; height: 16px;
+  fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round;
+}
+button {
+  display: inline-flex; align-items: center; justify-content: center;
+  border: none; background: none; color: inherit; font: inherit;
+}
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+
+.bar {
+  flex: none; height: var(--bar); padding: 0 8px;
+  display: flex; align-items: center; gap: 12px;
+}
+.actions { display: flex; gap: 2px; margin-left: auto; }
+.actions button { width: 28px; height: 28px; border-radius: 7px; color: var(--secondary); }
+.actions button:hover { background: var(--fill); color: var(--text); }
+.actions button:active { background: var(--fill-pressed); }
+
+.menus { min-width: 0; display: flex; align-items: center; gap: 2px; }
+.menus h1, .menus p { display: none; }
+.menu {
+  position: relative; min-width: 0; height: 28px; padding: 0 4px 0 8px;
+  display: flex; align-items: center; gap: 6px;
+  border-radius: 7px; white-space: nowrap;
+}
+.menu:hover { background: var(--fill); }
+.menu:active { background: var(--fill-pressed); }
+.menu:has(.choice:empty) { visibility: hidden; } /* not known yet */
+.menu:has(:focus-visible) { outline: 2px solid var(--focus); }
+.menu span { overflow: hidden; text-overflow: ellipsis; }
+.menu svg { color: var(--secondary); }
+.choice { font-weight: 500; }
+.detail { color: var(--secondary); }
+.detail:empty { display: none; }
+@media (max-width: 460px) { body:not(.empty) .detail { display: none; } }
+.menu select { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; font: inherit; }
+
+/* Before the first answer of axe, it is open whether there is a preview. */
+body:not(.ready) :is(.bar, .stage) { visibility: hidden; }
+
+/* Without a preview, the user chooses a file first. */
+.empty .stage, .empty .problem, .empty #input-error, .empty .actions { display: none; }
+.empty .bar { margin: auto; height: auto; max-width: 100%; padding: 24px; }
+.empty .menus { max-width: 312px; flex-direction: column; gap: 10px; text-align: center; }
+.empty .menus h1 { display: block; margin: 0; font-size: 20px; font-weight: 600; letter-spacing: -0.01em; }
+.empty .menus p { display: block; margin: -4px 0 10px; color: var(--secondary); }
+.empty .menu { max-width: 100%; }
+.empty .menu:first-of-type { height: 34px; padding: 0 9px 0 15px; border-radius: 17px; background: var(--accent); color: #fff; }
+.empty .menu:first-of-type svg { color: inherit; }
+.empty .menu:has(select:disabled) { background: var(--fill); color: var(--secondary); }
+
+/* The device takes all the room that the shape of its screen allows, or the height that the user has chosen. */
+.stage {
+  flex: 1 1 0; min-height: 0;
+  margin: 12px 24px 28px;
+  container-type: size;
+  display: grid; place-items: center;
+}
+.device {
+  --height: min(100cqh, 100cqw / var(--ratio), var(--chosen, var(--sharp)));
+  --width: calc(var(--height) * var(--ratio));
+  --short: min(var(--width), var(--height));
+  --bezel: max(5px, var(--short) * 0.026);
+  --corner: calc(var(--short) * 0.14);
+  position: relative; isolation: isolate;
+  display: grid; place-items: center;
+  width: var(--width); height: var(--height);
+}
+/* Rounder corners would cut off the status bar. */
+.device.square { --corner: calc(var(--short) * 0.02); }
+.device::before {
+  content: ''; position: absolute; z-index: -1;
+  inset: calc(var(--bezel) * -1);
+  border-radius: calc(var(--corner) + var(--bezel));
+  background: #000;
+  box-shadow: 0 0 0 1.5px var(--metal), 0 12px 40px rgb(0 0 0 / 0.25);
+}
+/* Around the picture, where the user drags to change the size. */
+.frame { position: absolute; z-index: -1; inset: calc(var(--bezel) * -1 - 6px); touch-action: none; }
+.preview-image {
+  display: block; width: 100%; height: 100%;
+  border-radius: var(--corner);
+  -webkit-user-drag: none;
+}
+.preview-image, .progress { transition: opacity 0.2s, visibility 0.2s; }
+/* The picture is about to be replaced. Most reloads are over before the delay is. */
+.busy .preview-image, .busy .progress { transition-delay: 0.4s; }
+.busy .preview-image { opacity: 0.45; pointer-events: none; }
+.busy .progress { opacity: 1; visibility: visible; }
+
+.progress {
+  position: absolute;
+  max-width: calc(100% - 16px); padding: 8px 14px 8px 11px;
+  display: flex; align-items: center; gap: 8px;
+  border-radius: 18px;
+  background: rgb(44 44 46 / 0.82); color: #f5f5f7;
+  backdrop-filter: blur(20px) saturate(1.6);
+  opacity: 0; visibility: hidden;
+}
+.spinner { animation: turn 0.8s steps(8) infinite; }
+@keyframes turn { to { transform: rotate(1turn); } }
+
+.problem, .notice {
+  flex: 0 1 auto; align-self: center;
+  width: min(100% - 24px, 720px); margin: 0 0 12px; padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--raised);
+  box-shadow: 0 0 0 1px var(--separator), 0 4px 16px rgb(0 0 0 / 0.08);
+  user-select: text;
+}
+.problem {
+  max-height: 42%; overflow: auto;
+  display: grid; grid-template: auto minmax(0, 1fr) / auto 1fr auto; column-gap: 10px;
+}
+.problem > svg, .notice > svg { margin-top: 1px; color: var(--red); }
+/* Also a low page has room for some lines. */
+.problem:has(.diagnostic:not([hidden])) { min-height: min(200px, 65%); }
+.problem h2 { margin: 0; font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.problem p { margin: 2px 0 0; color: var(--secondary); overflow-wrap: anywhere; }
+.problem p::first-letter { text-transform: uppercase; } /* errors of Go begin with a small one */
+.problem button {
+  align-self: start; padding: 4px 11px; border-radius: 7px;
+  background: var(--fill); font-weight: 500;
+}
+.problem button:hover { background: var(--fill-pressed); }
+.diagnostic {
+  grid-column: 1 / -1;
+  position: relative; /* for the place of the first error */
+  margin: 10px -14px -12px; padding: 10px 14px 12px;
+  border-top: 1px solid var(--separator); border-radius: 0 0 12px 12px;
+  min-height: 60px; overflow: auto;
+  color: var(--secondary);
+  font: 11.5px/1.55 ui-monospace, Menlo, monospace;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.diagnostic b { color: var(--text); font-weight: 600; }
+/* Without a preview there is nothing else to look at. */
+.stage[hidden] ~ .problem { margin: auto; max-height: calc(100% - var(--bar) - 24px); }
+
+.notice { flex: none; display: flex; gap: 10px; }
+.notice span {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+  overflow: hidden; overflow-wrap: anywhere;
+}
+
+/* Takes what the user types. An input method shows its text here before it is complete. */
+#typing {
+  position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%);
+  width: min(100% - 32px, 320px); height: 38px; padding: 8px 14px;
+  border: none; border-radius: 19px; outline: none;
+  background: var(--raised); color: var(--text);
+  box-shadow: 0 0 0 1px var(--separator), 0 8px 30px rgb(0 0 0 / 0.25);
+  font: 15px/22px -apple-system, BlinkMacSystemFont, sans-serif;
+  resize: none; overflow: hidden;
+  opacity: 0; pointer-events: none;
+}
+#typing.composing { opacity: 1; }
+
+@media (prefers-reduced-motion: reduce) {
+  .preview-image, .progress { transition-duration: 0s; }
+  .spinner { animation-duration: 2.4s; }
+}

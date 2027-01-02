@@ -1,5 +1,7 @@
+import * as fs from "node:fs";
 import * as http from "node:http";
 import type { AddressInfo } from "node:net";
+import * as path from "node:path";
 import type { Preview, PreviewRequest } from "../generated/preview";
 
 export interface SentRequest {
@@ -7,6 +9,26 @@ export interface SentRequest {
 	path: string;
 	body?: unknown;
 }
+
+const web = path.join(__dirname, "../../../cmd/internal/preview/web");
+const file = (name: string, type: string) => ({
+	type: `${type}; charset=utf-8`,
+	content: fs.readFileSync(path.join(web, name)),
+});
+/** What the real page needs. */
+const pages: Record<string, { type: string; content: Buffer | string }> = {
+	"": file("page.html", "text/html"),
+	"page.css": file("page.css", "text/css"),
+	"page.js": file("page.js", "text/javascript"),
+	files: { type: "application/json", content: '{"files":[]}' },
+	devices: { type: "application/json", content: '{"devices":[]}' },
+};
+/** As in http.go. */
+const policy = {
+	"Content-Security-Policy":
+		"default-src 'none'; connect-src 'self'; img-src data:; script-src 'self'; style-src 'self'; frame-ancestors vscode-webview: vscode-file:",
+	"Cross-Origin-Opener-Policy": "same-origin",
+};
 
 /** Behaves like the server of "axe preview serve", except that its previews do nothing by themselves. */
 export class FakeServer {
@@ -25,23 +47,29 @@ export class FakeServer {
 	private lastId = 0;
 	private readonly server = http.createServer(async (req, res) => {
 		const url = new URL(req.url ?? "", "http://127.0.0.1");
-		const path = url.pathname.replace("/secret/", "");
-		if (path === "events") {
+		const name = url.pathname.replace("/secret/", "");
+		if (name === "events") {
 			this.listeners.set(res, url.search);
 			res.on("close", () => this.listeners.delete(res));
 			res.writeHead(200, { "Content-Type": "text/event-stream" });
 			this.send("previews", { previews: this.previews }, [res]);
 			return;
 		}
+		const page = pages[name];
+		if (page) {
+			res.writeHead(200, { "Content-Type": page.type, ...policy });
+			res.end(page.content);
+			return;
+		}
 		let text = "";
 		for await (const data of req.setEncoding("utf8")) text += data;
 		const body = text ? JSON.parse(text) : undefined;
 		const method = req.method ?? "";
-		this.requests.push({ method, path, ...(body && { body }) });
+		this.requests.push({ method, path: name, ...(body && { body }) });
 		await this.beforeChange();
 		const [status, answer] = this.refusal
 			? [this.refusal.status, { error: this.refusal.error }]
-			: this.handle(method, path, body);
+			: this.handle(method, name, body);
 		await this.beforeAnswer();
 		res.writeHead(status as number);
 		res.end(answer && JSON.stringify(answer));
@@ -75,11 +103,13 @@ export class FakeServer {
 	): [number, unknown?] {
 		const [, id, action] = path.split("/");
 		if (!id) {
-			const { deviceType } = body as PreviewRequest;
+			const { deviceType = "", runtime } = body as PreviewRequest;
 			const preview: Preview = {
 				id: String(++this.lastId),
 				...(body as PreviewRequest),
-				deviceName: `name of ${deviceType}`,
+				deviceType: deviceType || "type.iPhone", // axe chooses one later
+				runtime: runtime || "runtime.iOS",
+				deviceName: deviceType.replace("type.", "") || "iPhone",
 				deviceUdid: "",
 				deviceSet: "",
 				phase: "preparing",
@@ -101,6 +131,9 @@ export class FakeServer {
 		}
 		if (action === "input") return [204];
 		if (method === "PATCH") this.change(id, body as PreviewRequest);
+		if (method === "PATCH" && preview.phase === "stopped") {
+			this.change(id, { phase: "preparing" });
+		}
 		if (action === "rebuild") this.change(id, { phase: "building" });
 		return [200, this.previews.find((p) => p.id === id)];
 	}
