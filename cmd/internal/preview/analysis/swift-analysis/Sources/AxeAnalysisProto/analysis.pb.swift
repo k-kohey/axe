@@ -71,6 +71,7 @@ public enum Axe_Analysis_MemberSourceKind: SwiftProtobuf.Enum, Swift.CaseIterabl
   case unknown // = 0
   case property // = 1
   case method // = 2
+  case `subscript` // = 3
   case UNRECOGNIZED(Int)
 
   public init() {
@@ -82,6 +83,7 @@ public enum Axe_Analysis_MemberSourceKind: SwiftProtobuf.Enum, Swift.CaseIterabl
     case 0: self = .unknown
     case 1: self = .property
     case 2: self = .method
+    case 3: self = .subscript
     default: self = .UNRECOGNIZED(rawValue)
     }
   }
@@ -91,6 +93,7 @@ public enum Axe_Analysis_MemberSourceKind: SwiftProtobuf.Enum, Swift.CaseIterabl
     case .unknown: return 0
     case .property: return 1
     case .method: return 2
+    case .subscript: return 3
     case .UNRECOGNIZED(let i): return i
     }
   }
@@ -100,6 +103,7 @@ public enum Axe_Analysis_MemberSourceKind: SwiftProtobuf.Enum, Swift.CaseIterabl
     .unknown,
     .property,
     .method,
+    .subscript,
   ]
 
 }
@@ -112,6 +116,12 @@ public enum Axe_Analysis_MemberKind: SwiftProtobuf.Enum, Swift.CaseIterable {
   case staticProperty // = 3
   case staticMethod // = 4
   case constructor // = 5
+
+  /// at the top level of a file
+  case function // = 6
+
+  /// at the top level of a file
+  case variable // = 7
   case UNRECOGNIZED(Int)
 
   public init() {
@@ -126,6 +136,8 @@ public enum Axe_Analysis_MemberKind: SwiftProtobuf.Enum, Swift.CaseIterable {
     case 3: self = .staticProperty
     case 4: self = .staticMethod
     case 5: self = .constructor
+    case 6: self = .function
+    case 7: self = .variable
     default: self = .UNRECOGNIZED(rawValue)
     }
   }
@@ -138,6 +150,8 @@ public enum Axe_Analysis_MemberKind: SwiftProtobuf.Enum, Swift.CaseIterable {
     case .staticProperty: return 3
     case .staticMethod: return 4
     case .constructor: return 5
+    case .function: return 6
+    case .variable: return 7
     case .UNRECOGNIZED(let i): return i
     }
   }
@@ -150,6 +164,8 @@ public enum Axe_Analysis_MemberKind: SwiftProtobuf.Enum, Swift.CaseIterable {
     .staticProperty,
     .staticMethod,
     .constructor,
+    .function,
+    .variable,
   ]
 
 }
@@ -231,11 +247,32 @@ public struct Axe_Analysis_PreviewBlock: Sendable {
   public init() {}
 }
 
+/// Code between the braces of a member or of one of its accessors.
+public struct Axe_Analysis_MemberBody: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// What precedes the brace of an explicit accessor (e.g. "nonmutating set(value)").
+  /// Empty for the body of the member itself.
+  public var accessor: String = String()
+
+  public var line: Int32 = 0
+
+  public var source: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+/// A member of a type, or a function or variable at the top level of the file.
 public struct Axe_Analysis_MemberSource: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
 
+  /// empty at the top level
   public var typeName: String = String()
 
   public var line: Int32 = 0
@@ -250,10 +287,6 @@ public struct Axe_Analysis_MemberSource: Sendable {
 
   public var selector: String = String()
 
-  public var bodyLine: Int32 = 0
-
-  public var source: String = String()
-
   /// Attributes and modifiers a replacement must repeat to match the declaration
   /// (e.g. "@available(iOS 18, *) mutating").
   public var modifiers: String = String()
@@ -266,8 +299,14 @@ public struct Axe_Analysis_MemberSource: Sendable {
   /// (e.g. "Content == Text").
   public var contextRequirements: String = String()
 
-  /// A thunk cannot replace this member. Its code is part of the skeleton and source is empty.
+  /// A thunk cannot replace this member. Its code is part of the skeleton and bodies is empty.
   public var unreplaceable: Bool = false
+
+  /// That of the member, or those of its accessors.
+  public var bodies: [Axe_Analysis_MemberBody] = []
+
+  /// static or class
+  public var isStatic: Bool = false
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -387,6 +426,9 @@ public struct Axe_Analysis_IndexFileData: Sendable {
   /// whatever it extends, or at the top level.
   public var relatedFiles: [String] = []
 
+  /// functions and variables at the top level
+  public var globals: [Axe_Analysis_IndexMemberInfo] = []
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -415,11 +457,11 @@ extension Axe_Analysis_TypeKind: SwiftProtobuf._ProtoNameProviding {
 }
 
 extension Axe_Analysis_MemberSourceKind: SwiftProtobuf._ProtoNameProviding {
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0MEMBER_SOURCE_KIND_UNKNOWN\0\u{1}MEMBER_SOURCE_KIND_PROPERTY\0\u{1}MEMBER_SOURCE_KIND_METHOD\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0MEMBER_SOURCE_KIND_UNKNOWN\0\u{1}MEMBER_SOURCE_KIND_PROPERTY\0\u{1}MEMBER_SOURCE_KIND_METHOD\0\u{1}MEMBER_SOURCE_KIND_SUBSCRIPT\0")
 }
 
 extension Axe_Analysis_MemberKind: SwiftProtobuf._ProtoNameProviding {
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0MEMBER_KIND_UNKNOWN\0\u{1}MEMBER_KIND_INSTANCE_PROPERTY\0\u{1}MEMBER_KIND_INSTANCE_METHOD\0\u{1}MEMBER_KIND_STATIC_PROPERTY\0\u{1}MEMBER_KIND_STATIC_METHOD\0\u{1}MEMBER_KIND_CONSTRUCTOR\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0MEMBER_KIND_UNKNOWN\0\u{1}MEMBER_KIND_INSTANCE_PROPERTY\0\u{1}MEMBER_KIND_INSTANCE_METHOD\0\u{1}MEMBER_KIND_STATIC_PROPERTY\0\u{1}MEMBER_KIND_STATIC_METHOD\0\u{1}MEMBER_KIND_CONSTRUCTOR\0\u{1}MEMBER_KIND_FUNCTION\0\u{1}MEMBER_KIND_VARIABLE\0")
 }
 
 extension Axe_Analysis_PropertyInfo: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
@@ -612,9 +654,49 @@ extension Axe_Analysis_PreviewBlock: SwiftProtobuf.Message, SwiftProtobuf._Messa
   }
 }
 
+extension Axe_Analysis_MemberBody: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".MemberBody"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}accessor\0\u{1}line\0\u{1}source\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.accessor) }()
+      case 2: try { try decoder.decodeSingularInt32Field(value: &self.line) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self.source) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.accessor.isEmpty {
+      try visitor.visitSingularStringField(value: self.accessor, fieldNumber: 1)
+    }
+    if self.line != 0 {
+      try visitor.visitSingularInt32Field(value: self.line, fieldNumber: 2)
+    }
+    if !self.source.isEmpty {
+      try visitor.visitSingularStringField(value: self.source, fieldNumber: 3)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Axe_Analysis_MemberBody, rhs: Axe_Analysis_MemberBody) -> Bool {
+    if lhs.accessor != rhs.accessor {return false}
+    if lhs.line != rhs.line {return false}
+    if lhs.source != rhs.source {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
 extension Axe_Analysis_MemberSource: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".MemberSource"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}type_name\0\u{1}line\0\u{1}kind\0\u{1}name\0\u{3}type_expr\0\u{1}signature\0\u{1}selector\0\u{3}body_line\0\u{1}source\0\u{1}modifiers\0\u{3}context_attributes\0\u{3}context_requirements\0\u{1}unreplaceable\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}type_name\0\u{1}line\0\u{1}kind\0\u{1}name\0\u{3}type_expr\0\u{1}signature\0\u{1}selector\0\u{2}\u{3}modifiers\0\u{3}context_attributes\0\u{3}context_requirements\0\u{1}unreplaceable\0\u{1}bodies\0\u{3}is_static\0\u{c}\u{8}\u{1}\u{c}\u{9}\u{1}")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -629,12 +711,12 @@ extension Axe_Analysis_MemberSource: SwiftProtobuf.Message, SwiftProtobuf._Messa
       case 5: try { try decoder.decodeSingularStringField(value: &self.typeExpr) }()
       case 6: try { try decoder.decodeSingularStringField(value: &self.signature) }()
       case 7: try { try decoder.decodeSingularStringField(value: &self.selector) }()
-      case 8: try { try decoder.decodeSingularInt32Field(value: &self.bodyLine) }()
-      case 9: try { try decoder.decodeSingularStringField(value: &self.source) }()
       case 10: try { try decoder.decodeSingularStringField(value: &self.modifiers) }()
       case 11: try { try decoder.decodeSingularStringField(value: &self.contextAttributes) }()
       case 12: try { try decoder.decodeSingularStringField(value: &self.contextRequirements) }()
       case 13: try { try decoder.decodeSingularBoolField(value: &self.unreplaceable) }()
+      case 14: try { try decoder.decodeRepeatedMessageField(value: &self.bodies) }()
+      case 15: try { try decoder.decodeSingularBoolField(value: &self.isStatic) }()
       default: break
       }
     }
@@ -662,12 +744,6 @@ extension Axe_Analysis_MemberSource: SwiftProtobuf.Message, SwiftProtobuf._Messa
     if !self.selector.isEmpty {
       try visitor.visitSingularStringField(value: self.selector, fieldNumber: 7)
     }
-    if self.bodyLine != 0 {
-      try visitor.visitSingularInt32Field(value: self.bodyLine, fieldNumber: 8)
-    }
-    if !self.source.isEmpty {
-      try visitor.visitSingularStringField(value: self.source, fieldNumber: 9)
-    }
     if !self.modifiers.isEmpty {
       try visitor.visitSingularStringField(value: self.modifiers, fieldNumber: 10)
     }
@@ -680,6 +756,12 @@ extension Axe_Analysis_MemberSource: SwiftProtobuf.Message, SwiftProtobuf._Messa
     if self.unreplaceable != false {
       try visitor.visitSingularBoolField(value: self.unreplaceable, fieldNumber: 13)
     }
+    if !self.bodies.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.bodies, fieldNumber: 14)
+    }
+    if self.isStatic != false {
+      try visitor.visitSingularBoolField(value: self.isStatic, fieldNumber: 15)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -691,12 +773,12 @@ extension Axe_Analysis_MemberSource: SwiftProtobuf.Message, SwiftProtobuf._Messa
     if lhs.typeExpr != rhs.typeExpr {return false}
     if lhs.signature != rhs.signature {return false}
     if lhs.selector != rhs.selector {return false}
-    if lhs.bodyLine != rhs.bodyLine {return false}
-    if lhs.source != rhs.source {return false}
     if lhs.modifiers != rhs.modifiers {return false}
     if lhs.contextAttributes != rhs.contextAttributes {return false}
     if lhs.contextRequirements != rhs.contextRequirements {return false}
     if lhs.unreplaceable != rhs.unreplaceable {return false}
+    if lhs.bodies != rhs.bodies {return false}
+    if lhs.isStatic != rhs.isStatic {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -909,7 +991,7 @@ extension Axe_Analysis_IndexTypeInfo: SwiftProtobuf.Message, SwiftProtobuf._Mess
 
 extension Axe_Analysis_IndexFileData: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".IndexFileData"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}file_path\0\u{1}types\0\u{3}referenced_type_names\0\u{3}defined_type_names\0\u{3}module_name\0\u{3}related_files\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}file_path\0\u{1}types\0\u{3}referenced_type_names\0\u{3}defined_type_names\0\u{3}module_name\0\u{3}related_files\0\u{1}globals\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -923,6 +1005,7 @@ extension Axe_Analysis_IndexFileData: SwiftProtobuf.Message, SwiftProtobuf._Mess
       case 4: try { try decoder.decodeRepeatedStringField(value: &self.definedTypeNames) }()
       case 5: try { try decoder.decodeSingularStringField(value: &self.moduleName) }()
       case 6: try { try decoder.decodeRepeatedStringField(value: &self.relatedFiles) }()
+      case 7: try { try decoder.decodeRepeatedMessageField(value: &self.globals) }()
       default: break
       }
     }
@@ -947,6 +1030,9 @@ extension Axe_Analysis_IndexFileData: SwiftProtobuf.Message, SwiftProtobuf._Mess
     if !self.relatedFiles.isEmpty {
       try visitor.visitRepeatedStringField(value: self.relatedFiles, fieldNumber: 6)
     }
+    if !self.globals.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.globals, fieldNumber: 7)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -957,6 +1043,7 @@ extension Axe_Analysis_IndexFileData: SwiftProtobuf.Message, SwiftProtobuf._Mess
     if lhs.definedTypeNames != rhs.definedTypeNames {return false}
     if lhs.moduleName != rhs.moduleName {return false}
     if lhs.relatedFiles != rhs.relatedFiles {return false}
+    if lhs.globals != rhs.globals {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

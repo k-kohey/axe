@@ -4,6 +4,19 @@ import Testing
 
 // MARK: - Helper
 
+extension MemberSource {
+  /// The body of a member without accessors.
+  fileprivate var source: String { bodies[0].source }
+  fileprivate var bodyLine: Int32 { bodies[0].line }
+}
+
+/// Whether the edit changes the skeleton, so that it needs a rebuild.
+private func skeletonChanges(from source: String, replacing old: String, with new: String) -> Bool {
+  let edited = source.replacing(old, with: new)
+  return SwiftAnalyzer(source: source).analyze().skeletonHash
+    != SwiftAnalyzer(source: edited).analyze().skeletonHash
+}
+
 extension ParseResult {
   fileprivate func memberSources(forType typeName: String) -> [MemberSource] {
     memberSources.filter { $0.typeName == typeName }
@@ -214,29 +227,71 @@ struct MethodExtractionTests {
 
 @Suite("Members that a thunk cannot replace")
 struct UnreplaceableMemberTests {
-  /// Editing the code of such a member has to change the skeleton, because it needs a rebuild.
-  private func skeletonChanges(from source: String, replacing old: String, with new: String) -> Bool
-  {
-    let edited = source.replacing(old, with: new)
-    return SwiftAnalyzer(source: source).analyze().skeletonHash
-      != SwiftAnalyzer(source: edited).analyze().skeletonHash
-  }
-
   @Test(
-    "They are reported without their code",
+    "They are reported without their code, which is part of the skeleton",
     arguments: [
-      "struct Hoge { var value: Int { get { 1 } set { print(newValue) } } }",
-      "struct Hoge { var value: Int { get async { 1 } } }",
-      "struct Hoge { func value<T>(_ other: T) -> Int { 1 } }",
+      "struct Hoge { var value: Int { _read { yield 1 } } }",
+      "struct Hoge { var value: Int { get { 1 } _modify { yield &other } } }",
+      "struct Hoge { var value: Int { @inlinable get { 1 } } }",
+      "struct Hoge { @inlinable var value: Int { 1 } }",
+      "struct Hoge { @inlinable func value() -> Int { 1 } }",
+      "struct Hoge { @_transparent func value() -> Int { 1 } }",
+      "class Hoge { @nonobjc class func value() -> Int { 1 } }",
+      "struct Hoge { subscript() -> Int { 1 } }",
+      "struct Hoge { static func + (a: Hoge, b: Hoge) -> Int { 1 } }",
+      "@_cdecl(\"hoge\") func value() -> Int { 1 }",
+      "@c(hoge) func value() -> Int { 1 }",
+      "func < (a: Hoge, b: Hoge) -> Int { 1 }",
     ])
   func reported(source: String) {
     let members = SwiftAnalyzer(source: source).analyze().memberSources
 
-    #expect(members.map(\.typeName) == ["Hoge"])
-    #expect(members.map(\.name) == ["value"])
     #expect(members.map(\.unreplaceable) == [true])
-    #expect(members.map(\.source) == [""])
+    #expect(members.allSatisfy { $0.bodies.isEmpty })
     #expect(skeletonChanges(from: source, replacing: "1", with: "2"))
+  }
+
+  @Test(
+    "Declarations that swiftc cannot tell apart",
+    arguments: [
+      "func value<T: A>(_ t: T) -> Int { 1 }; func value<T: B>(_ t: T) -> Int { 1 }",
+      "func value<T: A>(_ t: [T]) { 1 }; func value<S>(_ t: [S]) where S: B { 1 }",
+      "func value(_ t: some A) { 1 }; func value(_ t: some B) { 1 }",
+      "func value<T: A>(_ t: T) { 1 }; func value(_ t: some B) { 1 }",
+      "struct Hoge { static func value<T: A>(_ t: T) { 1 }; static func value<T: B>(_ t: T) { 1 } }",
+      "extension A where T == Int { var value: Int { 1 } }; extension A { var value: Int { 1 } }",
+      "extension A where T: B { static var value: Int { 1 } }; extension A where T: C { static var value: Int { 1 } }",
+    ])
+  func twins(source: String) {
+    let members = SwiftAnalyzer(source: source).analyze().memberSources
+
+    #expect(members.map(\.unreplaceable) == [true, true])
+    #expect(skeletonChanges(from: source, replacing: "1", with: "2"))
+  }
+
+  @Test(
+    "Declarations that swiftc can tell apart",
+    arguments: [
+      "func value<T: A>(_ t: T) -> Int { 1 }; func value<T: B>(_ t: T) -> String { 1 }",
+      "func value<T: A>(_ t: T) { 1 }; func value<T: B>(_ t: [T]) { 1 }",
+      "func value<T: A>(a: T) { 1 }; func value<T: B>(b: T) { 1 }",
+      "func value<T: A>(_ t: T) { 1 }; func value(_ t: Int) { 1 }",
+      "func value<T: A>(_ t: T) { 1 }; func value<T: A>(_ t: T) async { 1 }",
+      "func value(_ t: some A) -> some C { 1 }; func value(_ t: some B) -> some C { 1 }",
+      "struct Hoge { func value<T: A>(_ t: T) { 1 }; static func value<T: B>(_ t: T) { 1 } }",
+      "struct Hoge { func value<T: A>(_ t: T) { 1 }; mutating func value<T: B>(_ t: T) { 1 } }",
+      "struct Hoge { func value<T: A>(_ t: T) { 1 } }; struct Fuga { func value<T: B>(_ t: T) { 1 } }",
+      "struct Hoge { subscript<T: A>(_ t: T) -> Int { 1 }; subscript<T: B>(_ t: T) -> Int { 1 } }",
+      "extension A where T: B { func value() { 1 } }; extension A where T: C { func value() { 1 } }",
+      "extension A where T: B { var value: some C { 1 } }; extension A where T: D { var value: some C { 1 } }",
+      "extension A where T: B { var value: Int { 1 } }; extension A where T: C { var value: String { 1 } }",
+      "#if A\nvar value: Int { 1 }\n#else\nvar value: Int { 1 }\n#endif",
+    ])
+  func overloads(source: String) {
+    let members = SwiftAnalyzer(source: source).analyze().memberSources
+
+    #expect(members.map(\.unreplaceable) == [false, false])
+    #expect(!skeletonChanges(from: source, replacing: "1", with: "2"))
   }
 
   @Test("Protocol requirements are reported, too")
@@ -259,17 +314,155 @@ struct UnreplaceableMemberTests {
   }
 
   @Test(
-    "Static members and initializers are not reported",
+    "Initializers and stored properties are not reported",
     arguments: [
-      "struct Hoge { static var value: Int { 1 } }",
-      "class Hoge { class var value: Int { 1 } }",
-      "struct Hoge { static func value() -> Int { 1 } }",
-      "class Hoge { class func value() -> Int { 1 } }",
       "struct Hoge { init() { print(1) } }",
+      "class Hoge { deinit { print(1) } }",
+      "struct Hoge { static var value = 0 { didSet { print(1) } } }",
+      "struct Hoge { static let value = 1 }",
+      "var value = 0 { willSet { print(1) } }",
+      "let value = { func local() -> Int { 1 }; return local() }()",
     ])
   func notReported(source: String) {
     #expect(SwiftAnalyzer(source: source).analyze().memberSources.isEmpty)
     #expect(skeletonChanges(from: source, replacing: "1", with: "2"))
+  }
+}
+
+@Suite("MemberSource extraction — kinds of members")
+struct MemberKindTests {
+  @Test("Explicit accessors have a body each")
+  func accessors() {
+    let source = """
+      struct Hoge {
+          var title: String {
+              get { "a" }
+              nonmutating set(text) {
+                  store(text)
+              }
+          }
+          subscript(index: Int) -> Int { set { store(newValue) } get async throws { 1 } }
+      }
+      """
+    let members = SwiftAnalyzer(source: source).analyze().memberSources
+
+    #expect(members.map(\.name) == ["title", "subscript"])
+    #expect(
+      members.map { $0.bodies.map(\.accessor) } == [
+        ["get", "nonmutating set(text)"], ["set", "get async throws"],
+      ])
+    #expect(members[0].bodies.map(\.line) == [3, 5])
+    #expect(members[0].bodies.map(\.source) == ["\"a\"", "            store(text)"])
+    #expect(members[1].bodies.map(\.source) == ["store(newValue)", "1"])
+  }
+
+  @Test("Only the code of accessors can change without a rebuild")
+  func accessorSkeleton() {
+    let source = "struct Hoge { var a: Int { get { 1 } set { b = newValue } } }"
+
+    #expect(!skeletonChanges(from: source, replacing: "1", with: "2"))
+    #expect(!skeletonChanges(from: source, replacing: "b = newValue", with: ""))
+    #expect(skeletonChanges(from: source, replacing: " set { b = newValue }", with: ""))
+    #expect(skeletonChanges(from: source, replacing: "set {", with: "set(c) {"))
+    #expect(skeletonChanges(from: source, replacing: "set {", with: "nonmutating set {"))
+  }
+
+  @Test("A body without code is that of a getter")
+  func emptyBody() {
+    let members = SwiftAnalyzer(source: "struct Hoge { @ViewBuilder var a: some View { } }")
+      .analyze().memberSources
+
+    #expect(members.map(\.unreplaceable) == [false])
+    #expect(members[0].bodies.map(\.accessor) == [""])
+  }
+
+  @Test("Static members keep their keyword")
+  func staticMembers() {
+    let source = """
+      class Hoge {
+          static var a: Int { 1 }
+          override class var b: Int { 1 }
+          @MainActor public static func c() {}
+          class func d() {}
+          static subscript(i: Int) -> Int { 1 }
+          func e() {}
+      }
+      """
+    let members = SwiftAnalyzer(source: source).analyze().memberSources
+
+    #expect(members.map(\.isStatic) == [true, true, true, true, true, false])
+    #expect(members.map(\.modifiers) == ["static", "class", "static", "class", "static", ""])
+  }
+
+  @Test("Generic parameters are part of the signature")
+  func genericMethods() {
+    let source = """
+      struct Hoge {
+          func a<T: View, each U>(_ t: T, u: repeat each U) async -> T where T: Equatable { t }
+      }
+      """
+    let member = SwiftAnalyzer(source: source).analyze().memberSources[0]
+
+    #expect(member.selector == "a(_:u:)")
+    #expect(
+      member.signature
+        == "<T: View, each U>(_ t: T, u: repeat each U) async -> T where T: Equatable")
+  }
+
+  @Test("The replacement of a subscript has another label")
+  func subscripts() {
+    let source = """
+      struct Hoge {
+          subscript(i: Int) -> Int { 1 }
+          subscript(_ i: Int, j: Int) -> Int { 1 }
+          subscript(k key: Int, default value: Int) -> Int { 1 }
+          subscript<T>(`in` key: T) -> Int where T: Hashable { 1 }
+          subscript(
+              // comment
+              a: Int...
+          ) -> Int { 1 }
+      }
+      """
+    let members = SwiftAnalyzer(source: source).analyze().memberSources
+
+    #expect(members.allSatisfy { $0.kind == .subscript && $0.name == "subscript" })
+    #expect(
+      members.map(\.selector) == [
+        "subscript(_:)", "subscript(_:_:)", "subscript(k:default:)", "subscript(`in`:)",
+        "subscript(_:)",
+      ])
+    #expect(
+      members.map(\.signature) == [
+        "(__preview__ i: Int) -> Int",
+        "(__preview__ i: Int, j: Int) -> Int",
+        "(__preview__k key: Int, default value: Int) -> Int",
+        "<T>(__preview__in key: T) -> Int where T: Hashable",
+        "(\n        // comment\n        __preview__ a: Int...\n    ) -> Int",
+      ])
+  }
+
+  @Test("Functions and variables at the top level have no type")
+  func topLevel() {
+    let source = """
+      @ViewBuilder @available(iOS 18, *) @inline(never) public func row() -> some View { Text("a") }
+      @MainActor private var size: Int { 1 }
+      #if DEBUG
+      func debug() {}
+      #endif
+      struct Hoge { @ViewBuilder var body: some View { Text("a") } }
+      #Preview {
+          func local() {}
+          return Hoge()
+      }
+      """
+    let members = SwiftAnalyzer(source: source).analyze().memberSources
+
+    #expect(members.map(\.typeName) == ["", "", "", "Hoge"])
+    #expect(members.map(\.kind) == [.method, .property, .method, .property])
+    #expect(members.map(\.name) == ["row", "size", "debug", "body"])
+    // Result builders are only inferred for the members of a type.
+    #expect(
+      members.map(\.modifiers) == ["@ViewBuilder @available(iOS 18, *)", "@MainActor", "", ""])
   }
 }
 
@@ -343,16 +536,6 @@ struct TypeContextTests {
 
     #expect(result.properties(forType: "HogeManager").count == 1)
     #expect(result.methods(forType: "HogeManager").count == 1)
-  }
-
-  @Test("Global declarations are not extracted (no enclosing type)")
-  func globalDeclarationsSkipped() {
-    let source = """
-      var globalComputed: Int { 42 }
-      func globalFunc() { print("hi") }
-      """
-    let result = SwiftAnalyzer(source: source).analyze()
-    #expect(result.memberSources.isEmpty)
   }
 }
 
@@ -760,7 +943,7 @@ struct ReplacementContextTests {
       """
     let members = SwiftAnalyzer(source: source).analyze().memberSources
 
-    #expect(members.map(\.name) == ["title"])
+    #expect(members.map(\.name) == ["title", "free"])
   }
 }
 

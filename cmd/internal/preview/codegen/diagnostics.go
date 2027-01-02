@@ -21,7 +21,7 @@ func (e *CompileError) Unwrap() error { return e.Err }
 var compilerErrorRe = regexp.MustCompile(`(?m)^(/.+?):(\d+):\d+: error: `)
 
 // FailingMembers traces compiler errors back to the members whose replacement caused them.
-// It returns Replacement.Member values keyed by FileThunkData.AbsPath. When an error is in a
+// It returns Member.Position values keyed by FileThunkData.AbsPath. When an error is in a
 // per-file thunk but outside of any member (e.g. an import), all members of that file are
 // returned. Errors in the main thunk belong to no member and are ignored. That includes those in
 // the #Preview, which have a line of the original file.
@@ -47,7 +47,7 @@ func (e *CompileError) FailingMembers(files []analysis.FileThunkData, thunkDir s
 		if err != nil {
 			continue
 		}
-		members := file.Members()
+		members := file.Positions()
 		if path == file.AbsPath {
 			members = membersAt(file, line)
 		}
@@ -64,30 +64,28 @@ func (e *CompileError) FailingMembers(files []analysis.FileThunkData, thunkDir s
 	return failing
 }
 
-// membersAt returns the members of file that the given line of the original source belongs to.
+// membersAt returns the positions of the members of file that the given line of the original source
+// belongs to.
 func membersAt(file analysis.FileThunkData, line int) map[int]bool {
-	members := make(map[int]bool)
+	positions := make(map[int]bool)
 	start := 0
-	check := func(r analysis.Replacement, bodyLine int, source string) {
-		// The thunk's closing brace follows on the line after the body, which in the original
-		// may already be the next member. The member that starts last is the better match.
-		end := bodyLine + strings.Count(source, "\n") + 1
-		if line < r.Line || line > end || r.Line < start {
-			return
-		}
-		if r.Line > start {
-			start = r.Line
-			clear(members)
-		}
-		members[r.Member] = true
-	}
 	for _, t := range file.Types {
-		for _, p := range t.Properties {
-			check(p.Replacement, p.BodyLine, p.Source)
-		}
-		for _, m := range t.Methods {
-			check(m.Replacement, m.BodyLine, m.Source)
+		for _, m := range t.Members {
+			// The thunk's closing brace follows on the line after the body, which in the original
+			// may already be the next member. The member that starts last is the better match.
+			end := 0
+			for _, b := range m.Bodies {
+				end = max(end, b.Line+strings.Count(b.Source, "\n")+1)
+			}
+			if line < m.Line || line > end || m.Line < start {
+				continue
+			}
+			if m.Line > start {
+				start = m.Line
+				clear(positions)
+			}
+			positions[m.Position] = true
 		}
 	}
-	return members
+	return positions
 }

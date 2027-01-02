@@ -79,9 +79,10 @@ func (TypeKind) EnumDescriptor() ([]byte, []int) {
 type MemberSourceKind int32
 
 const (
-	MemberSourceKind_MEMBER_SOURCE_KIND_UNKNOWN  MemberSourceKind = 0
-	MemberSourceKind_MEMBER_SOURCE_KIND_PROPERTY MemberSourceKind = 1
-	MemberSourceKind_MEMBER_SOURCE_KIND_METHOD   MemberSourceKind = 2
+	MemberSourceKind_MEMBER_SOURCE_KIND_UNKNOWN   MemberSourceKind = 0
+	MemberSourceKind_MEMBER_SOURCE_KIND_PROPERTY  MemberSourceKind = 1
+	MemberSourceKind_MEMBER_SOURCE_KIND_METHOD    MemberSourceKind = 2
+	MemberSourceKind_MEMBER_SOURCE_KIND_SUBSCRIPT MemberSourceKind = 3
 )
 
 // Enum value maps for MemberSourceKind.
@@ -90,11 +91,13 @@ var (
 		0: "MEMBER_SOURCE_KIND_UNKNOWN",
 		1: "MEMBER_SOURCE_KIND_PROPERTY",
 		2: "MEMBER_SOURCE_KIND_METHOD",
+		3: "MEMBER_SOURCE_KIND_SUBSCRIPT",
 	}
 	MemberSourceKind_value = map[string]int32{
-		"MEMBER_SOURCE_KIND_UNKNOWN":  0,
-		"MEMBER_SOURCE_KIND_PROPERTY": 1,
-		"MEMBER_SOURCE_KIND_METHOD":   2,
+		"MEMBER_SOURCE_KIND_UNKNOWN":   0,
+		"MEMBER_SOURCE_KIND_PROPERTY":  1,
+		"MEMBER_SOURCE_KIND_METHOD":    2,
+		"MEMBER_SOURCE_KIND_SUBSCRIPT": 3,
 	}
 )
 
@@ -134,6 +137,8 @@ const (
 	MemberKind_MEMBER_KIND_STATIC_PROPERTY   MemberKind = 3
 	MemberKind_MEMBER_KIND_STATIC_METHOD     MemberKind = 4
 	MemberKind_MEMBER_KIND_CONSTRUCTOR       MemberKind = 5
+	MemberKind_MEMBER_KIND_FUNCTION          MemberKind = 6 // at the top level of a file
+	MemberKind_MEMBER_KIND_VARIABLE          MemberKind = 7 // at the top level of a file
 )
 
 // Enum value maps for MemberKind.
@@ -145,6 +150,8 @@ var (
 		3: "MEMBER_KIND_STATIC_PROPERTY",
 		4: "MEMBER_KIND_STATIC_METHOD",
 		5: "MEMBER_KIND_CONSTRUCTOR",
+		6: "MEMBER_KIND_FUNCTION",
+		7: "MEMBER_KIND_VARIABLE",
 	}
 	MemberKind_value = map[string]int32{
 		"MEMBER_KIND_UNKNOWN":           0,
@@ -153,6 +160,8 @@ var (
 		"MEMBER_KIND_STATIC_PROPERTY":   3,
 		"MEMBER_KIND_STATIC_METHOD":     4,
 		"MEMBER_KIND_CONSTRUCTOR":       5,
+		"MEMBER_KIND_FUNCTION":          6,
+		"MEMBER_KIND_VARIABLE":          7,
 	}
 )
 
@@ -472,17 +481,79 @@ func (x *PreviewBlock) GetSource() string {
 	return ""
 }
 
+// Code between the braces of a member or of one of its accessors.
+type MemberBody struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// What precedes the brace of an explicit accessor (e.g. "nonmutating set(value)").
+	// Empty for the body of the member itself.
+	Accessor      string `protobuf:"bytes,1,opt,name=accessor,proto3" json:"accessor,omitempty"`
+	Line          int32  `protobuf:"varint,2,opt,name=line,proto3" json:"line,omitempty"`
+	Source        string `protobuf:"bytes,3,opt,name=source,proto3" json:"source,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MemberBody) Reset() {
+	*x = MemberBody{}
+	mi := &file_analysis_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MemberBody) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MemberBody) ProtoMessage() {}
+
+func (x *MemberBody) ProtoReflect() protoreflect.Message {
+	mi := &file_analysis_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MemberBody.ProtoReflect.Descriptor instead.
+func (*MemberBody) Descriptor() ([]byte, []int) {
+	return file_analysis_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *MemberBody) GetAccessor() string {
+	if x != nil {
+		return x.Accessor
+	}
+	return ""
+}
+
+func (x *MemberBody) GetLine() int32 {
+	if x != nil {
+		return x.Line
+	}
+	return 0
+}
+
+func (x *MemberBody) GetSource() string {
+	if x != nil {
+		return x.Source
+	}
+	return ""
+}
+
+// A member of a type, or a function or variable at the top level of the file.
 type MemberSource struct {
 	state     protoimpl.MessageState `protogen:"open.v1"`
-	TypeName  string                 `protobuf:"bytes,1,opt,name=type_name,json=typeName,proto3" json:"type_name,omitempty"`
+	TypeName  string                 `protobuf:"bytes,1,opt,name=type_name,json=typeName,proto3" json:"type_name,omitempty"` // empty at the top level
 	Line      int32                  `protobuf:"varint,2,opt,name=line,proto3" json:"line,omitempty"`
 	Kind      MemberSourceKind       `protobuf:"varint,3,opt,name=kind,proto3,enum=axe.analysis.MemberSourceKind" json:"kind,omitempty"`
 	Name      string                 `protobuf:"bytes,4,opt,name=name,proto3" json:"name,omitempty"`
 	TypeExpr  string                 `protobuf:"bytes,5,opt,name=type_expr,json=typeExpr,proto3" json:"type_expr,omitempty"`
 	Signature string                 `protobuf:"bytes,6,opt,name=signature,proto3" json:"signature,omitempty"`
 	Selector  string                 `protobuf:"bytes,7,opt,name=selector,proto3" json:"selector,omitempty"`
-	BodyLine  int32                  `protobuf:"varint,8,opt,name=body_line,json=bodyLine,proto3" json:"body_line,omitempty"`
-	Source    string                 `protobuf:"bytes,9,opt,name=source,proto3" json:"source,omitempty"`
 	// Attributes and modifiers a replacement must repeat to match the declaration
 	// (e.g. "@available(iOS 18, *) mutating").
 	Modifiers string `protobuf:"bytes,10,opt,name=modifiers,proto3" json:"modifiers,omitempty"`
@@ -492,15 +563,18 @@ type MemberSource struct {
 	// Generic requirements of the enclosing extensions, without the "where" keyword
 	// (e.g. "Content == Text").
 	ContextRequirements string `protobuf:"bytes,12,opt,name=context_requirements,json=contextRequirements,proto3" json:"context_requirements,omitempty"`
-	// A thunk cannot replace this member. Its code is part of the skeleton and source is empty.
+	// A thunk cannot replace this member. Its code is part of the skeleton and bodies is empty.
 	Unreplaceable bool `protobuf:"varint,13,opt,name=unreplaceable,proto3" json:"unreplaceable,omitempty"`
+	// That of the member, or those of its accessors.
+	Bodies        []*MemberBody `protobuf:"bytes,14,rep,name=bodies,proto3" json:"bodies,omitempty"`
+	IsStatic      bool          `protobuf:"varint,15,opt,name=is_static,json=isStatic,proto3" json:"is_static,omitempty"` // static or class
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *MemberSource) Reset() {
 	*x = MemberSource{}
-	mi := &file_analysis_proto_msgTypes[4]
+	mi := &file_analysis_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -512,7 +586,7 @@ func (x *MemberSource) String() string {
 func (*MemberSource) ProtoMessage() {}
 
 func (x *MemberSource) ProtoReflect() protoreflect.Message {
-	mi := &file_analysis_proto_msgTypes[4]
+	mi := &file_analysis_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -525,7 +599,7 @@ func (x *MemberSource) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MemberSource.ProtoReflect.Descriptor instead.
 func (*MemberSource) Descriptor() ([]byte, []int) {
-	return file_analysis_proto_rawDescGZIP(), []int{4}
+	return file_analysis_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *MemberSource) GetTypeName() string {
@@ -577,20 +651,6 @@ func (x *MemberSource) GetSelector() string {
 	return ""
 }
 
-func (x *MemberSource) GetBodyLine() int32 {
-	if x != nil {
-		return x.BodyLine
-	}
-	return 0
-}
-
-func (x *MemberSource) GetSource() string {
-	if x != nil {
-		return x.Source
-	}
-	return ""
-}
-
 func (x *MemberSource) GetModifiers() string {
 	if x != nil {
 		return x.Modifiers
@@ -619,6 +679,20 @@ func (x *MemberSource) GetUnreplaceable() bool {
 	return false
 }
 
+func (x *MemberSource) GetBodies() []*MemberBody {
+	if x != nil {
+		return x.Bodies
+	}
+	return nil
+}
+
+func (x *MemberSource) GetIsStatic() bool {
+	if x != nil {
+		return x.IsStatic
+	}
+	return false
+}
+
 type ParseResult struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Imports       []string               `protobuf:"bytes,2,rep,name=imports,proto3" json:"imports,omitempty"`
@@ -634,7 +708,7 @@ type ParseResult struct {
 
 func (x *ParseResult) Reset() {
 	*x = ParseResult{}
-	mi := &file_analysis_proto_msgTypes[5]
+	mi := &file_analysis_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -646,7 +720,7 @@ func (x *ParseResult) String() string {
 func (*ParseResult) ProtoMessage() {}
 
 func (x *ParseResult) ProtoReflect() protoreflect.Message {
-	mi := &file_analysis_proto_msgTypes[5]
+	mi := &file_analysis_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -659,7 +733,7 @@ func (x *ParseResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ParseResult.ProtoReflect.Descriptor instead.
 func (*ParseResult) Descriptor() ([]byte, []int) {
-	return file_analysis_proto_rawDescGZIP(), []int{5}
+	return file_analysis_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *ParseResult) GetImports() []string {
@@ -706,7 +780,7 @@ type TypeFileMap struct {
 
 func (x *TypeFileMap) Reset() {
 	*x = TypeFileMap{}
-	mi := &file_analysis_proto_msgTypes[6]
+	mi := &file_analysis_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -718,7 +792,7 @@ func (x *TypeFileMap) String() string {
 func (*TypeFileMap) ProtoMessage() {}
 
 func (x *TypeFileMap) ProtoReflect() protoreflect.Message {
-	mi := &file_analysis_proto_msgTypes[6]
+	mi := &file_analysis_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -731,7 +805,7 @@ func (x *TypeFileMap) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TypeFileMap.ProtoReflect.Descriptor instead.
 func (*TypeFileMap) Descriptor() ([]byte, []int) {
-	return file_analysis_proto_rawDescGZIP(), []int{6}
+	return file_analysis_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *TypeFileMap) GetTypes() map[string]string {
@@ -756,7 +830,7 @@ type IndexMemberInfo struct {
 
 func (x *IndexMemberInfo) Reset() {
 	*x = IndexMemberInfo{}
-	mi := &file_analysis_proto_msgTypes[7]
+	mi := &file_analysis_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -768,7 +842,7 @@ func (x *IndexMemberInfo) String() string {
 func (*IndexMemberInfo) ProtoMessage() {}
 
 func (x *IndexMemberInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_analysis_proto_msgTypes[7]
+	mi := &file_analysis_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -781,7 +855,7 @@ func (x *IndexMemberInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use IndexMemberInfo.ProtoReflect.Descriptor instead.
 func (*IndexMemberInfo) Descriptor() ([]byte, []int) {
-	return file_analysis_proto_rawDescGZIP(), []int{7}
+	return file_analysis_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *IndexMemberInfo) GetName() string {
@@ -849,7 +923,7 @@ type IndexTypeInfo struct {
 
 func (x *IndexTypeInfo) Reset() {
 	*x = IndexTypeInfo{}
-	mi := &file_analysis_proto_msgTypes[8]
+	mi := &file_analysis_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -861,7 +935,7 @@ func (x *IndexTypeInfo) String() string {
 func (*IndexTypeInfo) ProtoMessage() {}
 
 func (x *IndexTypeInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_analysis_proto_msgTypes[8]
+	mi := &file_analysis_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -874,7 +948,7 @@ func (x *IndexTypeInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use IndexTypeInfo.ProtoReflect.Descriptor instead.
 func (*IndexTypeInfo) Descriptor() ([]byte, []int) {
-	return file_analysis_proto_rawDescGZIP(), []int{8}
+	return file_analysis_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *IndexTypeInfo) GetName() string {
@@ -943,14 +1017,15 @@ type IndexFileData struct {
 	// Other files that define or extend the types which this file defines or extends, except for
 	// types from outside of the project, and those that declare what this file uses in an extension,
 	// whatever it extends, or at the top level.
-	RelatedFiles  []string `protobuf:"bytes,6,rep,name=related_files,json=relatedFiles,proto3" json:"related_files,omitempty"`
+	RelatedFiles  []string           `protobuf:"bytes,6,rep,name=related_files,json=relatedFiles,proto3" json:"related_files,omitempty"`
+	Globals       []*IndexMemberInfo `protobuf:"bytes,7,rep,name=globals,proto3" json:"globals,omitempty"` // functions and variables at the top level
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *IndexFileData) Reset() {
 	*x = IndexFileData{}
-	mi := &file_analysis_proto_msgTypes[9]
+	mi := &file_analysis_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -962,7 +1037,7 @@ func (x *IndexFileData) String() string {
 func (*IndexFileData) ProtoMessage() {}
 
 func (x *IndexFileData) ProtoReflect() protoreflect.Message {
-	mi := &file_analysis_proto_msgTypes[9]
+	mi := &file_analysis_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -975,7 +1050,7 @@ func (x *IndexFileData) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use IndexFileData.ProtoReflect.Descriptor instead.
 func (*IndexFileData) Descriptor() ([]byte, []int) {
-	return file_analysis_proto_rawDescGZIP(), []int{9}
+	return file_analysis_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *IndexFileData) GetFilePath() string {
@@ -1020,6 +1095,13 @@ func (x *IndexFileData) GetRelatedFiles() []string {
 	return nil
 }
 
+func (x *IndexFileData) GetGlobals() []*IndexMemberInfo {
+	if x != nil {
+		return x.Globals
+	}
+	return nil
+}
+
 type IndexStoreResult struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Files         []*IndexFileData       `protobuf:"bytes,1,rep,name=files,proto3" json:"files,omitempty"`
@@ -1030,7 +1112,7 @@ type IndexStoreResult struct {
 
 func (x *IndexStoreResult) Reset() {
 	*x = IndexStoreResult{}
-	mi := &file_analysis_proto_msgTypes[10]
+	mi := &file_analysis_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1042,7 +1124,7 @@ func (x *IndexStoreResult) String() string {
 func (*IndexStoreResult) ProtoMessage() {}
 
 func (x *IndexStoreResult) ProtoReflect() protoreflect.Message {
-	mi := &file_analysis_proto_msgTypes[10]
+	mi := &file_analysis_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1055,7 +1137,7 @@ func (x *IndexStoreResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use IndexStoreResult.ProtoReflect.Descriptor instead.
 func (*IndexStoreResult) Descriptor() ([]byte, []int) {
-	return file_analysis_proto_rawDescGZIP(), []int{10}
+	return file_analysis_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *IndexStoreResult) GetFiles() []*IndexFileData {
@@ -1102,7 +1184,12 @@ const file_analysis_proto_rawDesc = "" +
 	"\n" +
 	"start_line\x18\x01 \x01(\x05R\tstartLine\x12\x14\n" +
 	"\x05title\x18\x02 \x01(\tR\x05title\x12\x16\n" +
-	"\x06source\x18\x03 \x01(\tR\x06source\"\xb9\x03\n" +
+	"\x06source\x18\x03 \x01(\tR\x06source\"T\n" +
+	"\n" +
+	"MemberBody\x12\x1a\n" +
+	"\baccessor\x18\x01 \x01(\tR\baccessor\x12\x12\n" +
+	"\x04line\x18\x02 \x01(\x05R\x04line\x12\x16\n" +
+	"\x06source\x18\x03 \x01(\tR\x06source\"\xdf\x03\n" +
 	"\fMemberSource\x12\x1b\n" +
 	"\ttype_name\x18\x01 \x01(\tR\btypeName\x12\x12\n" +
 	"\x04line\x18\x02 \x01(\x05R\x04line\x122\n" +
@@ -1110,14 +1197,15 @@ const file_analysis_proto_rawDesc = "" +
 	"\x04name\x18\x04 \x01(\tR\x04name\x12\x1b\n" +
 	"\ttype_expr\x18\x05 \x01(\tR\btypeExpr\x12\x1c\n" +
 	"\tsignature\x18\x06 \x01(\tR\tsignature\x12\x1a\n" +
-	"\bselector\x18\a \x01(\tR\bselector\x12\x1b\n" +
-	"\tbody_line\x18\b \x01(\x05R\bbodyLine\x12\x16\n" +
-	"\x06source\x18\t \x01(\tR\x06source\x12\x1c\n" +
+	"\bselector\x18\a \x01(\tR\bselector\x12\x1c\n" +
 	"\tmodifiers\x18\n" +
 	" \x01(\tR\tmodifiers\x12-\n" +
 	"\x12context_attributes\x18\v \x01(\tR\x11contextAttributes\x121\n" +
 	"\x14context_requirements\x18\f \x01(\tR\x13contextRequirements\x12$\n" +
-	"\runreplaceable\x18\r \x01(\bR\runreplaceable\"\xfd\x02\n" +
+	"\runreplaceable\x18\r \x01(\bR\runreplaceable\x120\n" +
+	"\x06bodies\x18\x0e \x03(\v2\x18.axe.analysis.MemberBodyR\x06bodies\x12\x1b\n" +
+	"\tis_static\x18\x0f \x01(\bR\bisStaticJ\x04\b\b\x10\tJ\x04\b\t\x10\n" +
+	"\"\xfd\x02\n" +
 	"\vParseResult\x12\x18\n" +
 	"\aimports\x18\x02 \x03(\tR\aimports\x126\n" +
 	"\bpreviews\x18\x03 \x03(\v2\x1a.axe.analysis.PreviewBlockR\bpreviews\x12#\n" +
@@ -1150,7 +1238,7 @@ const file_analysis_proto_rawDesc = "" +
 	"\amembers\x18\x05 \x03(\v2\x1d.axe.analysis.IndexMemberInfoR\amembers\x12\x12\n" +
 	"\x04line\x18\x06 \x01(\x05R\x04line\x12\x16\n" +
 	"\x06column\x18\a \x01(\x05R\x06column\x12\x10\n" +
-	"\x03usr\x18\b \x01(\tR\x03usr\"\x87\x02\n" +
+	"\x03usr\x18\b \x01(\tR\x03usr\"\xc0\x02\n" +
 	"\rIndexFileData\x12\x1b\n" +
 	"\tfile_path\x18\x01 \x01(\tR\bfilePath\x121\n" +
 	"\x05types\x18\x02 \x03(\v2\x1b.axe.analysis.IndexTypeInfoR\x05types\x122\n" +
@@ -1158,7 +1246,8 @@ const file_analysis_proto_rawDesc = "" +
 	"\x12defined_type_names\x18\x04 \x03(\tR\x10definedTypeNames\x12\x1f\n" +
 	"\vmodule_name\x18\x05 \x01(\tR\n" +
 	"moduleName\x12#\n" +
-	"\rrelated_files\x18\x06 \x03(\tR\frelatedFiles\"\xda\x01\n" +
+	"\rrelated_files\x18\x06 \x03(\tR\frelatedFiles\x127\n" +
+	"\aglobals\x18\a \x03(\v2\x1d.axe.analysis.IndexMemberInfoR\aglobals\"\xda\x01\n" +
 	"\x10IndexStoreResult\x121\n" +
 	"\x05files\x18\x01 \x03(\v2\x1b.axe.analysis.IndexFileDataR\x05files\x12S\n" +
 	"\rtype_file_map\x18\x02 \x03(\v2/.axe.analysis.IndexStoreResult.TypeFileMapEntryR\vtypeFileMap\x1a>\n" +
@@ -1170,11 +1259,12 @@ const file_analysis_proto_rawDesc = "" +
 	"\x10TYPE_KIND_STRUCT\x10\x01\x12\x13\n" +
 	"\x0fTYPE_KIND_CLASS\x10\x02\x12\x12\n" +
 	"\x0eTYPE_KIND_ENUM\x10\x03\x12\x13\n" +
-	"\x0fTYPE_KIND_ACTOR\x10\x04*r\n" +
+	"\x0fTYPE_KIND_ACTOR\x10\x04*\x94\x01\n" +
 	"\x10MemberSourceKind\x12\x1e\n" +
 	"\x1aMEMBER_SOURCE_KIND_UNKNOWN\x10\x00\x12\x1f\n" +
 	"\x1bMEMBER_SOURCE_KIND_PROPERTY\x10\x01\x12\x1d\n" +
-	"\x19MEMBER_SOURCE_KIND_METHOD\x10\x02*\xc6\x01\n" +
+	"\x19MEMBER_SOURCE_KIND_METHOD\x10\x02\x12 \n" +
+	"\x1cMEMBER_SOURCE_KIND_SUBSCRIPT\x10\x03*\xfa\x01\n" +
 	"\n" +
 	"MemberKind\x12\x17\n" +
 	"\x13MEMBER_KIND_UNKNOWN\x10\x00\x12!\n" +
@@ -1182,7 +1272,9 @@ const file_analysis_proto_rawDesc = "" +
 	"\x1bMEMBER_KIND_INSTANCE_METHOD\x10\x02\x12\x1f\n" +
 	"\x1bMEMBER_KIND_STATIC_PROPERTY\x10\x03\x12\x1d\n" +
 	"\x19MEMBER_KIND_STATIC_METHOD\x10\x04\x12\x1b\n" +
-	"\x17MEMBER_KIND_CONSTRUCTOR\x10\x05B7Z5github.com/k-kohey/axe/internal/preview/analysisprotob\x06proto3"
+	"\x17MEMBER_KIND_CONSTRUCTOR\x10\x05\x12\x18\n" +
+	"\x14MEMBER_KIND_FUNCTION\x10\x06\x12\x18\n" +
+	"\x14MEMBER_KIND_VARIABLE\x10\aB7Z5github.com/k-kohey/axe/internal/preview/analysisprotob\x06proto3"
 
 var (
 	file_analysis_proto_rawDescOnce sync.Once
@@ -1197,7 +1289,7 @@ func file_analysis_proto_rawDescGZIP() []byte {
 }
 
 var file_analysis_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
-var file_analysis_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
+var file_analysis_proto_msgTypes = make([]protoimpl.MessageInfo, 15)
 var file_analysis_proto_goTypes = []any{
 	(TypeKind)(0),            // 0: axe.analysis.TypeKind
 	(MemberSourceKind)(0),    // 1: axe.analysis.MemberSourceKind
@@ -1206,37 +1298,40 @@ var file_analysis_proto_goTypes = []any{
 	(*MethodInfo)(nil),       // 4: axe.analysis.MethodInfo
 	(*TypeInfo)(nil),         // 5: axe.analysis.TypeInfo
 	(*PreviewBlock)(nil),     // 6: axe.analysis.PreviewBlock
-	(*MemberSource)(nil),     // 7: axe.analysis.MemberSource
-	(*ParseResult)(nil),      // 8: axe.analysis.ParseResult
-	(*TypeFileMap)(nil),      // 9: axe.analysis.TypeFileMap
-	(*IndexMemberInfo)(nil),  // 10: axe.analysis.IndexMemberInfo
-	(*IndexTypeInfo)(nil),    // 11: axe.analysis.IndexTypeInfo
-	(*IndexFileData)(nil),    // 12: axe.analysis.IndexFileData
-	(*IndexStoreResult)(nil), // 13: axe.analysis.IndexStoreResult
-	nil,                      // 14: axe.analysis.ParseResult.TypeAccessLevelsEntry
-	nil,                      // 15: axe.analysis.TypeFileMap.TypesEntry
-	nil,                      // 16: axe.analysis.IndexStoreResult.TypeFileMapEntry
+	(*MemberBody)(nil),       // 7: axe.analysis.MemberBody
+	(*MemberSource)(nil),     // 8: axe.analysis.MemberSource
+	(*ParseResult)(nil),      // 9: axe.analysis.ParseResult
+	(*TypeFileMap)(nil),      // 10: axe.analysis.TypeFileMap
+	(*IndexMemberInfo)(nil),  // 11: axe.analysis.IndexMemberInfo
+	(*IndexTypeInfo)(nil),    // 12: axe.analysis.IndexTypeInfo
+	(*IndexFileData)(nil),    // 13: axe.analysis.IndexFileData
+	(*IndexStoreResult)(nil), // 14: axe.analysis.IndexStoreResult
+	nil,                      // 15: axe.analysis.ParseResult.TypeAccessLevelsEntry
+	nil,                      // 16: axe.analysis.TypeFileMap.TypesEntry
+	nil,                      // 17: axe.analysis.IndexStoreResult.TypeFileMapEntry
 }
 var file_analysis_proto_depIdxs = []int32{
 	0,  // 0: axe.analysis.TypeInfo.kind:type_name -> axe.analysis.TypeKind
 	3,  // 1: axe.analysis.TypeInfo.properties:type_name -> axe.analysis.PropertyInfo
 	4,  // 2: axe.analysis.TypeInfo.methods:type_name -> axe.analysis.MethodInfo
 	1,  // 3: axe.analysis.MemberSource.kind:type_name -> axe.analysis.MemberSourceKind
-	6,  // 4: axe.analysis.ParseResult.previews:type_name -> axe.analysis.PreviewBlock
-	7,  // 5: axe.analysis.ParseResult.member_sources:type_name -> axe.analysis.MemberSource
-	14, // 6: axe.analysis.ParseResult.type_access_levels:type_name -> axe.analysis.ParseResult.TypeAccessLevelsEntry
-	15, // 7: axe.analysis.TypeFileMap.types:type_name -> axe.analysis.TypeFileMap.TypesEntry
-	2,  // 8: axe.analysis.IndexMemberInfo.kind:type_name -> axe.analysis.MemberKind
-	0,  // 9: axe.analysis.IndexTypeInfo.kind:type_name -> axe.analysis.TypeKind
-	10, // 10: axe.analysis.IndexTypeInfo.members:type_name -> axe.analysis.IndexMemberInfo
-	11, // 11: axe.analysis.IndexFileData.types:type_name -> axe.analysis.IndexTypeInfo
-	12, // 12: axe.analysis.IndexStoreResult.files:type_name -> axe.analysis.IndexFileData
-	16, // 13: axe.analysis.IndexStoreResult.type_file_map:type_name -> axe.analysis.IndexStoreResult.TypeFileMapEntry
-	14, // [14:14] is the sub-list for method output_type
-	14, // [14:14] is the sub-list for method input_type
-	14, // [14:14] is the sub-list for extension type_name
-	14, // [14:14] is the sub-list for extension extendee
-	0,  // [0:14] is the sub-list for field type_name
+	7,  // 4: axe.analysis.MemberSource.bodies:type_name -> axe.analysis.MemberBody
+	6,  // 5: axe.analysis.ParseResult.previews:type_name -> axe.analysis.PreviewBlock
+	8,  // 6: axe.analysis.ParseResult.member_sources:type_name -> axe.analysis.MemberSource
+	15, // 7: axe.analysis.ParseResult.type_access_levels:type_name -> axe.analysis.ParseResult.TypeAccessLevelsEntry
+	16, // 8: axe.analysis.TypeFileMap.types:type_name -> axe.analysis.TypeFileMap.TypesEntry
+	2,  // 9: axe.analysis.IndexMemberInfo.kind:type_name -> axe.analysis.MemberKind
+	0,  // 10: axe.analysis.IndexTypeInfo.kind:type_name -> axe.analysis.TypeKind
+	11, // 11: axe.analysis.IndexTypeInfo.members:type_name -> axe.analysis.IndexMemberInfo
+	12, // 12: axe.analysis.IndexFileData.types:type_name -> axe.analysis.IndexTypeInfo
+	11, // 13: axe.analysis.IndexFileData.globals:type_name -> axe.analysis.IndexMemberInfo
+	13, // 14: axe.analysis.IndexStoreResult.files:type_name -> axe.analysis.IndexFileData
+	17, // 15: axe.analysis.IndexStoreResult.type_file_map:type_name -> axe.analysis.IndexStoreResult.TypeFileMapEntry
+	16, // [16:16] is the sub-list for method output_type
+	16, // [16:16] is the sub-list for method input_type
+	16, // [16:16] is the sub-list for extension type_name
+	16, // [16:16] is the sub-list for extension extendee
+	0,  // [0:16] is the sub-list for field type_name
 }
 
 func init() { file_analysis_proto_init() }
@@ -1250,7 +1345,7 @@ func file_analysis_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_analysis_proto_rawDesc), len(file_analysis_proto_rawDesc)),
 			NumEnums:      3,
-			NumMessages:   14,
+			NumMessages:   15,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

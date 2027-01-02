@@ -583,7 +583,7 @@ func TestCompileLaunchThunk(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := len(thunk.target.files[0].Members()); got != tt.wantMembers {
+			if got := len(thunk.target.files[0].Positions()); got != tt.wantMembers {
 				t.Errorf("replaced members = %d, want %d", got, tt.wantMembers)
 			}
 			if thunk.appStale != tt.wantStale {

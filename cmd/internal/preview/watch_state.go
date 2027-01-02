@@ -28,7 +28,7 @@ type watchState struct {
 	// target is the current preview with the members that the thunk replaces. All other code needs
 	// a rebuild to change. The members were found with the Index Store of the last build, which no
 	// longer describes the files once they are edited. From then on their positions identify them
-	// (see Replacement.Member).
+	// (see analysis.Member).
 	target *previewTarget
 
 	// built is the code that the running app was built from.
@@ -299,7 +299,7 @@ func (ws *watchState) plan(job thunkJob, target *previewTarget, code *baseline, 
 		content := code.content(path)
 		current, err := file.Update()
 		if err == nil {
-			err = ws.built.differsOnlyIn(file.Members(), path, content)
+			err = ws.built.differsOnlyIn(file.Positions(), path, content)
 		}
 		if err != nil {
 			reject(path, err)
@@ -325,7 +325,7 @@ func (ws *watchState) plan(job thunkJob, target *previewTarget, code *baseline, 
 		_, replaced := ws.shown[path]
 		file, err := analysis.DependencyFile(path, job.cache, job.bs.SwiftFlagsModule)
 		if err == nil {
-			err = ws.built.differsOnlyIn(file.Members(), path, content)
+			err = ws.built.differsOnlyIn(file.Positions(), path, content)
 		}
 		if err != nil {
 			reject(path, err)
@@ -437,7 +437,7 @@ func (ws *watchState) acceptUnbuiltCode(paths []string, code *baseline, flagsMod
 		}
 		// The compiler may have rejected the other members when the thunk was first compiled.
 		file = file.RestrictToNamesIn(old)
-		ws.target.files[i] = file.Restrict(file.Members())
+		ws.target.files[i] = file.Restrict(file.Positions())
 		mapped, kept = append(mapped, file), append(kept, ws.target.files[i])
 	}
 	reportExcluded(mapped, kept)

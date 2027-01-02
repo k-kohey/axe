@@ -328,10 +328,7 @@ struct LabeledTupleView: View {
 // Fixtures: known limitations
 // ============================================================
 
-// Limit 1: explicit get/set computed property.
-// MemberSourceExtractor skips these because #sourceLocation breaks
-// the Swift parser when wrapping accessor keywords.
-const fixtureLimitGetSet = `import SwiftUI
+const fixtureGetSet = `import SwiftUI
 
 struct GetSetView: View {
     private var _title: String = "Hello"
@@ -345,9 +342,7 @@ struct GetSetView: View {
 }
 `
 
-// Limit 2: generic method.
-// @_dynamicReplacement does not support generic parameters.
-const fixtureLimitGenericMethod = `import SwiftUI
+const fixtureGenericMethod = `import SwiftUI
 
 struct GenericMethodView: View {
     var body: some View {
@@ -360,9 +355,7 @@ struct GenericMethodView: View {
 }
 `
 
-// Limit 3: subscript.
-// MemberSourceExtractor does not extract subscripts at all.
-const fixtureLimitSubscript = `import SwiftUI
+const fixtureSubscript = `import SwiftUI
 
 struct SubscriptView: View {
     private let data = ["a", "b", "c"]
@@ -377,9 +370,7 @@ struct SubscriptView: View {
 }
 `
 
-// Limit 4: static computed property.
-// Index Store filters out static members (only INSTANCE_PROPERTY/INSTANCE_METHOD pass).
-const fixtureLimitStaticProperty = `import SwiftUI
+const fixtureStaticProperty = `import SwiftUI
 
 struct StaticPropView: View {
     static var defaultTitle: String {
@@ -391,9 +382,8 @@ struct StaticPropView: View {
 }
 `
 
-// Limit 5: willSet/didSet observer property.
-// These are stored properties with observers, not computed properties.
-// Index Store reports them as non-computed, so they are filtered out.
+// These are stored properties, and swiftc cannot replace their observers: with the flags of a thunk
+// it crashes, and without them the replacement for a @Published property has no effect.
 const fixtureLimitWillSetDidSet = `import SwiftUI
 
 class ObserverModel: ObservableObject {
@@ -411,10 +401,7 @@ struct ObserverView: View {
 }
 `
 
-// Limit 6: overloaded methods with the same name and argument labels.
-// The fallback map only keeps the first occurrence per (typeName, name, kind).
-// When line numbers don't match exactly, the wrong overload may be selected.
-const fixtureLimitOverloadedMethods = `import SwiftUI
+const fixtureOverloadedMethods = `import SwiftUI
 
 struct OverloadView: View {
     var body: some View {
@@ -431,11 +418,8 @@ struct OverloadView: View {
 }
 `
 
-// Limit 7: @ViewBuilder annotated computed property.
-// The parser sees this as a regular computed property, but the generated thunk
-// may not propagate the @ViewBuilder attribute, leading to type mismatches
-// when the body contains multiple statements that rely on ViewBuilder.
-const fixtureLimitViewBuilder = `import SwiftUI
+// The thunk does not repeat @ViewBuilder, because swiftc takes it from the property.
+const fixtureViewBuilder = `import SwiftUI
 
 struct ViewBuilderView: View {
     @ViewBuilder
@@ -449,10 +433,7 @@ struct ViewBuilderView: View {
 }
 `
 
-// Limit 8: actor type.
-// While actors are parsed, @_dynamicReplacement may not work correctly
-// with actor isolation because replacements bypass isolation checks.
-const fixtureLimitActorStore = `import Foundation
+const fixtureActorStore = `import Foundation
 
 actor DataStore {
     var formatted: String {
@@ -465,7 +446,7 @@ actor DataStore {
 }
 `
 
-const fixtureLimitActorView = `import SwiftUI
+const fixtureActorView = `import SwiftUI
 
 struct ActorView: View {
     var body: some View {
@@ -474,12 +455,18 @@ struct ActorView: View {
 }
 `
 
-// Limit 9: generic initializer.
-// @_dynamicReplacement does not support generic parameters, so generic inits are skipped.
-const fixtureLimitGenericInit = `import SwiftUI
+// swiftc could replace an initializer, generic or not. But outside of the module it does not know
+// that "title" and "isOn" have default values, and rejects one that does not assign them.
+const fixtureLimitInit = `import SwiftUI
 
-struct GenericInitView: View {
+struct InitView: View {
     let text: String
+    var title = "title"
+    @State private var isOn = false
+
+    init(text: String) {
+        self.text = text
+    }
 
     init<S: StringProtocol>(content: S) {
         self.text = String(content)
@@ -491,25 +478,102 @@ struct GenericInitView: View {
 }
 `
 
-// Limit 10: free function (not in a type).
-// MemberSourceExtractor only extracts members within type/extension contexts.
-const fixtureLimitFreeFunction = `import SwiftUI
+const fixtureFreeFunction = `import SwiftUI
 
 func globalHelper() -> String {
     "global"
 }
 
+// swiftc does not infer the result builder of a function that is not in a type.
+@ViewBuilder func globalRow(_ isLong: Bool) -> some View {
+    Text("a")
+    if isLong { Text("b") }
+}
+
+private func privateHelper() -> Int { 1 }
+
+fileprivate var privateSize: Int { 1 }
+
 struct FreeFuncView: View {
     var body: some View {
         Text(globalHelper())
+        globalRow(privateHelper() == privateSize)
     }
 }
 `
 
-// Limit 11: multiple unnamed #Preview blocks.
-// Only the first one is selected by default. Others are ignored unless
-// explicitly selected by index.
-const fixtureLimitMultipleUnnamedPreviews = `import SwiftUI
+// Declarations with the same names as the private ones in the other file.
+const fixtureFreeFunctionNamesakes = `import SwiftUI
+
+private func privateHelper() -> Int { 2 }
+
+private var privateSize: Int { 2 }
+
+struct FreeFuncNamesakeView: View {
+    var body: some View {
+        Text("\(privateHelper() + privateSize)")
+    }
+}
+`
+
+// swiftc ignores what tells these declarations apart, except for other, other(_:) and view.
+const fixtureLimitTwins = `import SwiftUI
+
+struct Twins<T> {
+    func describe<V: View>(_ value: V) -> Int { 1 }
+    func describe<V: StringProtocol>(_ value: V) -> Int { 2 }
+    func label(_ value: some View) -> Int { 1 }
+    func label(_ value: some StringProtocol) -> Int { 2 }
+    func other<V: View>(_ value: V) -> Int { 1 }
+    func other<V: StringProtocol>(_ value: V) -> String { "" }
+    func other<V: View>(_ value: V) -> some View { value }
+    func other<V: StringProtocol>(_ value: V) -> some View { Text(value) }
+}
+
+extension Twins where T == Int {
+    var count: Int { 1 }
+    static var size: Int { 1 }
+    var other: Int { 1 }
+    var view: some View { Text("a") }
+}
+
+extension Twins where T == String {
+    var count: Int { 2 }
+    static var size: Int { 2 }
+    var other: String { "" }
+    var view: some View { Color.red }
+}
+
+struct TwinsView: View {
+    var body: some View { Text("a") }
+}
+`
+
+// swiftc does not make these replaceable, or a thunk cannot name or contain them.
+const fixtureLimitDeclarations = `import SwiftUI
+
+struct Amount {
+    var value = 1
+    static func + (a: Amount, b: Amount) -> Amount { a }
+    var twice: Int { _read { yield value } }
+    subscript() -> Int { value }
+}
+
+public struct Inlined {
+    @inlinable public func size() -> Int { 1 }
+    @inlinable public var count: Int { 1 }
+}
+
+func < (a: Amount, b: Amount) -> Bool { a.value < b.value }
+
+@_cdecl("hoge") func exported() {}
+
+struct DeclarationsView: View {
+    var body: some View { Text("a") }
+}
+`
+
+const fixtureMultipleUnnamedPreviews = `import SwiftUI
 
 struct MultiPreviewView: View {
     var body: some View {
@@ -528,9 +592,7 @@ struct MultiPreviewView: View {
 }
 `
 
-// Limit 12: property with explicit type annotation using generics.
-// e.g. `var items: Array<String>` — the TypeExpr should be preserved correctly.
-const fixtureLimitGenericTypeAnnotation = `import SwiftUI
+const fixtureGenericTypeAnnotation = `import SwiftUI
 
 struct GenericTypeView: View {
     var items: Array<String> {
@@ -664,6 +726,83 @@ func TestThunks_EdgeCases(t *testing.T) {
 			target:   "LabeledTupleView.swift",
 			replaced: "LabeledTupleView.body LabeledTupleView.process(point:)",
 		},
+		{
+			name:     "GetSetProperty",
+			sources:  map[string]string{"GetSetView.swift": fixtureGetSet},
+			target:   "GetSetView.swift",
+			replaced: "GetSetView.body GetSetView.title",
+		},
+		{
+			name:     "GenericMethod",
+			sources:  map[string]string{"GenericMethodView.swift": fixtureGenericMethod},
+			target:   "GenericMethodView.swift",
+			replaced: "GenericMethodView.body GenericMethodView.transform(_:)",
+		},
+		{
+			name:     "Subscript",
+			sources:  map[string]string{"SubscriptView.swift": fixtureSubscript},
+			target:   "SubscriptView.swift",
+			replaced: "SubscriptView.body SubscriptView.subscript(_:)",
+		},
+		{
+			name:     "StaticProperty",
+			sources:  map[string]string{"StaticPropView.swift": fixtureStaticProperty},
+			target:   "StaticPropView.swift",
+			replaced: "StaticPropView.body StaticPropView.defaultTitle",
+		},
+		{
+			name: "TopLevel",
+			sources: map[string]string{
+				"FreeFuncView.swift":         fixtureFreeFunction,
+				"FreeFuncNamesakeView.swift": fixtureFreeFunctionNamesakes,
+			},
+			target: "FreeFuncView.swift",
+			replaced: "FreeFuncNamesakeView.body FreeFuncView.body globalHelper() globalRow(_:) " +
+				"privateHelper() privateHelper() privateSize privateSize",
+		},
+		{
+			name:     "OverloadedMethods",
+			sources:  map[string]string{"OverloadView.swift": fixtureOverloadedMethods},
+			target:   "OverloadView.swift",
+			replaced: "OverloadView.body OverloadView.process(value:) OverloadView.process(value:)",
+		},
+		{
+			name:     "ViewBuilder",
+			sources:  map[string]string{"ViewBuilderView.swift": fixtureViewBuilder},
+			target:   "ViewBuilderView.swift",
+			replaced: "ViewBuilderView.body ViewBuilderView.content",
+		},
+		{
+			name:     "MultipleUnnamedPreviews_FirstSelected",
+			sources:  map[string]string{"MultiPreviewView.swift": fixtureMultipleUnnamedPreviews},
+			target:   "MultiPreviewView.swift",
+			replaced: "MultiPreviewView.body",
+			shows:    ".padding()",
+		},
+		{
+			name:     "GenericTypeAnnotation",
+			sources:  map[string]string{"GenericTypeView.swift": fixtureGenericTypeAnnotation},
+			target:   "GenericTypeView.swift",
+			replaced: "GenericTypeView.body GenericTypeView.items",
+		},
+		{
+			name: "ClassView_Dependency",
+			sources: map[string]string{
+				"ClassUserView.swift":  fixtureClassUserView,
+				"ClassBasedView.swift": fixtureClassView,
+			},
+			target:   "ClassUserView.swift",
+			replaced: "ClassBasedView.formatted ClassUserView.body",
+		},
+		{
+			name: "Actor_Dependency",
+			sources: map[string]string{
+				"ActorView.swift": fixtureActorView,
+				"DataStore.swift": fixtureActorStore,
+			},
+			target:   "ActorView.swift",
+			replaced: "ActorView.body DataStore.fetch() DataStore.formatted",
+		},
 	})
 }
 
@@ -681,96 +820,33 @@ struct ClassUserView: View {
 }
 `
 
-// Code that thunks leave alone, and code that looks as if they would.
+// Members that thunks leave alone, so that editing them rebuilds the app.
 func TestThunks_Limitations(t *testing.T) {
 	testThunks(t, []thunkCase{
 		{
-			name:     "GetSetProperty_SkipsAccessor",
-			sources:  map[string]string{"GetSetView.swift": fixtureLimitGetSet},
-			target:   "GetSetView.swift",
-			replaced: "GetSetView.body",
-		},
-		{
-			// @_dynamicReplacement does not support generic parameters.
-			name:     "GenericMethod_Skipped",
-			sources:  map[string]string{"GenericMethodView.swift": fixtureLimitGenericMethod},
-			target:   "GenericMethodView.swift",
-			replaced: "GenericMethodView.body",
-		},
-		{
-			name:     "Subscript_NotExtracted",
-			sources:  map[string]string{"SubscriptView.swift": fixtureLimitSubscript},
-			target:   "SubscriptView.swift",
-			replaced: "SubscriptView.body",
-		},
-		{
-			// The code of static members belongs to the skeleton.
-			name:     "StaticProperty_FilteredOut",
-			sources:  map[string]string{"StaticPropView.swift": fixtureLimitStaticProperty},
-			target:   "StaticPropView.swift",
-			replaced: "StaticPropView.body",
-		},
-		{
-			// A property with observers is stored, not computed.
-			name:     "WillSetDidSet_NotComputed",
+			name:     "Observers",
 			sources:  map[string]string{"ObserverView.swift": fixtureLimitWillSetDidSet},
 			target:   "ObserverView.swift",
 			replaced: "ObserverView.body",
 		},
 		{
-			name:     "OverloadedMethods_BothReplaced",
-			sources:  map[string]string{"OverloadView.swift": fixtureLimitOverloadedMethods},
-			target:   "OverloadView.swift",
-			replaced: "OverloadView.body OverloadView.process(value:) OverloadView.process(value:)",
+			name:     "Initializers",
+			sources:  map[string]string{"InitView.swift": fixtureLimitInit},
+			target:   "InitView.swift",
+			replaced: "InitView.body",
 		},
 		{
-			name:     "ViewBuilder",
-			sources:  map[string]string{"ViewBuilderView.swift": fixtureLimitViewBuilder},
-			target:   "ViewBuilderView.swift",
-			replaced: "ViewBuilderView.body ViewBuilderView.content",
+			name:    "Twins",
+			sources: map[string]string{"TwinsView.swift": fixtureLimitTwins},
+			target:  "TwinsView.swift",
+			replaced: "Twins.other Twins.other Twins.other(_:) Twins.other(_:) Twins.other(_:) Twins.other(_:) " +
+				"Twins.view Twins.view TwinsView.body",
 		},
 		{
-			name:     "GenericInit_Skipped",
-			sources:  map[string]string{"GenericInitView.swift": fixtureLimitGenericInit},
-			target:   "GenericInitView.swift",
-			replaced: "GenericInitView.body",
-		},
-		{
-			name:     "FreeFunction_NotExtracted",
-			sources:  map[string]string{"FreeFuncView.swift": fixtureLimitFreeFunction},
-			target:   "FreeFuncView.swift",
-			replaced: "FreeFuncView.body",
-		},
-		{
-			name:     "MultipleUnnamedPreviews_FirstSelected",
-			sources:  map[string]string{"MultiPreviewView.swift": fixtureLimitMultipleUnnamedPreviews},
-			target:   "MultiPreviewView.swift",
-			replaced: "MultiPreviewView.body",
-			shows:    ".padding()",
-		},
-		{
-			name:     "GenericTypeAnnotation",
-			sources:  map[string]string{"GenericTypeView.swift": fixtureLimitGenericTypeAnnotation},
-			target:   "GenericTypeView.swift",
-			replaced: "GenericTypeView.body GenericTypeView.items",
-		},
-		{
-			name: "ClassView_Dependency",
-			sources: map[string]string{
-				"ClassUserView.swift":  fixtureClassUserView,
-				"ClassBasedView.swift": fixtureClassView,
-			},
-			target:   "ClassUserView.swift",
-			replaced: "ClassBasedView.formatted ClassUserView.body",
-		},
-		{
-			name: "Actor_Dependency",
-			sources: map[string]string{
-				"ActorView.swift": fixtureLimitActorView,
-				"DataStore.swift": fixtureLimitActorStore,
-			},
-			target:   "ActorView.swift",
-			replaced: "ActorView.body DataStore.fetch() DataStore.formatted",
+			name:     "Declarations",
+			sources:  map[string]string{"DeclarationsView.swift": fixtureLimitDeclarations},
+			target:   "DeclarationsView.swift",
+			replaced: "DeclarationsView.body",
 		},
 	})
 }

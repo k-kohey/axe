@@ -163,8 +163,9 @@ func (b *baseline) changed(path string) bool {
 }
 
 // differsOnlyIn returns an error unless the file at path, which has the given content now, is the
-// same as in b apart from the bodies of members (Replacement.Member values) and #Preview bodies.
-func (b *baseline) differsOnlyIn(members map[int]bool, path string, content []byte) error {
+// same as in b apart from #Preview bodies and the bodies of the members at the given positions (see
+// analysis.Member).
+func (b *baseline) differsOnlyIn(positions map[int]bool, path string, content []byte) error {
 	if b.matches(path, content) {
 		return nil
 	}
@@ -176,7 +177,7 @@ func (b *baseline) differsOnlyIn(members map[int]bool, path string, content []by
 	if err != nil {
 		return err
 	}
-	if !now.DiffersOnlyIn(members, before) {
+	if !now.DiffersOnlyIn(positions, before) {
 		return fmt.Errorf("%s has changed in more than the bodies that hot reload replaces", path)
 	}
 	return nil

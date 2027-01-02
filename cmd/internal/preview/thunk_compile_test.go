@@ -31,7 +31,8 @@ type thunkCase struct {
 	dir     string            // folder of the sources when the thunks are generated
 	sources map[string]string // by file name
 	target  string
-	// Every member that the thunks replace, as sorted "Type.selector". A thunk without
+	// Every member that the thunks replace, as sorted "Type.selector", or "selector" at the top
+	// level. A thunk without
 	// replacements compiles too, but takes hot reload away.
 	replaced string
 	shows    string // part of the one #Preview in the main thunk
@@ -119,9 +120,10 @@ func (m fixtureModule) test(t *testing.T, c thunkCase) {
 	}
 }
 
-var replacementPattern = regexp.MustCompile(`(?m)^extension (\S+) |@_dynamicReplacement\(for: (.+?)\) (?:.* )?private (?:var|func) `)
+var replacementPattern = regexp.MustCompile(`(?m)^extension (\S+ )|^(}$)|@_dynamicReplacement\(for: (.+?)\) (?:.* )?private (?:var |func |subscript[(<])`)
 
-// replacedMembers lists the members that the per-file thunks replace.
+// replacedMembers lists the members that the per-file thunks replace. Only extensions of the thunks
+// may end with a brace at the start of a line.
 func replacedMembers(t *testing.T, thunkPaths []string) string {
 	t.Helper()
 	var members []string
@@ -131,10 +133,13 @@ func replacedMembers(t *testing.T, thunkPaths []string) string {
 		}
 		typeName := ""
 		for _, match := range replacementPattern.FindAllStringSubmatch(readAll(t, []string{path}), -1) {
-			if match[1] != "" {
-				typeName = match[1]
-			} else {
-				members = append(members, typeName+"."+match[2])
+			switch {
+			case match[1] != "":
+				typeName = strings.TrimSpace(match[1]) + "."
+			case match[2] != "":
+				typeName = ""
+			default:
+				members = append(members, typeName+match[3])
 			}
 		}
 	}

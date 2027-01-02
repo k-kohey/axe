@@ -98,6 +98,7 @@ private struct TypeRelations {
 /// Per-file accumulator for Index Store data.
 private struct FileAccumulator {
   var types: [String: TypeBuilder] = [:]  // USR → TypeBuilder
+  var globalsByUSR: [String: MemberBuilder] = [:]  // functions and variables at the top level
   var referencedTypeNames: Set<String> = []
   var definedTypeNames: Set<String> = []
   /// Types and protocols that the file defines or extends in moduleName. In other modules that
@@ -212,7 +213,8 @@ func readIndexStore(
     .instanceMethod, .classMethod, .staticMethod,
     .constructor,
   ]
-  let looseKinds = memberKinds.union([.function, .variable, .typealias])
+  let globalKinds: Set<SymbolKind> = [.function, .variable]
+  let looseKinds = memberKinds.union(globalKinds).union([.typealias])
 
   var fileAccumulators: [String: FileAccumulator] = [:]
   var typeFileMap: [String: String] = [:]
@@ -297,7 +299,8 @@ func readIndexStore(
       }
 
       // --- Member definitions ---
-      if occurrence.roles.contains(.definition), memberKinds.contains(symbol.kind) {
+      let isGlobal = globalKinds.contains(symbol.kind)
+      if occurrence.roles.contains(.definition), isGlobal || memberKinds.contains(symbol.kind) {
         let member = MemberBuilder(
           name: name,
           kind: symbolKindToMemberKind(symbol.kind),
@@ -310,9 +313,12 @@ func readIndexStore(
         // Find parent type via childOf relation and add member.
         // If the parent type was defined in another file (extension case),
         // create a placeholder TypeBuilder so the member isn't dropped.
+        var hasParent = false
         // swift-format-ignore: ReplaceForEachWithForLoop
         occurrence.forEach { relatedSymbol, roles in
           if roles.contains(.childOf) {
+            hasParent = true
+            guard !isGlobal else { return }  // an accessor of a variable
             if fileAccumulators[mainFile]?.types[relatedSymbol.usr] == nil {
               fileAccumulators[mainFile]?.types[relatedSymbol.usr] = TypeBuilder(
                 usr: relatedSymbol.usr,
@@ -324,6 +330,9 @@ func readIndexStore(
             }
             fileAccumulators[mainFile]?.types[relatedSymbol.usr]?.membersByUSR[member.usr] = member
           }
+        }
+        if isGlobal, !hasParent {
+          fileAccumulators[mainFile]?.globalsByUSR[member.usr] = member
         }
       }
 
@@ -381,30 +390,32 @@ func readIndexStore(
   let appModules = appModule.map { modules(importedBy: $0, in: units) }
   var files: [IndexFileData] = []
 
+  func memberInfos(_ members: [String: MemberBuilder]) -> [IndexMemberInfo] {
+    members.values
+      .sorted(by: { $0.line < $1.line })
+      .map { member in
+        // Stored properties of an app built for previews have a getter, too. It is synthesized
+        // at the name, or at a property wrapper or macro in front of it.
+        let isComputed =
+          getterPositions[member.usr].map {
+            $0 > (Int(member.line), Int(member.column))
+          } ?? false
+        return IndexMemberInfo.with {
+          $0.name = member.name
+          $0.kind = MemberKind(rawValue: member.kind) ?? .unknown
+          $0.accessLevel = member.accessLevel
+          $0.line = member.line
+          $0.column = member.column
+          $0.isComputed = isComputed
+          $0.usr = member.usr
+        }
+      }
+  }
+
   for (filePath, acc) in fileAccumulators {
     var types: [IndexTypeInfo] = []
 
     for (_, builder) in acc.types.sorted(by: { $0.value.line < $1.value.line }) {
-      let members = builder.membersByUSR.values
-        .sorted(by: { $0.line < $1.line })
-        .map { member in
-          // Stored properties of an app built for previews have a getter, too. It is synthesized
-          // at the name, or at a property wrapper or macro in front of it.
-          let isComputed =
-            getterPositions[member.usr].map {
-              $0 > (Int(member.line), Int(member.column))
-            } ?? false
-          return IndexMemberInfo.with {
-            $0.name = member.name
-            $0.kind = MemberKind(rawValue: member.kind) ?? .unknown
-            $0.accessLevel = member.accessLevel
-            $0.line = member.line
-            $0.column = member.column
-            $0.isComputed = isComputed
-            $0.usr = member.usr
-          }
-        }
-
       types.append(
         IndexTypeInfo.with {
           $0.name = relations.qualifiedName(of: builder.usr) ?? builder.name
@@ -412,7 +423,7 @@ func readIndexStore(
           $0.accessLevel = builder.accessLevel
           $0.inheritedTypes =
             inheritedTypes[relations.typeUSR(of: builder.usr), default: []].sorted()
-          $0.members = members
+          $0.members = memberInfos(builder.membersByUSR)
           $0.line = builder.line
           $0.column = builder.column
           $0.usr = builder.usr
@@ -423,6 +434,7 @@ func readIndexStore(
       IndexFileData.with {
         $0.filePath = filePath
         $0.types = types
+        $0.globals = memberInfos(acc.globalsByUSR)
         $0.referencedTypeNames = Array(acc.referencedTypeNames).sorted()
         $0.definedTypeNames = Array(acc.definedTypeNames).sorted()
         $0.moduleName = acc.moduleName
@@ -463,6 +475,8 @@ private func symbolKindToMemberKind(_ kind: SymbolKind) -> Int {
   if kind == .staticProperty || kind == .classProperty { return MemberKind.staticProperty.rawValue }
   if kind == .staticMethod || kind == .classMethod { return MemberKind.staticMethod.rawValue }
   if kind == .constructor { return MemberKind.constructor.rawValue }
+  if kind == .function { return MemberKind.function.rawValue }
+  if kind == .variable { return MemberKind.variable.rawValue }
   return MemberKind.unknown.rawValue
 }
 

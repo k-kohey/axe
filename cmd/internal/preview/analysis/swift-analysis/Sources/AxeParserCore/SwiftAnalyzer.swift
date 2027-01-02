@@ -25,14 +25,14 @@ public struct SwiftAnalyzer {
     let previewExtractor = PreviewExtractor(helper: helper)
     previewExtractor.walk(tree)
 
-    let allBodyRanges = memberExtractor.bodyRanges + previewExtractor.bodyRanges
+    let members = memberExtractor.extracted()
     let skeletonHash = computeSkeletonHash(
       source: source,
-      bodyRanges: allBodyRanges
+      bodyRanges: members.bodyRanges + previewExtractor.bodyRanges
     )
 
     return ParseResult.with {
-      $0.memberSources = memberExtractor.memberSources
+      $0.memberSources = members.members
       $0.imports = importCollector.imports
       $0.previews = previewExtractor.previews
       $0.skeletonHash = skeletonHash
@@ -43,8 +43,7 @@ public struct SwiftAnalyzer {
   // MARK: - Skeleton Hash
 
   /// Computes SHA-256 from the token stream with body regions and trivia stripped out.
-  /// Body regions are: computed property bodies and method bodies inside
-  /// type declarations, and #Preview block bodies.
+  /// Body regions are those of the members that a thunk can replace, and #Preview block bodies.
   /// Trivia (comments, whitespace) is excluded so that formatting-only changes
   /// do not alter the hash.
   private func computeSkeletonHash(

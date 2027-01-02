@@ -126,10 +126,8 @@ func SourceFile(path string, cache *IndexStoreCache, flagsModule string) (FileTh
 		return FileThunkData{}, err
 	}
 	for _, t := range slices.Concat(file.Types, file.Ambiguous) {
-		for name := range t.Members() {
-			if name == "body" && t.IsView() {
-				return file, nil
-			}
+		if t.IsView() && slices.ContainsFunc(t.Members, func(m Member) bool { return m.Selector == "body" && !m.Static }) {
+			return file, nil
 		}
 	}
 	previews, err := PreviewBlocks(path)
@@ -164,9 +162,9 @@ func DependencyFile(path string, cache *IndexStoreCache, flagsModule string) (Fi
 	file.Types = file.typesWith(built, index, result)
 	file.Ambiguous = file.typesWith(ambiguous, index, result)
 	for _, t := range file.Ambiguous {
-		for name, r := range t.Members() {
+		for _, m := range t.Members {
 			slog.Debug("Index Store does not tell whether this declaration is in the last build",
-				"member", t.Name+"."+name, "path", path, "line", r.Line)
+				"member", t.FullName(m), "path", path, "line", m.Line)
 		}
 	}
 	return file, nil
@@ -203,8 +201,8 @@ func PreviewBlocks(path string) ([]PreviewBlock, error) {
 // Snapshot captures the code of a source file, split by whether hot reload can update it.
 // The zero value matches no file.
 type Snapshot struct {
-	skeleton string   // hash of everything outside of member and #Preview bodies
-	bodies   []string // body of each member that is not part of the skeleton, by Replacement.Member
+	skeleton string     // hash of everything outside of member and #Preview bodies
+	bodies   [][]string // those of each member that are not part of the skeleton, by Member.Position
 }
 
 // TakeSnapshot captures the current code of a source file.
@@ -236,8 +234,12 @@ func SnapshotOf(code []byte) (Snapshot, error) {
 
 func newSnapshot(result *pb.ParseResult) Snapshot {
 	s := Snapshot{skeleton: result.GetSkeletonHash()}
-	for _, ms := range result.GetMemberSources() {
-		s.bodies = append(s.bodies, ms.GetSource())
+	for _, m := range result.GetMemberSources() {
+		var bodies []string
+		for _, b := range m.GetBodies() {
+			bodies = append(bodies, b.GetSource())
+		}
+		s.bodies = append(s.bodies, bodies)
 	}
 	return s
 }
@@ -245,14 +247,14 @@ func newSnapshot(result *pb.ParseResult) Snapshot {
 // DiffersOnlyInBodies reports whether s and old are the same apart from bodies.
 func (s Snapshot) DiffersOnlyInBodies(old Snapshot) bool { return s.skeleton == old.skeleton }
 
-// DiffersOnlyIn reports whether s and old are the same apart from the bodies of the given
-// members (Replacement.Member values) and #Preview bodies.
-func (s Snapshot) DiffersOnlyIn(members map[int]bool, old Snapshot) bool {
+// DiffersOnlyIn reports whether s and old are the same apart from the bodies of the members at the
+// given positions (see Member.Position) and #Preview bodies.
+func (s Snapshot) DiffersOnlyIn(positions map[int]bool, old Snapshot) bool {
 	if s.skeleton != old.skeleton || len(s.bodies) != len(old.bodies) {
 		return false
 	}
-	for i, body := range s.bodies {
-		if !members[i] && body != old.bodies[i] {
+	for i, bodies := range s.bodies {
+		if !positions[i] && !slices.Equal(bodies, old.bodies[i]) {
 			return false
 		}
 	}

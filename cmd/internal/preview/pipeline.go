@@ -105,9 +105,9 @@ func (j thunkJob) compile(ctx context.Context, files []analysis.FileThunkData) (
 	}
 	for _, f := range files {
 		for _, t := range f.Ambiguous {
-			for name := range t.Members() {
-				return "", fmt.Errorf("%s was edited since the last build, which may contain another declaration of %s.%s",
-					f.AbsPath, t.Name, name)
+			for _, m := range t.Members {
+				return "", fmt.Errorf("%s was edited since the last build, which may contain another declaration of %s",
+					f.AbsPath, t.FullName(m))
 			}
 		}
 	}
@@ -198,7 +198,7 @@ func (j thunkJob) compileForNewApp(ctx context.Context, target *previewTarget, c
 			files = append(files, f)
 			continue
 		}
-		edited = append(edited, f.Restrict(f.Members())) // without the ambiguous ones
+		edited = append(edited, f.Restrict(f.Positions())) // without the ambiguous ones
 		if f.AbsPath == j.sourceFile {
 			files = append(files, f.Restrict(nil)) // for its #Preview
 		}
@@ -217,13 +217,13 @@ func (j thunkJob) compileForNewApp(ctx context.Context, target *previewTarget, c
 }
 
 // excludeMembers returns files without ambiguous members and without the failing ones
-// (Replacement.Member values by AbsPath). Dependencies that have no members left are dropped.
+// (Member.Position values by AbsPath). Dependencies that have no members left are dropped.
 func excludeMembers(files []analysis.FileThunkData, failing map[string]map[int]bool, sourceFile string) []analysis.FileThunkData {
 	var kept []analysis.FileThunkData
 	for _, f := range files {
-		members := f.Members()
-		maps.DeleteFunc(members, func(m int, _ bool) bool { return failing[f.AbsPath][m] })
-		f = f.Restrict(members)
+		positions := f.Positions()
+		maps.DeleteFunc(positions, func(p int, _ bool) bool { return failing[f.AbsPath][p] })
+		f = f.Restrict(positions)
 		if len(f.Types) > 0 || f.AbsPath == sourceFile {
 			kept = append(kept, f)
 		}
@@ -235,14 +235,14 @@ func excludeMembers(files []analysis.FileThunkData, failing map[string]map[int]b
 func reportExcluded(files, kept []analysis.FileThunkData) {
 	keptMembers := make(map[string]map[int]bool, len(kept))
 	for _, f := range kept {
-		keptMembers[f.AbsPath] = f.Members()
+		keptMembers[f.AbsPath] = f.Positions()
 	}
 	var excluded []string
 	for _, f := range files {
 		for _, t := range slices.Concat(f.Types, f.Ambiguous) {
-			for name, r := range t.Members() {
-				if !keptMembers[f.AbsPath][r.Member] {
-					excluded = append(excluded, fmt.Sprintf("  %s.%s (%s:%d)", t.Name, name, f.FileName, r.Line))
+			for _, m := range t.Members {
+				if !keptMembers[f.AbsPath][m.Position] {
+					excluded = append(excluded, fmt.Sprintf("  %s (%s:%d)", t.FullName(m), f.FileName, m.Line))
 				}
 			}
 		}

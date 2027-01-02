@@ -1,41 +1,39 @@
 package analysis
 
 import (
-	"iter"
 	"slices"
+
+	pb "github.com/k-kohey/axe/internal/preview/analysisproto"
 )
 
-// PropertyInfo describes a computed property inside a Swift type.
-type PropertyInfo struct {
-	Name     string // "body", "backgroundColor", etc.
-	TypeExpr string // "some View", "Color", etc.
-	BodyLine int
-	Source   string
-	Replacement
-}
-
-// MethodInfo describes a method (func) inside a Swift type.
-type MethodInfo struct {
-	Name      string // "greet"
-	Selector  string // "greet(name:)" — @_dynamicReplacement 用セレクタ
-	Signature string // "(name: String) -> String" — ( から { の直前まで
-	BodyLine  int
-	Source    string
-	Replacement
-}
-
-// Replacement is what a thunk needs besides the body to declare a replacement that matches
-// the original member.
-type Replacement struct {
-	// Member is the position of the member among the file's parsed members. It identifies the
-	// member across edits as long as the file's skeleton stays the same.
-	Member int
-	// Line is the line of the member's var/func keyword (0 = unknown).
-	Line int
+// Member is a computed property, method or subscript of a type, or a function or computed variable
+// at the top level of a file. It has what a thunk needs to declare a replacement that matches.
+type Member struct {
+	// Position is the position among the file's parsed members. It identifies the member across
+	// edits as long as the file's skeleton stays the same.
+	Position int
+	// Line is the line of the member's var/func/subscript keyword (0 = unknown).
+	Line   int
+	Kind   pb.MemberSourceKind
+	Static bool   // static or class
+	Name   string // "greet"
+	// Selector names the member in @_dynamicReplacement: "greet(name:)", or the name of a property.
+	Selector string
 	// Modifiers are the attributes and modifiers to repeat, e.g. "@available(iOS 18, *) mutating".
 	Modifiers string
+	// Signature is what the replacement has after the name: "(name: String) -> String", or
+	// ": some View" for a property.
+	Signature string
+	Bodies    []Body
 	// Context describes the extension the replacement has to be declared in.
 	Context ExtensionContext
+}
+
+// Body is the code between the braces of a member or of one of its accessors.
+type Body struct {
+	Accessor string // what precedes the brace of an accessor, e.g. "set"; empty for that of the member
+	Line     int
+	Source   string
 }
 
 // ExtensionContext is what an extension has to repeat from the declarations enclosing a member.
@@ -44,14 +42,14 @@ type ExtensionContext struct {
 	Requirements string // generic requirements without "where", e.g. "Content == Text"
 }
 
-// TypeInfo describes a Swift type parsed from a source file.
+// TypeInfo describes a Swift type parsed from a source file. One without a name holds the members
+// at the top level of the file.
 type TypeInfo struct {
 	Name           string
 	Kind           string
 	AccessLevel    string
 	InheritedTypes []string
-	Properties     []PropertyInfo
-	Methods        []MethodInfo
+	Members        []Member
 }
 
 // IsView returns true if this type conforms to SwiftUI.View.
@@ -64,20 +62,12 @@ func (t TypeInfo) IsView() bool {
 	return false
 }
 
-// Members returns every member by its name, which is the selector for methods.
-func (t TypeInfo) Members() iter.Seq2[string, Replacement] {
-	return func(yield func(string, Replacement) bool) {
-		for _, p := range t.Properties {
-			if !yield(p.Name, p.Replacement) {
-				return
-			}
-		}
-		for _, m := range t.Methods {
-			if !yield(m.Selector, m.Replacement) {
-				return
-			}
-		}
+// FullName returns the name of a member of t for messages, such as "HogeView.greet(name:)".
+func (t TypeInfo) FullName(m Member) string {
+	if t.Name == "" {
+		return m.Selector
 	}
+	return t.Name + "." + m.Selector
 }
 
 // FileThunkData holds one file's worth of data for per-file thunk generation.
@@ -96,21 +86,21 @@ type FileThunkData struct {
 	foreignFlags bool
 }
 
-// Members returns the Replacement.Member of every member in Types.
-func (f FileThunkData) Members() map[int]bool {
-	members := make(map[int]bool)
+// Positions returns the Member.Position of every member in Types.
+func (f FileThunkData) Positions() map[int]bool {
+	positions := make(map[int]bool)
 	for _, t := range f.Types {
-		for _, r := range t.Members() {
-			members[r.Member] = true
+		for _, m := range t.Members {
+			positions[m.Position] = true
 		}
 	}
-	return members
+	return positions
 }
 
-// Restrict returns the file with only the given members (Replacement.Member values).
+// Restrict returns the file with only the members at the given positions (see Member.Position).
 // Types without any remaining member are dropped.
-func (f FileThunkData) Restrict(members map[int]bool) FileThunkData {
-	f.Types = filterMembers(f.Types, func(_, _ string, r Replacement) bool { return members[r.Member] })
+func (f FileThunkData) Restrict(positions map[int]bool) FileThunkData {
+	f.Types = filterMembers(f.Types, func(_ TypeInfo, m Member) bool { return positions[m.Position] })
 	f.Ambiguous = nil
 	return f
 }
@@ -118,29 +108,27 @@ func (f FileThunkData) Restrict(members map[int]bool) FileThunkData {
 // RestrictToNamesIn returns the file with only the members that old replaces. Unlike Restrict,
 // it can compare versions of a file between which members have changed position.
 func (f FileThunkData) RestrictToNamesIn(old FileThunkData) FileThunkData {
-	type fullName struct{ typeName, member string }
+	type fullName struct {
+		name   string
+		static bool
+	}
 	names := make(map[fullName]bool)
 	for _, t := range old.Types {
-		for name := range t.Members() {
-			names[fullName{t.Name, name}] = true
+		for _, m := range t.Members {
+			names[fullName{t.FullName(m), m.Static}] = true
 		}
 	}
-	inOld := func(typeName, name string, _ Replacement) bool { return names[fullName{typeName, name}] }
+	inOld := func(t TypeInfo, m Member) bool { return names[fullName{t.FullName(m), m.Static}] }
 	f.Types = filterMembers(f.Types, inOld)
 	f.Ambiguous = filterMembers(f.Ambiguous, inOld)
 	return f
 }
 
-func filterMembers(types []TypeInfo, keep func(typeName, name string, r Replacement) bool) []TypeInfo {
+func filterMembers(types []TypeInfo, keep func(TypeInfo, Member) bool) []TypeInfo {
 	var kept []TypeInfo
 	for _, t := range types {
-		t.Properties = slices.DeleteFunc(slices.Clone(t.Properties), func(p PropertyInfo) bool {
-			return !keep(t.Name, p.Name, p.Replacement)
-		})
-		t.Methods = slices.DeleteFunc(slices.Clone(t.Methods), func(m MethodInfo) bool {
-			return !keep(t.Name, m.Selector, m.Replacement)
-		})
-		if len(t.Properties) > 0 || len(t.Methods) > 0 {
+		t.Members = slices.DeleteFunc(slices.Clone(t.Members), func(m Member) bool { return !keep(t, m) })
+		if len(t.Members) > 0 {
 			kept = append(kept, t)
 		}
 	}
