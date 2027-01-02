@@ -141,7 +141,7 @@ func TestRequests(t *testing.T) {
 	if got := f.ask("GET", "/devices", "", http.StatusOK); !strings.HasSuffix(got, `"default":{"deviceType":"`+iPhone+`","runtime":"`+iOS+`"}}`) {
 		t.Errorf("devices = %s", got)
 	}
-	f.server.sources.choose = func() (platform.DeviceChoice, error) {
+	f.sources.choose = func() (platform.DeviceChoice, error) {
 		return platform.DeviceChoice{}, errors.New("that of .axerc is gone")
 	}
 	if got := f.ask("GET", "/devices", "", http.StatusOK); !strings.Contains(got, iPhone) || strings.Contains(got, "default") {
