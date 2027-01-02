@@ -100,7 +100,8 @@ func TestServeShowsThePreview(t *testing.T) {
 
 	env.writeSource(t, hogeView, inputSource)
 	expectOnBoth("input", screen{red, green})
-	s.send(t, first, tap...)
+	// The end of scrolling is no drag, or the tap would not give the field the focus.
+	s.send(t, first, append([]string{`{"scroll":{"x":0.5,"y":0.1,"deltaY":-0.3}}`}, tap...)...)
 	s.waitForFrame(t, first, "tap", yellow)
 	s.send(t, first, `{"text":{"value":"日本"}}`)
 	s.waitForFrame(t, first, "text", green)

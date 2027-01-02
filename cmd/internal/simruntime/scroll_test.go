@@ -58,6 +58,7 @@ func TestSendInput_ScrollsFurtherThanAFingerCan(t *testing.T) {
 		"once":        scroll(0.5, 0.5, 0, 0.9),
 		"at the edge": scroll(0.5, 0, 0, 0.9),
 		"to the left": scroll(0.5, 0.5, -0.9, 0),
+		"many pages":  scroll(0.5, 0.2, 0, 4.5),
 		"too far":     scroll(0.5, 0.5, 0, 100), // which would take minutes
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -67,7 +68,7 @@ func TestSendInput_ScrollsFurtherThanAFingerCan(t *testing.T) {
 				if err := send(input); err != nil {
 					t.Fatal(err)
 				}
-				if took := time.Since(start); took > time.Second {
+				if took := time.Since(start); took > 2*time.Second {
 					t.Errorf("took %v", took)
 				}
 				time.Sleep(time.Second)
@@ -88,7 +89,7 @@ func TestSendInput_ScrollsFurtherThanAFingerCan(t *testing.T) {
 					}
 					last = at
 				}
-				wantX, wantY := clamp(input.Scroll.DeltaX, -1, 1), clamp(input.Scroll.DeltaY, -1, 1)
+				wantX, wantY := clamp(input.Scroll.DeltaX, -5, 5), clamp(input.Scroll.DeltaY, -5, 5)
 				if math.Abs(x-wantX) > 0.001 || math.Abs(y-wantY) > 0.001 {
 					t.Errorf("scrolled by %.3f, %.3f, want %v, %v: %q", x, y, wantX, wantY, device.arrived())
 				}
@@ -164,6 +165,50 @@ func TestSendInput_ScrollWithoutAnswer(t *testing.T) {
 		}
 		expectInputs(t, device, "down 0.5,0.5", "cancel 0.5,0.5")
 		device.set(func() { device.hangs = false })
+	})
+}
+
+// The end comes from a timer. It must not hold up the next input for long.
+func TestSendInput_ScrollEndWithoutAnswer(t *testing.T) {
+	t.Parallel()
+	withSession(t, func(t *testing.T, device *fakeDevice, send func(InputEvent) error) {
+		if err := send(scroll(0.5, 0.5, 0, 0.1)); err != nil {
+			t.Fatal(err)
+		}
+		device.set(func() { device.hangs = true })
+		time.Sleep(scrollEnd + answerTimeout + time.Millisecond)
+		device.set(func() { device.hangs = false })
+		if err := send(InputEvent{Tap: &Point{X: 0.5, Y: 0.25}}); err != nil { // hangs if the end still waits
+			t.Error(err)
+		}
+		if got := device.arrived(); got[len(got)-1] != "up 0.5,0.25" {
+			t.Errorf("inputs = %q, want the tap at the end", got)
+		}
+		if err := send(scroll(0.5, 0.5, 0, 0.1)); !errors.Is(err, ErrNoAnswer) {
+			t.Errorf("error = %v, want that of the end", err)
+		}
+	})
+}
+
+// Two clients can use the same app. There is only one finger, and the one that touches keeps it.
+func TestSendInput_ScrollWhileTouched(t *testing.T) {
+	t.Parallel()
+	withSession(t, func(t *testing.T, device *fakeDevice, send func(InputEvent) error) {
+		for _, touch := range []InputEvent{down, move} {
+			if err := send(touch); err != nil {
+				t.Fatal(err)
+			}
+			if err := send(scroll(0.5, 0.5, 0, 0.1)); err == nil {
+				t.Error("no error although a finger is on the screen")
+			}
+		}
+		if err := send(up); err != nil {
+			t.Fatal(err)
+		}
+		expectInputs(t, device, "down 0.5,0.5", "move 0.25,0.25", "up 0.1,0.75")
+		if err := send(scroll(0.5, 0.5, 0, 0.1)); err != nil {
+			t.Errorf("after the touch: %v", err)
+		}
 	})
 }
 

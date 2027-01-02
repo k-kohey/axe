@@ -2,6 +2,7 @@ package simruntime
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -31,6 +32,9 @@ const (
 	// such as the one to the Home Screen.
 	scrollEdge = 0.05
 
+	// maxScroll is how many screens one call may scroll, which takes up to two seconds.
+	maxScroll = 5
+
 	// scrollRoom is how far a finger can move at least before it has to go down again, as a part of the height.
 	// More would let it start further away from the mouse, where another view may be.
 	scrollRoom = 0.2
@@ -47,20 +51,20 @@ const (
 type scrollableDevice struct {
 	device
 
-	mu      sync.Mutex
-	finger  *Point // nil unless it is on the screen to scroll
-	waiting Point  // what it takes to reach scrollStart
-	end     *time.Timer
-	endErr  error // for the next one who scrolls, because nobody waits for the end
+	mu        sync.Mutex
+	isTouched bool   // by a finger that does not scroll
+	finger    *Point // nil unless it is on the screen to scroll
+	waiting   Point  // what it takes to reach scrollStart
+	end       *time.Timer
+	endErr    error // for the next one who scrolls, because nobody waits for the end
 }
 
 // Touch ends the scrolling first, because there is only one finger.
 func (d *scrollableDevice) Touch(ctx context.Context, phase simdevice.Phase, x, y float64) error {
-	if phase == simdevice.TouchDown {
-		d.mu.Lock()
-		d.takeFinger(ctx)
-		d.mu.Unlock()
-	}
+	d.mu.Lock()
+	d.takeFinger(ctx)
+	d.isTouched = phase != simdevice.TouchUp
+	d.mu.Unlock()
 	return d.device.Touch(ctx, phase, x, y)
 }
 
@@ -71,23 +75,29 @@ func (d *scrollableDevice) Scroll(ctx context.Context, scroll Scroll) error {
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if d.isTouched {
+		return errors.New("cannot scroll while a finger is on the screen")
+	}
 	if err := d.endErr; err != nil {
 		d.endErr = nil
 		return err
 	}
-	if d.end != nil {
-		d.end.Stop() // if it is too late for that, the finger goes down again with the next call
-	}
-	err := d.moveFinger(ctx, scroll)
-	if err != nil {
+	if err := d.moveFinger(ctx, scroll); err != nil {
 		d.takeFinger(ctx)
 		return err
 	}
-	d.end = time.AfterFunc(scrollEnd, func() {
+	var end *time.Timer
+	end = time.AfterFunc(scrollEnd, func() {
 		d.mu.Lock()
 		defer d.mu.Unlock()
-		d.takeFinger(context.Background())
+		if d.end != end {
+			return // the scrolling goes on
+		}
+		ctx, cancel := withLimit(context.Background(), answerTimeout)
+		defer cancel()
+		d.takeFinger(ctx)
 	})
+	d.end = end
 	return nil
 }
 
@@ -96,13 +106,14 @@ func (d *scrollableDevice) moveFinger(ctx context.Context, scroll Scroll) error 
 	ratio := float64(width) / float64(height)
 
 	// The content follows the finger, which therefore goes the other way.
-	x, y := d.waiting.X-clamp(scroll.DeltaX, -1, 1), d.waiting.Y-clamp(scroll.DeltaY, -1, 1)
+	x := d.waiting.X - clamp(scroll.DeltaX, -maxScroll, maxScroll)
+	y := d.waiting.Y - clamp(scroll.DeltaY, -maxScroll, maxScroll)
 	d.waiting = Point{}
 	if d.finger == nil && max(math.Abs(x), math.Abs(y)/ratio) < scrollStart {
 		d.waiting = Point{X: x, Y: y}
 		return nil
 	}
-	isSideways := math.Abs(x) > math.Abs(y)/ratio
+	isSideways := math.Abs(x) > math.Abs(y)/ratio // the finger may move less than wanted in the other direction
 	for x != 0 || y != 0 {
 		if d.finger == nil {
 			start := Point{X: clamp(scroll.X, scrollEdge, 1-scrollEdge), Y: clamp(scroll.Y, scrollEdge, 1-scrollEdge)}
