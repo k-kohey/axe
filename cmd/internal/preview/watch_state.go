@@ -157,6 +157,11 @@ func (ws *watchState) adopt(target *previewTarget, selector string) {
 			ws.shown[path] = nil
 		}
 	}
+	for _, path := range slices.Sorted(slices.Values(target.code.paths())) {
+		if !ws.built.changed(path) {
+			analysis.WarnAboutUnread(path)
+		}
+	}
 	ws.loseMembers()
 	ws.previewSelector, ws.previewIndex, ws.previewCount = selector, 0, 0
 	if blocks, err := analysis.PreviewBlocks(target.sourceFile); err == nil {

@@ -168,6 +168,7 @@ func selectAffected(ctx context.Context, root string, paths, changed []string, c
 		if err != nil {
 			return nil, nil, err
 		}
+		analysis.WarnAboutUnread(path)
 		if len(previews) > 0 {
 			blocks = append(blocks, fileBlocks{file: path, previews: previews})
 			causes[path] = hits

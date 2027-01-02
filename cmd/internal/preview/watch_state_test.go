@@ -1,8 +1,10 @@
 package preview
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-kohey/axe/internal/preview/analysis"
 	pb "github.com/k-kohey/axe/internal/preview/analysisproto"
 	"github.com/k-kohey/axe/internal/preview/build"
 	"github.com/k-kohey/axe/internal/preview/watch"
@@ -1679,4 +1682,48 @@ func TestWatch_RelaunchWithoutTheChosenPreview(t *testing.T) {
 			t.Errorf("relaunch = %v, although the app has the chosen preview now", err)
 		}
 	})
+}
+
+// Code that compiles, but that the parser does not understand, makes previews and hot reload disappear without an
+// error. While the user edits, it is most likely a mistake, which the compiler explains.
+// Not parallel, because it replaces the default logger.
+func TestAdopt_WarnsAboutUnreadCodeInTheApp(t *testing.T) {
+	const valid, unreadable = "struct A {\n}\n", "struct A {\n}\n}\n"
+	tests := []struct {
+		name, built, current string
+		want                 bool
+	}{
+		{"read", valid, valid, false},
+		{"not read", unreadable, unreadable, true},
+		{"edited since the build", valid, unreadable, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			source, dependency := filepath.Join(dir, "A.swift"), filepath.Join(dir, "B.swift")
+			paths := []string{source, dependency}
+			writeFixtureFile(t, dir, "A.swift", "#Preview { A() }\n")
+			writeFixtureFile(t, dir, "B.swift", tt.built)
+			ws := newTestWatchState(nil)
+			ws.built = readBaseline(paths)
+			writeFixtureFile(t, dir, "B.swift", tt.current)
+			analysis.ResetCache()
+			var log bytes.Buffer
+			original := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
+			defer slog.SetDefault(original)
+
+			// The dependency is not among the files of the target, because nothing in it can be replaced.
+			ws.adopt(&previewTarget{
+				sourceFile: source, files: []analysis.FileThunkData{{AbsPath: source}}, code: readBaseline(paths),
+			}, "0")
+
+			if got := strings.Contains(log.String(), dependency) && strings.Contains(log.String(), "line=3"); got != tt.want {
+				t.Errorf("warns about line 3 of the file: %v, want %v. Log:\n%s", got, tt.want, log.String())
+			}
+			if strings.Contains(log.String(), source) {
+				t.Errorf("warns about the other file:\n%s", log.String())
+			}
+		})
+	}
 }

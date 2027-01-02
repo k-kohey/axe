@@ -95,6 +95,9 @@ message ParseResult {
   // Parser-derived access levels for type declarations (typeName → "private", "internal", etc.).
   // Supplements Index Store data which does not reliably report access levels.
   map<string, string> type_access_levels = 8;
+  // The first line that the parser does not understand, or 0. If there is one, members and previews
+  // may be missing or cut off.
+  int32 unread_line = 9;
 }
 
 // --- axe-index-reader output ---

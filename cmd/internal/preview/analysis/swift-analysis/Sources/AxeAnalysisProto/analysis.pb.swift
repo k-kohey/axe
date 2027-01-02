@@ -333,6 +333,10 @@ public struct Axe_Analysis_ParseResult: Sendable {
   /// Supplements Index Store data which does not reliably report access levels.
   public var typeAccessLevels: Dictionary<String,String> = [:]
 
+  /// The first line that the parser does not understand, or 0. If there is one, members and previews
+  /// may be missing or cut off.
+  public var unreadLine: Int32 = 0
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -794,7 +798,7 @@ extension Axe_Analysis_MemberSource: SwiftProtobuf.Message, SwiftProtobuf._Messa
 
 extension Axe_Analysis_ParseResult: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".ParseResult"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\u{2}imports\0\u{1}previews\0\u{3}skeleton_hash\0\u{4}\u{3}member_sources\0\u{3}type_access_levels\0\u{c}\u{1}\u{1}\u{c}\u{5}\u{1}\u{c}\u{6}\u{1}")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\u{2}imports\0\u{1}previews\0\u{3}skeleton_hash\0\u{4}\u{3}member_sources\0\u{3}type_access_levels\0\u{3}unread_line\0\u{c}\u{1}\u{1}\u{c}\u{5}\u{1}\u{c}\u{6}\u{1}")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -807,6 +811,7 @@ extension Axe_Analysis_ParseResult: SwiftProtobuf.Message, SwiftProtobuf._Messag
       case 4: try { try decoder.decodeSingularStringField(value: &self.skeletonHash) }()
       case 7: try { try decoder.decodeRepeatedMessageField(value: &self.memberSources) }()
       case 8: try { try decoder.decodeMapField(fieldType: SwiftProtobuf._ProtobufMap<SwiftProtobuf.ProtobufString,SwiftProtobuf.ProtobufString>.self, value: &self.typeAccessLevels) }()
+      case 9: try { try decoder.decodeSingularInt32Field(value: &self.unreadLine) }()
       default: break
       }
     }
@@ -828,6 +833,9 @@ extension Axe_Analysis_ParseResult: SwiftProtobuf.Message, SwiftProtobuf._Messag
     if !self.typeAccessLevels.isEmpty {
       try visitor.visitMapField(fieldType: SwiftProtobuf._ProtobufMap<SwiftProtobuf.ProtobufString,SwiftProtobuf.ProtobufString>.self, value: self.typeAccessLevels, fieldNumber: 8)
     }
+    if self.unreadLine != 0 {
+      try visitor.visitSingularInt32Field(value: self.unreadLine, fieldNumber: 9)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -837,6 +845,7 @@ extension Axe_Analysis_ParseResult: SwiftProtobuf.Message, SwiftProtobuf._Messag
     if lhs.skeletonHash != rhs.skeletonHash {return false}
     if lhs.memberSources != rhs.memberSources {return false}
     if lhs.typeAccessLevels != rhs.typeAccessLevels {return false}
+    if lhs.unreadLine != rhs.unreadLine {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

@@ -58,6 +58,17 @@ func assertGolden(t *testing.T, goldenPath string, got string) {
 
 const onePreview = "import SwiftUI\n#Preview { Text(\"1\") }\n"
 
+// Without the line, the error is that the file lacks the previews that the user can see in it.
+func TestRun_NamesTheLineThatHidesPreviews(t *testing.T) {
+	t.Parallel()
+	source := filepath.Join(t.TempDir(), "A.swift")
+	writeFile(t, source, "import SwiftUI\nlet text = \"\"\"\n#Preview { Text(1) }")
+	err := run(ReportOptions{Output: t.TempDir(), Files: []string{source}}, (&fakeSimulators{t: t}).outside())
+	if err == nil || !strings.Contains(err.Error(), "no #Preview") || !strings.Contains(err.Error(), "line 3") {
+		t.Errorf("err = %v, want one that names line 3", err)
+	}
+}
+
 func TestRun_Format(t *testing.T) {
 	t.Parallel()
 	source := filepath.Join(t.TempDir(), "A.swift")

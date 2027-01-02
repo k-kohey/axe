@@ -712,6 +712,7 @@ Point axe at the file with `--build-info <file>` or `BUILD_INFO=<file>` in `.axe
 
 ### Source Parsing
 
+- **Syntax that is newer than axe can hide code**: axe reads your files with its own parser, which knows the syntax of Swift up to version 6.4. If it does not understand a line in code that compiles, axe prints a warning with that line. It can then miss some of the code: it does not find a `#Preview`, or edits rebuild the app instead of being hot-reloaded. Look for an update of axe in this case.
 - **Indirect conformance to `View` is not detected**: axe recognizes `struct Foo: View` and `extension Foo: View`, in any file of the project, but not `struct Foo: MyProtocol` where `MyProtocol: View`. Previews work anyway. Only the error for a file that has lost its last `#Preview` can then wrongly say that the file has no `View`.
 
 ### Preview Macro
