@@ -2,7 +2,7 @@ name: Merge Dependabot PRs
 
 # GitHub's own auto-merge needs required checks. Those do not work here: the workflows have path
 # filters, and a required check that never starts blocks a pull request forever. So this runs after
-# each workflow and merges when nothing is left that is pending or failed.
+# each workflow and merges when all that the changed files need have succeeded.
 #
 # This runs with a write token. It must never check out or run code of the pull request.
 on:
@@ -33,31 +33,44 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
-      actions: write # to start the E2E tests
-      checks: read
+      actions: write # to start the workflows on main
       contents: write
       pull-requests: write
-      statuses: read
     steps:
-      - name: Merge if all checks passed
+      - name: Merge if all workflows succeeded
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           BRANCH: ${{ github.event.workflow_run.head_branch }}
           TESTED_COMMIT: ${{ github.event.workflow_run.head_sha }}
         run: |
-          pr=$(gh pr view "$BRANCH" --json number,state,author,baseRefName,headRefOid,statusCheckRollup,files)
+          pr=$(gh pr view "$BRANCH" --json number,state,author,baseRefName,headRefOid,files)
+          number=$(jq -r .number <<< "$pr")
 
-          # A check run has a conclusion, which is empty until it ends. A commit status has a state.
-          verdict=$(jq -r --arg commit "$TESTED_COMMIT" '
+          # What has to succeed, by name, because a workflow that has not started yet or that GitHub
+          # could not start is otherwise not noticed. Keep this in step with the path filters. An
+          # unknown file needs a workflow that does not exist, so it is never merged.
+          # release.yml cannot run here. Its actions are also used, and so tested, in the others.
+          required=$(jq -c '[.files[].path
+            | if startswith("cmd/internal/preview/analysis/swift-analysis/") then "check.yml", "test-go.yml", "test-swift.yml"
+              elif startswith("cmd/") then "check.yml", "test-go.yml"
+              elif startswith("vscode-extension/") then "check.yml", "test-vscode.yml"
+              elif . == ".github/workflows/release.yml" then empty
+              elif startswith(".github/workflows/") then ltrimstr(".github/workflows/")
+              else "none for \(.)" end] | unique' <<< "$pr")
+
+          # The latest run of each workflow, as {"check.yml": "success"}. Unfinished is null.
+          runs=$(gh api "repos/$GH_REPO/actions/runs?head_sha=$TESTED_COMMIT&event=pull_request&per_page=100" \
+            --jq '.workflow_runs | sort_by(.run_number) | map({(.path | split("@")[0] | ltrimstr(".github/workflows/")): .conclusion}) | add // {}')
+
+          verdict=$(jq -r --arg commit "$TESTED_COMMIT" --argjson required "$required" --argjson runs "$runs" '
             if .state != "OPEN" or .baseRefName != "main" then "not an open pull request to main"
             elif .author.login != "app/dependabot" then "not by Dependabot"
             elif .headRefOid != $commit then "has newer commits"
-            elif (.statusCheckRollup | length) == 0 then "has no checks"
-            elif all(.statusCheckRollup[]; (.conclusion // .state) | IN("SUCCESS", "SKIPPED", "NEUTRAL")) then "merge"
-            else "has checks that are pending or failed"
+            elif $required == [] then "no workflow tests it"
+            else [($required + ($runs | keys) | unique)[] | select($runs[.] != "success")]
+              | if . == [] then "merge" else "without success: " + join(", ") end
             end' <<< "$pr")
-          number=$(jq -r .number <<< "$pr")
           if [ "$verdict" != merge ]; then
             echo "Pull request $number is not merged: $verdict"
             exit 0
@@ -65,8 +78,8 @@ jobs:
 
           gh pr merge "$number" --merge --match-head-commit "$TESTED_COMMIT"
 
-          # A merge with this token starts no workflows on main. The E2E tests are the only ones that
-          # did not run for the pull request.
-          if jq -e 'any(.files[]; .path | startswith("cmd/"))' <<< "$pr" > /dev/null; then
-            gh workflow run test-e2e.yml --ref main
-          fi
+          # A merge with this token starts no workflows on main. They are needed there: another
+          # update can have been merged since this one was tested, and the E2E tests have not run.
+          jq -r --argjson required "$required" \
+            '$required + [select(any(.files[]; .path | startswith("cmd/"))) | "test-e2e.yml"] | unique[]' <<< "$pr" |
+            while read -r workflow; do gh workflow run "$workflow" --ref main; done

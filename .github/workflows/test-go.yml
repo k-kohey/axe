@@ -15,6 +15,7 @@ on:
       - ".mise.toml"
       - ".mise/**"
       - ".github/workflows/test-go.yml"
+  workflow_dispatch: # dependabot-auto-merge.yml uses this
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}

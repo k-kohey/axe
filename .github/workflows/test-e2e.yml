@@ -64,7 +64,7 @@ jobs:
           mise run test:e2e
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always() && steps.first-attempt.outcome == 'failure'
+        if: always() # also after a success, so that an update of this action is tested
         with:
           name: e2e
           include-hidden-files: true # .output

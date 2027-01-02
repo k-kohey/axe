@@ -11,6 +11,7 @@ on:
     paths:
       - "cmd/internal/preview/analysis/swift-analysis/**"
       - ".github/workflows/test-swift.yml"
+  workflow_dispatch: # dependabot-auto-merge.yml uses this
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
