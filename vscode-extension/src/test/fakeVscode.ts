@@ -35,7 +35,7 @@ export class FakePanel {
 	constructor(
 		readonly viewType: string,
 		public title: string,
-		readonly viewColumn: number,
+		public viewColumn: number,
 		readonly options: unknown,
 	) {}
 	readonly onDidDispose = this.disposal.event;
@@ -107,6 +107,7 @@ export class FakeTerminal {
 
 const activeEditor = new Signal<unknown>();
 const changedTabs = new Signal<{ closed: { input: unknown }[] }>();
+const changedGroups = new Signal<void>();
 const closedTerminal = new Signal<FakeTerminal>();
 const changedConfiguration = new Signal<{
 	affectsConfiguration(section: string): boolean;
@@ -135,6 +136,7 @@ export const host = Object.assign(emptyState(), {
 		commandHandlers = new Map();
 		unanswered = [];
 		window.activeTextEditor = undefined;
+		window.tabGroups.activeTabGroup = noGroup;
 		workspace.workspaceFolders = undefined;
 		env.remote = undefined;
 	},
@@ -163,6 +165,13 @@ export const host = Object.assign(emptyState(), {
 	leaveEditor(): void {
 		window.activeTextEditor = undefined;
 		activeEditor.fire(undefined);
+	},
+
+	/** The user goes to a group of tabs. */
+	goToGroup(viewColumn: number, ...inputs: unknown[]): void {
+		const tabs = inputs.map((input) => ({ input }));
+		window.tabGroups.activeTabGroup = { ...noGroup, viewColumn, tabs };
+		changedGroups.fire();
 	},
 
 	closeFile(path: string): void {
@@ -213,11 +222,18 @@ const isSame = (a: Question, b: Question) =>
 	a.text === b.text &&
 	a.choices.join() === b.choices.join();
 
+const noGroup = {
+	activeTab: undefined,
+	viewColumn: 1,
+	tabs: [] as { input: unknown }[],
+};
+
 export const window = {
 	activeTextEditor: undefined as unknown,
 	tabGroups: {
 		onDidChangeTabs: changedTabs.event,
-		activeTabGroup: { activeTab: undefined },
+		onDidChangeTabGroups: changedGroups.event,
+		activeTabGroup: noGroup,
 	},
 	onDidChangeActiveTextEditor: activeEditor.event,
 	onDidCloseTerminal: closedTerminal.event,
@@ -309,9 +325,11 @@ export const Uri = { parse: (text: string) => new URL(text) };
 export class TabInputText {
 	constructor(readonly uri: { fsPath: string }) {}
 }
-/** Only the tests in integration/ have tabs of these kinds. */
+/** Only the tests in integration/ have tabs of this kind. */
 export class TabInputTextDiff {}
-export class TabInputWebview {}
+export class TabInputWebview {
+	constructor(readonly viewType: string) {}
+}
 export const ViewColumn = { Beside: -2 };
 export const StatusBarAlignment = { Left: 1 };
 export const ConfigurationTarget = { Global: 1 };

@@ -37,6 +37,8 @@ interface Tab {
 	reported?: Preview;
 	/** Its first device, which the user can change on the page. */
 	device?: Device;
+	/** Where its group has been locked. */
+	lockedIn?: vscode.ViewColumn;
 }
 
 type Device = Pick<Preview, "deviceType" | "runtime">;
@@ -62,6 +64,10 @@ export class PreviewTabs {
 	private previews: Preview[] = [];
 	/** The device that the user has chosen on the page, for when they open a tab again. */
 	private chosenDevice?: Device;
+	/** VS Code does not tell a panel that it is active if it has been from the start. */
+	private readonly groupListener = vscode.window.tabGroups.onDidChangeTabGroups(
+		() => this.lockGroup(),
+	);
 
 	constructor(
 		private readonly axe: Axe,
@@ -117,6 +123,7 @@ export class PreviewTabs {
 		});
 		panel.onDidChangeViewState(() => {
 			if (panel.active) this.use(tab);
+			this.lockGroup(); // after a move, the group has told before the panel knows its column
 		});
 		this.tabs.push(tab);
 		this.update();
@@ -160,6 +167,7 @@ export class PreviewTabs {
 	}
 
 	dispose(): void {
+		this.groupListener.dispose();
 		this.closeAll();
 	}
 
@@ -179,6 +187,27 @@ export class PreviewTabs {
 		if (!panel.visible && (overEditor || panel.viewColumn !== column)) {
 			panel.reveal(undefined, true);
 		}
+	}
+
+	/**
+	 * Keeps the files that the user opens next out of the group where they are, if it has only previews. VS Code would open
+	 * them there, over the preview. Who unlocks the group again has the last word, until the tab is in another one.
+	 *
+	 * Like the one of a terminal, the group stays locked without the preview, if it is still there: with a file that the user
+	 * has put into it, or because of the setting "workbench.editor.closeEmptyGroups".
+	 *
+	 * A default for the setting "workbench.editor.autoLockGroups" would be simpler. But that of an extension replaces those
+	 * of VS Code, which lock the groups of terminals, for example (at least up to 1.151).
+	 */
+	private lockGroup(): void {
+		const { tabs, viewColumn } = vscode.window.tabGroups.activeTabGroup;
+		const tab = this.tabs.find(
+			({ panel }) => panel.visible && panel.viewColumn === viewColumn,
+		);
+		if (!tab || tab.lockedIn === viewColumn || !tabs.every(isPreviewTab))
+			return;
+		tab.lockedIn = viewColumn;
+		void vscode.commands.executeCommand("workbench.action.lockEditorGroup");
 	}
 
 	private update(): void {

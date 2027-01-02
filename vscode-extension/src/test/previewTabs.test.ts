@@ -3,7 +3,13 @@ import { AxeServer } from "../axeServer";
 import { PreviewTabs } from "../previewTabs";
 import { FakeProcess } from "./fakeProcess";
 import { FakeServer } from "./fakeServer";
-import { env, type FakePanel, host } from "./fakeVscode";
+import {
+	env,
+	type FakePanel,
+	host,
+	TabInputText,
+	TabInputWebview,
+} from "./fakeVscode";
 import { waitFor } from "./waitFor";
 
 suite("PreviewTabs", () => {
@@ -302,6 +308,45 @@ suite("PreviewTabs", () => {
 			assert.match(host.questions[0].text, /5 previews/);
 			tabs.show("/Fuga.swift"); // in the current tab
 			await waitFor("the file", () => files().includes("/Fuga.swift"));
+		});
+	});
+
+	suite("the group of a tab", () => {
+		const preview = new TabInputWebview(
+			"mainThreadWebview-axe.simulatorPreview",
+		);
+		const file = new TabInputText({ fsPath: "/Hoge.swift" });
+		const lock = ["workbench.action.lockEditorGroup"];
+		let panel: FakePanel;
+		setup(async () => {
+			tabs.open("/Hoge.swift");
+			await shown("Hoge.swift (iPhone)");
+			[panel] = host.panels;
+			assert.strictEqual(panel.viewColumn, 2);
+		});
+
+		test("is locked when the user goes there, and stays as they leave it", async () => {
+			host.goToGroup(1, file);
+			assert.deepStrictEqual(host.executed, []);
+			host.goToGroup(2, preview);
+			assert.deepStrictEqual(host.executed, [lock]);
+			host.goToGroup(1, file);
+			host.goToGroup(2, preview);
+			assert.deepStrictEqual(host.executed, [lock], "not again");
+		});
+
+		test("is not locked if it has files", async () => {
+			host.goToGroup(2, preview, file);
+			assert.deepStrictEqual(host.executed, []);
+		});
+
+		test("is another one after a move, which the panel learns later", async () => {
+			host.goToGroup(2, preview);
+			host.goToGroup(3, preview);
+			assert.deepStrictEqual(host.executed, [lock]);
+			panel.viewColumn = 3;
+			panel.click();
+			assert.deepStrictEqual(host.executed, [lock, lock]);
 		});
 	});
 

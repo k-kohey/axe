@@ -529,7 +529,7 @@ def serve(variant, simulator, recorder, log, warmup, wanted):
         first = served.add(variant.view)
         recorder.add(variant, "serve", served.axe.start, served.wait_for_picture(first, variant.view), warmup)
         if wanted("screen-switch"):
-            # "Clear & Add" in VS Code, and the menu of files on the page.
+            # Another file in VS Code, and the menu of files on the page.
             for source in (variant.other, variant.view):
                 time.sleep(1)
                 start = time.time()
