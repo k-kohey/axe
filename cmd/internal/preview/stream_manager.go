@@ -5,9 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/k-kohey/axe/internal/platform"
 	"github.com/k-kohey/axe/internal/preview/build"
 	pb "github.com/k-kohey/axe/internal/preview/previewproto"
 	"github.com/k-kohey/axe/internal/preview/protocol"
@@ -21,6 +24,7 @@ type stream struct {
 	file             string
 	deviceType       string
 	runtime          string
+	deviceUDID       string // of the simulator to use, or "" for any one of deviceType and runtime
 	runtimeSessionID string
 	cancel           context.CancelFunc
 	done             chan struct{} // closed when stream goroutine exits
@@ -29,13 +33,14 @@ type stream struct {
 	switchFileCh   chan string
 	nextPreviewCh  chan struct{}
 	forceRebuildCh chan struct{}
-	inputCh        chan *pb.Input
+	inputs         *inputQueue
 	fileChangeCh   chan watch.Change // from shared watcher
 
 	// Runtime state (set during stream initialization in the launcher).
-	dirs      previewDirs
-	hid       inputHandler
-	appRunner AppRunner
+	simulators simruntime.Manager
+	dirs       previewDirs
+	hid        inputHandler
+	appRunner  AppRunner
 
 	// Prevents duplicate StreamStopped events.
 	stoppedOnce sync.Once
@@ -45,12 +50,15 @@ type stream struct {
 // Safe to call multiple times (from launcher error and from RemoveStream).
 func (s *stream) sendStopped(reason, message, diagnostic string) {
 	s.stoppedOnce.Do(func() {
+		if message != "" { // in full, because the client gets a shortened text
+			fmt.Fprintf(os.Stderr, "\nThe preview has ended: %s\n", strings.TrimSpace(message+"\n"+diagnostic))
+		}
 		if err := s.ew.Send(&pb.Event{
 			StreamId: s.streamID,
 			Payload: &pb.Event_StreamStopped{StreamStopped: &pb.StreamStopped{
 				Reason:     reason,
-				Message:    message,
-				Diagnostic: diagnostic,
+				Message:    limitDiagnostic(message), // some contain the output of the compiler
+				Diagnostic: limitDiagnostic(diagnostic),
 			}},
 		}); err != nil {
 			slog.Warn("Failed to send StreamStopped", "streamId", s.streamID, "err", err)
@@ -70,16 +78,21 @@ func (s *stream) sendFailed(ctx context.Context, reason, message, diagnostic str
 func (s *stream) sendStartError(ctx context.Context, err error) {
 	var failed *startError
 	errors.As(err, &failed)
-	s.sendFailed(ctx, failed.reason, err.Error(), "")
+	reason := failed.reason
+	if errors.Is(err, platform.ErrDeviceUnavailable) {
+		reason = "device_unavailable"
+	}
+	s.sendFailed(ctx, reason, err.Error(), "")
 }
 
 // StreamManager manages multiple preview streams.
 // It routes commands to the appropriate stream and coordinates shared resources.
 type StreamManager struct {
-	mu      sync.Mutex
-	streams map[string]*stream
-	runtime simruntime.Manager
-	ew      *protocol.EventWriter
+	mu         sync.Mutex
+	streams    map[string]*stream // those that take commands
+	running    sync.WaitGroup     // for all streams, also those that still give their simulators back
+	runtimeFor runtimeFunc
+	ew         *protocol.EventWriter
 	// opts are for every stream. Each one follows changes of the network rules by itself, so streams
 	// share nothing that changes.
 	opts Options
@@ -101,12 +114,19 @@ type StreamManager struct {
 	watcher *watch.SharedWatcher // of the files of all streams
 }
 
+// stopAllTimeout is for streams that hang, so that Ctrl+C still ends axe. Streams run at the same time, and
+// cleanupStreamResources has two steps of up to 30 seconds.
+const stopAllTimeout = time.Minute
+
+// runtimeFunc returns the runtime for the simulator udid, or for any simulator if that is empty.
+type runtimeFunc func(ctx context.Context, udid string) (simruntime.Manager, error)
+
 // newStreamManager creates a StreamManager backed by simruntime.Manager.
-func newStreamManager(runtime simruntime.Manager, ew *protocol.EventWriter, opts Options, tools runners,
+func newStreamManager(runtimeFor runtimeFunc, ew *protocol.EventWriter, opts Options, tools runners,
 	preparer *build.Preparer, builds *buildLog, watcher *watch.SharedWatcher) *StreamManager {
 	return &StreamManager{
 		streams:    make(map[string]*stream),
-		runtime:    runtime,
+		runtimeFor: runtimeFor,
 		ew:         ew,
 		opts:       opts,
 		runners:    tools,
@@ -151,18 +171,19 @@ func (sm *StreamManager) handleAddStream(ctx context.Context, streamID string, a
 		file:           add.GetFile(),
 		deviceType:     add.GetDeviceType(),
 		runtime:        add.GetRuntime(),
+		deviceUDID:     add.GetDeviceUdid(),
 		cancel:         cancel,
 		done:           make(chan struct{}),
 		switchFileCh:   make(chan string, 1),
 		nextPreviewCh:  make(chan struct{}, 1),
 		forceRebuildCh: make(chan struct{}, 1),
-		inputCh:        make(chan *pb.Input, inputQueueSize),
+		inputs:         newInputQueue(),
 		fileChangeCh:   make(chan watch.Change, fileChangeBuffer),
 	}
 	sm.streams[streamID] = s
 	sm.mu.Unlock()
 
-	go sm.runStream(streamCtx, s)
+	sm.running.Go(func() { sm.runStream(streamCtx, s) })
 }
 
 func (sm *StreamManager) handleRemoveStream(streamID string) {
@@ -244,7 +265,7 @@ func (sm *StreamManager) handleInput(streamID string, input *pb.Input) {
 		slog.Warn("Input for unknown streamId", "streamId", streamID)
 		return
 	}
-	queueInput(s.inputCh, input)
+	s.inputs.put(input)
 }
 
 // runStream executes the stream lifecycle in a goroutine with panic recovery
@@ -287,31 +308,29 @@ func (sm *StreamManager) cleanupStreamResources(s *stream) {
 	// An app that does not end must not use up the time for this.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if err := sm.runtime.StopSession(ctx, s.runtimeSessionID); err != nil {
+	if err := s.simulators.StopSession(ctx, s.runtimeSessionID); err != nil {
 		slog.Warn("Failed to stop simruntime session", "streamId", s.streamID, "sessionId", s.runtimeSessionID, "err", err)
 	}
 }
 
-// StopAll stops all active streams.
+// StopAll stops all active streams. It also waits for those that have ended by themselves, and may still
+// have to end the app and idb_companion. No stream may start anymore.
 func (sm *StreamManager) StopAll() {
 	sm.mu.Lock()
-	streams := make([]*stream, 0, len(sm.streams))
 	for _, s := range sm.streams {
-		streams = append(streams, s)
+		s.cancel()
 	}
 	sm.streams = make(map[string]*stream)
 	sm.mu.Unlock()
 
-	// Cancel all stream goroutines.
-	for _, s := range streams {
-		s.cancel()
-	}
-	// Wait for all goroutines to finish (cleanup happens in runStream defer).
-	for _, s := range streams {
-		select {
-		case <-s.done:
-		case <-time.After(30 * time.Second):
-			slog.Error("Stream cleanup timed out during StopAll", "streamId", s.streamID)
-		}
+	finished := make(chan struct{})
+	go func() {
+		sm.running.Wait() // cleanup happens in runStream defer
+		close(finished)
+	}()
+	select {
+	case <-finished:
+	case <-time.After(stopAllTimeout):
+		slog.Error("Stream cleanup timed out during StopAll")
 	}
 }

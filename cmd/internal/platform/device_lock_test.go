@@ -65,7 +65,7 @@ func TestDeviceLocks_Unlock_NoDoubleLockAcrossUnlock(t *testing.T) {
 	}
 }
 
-func TestDeviceLocks_XcodeDeviceSet_NoOp(t *testing.T) {
+func TestDeviceLocks_XcodeDeviceSet_OnlyInThisProcess(t *testing.T) {
 	// A lock file would land in the working directory.
 	t.Chdir(t.TempDir())
 	locks := NewDeviceLocks("")
@@ -73,10 +73,19 @@ func TestDeviceLocks_XcodeDeviceSet_NoOp(t *testing.T) {
 	if err := locks.Lock("XCODE-1"); err != nil {
 		t.Error(err)
 	}
+	if err := locks.Lock("XCODE-1"); err == nil {
+		t.Error("two sessions hold the lock")
+	}
+	if err := NewDeviceLocks("").Lock("XCODE-1"); err != nil {
+		t.Errorf("another process cannot use the device: %v", err)
+	}
 	if !locks.IsHeld("XCODE-1") {
 		t.Error("the device counts as an orphan")
 	}
 	locks.Unlock("XCODE-1")
+	if err := locks.Lock("XCODE-1"); err != nil {
+		t.Errorf("after Unlock: %v", err)
+	}
 	if files, err := os.ReadDir("."); err != nil || len(files) != 0 {
 		t.Errorf("created %v, %v", files, err)
 	}

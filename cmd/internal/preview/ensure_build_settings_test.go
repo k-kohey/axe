@@ -23,7 +23,7 @@ func TestStreamManager_UsesSharedPreparer(t *testing.T) {
 	pc := ProjectConfig{Project: "/tmp/TestProject.xcodeproj", Scheme: "TestScheme"}
 	preparer := build.NewPreparer(pc, build.ProjectDirs{Build: t.TempDir()}, false, tools.build)
 
-	sm := newStreamManager(newFakeSimRuntimeManager(), protocol.NewEventWriter(&syncBuffer{}),
+	sm := newStreamManager(newFakeSimRuntimeManager().forAll, protocol.NewEventWriter(&syncBuffer{}),
 		Options{PC: pc, MaxThunkFiles: 32}, tools, preparer, &buildLog{}, nil)
 
 	if sm.preparer != preparer {

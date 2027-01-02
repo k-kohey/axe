@@ -36,6 +36,7 @@ func TestDetectFrameDimensions(t *testing.T) {
 		{"iPhone 16 Pro", 402, 874, 603, 1311},
 		{"iPhone 17 Pro Max", 440, 956, 660, 1434},
 		{"iPhone in landscape", 844, 390, 1266, 585},
+		{"iPhone 16 in landscape", 852, 393, 1278, 590},
 		{"iPad mini", 744, 1133, 744, 1133},
 		{"iPad Pro 13-inch", 1032, 1376, 1032, 1376},
 		{"data that is not a whole frame", 375, 667, 0, 0},
@@ -49,7 +50,7 @@ func TestDetectFrameDimensions(t *testing.T) {
 			t.Errorf("%s: %dx%d, want %dx%d", tt.device, w, h, tt.width, tt.height)
 		}
 	}
-	if w, h := detectFrameDimensions(4*4, 1, 1000); w != 0 || h != 0 {
+	if w, h := detectFrameDimensions(1000*1000*4, 375, 667); w != 0 || h != 0 {
 		t.Errorf("a frame that does not fit to the screen: %dx%d, want none", w, h)
 	}
 	if w, h := detectFrameDimensions(375*667*4, 0, 0); w != 0 || h != 0 {
@@ -173,5 +174,62 @@ func TestWatchVideo_Ends(t *testing.T) {
 				})
 			})
 		}
+	}
+}
+
+// The rows of a frame can be longer than the screen is wide, which must not show.
+func TestWatchVideo_CutsThePaddingOfRows(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		device                string
+		screenW, screenH      int
+		stride, width, height int
+	}{
+		{"iPhone Air", 420, 912, 640, 630, 1368},
+		{"iPad Pro 13-inch", 1032, 1376, 1040, 1032, 1376},
+		{"iPhone SE", 375, 667, 384, 375, 667},
+		{"iPad", 810, 1080, 816, 810, 1080},
+		{"iPad Pro 11-inch", 834, 1210, 848, 834, 1210},
+		{"iPhone 16 Pro", 402, 874, 603, 603, 1311},
+	} {
+		row := append(bgraFrame(tt.width, 1, red), make([]byte, 4*(tt.stride-tt.width))...)
+		var encoder frameEncoder
+		encoded, err := encoder.encode(bytes.Repeat(row, tt.height), tt.screenW, tt.screenH)
+		if err != nil {
+			t.Errorf("%s: %v", tt.device, err)
+			continue
+		}
+		img, err := jpeg.Decode(bytes.NewReader(encoded))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := image.Rect(0, 0, tt.width, tt.height); img.Bounds() != want {
+			t.Errorf("%s: image = %v, want %v", tt.device, img.Bounds(), want)
+		}
+		for _, y := range []int{0, tt.height - 1} {
+			if got := color.RGBAModel.Convert(img.At(tt.width-1, y)).(color.RGBA); !resembles(got, red) {
+				t.Errorf("%s: color at the right edge = %v, want %v", tt.device, got, red)
+			}
+		}
+	}
+}
+
+func TestFrameEncoder_CompressesAPictureOnce(t *testing.T) {
+	t.Parallel()
+	var encoder frameEncoder
+	encode := func(c color.RGBA) *byte {
+		t.Helper()
+		encoded, err := encoder.encode(bgraFrame(39, 84, c), 390, 844)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &encoded[0]
+	}
+	first := encode(red)
+	if encode(red) != first {
+		t.Error("the same picture was compressed again")
+	}
+	if encode(blue) == first {
+		t.Error("another picture looks the same")
 	}
 }

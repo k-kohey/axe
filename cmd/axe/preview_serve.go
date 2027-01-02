@@ -17,6 +17,7 @@ var previewServeCmd = &cobra.Command{
 	Long: `Run as a multi-stream IDE backend. No source file argument is needed;
 	streams are managed via JSON Lines commands on stdin (AddStream/RemoveStream),
 	and events (Frame/StreamStarted/StreamStopped/StreamStatus) are emitted on stdout.
+	AddStream names the device, so there is no --device.
 
 	This mode is used by the VS Code / Cursor extension for real-time preview.
 
@@ -29,8 +30,9 @@ var previewServeCmd = &cobra.Command{
 
 func init() {
 	previewServeCmd.Flags().BoolVar(&serveStrict, "strict", false, "fail instead of excluding code that cannot be hot-reloaded")
-	previewServeCmd.Flags().IntVar(&serveMaxThunkFiles, "max-thunk-files", 32, "maximum number of tracked files for incremental thunk generation")
+	previewServeCmd.Flags().IntVar(&serveMaxThunkFiles, "max-thunk-files", defaultMaxThunkFiles, "maximum number of tracked files for incremental thunk generation")
 	previewServeCmd.Flags().IntVar(&servePreThunkDepth, "pre-thunk-depth", 0, "dependency depth for initial thunk generation (0=target only, 1=direct deps)")
+	addAppFlags(previewServeCmd)
 	addFreshFlag(previewServeCmd, &serveFresh, isCI())
 	previewCmd.AddCommand(previewServeCmd)
 }

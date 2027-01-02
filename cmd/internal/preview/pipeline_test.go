@@ -383,8 +383,8 @@ struct V: View {
 
 	ws.updatePreviewCount()
 
-	if ws.previewCount != 3 {
-		t.Errorf("previewCount = %d, want 3 (unchanged)", ws.previewCount)
+	if ws.previewCount != 0 {
+		t.Errorf("previewCount = %d, want 0", ws.previewCount)
 	}
 	if ws.previewIndex != 1 {
 		t.Errorf("previewIndex = %d, want 1 (unchanged)", ws.previewIndex)

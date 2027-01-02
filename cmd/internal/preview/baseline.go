@@ -428,6 +428,16 @@ func newestEntry(dir string) time.Time {
 	return newest
 }
 
+// FilesWithPreviews returns the Swift files of the project that a stream can show. It only looks for
+// the word, which can also be in a comment, because parsing a whole project takes too long for a menu.
+func FilesWithPreviews(ctx context.Context, pc ProjectConfig) []string {
+	files := projectFiles(ctx, defaultRunners().sources, pc.ProjectRoot())
+	return slices.DeleteFunc(files, func(file string) bool {
+		data, err := os.ReadFile(file)
+		return err != nil || !bytes.Contains(data, []byte("#Preview"))
+	})
+}
+
 // projectFiles returns the Swift files below root.
 func projectFiles(ctx context.Context, sources SourceLister, root string) []string {
 	files, err := sources.SwiftFiles(ctx, root)

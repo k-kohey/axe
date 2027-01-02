@@ -3,11 +3,14 @@ package preview
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"log/slog"
 
+	"github.com/k-kohey/axe/internal/idb"
 	"github.com/k-kohey/axe/internal/preview/analysis"
 	"github.com/k-kohey/axe/internal/preview/build"
+	"github.com/k-kohey/axe/internal/preview/codegen"
 	pb "github.com/k-kohey/axe/internal/preview/previewproto"
 	"github.com/k-kohey/axe/internal/simruntime"
 	"golang.org/x/sync/errgroup"
@@ -42,19 +45,24 @@ func (r *simRuntimeAppRunner) StartOver(ctx context.Context) (bool, error) {
 type simRuntimeInputHandler struct {
 	manager   simruntime.Manager
 	sessionID string
+	socket    string // of the loader in the app
 }
 
-func newSimRuntimeInputHandler(manager simruntime.Manager, sessionID string) *simRuntimeInputHandler {
-	return &simRuntimeInputHandler{manager: manager, sessionID: sessionID}
-}
-
-func (h *simRuntimeInputHandler) HandleInput(ctx context.Context, input *pb.Input) {
-	if h == nil || input == nil {
-		return
+func (h *simRuntimeInputHandler) HandleInput(ctx context.Context, input *pb.Input) error {
+	text := input.GetText().GetValue()
+	// Return and Delete do more than to change the text, so they are always keys.
+	isText := text != "" && text != "\n" && text != "\b"
+	if isText {
+		if err := codegen.InsertText(ctx, h.socket, text); !errors.Is(err, codegen.ErrNoFocus) {
+			return err
+		}
 	}
-	if err := h.manager.SendInput(ctx, h.sessionID, inputToRuntimeEvent(input)); err != nil {
-		slog.Warn("simruntime input failed", "sessionId", h.sessionID, "err", err)
+	// A view without a text field can react to keys.
+	err := h.manager.SendInput(ctx, h.sessionID, inputToRuntimeEvent(input))
+	if isText && errors.Is(err, idb.ErrNoKey) {
+		return codegen.ErrNoFocus
 	}
+	return err
 }
 
 func inputToRuntimeEvent(input *pb.Input) simruntime.InputEvent {
@@ -99,11 +107,11 @@ func (sm *StreamManager) simruntimeStreamLauncher(ctx context.Context, s *stream
 		return
 	}
 
-	p.sendStarted(p.ws.previewCount)
+	p.sendStarted()
 
 	runtimeErrCh := make(chan error, 1)
-	go relaySimRuntimeVideo(ctx, sm.runtime, info.ID, s.ew, s.streamID, info.DeviceUDID, s.file, runtimeErrCh)
-	go relaySimRuntimeEvents(ctx, sm.runtime, info.ID, runtimeErrCh)
+	go relaySimRuntimeVideo(ctx, s.simulators, info.ID, s.ew, s.streamID, info.DeviceUDID, s.file, runtimeErrCh)
+	go relaySimRuntimeEvents(ctx, s.simulators, info.ID, runtimeErrCh)
 
 	sm.watcher.AddListener(s.streamID, s.fileChangeCh)
 
@@ -122,7 +130,11 @@ func (sm *StreamManager) bootAndBuild(ctx context.Context, s *stream) (info *sim
 	booted := make(chan struct{})
 	g.Go(func() (err error) {
 		defer catchPanic(&err)
-		info, err = sm.runtime.CreateSession(gctx, simruntime.CreateSessionRequest{
+		if s.simulators, err = sm.runtimeFor(gctx, s.deviceUDID); err != nil {
+			return &startError{"resource_error", err}
+		}
+		info, err = s.simulators.CreateSession(gctx, simruntime.CreateSessionRequest{
+			DeviceUDID: s.deviceUDID,
 			DeviceType: s.deviceType,
 			Runtime:    s.runtime,
 		})
@@ -130,11 +142,11 @@ func (sm *StreamManager) bootAndBuild(ctx context.Context, s *stream) (info *sim
 			return &startError{"resource_error", fmt.Errorf("creating simruntime session: %w", err)}
 		}
 		s.runtimeSessionID = info.ID
-		s.appRunner = newSimRuntimeAppRunner(sm.runtime, info.ID)
-		s.hid = newSimRuntimeInputHandler(sm.runtime, info.ID)
+		s.appRunner = newSimRuntimeAppRunner(s.simulators, info.ID)
 		if s.dirs, err = newPreviewDirs(sm.opts.PC.PrimaryPath(), info.DeviceUDID); err != nil {
 			return &startError{"resource_error", err}
 		}
+		s.hid = &simRuntimeInputHandler{manager: s.simulators, sessionID: info.ID, socket: s.dirs.Socket}
 		close(booted)
 		return nil
 	})

@@ -2,6 +2,7 @@ package platform
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -151,6 +152,66 @@ func TestResolveAxeSimulator_IgnoresTheIdleTime(t *testing.T) {
 		if udid, _, _, err := ResolveAxeSimulator(t.Context(), simctl, ""); err != nil || udid != "A" {
 			t.Errorf("with %v left: %q, %v, want A", remaining, udid, err)
 		}
+	}
+}
+
+func TestChooseDevice(t *testing.T) {
+	phone, old := iPhone("iPhone 17 Pro", "PHONE", "iOS-26-2"), iPhone("iPhone 15", "OLD", "iOS-17-0")
+	inAxe := device("AXE", stateShutdown)
+	inAxe.RuntimeID = testRuntime
+	for name, tt := range map[string]struct {
+		preferred, byDefault string
+		inUse                string
+		fail                 string
+		want                 simDevice
+		wantAny              bool // simulator like want
+		wantErr              string
+	}{
+		"the latest iPhone":            {want: phone, wantAny: true},
+		"the default simulator":        {byDefault: "AXE", want: inAxe},
+		"a default that is in use":     {byDefault: "AXE", inUse: "AXE", want: inAxe, wantAny: true},
+		"a default that is gone":       {byDefault: "GONE", want: phone, wantAny: true},
+		"a named one of Xcode":         {preferred: "OLD", byDefault: "AXE", want: old},
+		"a named one of axe":           {preferred: "AXE", want: inAxe},
+		"a named one that is gone":     {preferred: "GONE", wantErr: "GONE not found"},
+		"a set that cannot be listed":  {preferred: "AXE", fail: "ListDevices", wantErr: errSimctl.Error()},
+		"Xcode's one despite that":     {preferred: "OLD", fail: "ListDevices", want: old},
+		"no simctl for the latest one": {fail: "ListAllDevices", wantErr: errSimctl.Error()},
+	} {
+		t.Run(name, func(t *testing.T) {
+			simctl := newFakeSimctlInHome(t, inAxe)
+			simctl.xcodeDevices = []simDevice{old, phone}
+			simctl.fail[tt.fail] = true
+			if tt.byDefault != "" {
+				store, err := NewConfigStore()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := store.SetDefault(tt.byDefault); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tt.inUse != "" {
+				lockElsewhere(t, simctl.setPath, tt.inUse)
+			}
+			got, err := ChooseDevice(t.Context(), simctl, tt.preferred)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Errorf("error = %v, want %s", err, tt.wantErr)
+				}
+				return
+			}
+			want := DeviceChoice{DeviceType: tt.want.DeviceTypeIdentifier, Runtime: tt.want.RuntimeID}
+			if !tt.wantAny {
+				want.UDID, want.IsDefault = tt.want.UDID, tt.preferred == ""
+			}
+			if err != nil || got != want {
+				t.Errorf("ChooseDevice() = %+v, %v, want %+v", got, err, want)
+			}
+			if len(simctl.devices) != 1 {
+				t.Errorf("created another simulator: %+v", simctl.devices)
+			}
+		})
 	}
 }
 

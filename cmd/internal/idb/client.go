@@ -1,10 +1,12 @@
 package idb
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 
 	pb "github.com/k-kohey/axe/internal/idb/idbproto"
@@ -131,9 +133,16 @@ func (c *Client) VideoStream(ctx context.Context, fps int) (<-chan []byte, error
 func sendHID(stream pb.CompanionService_HidClient, event *pb.HIDEvent) error {
 	err := stream.Send(event)
 	if errors.Is(err, io.EOF) {
-		if _, status := stream.CloseAndRecv(); status != nil {
-			return status
-		}
+		return cmp.Or(endHID(stream), err)
+	}
+	return err
+}
+
+// endHID waits until idb_companion has handled all events.
+func endHID(stream pb.CompanionService_HidClient) error {
+	_, err := stream.CloseAndRecv()
+	if err != nil && strings.Contains(err.Error(), "SimulatorKit is required") {
+		return fmt.Errorf("idb_companion is too old for the selected Xcode; run: brew upgrade idb-companion (%w)", err)
 	}
 	return err
 }
@@ -175,8 +184,7 @@ func (c *Client) Tap(ctx context.Context, x, y float64) error {
 		return fmt.Errorf("HID press up: %w", err)
 	}
 
-	_, err = stream.CloseAndRecv()
-	return err
+	return endHID(stream)
 }
 
 // Swipe sends a swipe gesture from (startX, startY) to (endX, endY) over durationSec seconds.
@@ -198,8 +206,7 @@ func (c *Client) Swipe(ctx context.Context, startX, startY, endX, endY float64, 
 		return fmt.Errorf("HID swipe: %w", err)
 	}
 
-	_, err = stream.CloseAndRecv()
-	return err
+	return endHID(stream)
 }
 
 // ErrNoKey is what Text returns, before it types anything, if the text has other characters.
@@ -231,8 +238,7 @@ func (c *Client) Text(ctx context.Context, text string) error {
 			return fmt.Errorf("HID key: %w", err)
 		}
 	}
-	_, err = stream.CloseAndRecv()
-	return err
+	return endHID(stream)
 }
 
 // OpenHIDStream opens a persistent HID gRPC stream for real-time touch input.
@@ -269,8 +275,7 @@ func (c *Client) TouchUp(stream pb.CompanionService_HidClient, x, y float64) err
 	if err := sendHID(stream, touchEvent(x, y, pb.HIDEvent_UP)); err != nil {
 		return fmt.Errorf("HID touch up: %w", err)
 	}
-	_, err := stream.CloseAndRecv()
-	return err
+	return endHID(stream)
 }
 
 // Screenshot takes a single screenshot and returns the image data.

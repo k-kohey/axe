@@ -33,8 +33,7 @@ type Session struct {
 	subscribers  map[chan Event]struct{}
 	eventsClosed bool
 
-	touch        *touch // the finger on the screen, or nil
-	lastMoveTime time.Time
+	touch *touch // the finger on the screen, or nil
 }
 
 func newSession(ctx context.Context, id, deviceType, runtime string, cancel context.CancelFunc) *Session {
@@ -245,7 +244,14 @@ func (s *Session) sendInput(ctx context.Context, input InputEvent) error {
 type touch struct {
 	stream idb.HIDStream
 	end    context.CancelFunc
+
+	// Under the lock of the session:
+	movedAt time.Time
+	skipped *Point // where the finger has gone since then
 }
+
+// minMoveInterval limits how often the finger moves, because the simulator does not show more.
+const minMoveInterval = 16 * time.Millisecond
 
 // answerTimeout is how long an event may take after the client has stopped waiting for it.
 const answerTimeout = time.Second
@@ -303,16 +309,18 @@ func (s *Session) touchDown(ctx context.Context, client idb.IDBClient, p *Point)
 
 func (s *Session) touchMove(ctx context.Context, client idb.IDBClient, p *Point) error {
 	s.mu.Lock()
-	t := s.touch
-	now := time.Now()
-	throttled := now.Sub(s.lastMoveTime) < 16*time.Millisecond
-	if !throttled {
-		s.lastMoveTime = now
-	}
-	s.mu.Unlock()
-	if t == nil || throttled {
+	t, now := s.touch, time.Now()
+	if t == nil {
+		s.mu.Unlock()
 		return nil
 	}
+	if now.Sub(t.movedAt) < minMoveInterval {
+		t.skipped = p
+		s.mu.Unlock()
+		return nil
+	}
+	t.movedAt, t.skipped = now, nil
+	s.mu.Unlock()
 	defer t.endWith(ctx)()
 	return client.TouchMove(t.stream, p.X*float64(s.screenWidth), p.Y*float64(s.screenHeight))
 }
@@ -324,5 +332,13 @@ func (s *Session) touchUp(ctx context.Context, client idb.IDBClient, p *Point) e
 	}
 	defer t.end()
 	defer t.endWith(ctx)()
+	s.mu.Lock()
+	last := t.skipped
+	s.mu.Unlock()
+	if last != nil { // a quick drag could otherwise end before it has moved far enough to scroll
+		if err := client.TouchMove(t.stream, last.X*float64(s.screenWidth), last.Y*float64(s.screenHeight)); err != nil {
+			return err
+		}
+	}
 	return client.TouchUp(t.stream, p.X*float64(s.screenWidth), p.Y*float64(s.screenHeight))
 }

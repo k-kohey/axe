@@ -13,6 +13,7 @@ var keyRuns = []struct {
 	{4, "abcdefghijklmnopqrstuvwxyz", "ABCDEFGHIJKLMNOPQRSTUVWXYZ"},
 	{30, "1234567890", "!@#$%^&*()"},
 	{40, "\n", ""},
+	{42, "\b", ""},
 	{44, " ", ""},
 	{45, `-=[]\`, `_+{}|`},
 	{51, ";'`,./", `:"~<>?`},

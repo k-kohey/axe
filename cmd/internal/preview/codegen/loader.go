@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	_ "embed"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -26,8 +27,8 @@ import (
 //     axe_preview_refresh via dlsym to replace rootViewController with preview content,
 //     and answers "ERR:<why the dylib did not load>" or what axe_preview_refresh returned:
 //     "OK", "OK:<warning>" or "PREVIEW_ERR:<why the preview cannot be shown>".
-//     Instead of a path it also takes "PING" and the commands of ShowLaunchFrame and
-//     HideLaunchFrame
+//     Instead of a path it also takes "PING" and the commands of ShowLaunchFrame,
+//     HideLaunchFrame and InsertText
 //  4. Shows the preview injected at launch once the app has set up its UI
 //
 //go:embed loader_source/loader.m
@@ -169,14 +170,29 @@ func HideLaunchFrame(ctx context.Context, socketPath string) error {
 	return command(ctx, socketPath, "HIDE_LAUNCH_FRAME", reloadTimeout)
 }
 
+// ErrNoFocus is what InsertText returns if no view takes text at the moment.
+var ErrNoFocus = errors.New("no text field has the focus")
+
+// insertTimeout is short, because the touches that follow the text have to wait for it.
+const insertTimeout = 5 * time.Second
+
+// InsertText types text into the view that has the keyboard focus.
+func InsertText(ctx context.Context, socketPath, text string) error {
+	resp, err := ask(ctx, socketPath, "TYPE "+base64.StdEncoding.EncodeToString([]byte(text)), insertTimeout)
+	switch {
+	case err != nil:
+		return err
+	case resp == "NO_FOCUS":
+		return ErrNoFocus
+	case resp != "OK":
+		return fmt.Errorf("unexpected loader response to text: %s", resp)
+	}
+	return nil
+}
+
 // command sends a command other than a reload to the loader of a running app.
 func command(ctx context.Context, socketPath, name string, timeout time.Duration) error {
-	conn, err := net.DialTimeout("unix", socketPath, time.Second)
-	if err != nil {
-		return fmt.Errorf("connecting to loader socket: %w", err)
-	}
-	defer func() { _ = conn.Close() }()
-	resp, err := request(ctx, conn, name, timeout)
+	resp, err := ask(ctx, socketPath, name, timeout)
 	if err != nil {
 		return err
 	}
@@ -184,6 +200,16 @@ func command(ctx context.Context, socketPath, name string, timeout time.Duration
 		return fmt.Errorf("unexpected loader response to %s: %s", name, resp)
 	}
 	return nil
+}
+
+// ask sends a line to the loader of a running app and returns what it answers.
+func ask(ctx context.Context, socketPath, line string, timeout time.Duration) (string, error) {
+	conn, err := net.DialTimeout("unix", socketPath, time.Second)
+	if err != nil {
+		return "", fmt.Errorf("connecting to loader socket: %w", err)
+	}
+	defer func() { _ = conn.Close() }()
+	return request(ctx, conn, line, timeout)
 }
 
 // request sends a line to the loader and returns the line it answers.

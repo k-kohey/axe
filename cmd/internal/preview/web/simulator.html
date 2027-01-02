@@ -1,0 +1,518 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta name="viewport" content="width=device-width">
+  <style>
+    /* VS Code has colors and fonts of its own. In a browser the page looks like an app of the system. */
+    :root {
+      color-scheme: light dark;
+      --canvas: var(--vscode-editor-background, #f5f5f7);
+      --raised: var(--vscode-editorWidget-background, #fff);
+      --text: var(--vscode-foreground, #1d1d1f);
+      --secondary: var(--vscode-descriptionForeground, #6e6e73);
+      --red: var(--vscode-errorForeground, #d70015);
+      --focus: var(--vscode-focusBorder, #0071e3);
+      --accent: #0071e3;
+      --fill: color-mix(in srgb, var(--text) 7%, transparent);
+      --fill-pressed: color-mix(in srgb, var(--text) 13%, transparent);
+      --separator: color-mix(in srgb, var(--text) 11%, transparent);
+      --metal: #a8a8ad;
+      --bar: 44px;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --canvas: var(--vscode-editor-background, #1c1c1e);
+        --raised: var(--vscode-editorWidget-background, #2a2a2c);
+        --text: var(--vscode-foreground, #f5f5f7);
+        --secondary: var(--vscode-descriptionForeground, #a1a1a6);
+        --red: var(--vscode-errorForeground, #ff6961);
+        --focus: var(--vscode-focusBorder, #2997ff);
+        --metal: #636368;
+      }
+    }
+    body.vscode-light { color-scheme: light; --metal: #a8a8ad; }
+    body.vscode-dark { color-scheme: dark; --metal: #636368; }
+
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    html, body { height: 100%; }
+    body {
+      margin: 0; padding: 0;
+      background: var(--canvas); color: var(--text);
+      font: 13px/1.4 var(--vscode-font-family, -apple-system, BlinkMacSystemFont, sans-serif);
+      -webkit-font-smoothing: antialiased;
+      user-select: none;
+    }
+    svg {
+      flex: none; width: 16px; height: 16px;
+      fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round;
+    }
+    button {
+      display: inline-flex; align-items: center; justify-content: center;
+      border: none; background: none; color: inherit; font: inherit;
+    }
+    :focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr));
+      grid-auto-rows: minmax(320px, 1fr);
+      gap: 1px;
+      height: 100%;
+      overflow-y: auto;
+    }
+    .card {
+      display: flex; flex-direction: column;
+      min-width: 0; min-height: 0;
+      outline: 1px solid var(--separator); /* only seen between two cards */
+    }
+
+    .bar {
+      flex: none; height: var(--bar); padding: 0 8px 0 14px;
+      display: flex; align-items: center; gap: 12px;
+    }
+    /* In a narrow card, the device is below the file. */
+    .names { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; column-gap: 8px; line-height: 1.3; white-space: nowrap; }
+    .names span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+    .file-name { font-weight: 600; }
+    .device-name { color: var(--secondary); }
+    .actions { display: flex; gap: 2px; margin-left: auto; }
+    .actions button { width: 28px; height: 28px; border-radius: 7px; color: var(--secondary); }
+    .actions button:hover { background: var(--fill); color: var(--text); }
+    .actions button:active { background: var(--fill-pressed); }
+
+    /* The device takes all the room that the shape of its screen allows. */
+    .stage {
+      flex: 1 1 0; min-height: 0;
+      margin: 12px 24px 28px;
+      container-type: size;
+      display: grid; place-items: center;
+    }
+    .device {
+      --height: min(100cqh, 100cqw / var(--ratio), var(--sharp));
+      --width: calc(var(--height) * var(--ratio));
+      --short: min(var(--width), var(--height));
+      --bezel: max(5px, var(--short) * 0.026);
+      --corner: calc(var(--short) * 0.14);
+      position: relative; isolation: isolate;
+      display: grid; place-items: center;
+      width: var(--width); height: var(--height);
+    }
+    /* Rounder corners would cut off the status bar. */
+    .device.square { --corner: calc(var(--short) * 0.02); }
+    .device::before {
+      content: ''; position: absolute; z-index: -1;
+      inset: calc(var(--bezel) * -1);
+      border-radius: calc(var(--corner) + var(--bezel));
+      background: #000;
+      box-shadow: 0 0 0 1.5px var(--metal), 0 12px 40px rgb(0 0 0 / 0.25);
+    }
+    .preview-image {
+      display: block; width: 100%; height: 100%;
+      border-radius: var(--corner);
+      -webkit-user-drag: none;
+    }
+    .preview-image, .progress { transition: opacity 0.2s, visibility 0.2s; }
+    /* The picture is about to be replaced. Most reloads are over before the delay is. */
+    .busy .preview-image, .busy .progress { transition-delay: 0.4s; }
+    .busy .preview-image { opacity: 0.45; pointer-events: none; }
+    .busy .progress { opacity: 1; visibility: visible; }
+
+    .progress {
+      position: absolute;
+      max-width: calc(100% - 16px); padding: 8px 14px 8px 11px;
+      display: flex; align-items: center; gap: 8px;
+      border-radius: 18px;
+      background: rgb(44 44 46 / 0.82); color: #f5f5f7;
+      backdrop-filter: blur(20px) saturate(1.6);
+      opacity: 0; visibility: hidden;
+    }
+    .spinner { animation: turn 0.8s steps(8) infinite; }
+    @keyframes turn { to { transform: rotate(1turn); } }
+
+    .problem, .notice {
+      flex: 0 1 auto; align-self: center;
+      width: min(100% - 24px, 720px); margin: 0 0 12px; padding: 12px 14px;
+      border-radius: 12px;
+      background: var(--raised);
+      box-shadow: 0 0 0 1px var(--separator), 0 4px 16px rgb(0 0 0 / 0.08);
+      user-select: text;
+    }
+    .problem {
+      max-height: 42%; overflow: auto;
+      display: grid; grid-template: auto minmax(0, 1fr) / auto 1fr auto; column-gap: 10px;
+    }
+    .problem > svg, .notice > svg { margin-top: 1px; color: var(--red); }
+    /* Also a low card has room for some lines. */
+    .problem:has(.diagnostic:not([hidden])) { min-height: min(200px, 65%); }
+    .problem h2 { margin: 0; font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+    .problem p { margin: 2px 0 0; color: var(--secondary); overflow-wrap: anywhere; }
+    .problem p::first-letter { text-transform: uppercase; } /* errors of Go begin with a small one */
+    .problem button {
+      align-self: start; padding: 4px 11px; border-radius: 7px;
+      background: var(--fill); font-weight: 500;
+    }
+    .problem button:hover { background: var(--fill-pressed); }
+    .diagnostic {
+      grid-column: 1 / -1;
+      position: relative; /* for the place of the first error */
+      margin: 10px -14px -12px; padding: 10px 14px 12px;
+      border-top: 1px solid var(--separator); border-radius: 0 0 12px 12px;
+      min-height: 60px; overflow: auto;
+      color: var(--secondary);
+      font: 11.5px/1.55 var(--vscode-editor-font-family, ui-monospace, Menlo, monospace);
+      white-space: pre-wrap; overflow-wrap: anywhere;
+    }
+    .diagnostic b { color: var(--text); font-weight: 600; }
+    /* Without a preview there is nothing else to look at. */
+    .stage[hidden] ~ .problem { margin: auto; max-height: calc(100% - var(--bar) - 24px); }
+
+    .notice { flex: none; display: flex; gap: 10px; }
+    .notice span {
+      display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+      overflow: hidden; overflow-wrap: anywhere;
+    }
+
+    /* Takes what the user types. An input method shows its text here before it is complete. */
+    #typing {
+      position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%);
+      width: min(100% - 32px, 320px); height: 38px; padding: 8px 14px;
+      border: none; border-radius: 19px; outline: none;
+      background: var(--raised); color: var(--text);
+      box-shadow: 0 0 0 1px var(--separator), 0 8px 30px rgb(0 0 0 / 0.25);
+      font: 15px/22px -apple-system, BlinkMacSystemFont, sans-serif;
+      resize: none; overflow: hidden;
+      opacity: 0; pointer-events: none;
+    }
+    #typing.composing { opacity: 1; }
+
+    @media (prefers-reduced-motion: reduce) {
+      .preview-image, .progress { transition-duration: 0s; }
+      .spinner { animation-duration: 2.4s; }
+    }
+  </style>
+</head>
+<body>
+  <div class="grid" id="grid"></div>
+  <textarea id="typing" tabindex="-1" aria-label="Text for the app" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
+
+  <svg hidden><symbol id="warning" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.5"/><path d="M8 4.75v3.75M8 11.2v.05"/></symbol></svg>
+
+  <template id="card-template">
+    <section class="card busy">
+      <header class="bar">
+        <div class="names"><span class="file-name"></span><span class="device-name"></span></div>
+        <div class="actions">
+          <!-- Shown if the file has several previews. -->
+          <button class="btn-next" title="Next preview" aria-label="Next preview" hidden><svg viewBox="0 0 16 16"><path d="m6 3.5 4.5 4.5L6 12.5"/></svg></button>
+          <button class="btn-rebuild" title="Rebuild" aria-label="Rebuild"><svg viewBox="0 0 16 16"><path d="M13.2 8.6A5.2 5.2 0 1 1 11.9 4.5M12.4 1.8v3.1H9.3"/></svg></button>
+          <button class="btn-device" title="Change device" aria-label="Change device"><svg viewBox="0 0 16 16"><rect x="4.25" y="1.5" width="7.5" height="13" rx="1.9"/><path d="M7.25 3.75h1.5"/></svg></button>
+          <button class="btn-remove" title="Close preview" aria-label="Close preview"><svg viewBox="0 0 16 16"><path d="m4 4 8 8M12 4l-8 8"/></svg></button>
+        </div>
+      </header>
+      <div class="stage">
+        <div class="device">
+          <img class="preview-image" alt="Preview" hidden>
+          <div class="progress" role="status">
+            <svg class="spinner" viewBox="0 0 16 16"><path d="M8 1.5v3"/><path d="M8 1.5v3" transform="rotate(45 8 8)" opacity=".2"/><path d="M8 1.5v3" transform="rotate(90 8 8)" opacity=".25"/><path d="M8 1.5v3" transform="rotate(135 8 8)" opacity=".35"/><path d="M8 1.5v3" transform="rotate(180 8 8)" opacity=".45"/><path d="M8 1.5v3" transform="rotate(225 8 8)" opacity=".55"/><path d="M8 1.5v3" transform="rotate(270 8 8)" opacity=".7"/><path d="M8 1.5v3" transform="rotate(315 8 8)" opacity=".85"/></svg>
+            <span class="progress-text"></span>
+          </div>
+        </div>
+      </div>
+      <section class="problem" role="alert" hidden>
+        <svg><use href="#warning"/></svg>
+        <div><h2 class="problem-title"></h2><p class="problem-text"></p></div>
+        <button class="btn-rebuild">Rebuild</button>
+        <pre class="diagnostic" tabindex="0" hidden></pre>
+      </section>
+      <div class="notice input-error" role="status" hidden>
+        <svg><use href="#warning"/></svg>
+        <span></span>
+      </div>
+    </section>
+  </template>
+
+  <script>
+    const vscode = acquireVsCodeApi();
+    const grid = document.getElementById('grid');
+    const cardTemplate = document.getElementById('card-template');
+    const typing = document.getElementById('typing');
+
+    // Track per-card drag state.
+    const dragStates = {};
+    // More moves than a screen with 60 Hz shows are only load for the simulator.
+    const minMoveInterval = 10; // ms, less than a frame, whose length varies a little
+
+    /** Find a card element by streamId, optionally narrowing to a child selector. */
+    function queryCard(streamId, childSelector) {
+      const selector = '[data-stream-id="' + streamId + '"]'
+        + (childSelector ? ' ' + childSelector : '');
+      return document.querySelector(selector);
+    }
+
+    /** Convert a mouse event to normalised [0..1] coordinates relative to an element. */
+    function normalizedCoords(e, el) {
+      const rect = el.getBoundingClientRect();
+      return {
+        x: (e.clientX - rect.left) / rect.width,
+        y: (e.clientY - rect.top) / rect.height,
+      };
+    }
+
+    /** Same as normalizedCoords but clamps to [0, 1]. */
+    function clampedCoords(e, el) {
+      const { x, y } = normalizedCoords(e, el);
+      return {
+        x: Math.max(0, Math.min(1, x)),
+        y: Math.max(0, Math.min(1, y)),
+      };
+    }
+
+    /** The phases before axe opens the app. Until then the simulator may show its home screen. */
+    const progressLabels = {
+      booting: 'Starting the simulator…',
+      reusing_build: 'Using the last build…',
+      compiling_thunk: 'Updating the preview…',
+      building: 'Building…',
+      installing: 'Installing…',
+    };
+
+    /** Shows what goes on, over the picture that it will replace. */
+    function showProgress(card, label) {
+      card.querySelector('.problem').hidden = true;
+      card.querySelector('.stage').hidden = false;
+      card.querySelector('.progress-text').textContent = label;
+      card.classList.add('busy');
+    }
+
+    /** Shows what is wrong. The details come from a compiler, say, and the picture stays if the app still runs. */
+    function showProblem(card, title, text, details, stillRuns) {
+      card.classList.remove('busy');
+      card.querySelector('.stage').hidden = !stillRuns;
+      card.querySelector('.problem').hidden = false;
+      card.querySelector('.problem-title').textContent = title;
+      card.querySelector('.problem-text').textContent = text;
+      const diagnostic = card.querySelector('.diagnostic');
+      diagnostic.hidden = !details;
+      diagnostic.replaceChildren(...details.split(/(?<=\n)/).map((line) => {
+        if (!/\berror:/.test(line)) return line;
+        const error = document.createElement('b');
+        error.textContent = line;
+        return error;
+      }));
+      // The tools print much else before it.
+      const firstError = diagnostic.querySelector('b');
+      diagnostic.scrollTop = firstError ? firstError.offsetTop - 4 : 0;
+    }
+
+    /** Gives the device the shape of its screen. Larger than the picture, it would be blurred. */
+    function setScreen(card, width, height) {
+      const device = card.querySelector('.device');
+      device.style.setProperty('--ratio', width / height);
+      device.style.setProperty('--sharp', height + 'px');
+      // The iPhones with a home button and the iPads have square or nearly square corners.
+      device.classList.toggle('square', Math.min(width, height) > Math.max(width, height) / 2);
+    }
+
+    function showFrame(card, data) {
+      if (card.classList.contains('busy') && card.dataset.phase in progressLabels) return;
+      card.classList.remove('busy');
+      const img = card.querySelector('.preview-image');
+      // Most frames are equal to the one before. To decode them again would keep the browser busy.
+      const src = 'data:image/jpeg;base64,' + data;
+      if (img.src !== src) img.src = src;
+      img.hidden = false;
+    }
+
+    /** Shows an event of axe, as preview.proto describes them. */
+    function handleEvent({ streamId, frame, streamStarted, streamStatus, streamStopped, inputStatus }) {
+      const card = queryCard(streamId);
+      // A frame can still follow the end of its stream. It would hide why the stream has ended.
+      if (!card || card.dataset.stopped) return;
+      if (frame) {
+        showFrame(card, frame.data);
+      } else if (streamStarted) {
+        card.querySelector('.btn-next').hidden = streamStarted.previewCount <= 1;
+      } else if (streamStatus) {
+        const { phase, diagnostic = '' } = streamStatus; // older versions of axe have no diagnostic
+        card.dataset.phase = phase;
+        showInputError(card, ''); // was about what the app has shown before
+        // In both cases nothing is in progress, and the app keeps running with what it could show last.
+        if (phase === 'build_failed') {
+          showProblem(card, 'Build failed', 'This is the last preview that worked. Save a fix to update it.', diagnostic, true);
+        } else if (diagnostic) {
+          const isLong = diagnostic.includes('\n') || diagnostic.length > 200;
+          showProblem(card, 'The preview has a problem', isLong ? '' : diagnostic, isLong ? diagnostic : '', true);
+        } else {
+          // Of a phase that the page does not know, the next picture is as good as of "running".
+          showProgress(card, progressLabels[phase] ?? 'Opening the preview…');
+        }
+      } else if (streamStopped) {
+        card.dataset.stopped = 'true';
+        const { reason, message, diagnostic } = streamStopped;
+        const [title, ...details] = [message || reason, diagnostic].filter(Boolean).join('\n').split('\n');
+        if (details[0] === title) details.shift();
+        showProblem(card, title, 'Rebuild to try again.', details.join('\n'), false);
+      } else if (inputStatus) {
+        showInputError(card, inputStatus.error);
+      }
+    }
+
+    function showInputError(card, error) {
+      const line = card.querySelector('.input-error');
+      line.querySelector('span').textContent = error ? 'Input does not reach the app: ' + error : '';
+      line.title = error; // the line can be too short for it
+      line.hidden = !error;
+    }
+
+    window.addEventListener('message', (e) => {
+      const msg = e.data;
+      switch (msg.type) {
+        case 'addCard': {
+          if (queryCard(msg.streamId)) return;
+          const card = cardTemplate.content.cloneNode(true).firstElementChild;
+          card.dataset.streamId = msg.streamId;
+          card.querySelector('.device-name').textContent = msg.deviceName || '';
+          card.querySelector('.file-name').textContent = msg.fileName || '';
+          grid.appendChild(card);
+          setupCardEvents(card, msg.streamId);
+          // A guess until the first picture comes.
+          const isPad = /^iPad/.test(msg.deviceName);
+          const hasHomeButton = /^iPhone (SE|8)/.test(msg.deviceName);
+          setScreen(card, ...(isPad ? [820, 1180] : hasHomeButton ? [375, 667] : [630, 1368]));
+          showProgress(card, 'Preparing…');
+          break;
+        }
+        case 'setFile': {
+          const name = queryCard(msg.streamId, '.file-name');
+          if (name) name.textContent = msg.fileName;
+          break;
+        }
+        case 'removeCard': {
+          const el = queryCard(msg.streamId);
+          if (el) el.remove();
+          delete dragStates[msg.streamId];
+          break;
+        }
+        case 'event':
+          handleEvent(msg.event);
+          break;
+      }
+    });
+
+    function setupCardEvents(card, streamId) {
+      const img = card.querySelector('.preview-image');
+      img.addEventListener('load', () => {
+        setScreen(card, img.naturalWidth, img.naturalHeight);
+      });
+
+      // Touch events with streamId.
+      img.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        typingStreamId = streamId;
+        focusTyping();
+        dragStates[streamId] = { movedAt: -Infinity };
+        const { x, y } = normalizedCoords(e, img);
+        vscode.postMessage({ type: 'touchDown', streamId, x, y });
+      });
+      img.addEventListener('mousemove', (e) => {
+        const state = dragStates[streamId];
+        if (!state) return;
+        const { x, y } = normalizedCoords(e, img);
+        if (e.timeStamp - state.movedAt < minMoveInterval) {
+          state.skipped = { x, y };
+          return;
+        }
+        state.movedAt = e.timeStamp;
+        state.skipped = undefined;
+        // At once, not in the next animation frame: a hidden page, which an agent can still use, has
+        // about one per second, so the finger would be up before it moves.
+        vscode.postMessage({ type: 'touchMove', streamId, x, y });
+      });
+      const liftFinger = ({ x, y }) => {
+        const state = dragStates[streamId];
+        if (!state) return;
+        // A script can send all moves at once. The finger still has to get to where the last one was.
+        if (state.skipped) vscode.postMessage({ type: 'touchMove', streamId, ...state.skipped });
+        vscode.postMessage({ type: 'touchUp', streamId, x, y });
+        delete dragStates[streamId];
+      };
+      img.addEventListener('mouseup', (e) => liftFinger(normalizedCoords(e, img)));
+      img.addEventListener('mouseleave', (e) => liftFinger(clampedCoords(e, img)));
+
+      // Action buttons.
+      card.querySelector('.btn-remove').addEventListener('click', () => {
+        vscode.postMessage({ type: 'removeStream', streamId });
+      });
+      card.querySelector('.btn-device').addEventListener('click', () => {
+        vscode.postMessage({ type: 'changeDevice', streamId });
+      });
+      for (const button of card.querySelectorAll('.btn-rebuild')) {
+        button.addEventListener('click', () => {
+          vscode.postMessage({ type: 'forceRebuild', streamId });
+        });
+      }
+      card.querySelector('.btn-next').addEventListener('click', () => {
+        vscode.postMessage({ type: 'nextPreview', streamId });
+      });
+    }
+
+    /** The card that the user touched last. What they type is for a text field in it. */
+    let typingStreamId;
+    /** The card for what an input method composes at the moment: the one where that has begun. */
+    let composingStreamId;
+
+    function typingCard() {
+      if (composingStreamId) return queryCard(composingStreamId);
+      return queryCard(typingStreamId) || document.querySelector('.card');
+    }
+
+    function focusTyping() {
+      typing.focus({ preventScroll: true });
+    }
+
+    function sendText(value) {
+      const card = typingCard();
+      if (card && value) vscode.postMessage({ type: 'text', streamId: card.dataset.streamId, value });
+    }
+
+    // Browsers differ in whether the last input event comes before or after compositionend. Whatever
+    // comes first sends the text, and the other one finds nothing.
+    function sendTyped() {
+      const { value } = typing;
+      typing.value = '';
+      sendText(value);
+    }
+    typing.addEventListener('input', (e) => {
+      if (!e.isComposing) sendTyped();
+    });
+    typing.addEventListener('compositionstart', () => {
+      typing.classList.add('composing');
+      composingStreamId = typingCard()?.dataset.streamId;
+    });
+    typing.addEventListener('compositionend', () => {
+      typing.classList.remove('composing');
+      sendTyped();
+      composingStreamId = undefined;
+    });
+
+    document.addEventListener('keydown', (e) => {
+      // 229: the key is for the input method. Safari sends it after compositionend, not composing anymore.
+      if (e.isComposing || e.keyCode === 229 || e.metaKey || e.ctrlKey) return;
+      // Buttons and menus have keys of their own.
+      if (document.activeElement !== typing && document.activeElement !== document.body) return;
+      const value = { Enter: '\n', Backspace: '\b' }[e.key];
+      if (value) {
+        e.preventDefault();
+        sendText(value);
+      } else if (e.key.length === 1) {
+        focusTyping();
+      }
+    });
+    document.addEventListener('click', (e) => {
+      // Who works with the keyboard (0 clicks) stays on the button.
+      if (e.detail > 0 && e.target.closest('button')) focusTyping();
+    });
+  </script>
+</body>
+</html>

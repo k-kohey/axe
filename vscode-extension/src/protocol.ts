@@ -11,6 +11,7 @@ export type {
 	Frame,
 	Hello,
 	Input,
+	InputStatus,
 	NextPreview,
 	ProtocolError,
 	RemoveStream,
@@ -25,11 +26,8 @@ export type {
 import type {
 	Command,
 	Event,
-	Frame,
 	Hello,
 	ProtocolError,
-	StreamStarted,
-	StreamStatus,
 	StreamStopped,
 } from "./generated/preview";
 
@@ -38,26 +36,10 @@ export const supportedProtocolVersion = 1;
 
 // --- Type guards ---
 
-export function isFrame(event: Event): event is Event & { frame: Frame } {
-	return event.frame !== undefined;
-}
-
-export function isStreamStarted(
-	event: Event,
-): event is Event & { streamStarted: StreamStarted } {
-	return event.streamStarted !== undefined;
-}
-
 export function isStreamStopped(
 	event: Event,
 ): event is Event & { streamStopped: StreamStopped } {
 	return event.streamStopped !== undefined;
-}
-
-export function isStreamStatus(
-	event: Event,
-): event is Event & { streamStatus: StreamStatus } {
-	return event.streamStatus !== undefined;
 }
 
 export function isProtocolError(

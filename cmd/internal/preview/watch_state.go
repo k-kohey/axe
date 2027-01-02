@@ -22,7 +22,7 @@ type watchState struct {
 	thunkDylib      string // matches the installed app: what it runs, or has to be launched with
 	previewSelector string
 	previewIndex    int               // current 0-based preview index
-	previewCount    int               // total number of #Preview blocks (0 = unknown)
+	previewCount    int               // total number of #Preview blocks
 	indexCache      *sharedIndexCache // shared Index Store cache (nil = fallback to parser)
 
 	// target is the current preview with the members that the thunk replaces. All other code needs
@@ -33,12 +33,15 @@ type watchState struct {
 
 	// built is the code that the running app was built from.
 	built *baseline
-	// buildFailed is true when a build has failed since then. It can have replaced modules that
-	// thunks are compiled against.
-	buildFailed bool
+	// buildErr is why the last build has failed, if one has since then. It can have replaced modules
+	// that thunks are compiled against.
+	buildErr error
 	// previewFailed is true when the app does not show the current preview, for example because it
 	// crashed. The cause may be outside of the source, so saving any file tries again.
 	previewFailed bool
+	// previewErr is why the app last failed to show a preview. Unlike previewFailed, it does not count
+	// a preview that axe has yet to compile.
+	previewErr error
 	// previewMissing is true when the thunk of the app was compiled for another preview.
 	previewMissing bool
 	// shown holds the code of the files that hot reload has changed in the app, by clean path. It
@@ -48,6 +51,9 @@ type watchState struct {
 	seen *baseline
 	// reportedFailure is true when serve clients were told last that the code does not compile.
 	reportedFailure bool
+	// failedUnedited is true when that was a build that the user has asked for while the app showed the
+	// current code. Undoing an edit does not end such a failure.
+	failedUnedited bool
 
 	builds *buildLog
 
@@ -66,15 +72,16 @@ type watchState struct {
 func newWatchState(thunk *launchThunk, previewErr error, selector string, indexCache *sharedIndexCache, builds *buildLog, maxThunkFiles, preThunkDepth int) *watchState {
 	ws := &watchState{
 		reloadCounter:   1, // 0 was used for the initial launch
-		reportedFailure: thunk.appStale,
+		reportedFailure: thunk.buildErr != nil,
 		indexCache:      indexCache,
 		builds:          builds,
 		maxThunkFiles:   maxThunkFiles,
 		preThunkDepth:   preThunkDepth,
 	}
 	ws.runs(thunk.dylibPath, previewErr)
-	if thunk.appStale {
+	if thunk.buildErr != nil {
 		ws.replaceApp(&baseline{})
+		ws.buildErr = thunk.buildErr // the app is from the build before
 		ws.seen = thunk.code
 	} else {
 		ws.replaceApp(thunk.code)
@@ -86,7 +93,7 @@ func newWatchState(thunk *launchThunk, previewErr error, selector string, indexC
 // replaceApp records that an app that was built from code runs now.
 func (ws *watchState) replaceApp(code *baseline) {
 	ws.built = code
-	ws.buildFailed = false
+	ws.buildErr = nil
 	ws.shown = make(map[string][]byte)
 	if ws.previewFailed {
 		ws.seen = code // the same code would fail again
@@ -99,7 +106,7 @@ func (ws *watchState) replaceApp(code *baseline) {
 // show it.
 func (ws *watchState) runs(dylibPath string, previewErr error) {
 	ws.thunkDylib = dylibPath
-	ws.previewFailed = previewErr != nil
+	ws.previewFailed, ws.previewErr = previewErr != nil, previewErr
 	ws.previewMissing = false
 }
 
@@ -117,10 +124,13 @@ func (ws *watchState) choosePreview(index int) {
 // Until then, compiling the thunk reports it.
 func (ws *watchState) updatePreviewCount() {
 	blocks, err := analysis.PreviewBlocks(ws.target.sourceFile)
-	if err != nil || len(blocks) == 0 {
+	if err != nil {
 		return
 	}
 	ws.previewCount = len(blocks)
+	if len(blocks) == 0 {
+		return
+	}
 	if i, err := analysis.PreviewIndex(blocks, ws.previewSelector); err == nil {
 		ws.previewIndex = i
 	} else if ws.previewSelector == strconv.Itoa(ws.previewIndex) { // it was chosen by its index
@@ -260,6 +270,8 @@ type reloadPlan struct {
 	wrongModule error
 	// rejected holds the clean paths of the files with such changes.
 	rejected []string
+	// needsRebuild is set if other changes were given up, which the user has to know.
+	needsRebuild bool
 }
 
 // plan finds out how to show the preview of target with the given code, which has just been read.

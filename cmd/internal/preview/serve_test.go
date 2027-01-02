@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -16,10 +17,13 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/k-kohey/axe/internal/idb"
 	"github.com/k-kohey/axe/internal/platform"
+	"github.com/k-kohey/axe/internal/preview/codegen"
 	"github.com/k-kohey/axe/internal/preview/watch"
 	"github.com/k-kohey/axe/internal/simruntime"
 )
@@ -40,6 +44,7 @@ type serveFixture struct {
 	source   string
 	other    string // has the same previews for FugaView
 	runtime  *fakeSimRuntimeManager
+	xcode    *fakeSimRuntimeManager // for XCODE-UDID
 	build    *stepBuildRunner
 	swift    *codeKeepingToolchain
 	commands io.Writer
@@ -50,6 +55,8 @@ type serveFixture struct {
 	app       string // in the build directory
 	sockets   []string
 	onRequest func() // called before the app answers axe
+	onLoad    string // what the app answers to a thunk, if not OK
+	onText    func(text string) (answer string)
 }
 
 // stepBuildRunner calls a step before it answers.
@@ -101,12 +108,13 @@ func newServeFixture(t *testing.T, configure func(*serveFixture)) *serveFixture 
 	f := &serveFixture{
 		t: t, dir: dir, source: writeFixtureFile(t, dir, "HogeView.swift", serveTestSource),
 		other:   writeFixtureFile(t, dir, "FugaView.swift", strings.ReplaceAll(serveTestSource, "Hoge", "Fuga")),
-		runtime: newFakeSimRuntimeManager(),
+		runtime: newFakeSimRuntimeManager(), xcode: newFakeSimRuntimeManager(),
 		build: &stepBuildRunner{
 			fakeBuildRunner: fakeBuildRunner{fetchOutput: []byte(testModuleSettings)}, onFetch: nothing, onBuild: nothing,
 		},
 		swift:  &codeKeepingToolchain{sessionToolchainRunner: sessionToolchainRunner{sdkPathResult: "/fake/sdk"}},
 		loaded: make(chan string, 64), onRequest: func() {},
+		onText: func(string) string { return "NO_FOCUS" },
 	}
 	load := func(dylib string) {
 		code, err := os.ReadFile(dylib)
@@ -116,6 +124,7 @@ func newServeFixture(t *testing.T, configure func(*serveFixture)) *serveFixture 
 		f.loaded <- string(code)
 	}
 	f.runtime.onLaunch = func(launch runtimeLaunchCall) { load(thunkIn(t, launch.env)) }
+	f.xcode.onLaunch = f.runtime.onLaunch
 	for _, udid := range []string{"SIMRUNTIME-UDID", "SIMRUNTIME-UDID-2"} {
 		dirs, err := newPreviewDirs(pc.PrimaryPath(), udid)
 		if err != nil {
@@ -129,7 +138,17 @@ func newServeFixture(t *testing.T, configure func(*serveFixture)) *serveFixture 
 		startFakeSocketCustom(t, dirs.Socket, func(conn net.Conn) {
 			if scanner := bufio.NewScanner(conn); scanner.Scan() {
 				f.onRequest()
-				acceptReload(conn, scanner.Text(), []func(string){load})
+				if encoded, ok := strings.CutPrefix(scanner.Text(), "TYPE "); ok {
+					text, err := base64.StdEncoding.DecodeString(encoded)
+					if err != nil {
+						t.Error(err)
+					}
+					_, _ = fmt.Fprintln(conn, f.onText(string(text))) //nolint:gosec // G705 false positive: a socket, not HTML
+				} else if f.onLoad != "" {
+					_, _ = fmt.Fprintln(conn, f.onLoad)
+				} else {
+					acceptReload(conn, scanner.Text(), []func(string){load})
+				}
 			}
 		})
 	}
@@ -144,7 +163,16 @@ func newServeFixture(t *testing.T, configure func(*serveFixture)) *serveFixture 
 		served <- runServeWithDeps(t.Context(), Options{PC: pc, MaxThunkFiles: 32}, serviceDeps{
 			in: in, out: &f.events,
 			runners: runners{build: f.build, toolchain: f.swift, copier: copier, sources: &errSourceLister{err: errors.New("not a git repository")}},
+			resolveDevice: func(_ context.Context, udid string) (string, string, bool, error) {
+				if !slices.Contains([]string{"AXE-UDID", "XCODE-UDID"}, udid) {
+					return "", "", false, fmt.Errorf("%w: %s not found", platform.ErrDeviceUnavailable, udid)
+				}
+				return udid, "", udid == "XCODE-UDID", nil
+			},
 			newRuntime: func(_ context.Context, deviceSet string) (simruntime.Manager, error) {
+				if deviceSet == "" {
+					return f.xcode, nil
+				}
 				if want, err := platform.AxeDeviceSetPath(); err != nil || deviceSet != want {
 					t.Errorf("device set = %q, want %q (%v)", deviceSet, want, err)
 				}
@@ -303,6 +331,44 @@ func TestServe_ShowsAPreview(t *testing.T) {
 	}
 }
 
+// A client can ask for one simulator, like the user with --device. Those of Xcode need another runtime.
+func TestServe_UsesTheSimulatorOfTheClient(t *testing.T) {
+	t.Parallel()
+	for udid, runtimeOf := range map[string]func(*serveFixture) (used, other *fakeSimRuntimeManager){
+		"AXE-UDID":   func(f *serveFixture) (used, other *fakeSimRuntimeManager) { return f.runtime, f.xcode },
+		"XCODE-UDID": func(f *serveFixture) (used, other *fakeSimRuntimeManager) { return f.xcode, f.runtime },
+	} {
+		t.Run(udid, func(t *testing.T) {
+			t.Parallel()
+			f := newServeFixture(t, nil)
+			used, other := runtimeOf(f)
+			f.send("a", fmt.Sprintf(`"addStream":{"file":%q,"deviceType":"iPhone-16-Pro","runtime":"iOS-18-2","deviceUdid":%q}`, f.source, udid))
+			f.shows("HogeView()")
+			if got := used.createReqs; len(got) != 1 || got[0].DeviceUDID != udid {
+				t.Errorf("sessions = %+v, want one on %s", got, udid)
+			}
+			if got := other.createReqs; len(got) != 0 {
+				t.Errorf("sessions on the other simulators = %+v", got)
+			}
+			f.send("a", `"removeStream":{}`)
+			f.waitForEnd("a")
+			if err := f.end(); err != nil {
+				t.Error(err)
+			}
+			if !slices.Equal(used.stopped, []string{"session-1"}) || !used.isShutDown() {
+				t.Errorf("stopped sessions = %q, shut down = %v", used.stopped, used.isShutDown())
+			}
+		})
+	}
+
+	f := newServeFixture(t, nil)
+	f.send("a", fmt.Sprintf(`"addStream":{"file":%q,"deviceUdid":"GONE"}`, f.source))
+	f.waitForEnd("a")
+	if got := f.ends("a"); len(got) != 1 || got[0][0] != "device_unavailable" || !strings.Contains(got[0][1], "GONE not found") {
+		t.Errorf("ends = %q, want that the simulator is not there", got)
+	}
+}
+
 // The first build takes minutes, in which the client must not show something else. It is the same for a
 // stream that waits for the build of another one.
 func TestServe_TellsThatTheAppIsBuilding(t *testing.T) {
@@ -348,8 +414,16 @@ func TestServe_Commands(t *testing.T) {
 		"next preview after an edit has added one": func(_ *testing.T, f *serveFixture) {
 			f.edit("HogeView() }", "HogeView().opacity(0.5) }\n#Preview { HogeView().blur(3) }")
 			f.shows(".opacity(0.5)")
+			f.wait("the number of previews", func(e parsedEvent) bool { return e.StreamStarted["previewCount"] == 3.0 })
 			f.send("a", `"nextPreview":{}`)
 			f.shows(".blur(3)")
+		},
+		"an edit that removes all previews": func(_ *testing.T, f *serveFixture) {
+			f.edit("#Preview { HogeView().padding(7) }\n", "")
+			f.edit("#Preview { HogeView() }\n", "")
+			f.wait("the number of previews", func(e parsedEvent) bool {
+				return e.StreamStarted != nil && e.StreamStarted["previewCount"] == 0.0
+			})
 		},
 		"an edit that removes the shown preview": func(_ *testing.T, f *serveFixture) {
 			f.send("a", `"nextPreview":{}`)
@@ -557,6 +631,34 @@ func TestServe_Failures(t *testing.T) {
 				t.Errorf("the stream ended with %q, want %q", ends, test.want)
 			}
 		})
+	}
+}
+
+// Otherwise idb_companion would keep running, and so would the app on a simulator of Xcode.
+func TestServe_EndsAfterAStreamThatHasFailed(t *testing.T) {
+	t.Parallel()
+	stopping, goOn := make(chan struct{}), make(chan struct{})
+	f := newServeFixture(t, func(f *serveFixture) {
+		f.runtime.onStop = func() { close(stopping); <-goOn }
+	})
+	f.start("a")
+	close(f.runtime.frames)
+	<-stopping
+
+	ended := make(chan error, 1)
+	go func() { ended <- f.end() }()
+	select {
+	case err := <-ended:
+		close(goOn)
+		t.Fatalf("serve ended before its stream, with %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	if f.runtime.isShutDown() {
+		t.Error("the simulators are given back before the end of the stream")
+	}
+	close(goOn)
+	if err := <-ended; err != nil || !slices.Equal(f.stopped(), []string{"session-1"}) {
+		t.Errorf("serve ended with %v, stopped sessions = %q", err, f.stopped())
 	}
 }
 
@@ -802,5 +904,67 @@ func TestServe_UnusableCommands(t *testing.T) {
 	f.start("a") // serve goes on
 	if got := bytes.Count(f.events.Bytes(), []byte("protocolError")); got != 1 {
 		t.Errorf("%d protocol errors, want one for the line that is no JSON: %s", got, f.events.Bytes())
+	}
+}
+
+func TestServe_TellsWhyThePreviewIsNotShown(t *testing.T) {
+	t.Parallel()
+	f := newServeFixture(t, func(f *serveFixture) { f.onLoad = "PREVIEW_ERR:HogeModel is missing" })
+	f.start("a")
+	last := f.wait("the problem", func(e parsedEvent) bool {
+		return e.StreamStatus["diagnostic"] != nil && e.StreamStatus["diagnostic"] != ""
+	})
+	if last.StreamStatus["phase"] != "running" || !strings.Contains(fmt.Sprint(last.StreamStatus["diagnostic"]), "HogeModel is missing") {
+		t.Errorf("status = %v, want running with the reason", last.StreamStatus)
+	}
+}
+
+func TestServe_Text(t *testing.T) {
+	t.Parallel()
+	typed := make(chan string, 9)
+	hasFocus := atomic.Bool{}
+	hasFocus.Store(true)
+	f := newServeFixture(t, func(f *serveFixture) {
+		f.onText = func(text string) string {
+			if !hasFocus.Load() {
+				return "NO_FOCUS"
+			}
+			typed <- text
+			return "OK"
+		}
+	})
+	f.start("a")
+	keys := func() []simruntime.InputEvent {
+		f.runtime.mu.Lock()
+		defer f.runtime.mu.Unlock()
+		return slices.Clone(f.runtime.inputs)
+	}
+
+	for _, text := range []string{"a", "日本", "\n", "\b"} {
+		value, err := json.Marshal(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.send("a", `"input":{"text":{"value":`+string(value)+`}}`)
+	}
+	waitForCondition(t, time.Minute, func() bool { return len(keys()) == 2 })
+	if got, want := keys(), []simruntime.InputEvent{{Text: "\n"}, {Text: "\b"}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("keys = %v, want %v", got, want)
+	}
+	if got := []string{<-typed, <-typed}; !slices.Equal(got, []string{"a", "日本"}) || len(typed) > 0 {
+		t.Errorf("inserted %q and %d more", got, len(typed))
+	}
+
+	hasFocus.Store(false)
+	f.send("a", `"input":{"text":{"value":"b"}}`)
+	waitForCondition(t, time.Minute, func() bool { return slices.Contains(keys(), simruntime.InputEvent{Text: "b"}) })
+
+	f.runtime.mu.Lock()
+	f.runtime.inputErr = fmt.Errorf("%w: cannot type", idb.ErrNoKey)
+	f.runtime.mu.Unlock()
+	f.send("a", `"input":{"text":{"value":"語"}}`)
+	status := f.wait("the error", func(e parsedEvent) bool { return e.InputStatus != nil })
+	if got := status.InputStatus["error"]; got != codegen.ErrNoFocus.Error() {
+		t.Errorf("error = %v, want that no text field has the focus", got)
 	}
 }

@@ -3,6 +3,7 @@ package codegen
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"errors"
 	"io"
 	"net"
@@ -254,5 +255,23 @@ func TestCompileLoader(t *testing.T) {
 	}
 	if want := filepath.Join(dir, "axe-preview-loader.dylib"); got != want {
 		t.Errorf("dylib path = %q, want %q", got, want)
+	}
+}
+
+func TestInsertText(t *testing.T) {
+	t.Parallel()
+	text := "Café\n日本😀" + strings.Repeat("語", 5000) // in one piece, which the app takes or not
+	line := "TYPE " + base64.StdEncoding.EncodeToString([]byte(text))
+	if err := InsertText(t.Context(), startLoader(t, map[string]string{line: "OK"}), text); err != nil {
+		t.Error(err)
+	}
+	if err := InsertText(t.Context(), startLoader(t, map[string]string{line: "NO_FOCUS"}), text); !errors.Is(err, ErrNoFocus) {
+		t.Errorf("error = %v, want ErrNoFocus", err)
+	}
+	if err := InsertText(t.Context(), startLoader(t, map[string]string{line: "ERR:hoge"}), text); err == nil || !strings.Contains(err.Error(), "hoge") {
+		t.Errorf("error = %v, want the answer of the loader", err)
+	}
+	if err := InsertText(t.Context(), filepath.Join(shortTempDir(t), "s.sock"), text); err == nil || errors.Is(err, ErrNoFocus) {
+		t.Errorf("error = %v, want that the app is gone", err)
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/k-kohey/axe/internal/nethook"
 	"github.com/k-kohey/axe/internal/preview/analysis"
@@ -396,6 +397,21 @@ func (f *watchFixture) switchTo(path string, want ...string) {
 	f.expect(func() { f.switches <- path }, want...)
 }
 
+// expectProblem checks the last status: its phase, and what it tells the user.
+func (f *watchFixture) expectProblem(phase, diagnostic string) {
+	f.t.Helper()
+	var last map[string]any
+	for _, e := range filterEvents(collectEvents(f.t, &f.events), "s") {
+		if e.StreamStatus != nil {
+			last = e.StreamStatus
+		}
+	}
+	got, _ := last["diagnostic"].(string)
+	if last["phase"] != phase || (diagnostic == "") != (got == "") || !strings.Contains(got, diagnostic) {
+		f.t.Errorf("last status = %v, want %s with %q", last, phase, diagnostic)
+	}
+}
+
 // phases returns all phases that were sent to the client.
 func (f *watchFixture) phases() []any {
 	f.t.Helper()
@@ -586,8 +602,8 @@ func TestCompileLaunchThunk(t *testing.T) {
 			if got := len(thunk.target.files[0].Members()); got != tt.wantMembers {
 				t.Errorf("replaced members = %d, want %d", got, tt.wantMembers)
 			}
-			if thunk.appStale != tt.wantStale {
-				t.Errorf("appStale = %v, want %v", thunk.appStale, tt.wantStale)
+			if stale := thunk.buildErr != nil; stale != tt.wantStale {
+				t.Errorf("the app is from an earlier build: %v (%v), want %v", stale, thunk.buildErr, tt.wantStale)
 			}
 		})
 	}
@@ -861,5 +877,65 @@ struct HogeView: View {
 				t.Errorf("missing = %v, want it to be set: %v", missing, tt.want)
 			}
 		})
+	}
+}
+
+// The client shows why the preview is not up to date, as long as that is so.
+func TestWatch_TellsWhatIsWrong(t *testing.T) {
+	t.Parallel()
+	f := newWatchFixture(t)
+	edit, _ := f.watch(true)
+	withState := strings.Replace(hogeSource, "    var body", "    @State var n = 0\n    var body", 1)
+
+	f.set(errors.New("the output of xcodebuild"), nil)
+	edit(f.hogePath, withState, "build")
+	f.expectProblem("build_failed", "the output of xcodebuild")
+	edit(f.hogePath, hogeSource)
+	f.expectProblem("running", "")
+
+	f.set(nil, func(string) string { return errorAt(f.hogePath, 5) })
+	edit(f.hogePath, strings.Replace(hogeSource, `"a"`, `"b"`, 1), "build")
+	f.expectProblem("build_failed", "HogeView.swift:5")
+}
+
+// The user can only fix the error of the build. That the other preview lacks its changes is a result of it.
+func TestWatch_NextPreviewKeepsTheErrorOfTheBuild(t *testing.T) {
+	t.Parallel()
+	f := newWatchFixture(t)
+	twoPreviews := hogeSource + "\n#Preview {\n    HogeView().bold()\n}\n"
+	writeFixtureFile(t, filepath.Dir(f.hogePath), filepath.Base(f.hogePath), twoPreviews)
+	edit, _ := f.watch(true)
+
+	f.set(errors.New("the output of xcodebuild"), nil)
+	edit(f.hogePath, strings.Replace(twoPreviews, "    var body", "    @State var n = 0\n    var body", 1), "build")
+	f.expect(func() { f.nexts <- struct{}{} }, "reload")
+	f.expectProblem("build_failed", "the output of xcodebuild")
+}
+
+func TestWatch_TellsThatTheAppDoesNotStart(t *testing.T) {
+	t.Parallel()
+	f := newWatchFixture(t)
+	edit, _ := f.watch(true)
+	f.app.launchErr = errors.New("no app today")
+	edit(f.hogePath, strings.Replace(hogeSource, "    var body", "    @State var n = 0\n    var body", 1), "build", "launch")
+	f.expectProblem("running", "no app today")
+}
+
+func TestLimitDiagnostic(t *testing.T) {
+	t.Parallel()
+	warnings := strings.Repeat("Hoge.swift:1: warning: unused\n", maxDiagnostic/20)
+	const failure = "Hoge.swift:2:3: error: no such module\n"
+	if got := limitDiagnostic(failure); got != failure {
+		t.Errorf("a short text became %q", got)
+	}
+	if got := limitDiagnostic(warnings + failure); got != failure {
+		t.Errorf("text = %.80q (%d bytes), want only the error", got, len(got))
+	}
+	got := limitDiagnostic(failure + strings.Repeat("あ", maxDiagnostic))
+	if len(got) > maxDiagnostic+100 || !strings.HasPrefix(got, failure) || !utf8.ValidString(got) {
+		t.Errorf("text = %.80q (%d bytes, valid: %v), want the start", got, len(got), utf8.ValidString(got))
+	}
+	if got := limitDiagnostic(warnings); len(got) > maxDiagnostic+100 {
+		t.Errorf("%d bytes without an error", len(got))
 	}
 }

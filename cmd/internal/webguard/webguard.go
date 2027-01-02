@@ -1,27 +1,35 @@
-package simulatorserver
+// Package webguard protects HTTP servers on this Mac, which have no authentication, from the websites
+// that the user visits.
+package webguard
 
 import (
-	"errors"
+	"encoding/json"
 	"net"
 	"net/http"
 	"strings"
 )
 
-// rejectWebsites keeps websites that the user visits from using the server through the browser.
-// Other programs are not affected. The rest of the API relies on this, as it has no authentication.
-func rejectWebsites(next http.Handler) http.Handler {
+// RejectWebsites keeps websites that the user visits from using the server through the browser.
+// Other programs are not affected. Websites can still send GET requests, but not read the answers.
+func RejectWebsites(next http.Handler) http.Handler {
 	crossOrigin := http.NewCrossOriginProtection()
 	crossOrigin.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		writeError(w, http.StatusForbidden, errors.New("requests of other websites are not allowed"))
+		reject(w, "requests of other websites are not allowed")
 	}))
 	next = crossOrigin.Handler(next)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if isLoopback(r) && !isNumericOrLocalhost(r.Host) {
-			writeError(w, http.StatusForbidden, errors.New("use localhost or an IP address instead of "+r.Host))
+			reject(w, "use localhost or an IP address instead of "+r.Host)
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+func reject(w http.ResponseWriter, reason string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusForbidden)
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": reason})
 }
 
 func isLoopback(r *http.Request) bool {

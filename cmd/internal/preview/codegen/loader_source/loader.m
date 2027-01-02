@@ -134,6 +134,88 @@ static const char *setLaunchFrame(BOOL visible) {
     return "OK";
 }
 
+// Main thread only. The view that has the keyboard focus.
+static __weak UIResponder *focused = nil;
+
+@implementation UIResponder (AxeLoader)
+- (void)axe_noteFocus:(id)sender { focused = self; }
+@end
+
+// Main thread only. Whether the delegate of a UIKit text view accepts the text. UIKit asks it only
+// about the text that the user types, which insertText: does not count as. Like UIKit, this prefers the
+// method that is new in iOS 26.
+static BOOL isAccepted(UIResponder *view, NSString *text) {
+    if (![view conformsToProtocol:@protocol(UITextInput)]) return YES;
+    id<UITextInput> input = (id<UITextInput>)view;
+    UITextRange *selection = input.selectedTextRange;
+    if (!selection) return YES;
+    NSRange range = NSMakeRange([input offsetFromPosition:input.beginningOfDocument toPosition:selection.start],
+                                [input offsetFromPosition:selection.start toPosition:selection.end]);
+    if ([view isKindOfClass:[UITextField class]]) {
+        UITextField *field = (UITextField *)view;
+        if (@available(iOS 26.0, *)) {
+            if ([field.delegate respondsToSelector:@selector(textField:shouldChangeCharactersInRanges:replacementString:)]) {
+                return [field.delegate textField:field shouldChangeCharactersInRanges:@[[NSValue valueWithRange:range]] replacementString:text];
+            }
+        }
+        if ([field.delegate respondsToSelector:@selector(textField:shouldChangeCharactersInRange:replacementString:)]) {
+            return [field.delegate textField:field shouldChangeCharactersInRange:range replacementString:text];
+        }
+    } else if ([view isKindOfClass:[UITextView class]]) {
+        UITextView *textView = (UITextView *)view;
+        if (@available(iOS 26.0, *)) {
+            if ([textView.delegate respondsToSelector:@selector(textView:shouldChangeTextInRanges:replacementText:)]) {
+                return [textView.delegate textView:textView shouldChangeTextInRanges:@[[NSValue valueWithRange:range]] replacementText:text];
+            }
+        }
+        if ([textView.delegate respondsToSelector:@selector(textView:shouldChangeTextInRange:replacementText:)]) {
+            return [textView.delegate textView:textView shouldChangeTextInRange:range replacementText:text];
+        }
+    }
+    return YES;
+}
+
+// Whether axe has stopped waiting for the reply, because the main thread was busy for too long.
+static BOOL hasLeft(int client) {
+    char c;
+    return recv(client, &c, 1, MSG_PEEK | MSG_DONTWAIT) == 0;
+}
+
+// Main thread only. Types text into the focused view. Key events are no alternative: they only have
+// the keys of a US keyboard, and with a Japanese input mode these start a conversion.
+static const char *insertText(NSString *text, int client) {
+    if (!text) return "ERR:the text is not valid";
+    // The main thread can have been busy for too long. The user knows that the text has not arrived,
+    // and may have typed it again.
+    if (hasLeft(client)) return "ERR:axe has stopped waiting";
+    focused = nil;
+    // Without a target, UIKit sends an action to the first responder.
+    [UIApplication.sharedApplication sendAction:@selector(axe_noteFocus:) to:nil from:nil forEvent:nil];
+    UIResponder *view = focused;
+    if (![view conformsToProtocol:@protocol(UIKeyInput)]) return "NO_FOCUS";
+    if (!isAccepted(view, text)) return "OK";
+    if (hasLeft(client)) return "ERR:axe has stopped waiting"; // the app has taken its time to accept
+    [(id<UIKeyInput>)view insertText:text];
+    return "OK";
+}
+
+// Reads the line that axe sends, without its end. Returns NULL if axe has left before that. The line is
+// as long as the text that the user has pasted. The caller must free it.
+static char *readLine(int client) {
+    FILE *in = fdopen(dup(client), "r");
+    if (!in) return NULL;
+    char *line = NULL;
+    size_t size = 0;
+    ssize_t n = getline(&line, &size, in);
+    fclose(in);
+    if (n > 0 && line[n-1] == '\n') {
+        line[n-1] = '\0';
+        return line;
+    }
+    free(line);
+    return NULL;
+}
+
 static void *listener_thread(void *arg) {
     const char *sock_path = (const char *)arg;
 
@@ -165,24 +247,28 @@ static void *listener_thread(void *arg) {
         int client = accept(fd, NULL, NULL);
         if (client < 0) { LOG("accept() failed: %s", strerror(errno)); continue; }
 
-        char buf[4096];
-        ssize_t n = read(client, buf, sizeof(buf) - 1);
-        if (n <= 0) { close(client); continue; }
-        buf[n] = '\0';
+        char *line = readLine(client);
+        if (!line) { close(client); continue; }
 
-        // Trim trailing newline
-        while (n > 0 && (buf[n-1] == '\n' || buf[n-1] == '\r')) { buf[--n] = '\0'; }
-
-        if (strcmp(buf, "PING") == 0) {
+        if (strcmp(line, "PING") == 0) {
             reply(client, "", "OK");
-        } else if (strcmp(buf, "SHOW_LAUNCH_FRAME") == 0 || strcmp(buf, "HIDE_LAUNCH_FRAME") == 0) {
-            BOOL visible = buf[0] == 'S';
+        } else if (strcmp(line, "SHOW_LAUNCH_FRAME") == 0 || strcmp(line, "HIDE_LAUNCH_FRAME") == 0) {
+            BOOL visible = line[0] == 'S';
             __block const char *result = NULL;
             dispatch_sync(dispatch_get_main_queue(), ^{ result = setLaunchFrame(visible); });
             reply(client, "", result);
+        } else if (strncmp(line, "TYPE ", 5) == 0) {
+            @autoreleasepool {
+                NSData *data = [[NSData alloc] initWithBase64EncodedString:@(line + 5) options:0];
+                NSString *text = data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
+                __block const char *result = NULL;
+                dispatch_sync(dispatch_get_main_queue(), ^{ result = insertText(text, client); });
+                reply(client, "", result);
+            }
         } else {
-            @autoreleasepool { load(client, buf); }
+            @autoreleasepool { load(client, line); }
         }
+        free(line);
         close(client);
     }
     return NULL;
