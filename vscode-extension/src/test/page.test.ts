@@ -78,14 +78,26 @@ class Page {
 	}
 
 	mouse(type: string, x: number, y: number, timeStamp = 0): void {
-		const image = this.find(".preview-image");
-		image.getBoundingClientRect = () =>
-			({ left: 10, top: 20, width: 100, height: 200 }) as DOMRect;
 		const { MouseEvent } = this.window;
 		const init = { clientX: x, clientY: y, cancelable: true };
 		const event = new MouseEvent(type, init);
 		Object.defineProperty(event, "timeStamp", { value: timeStamp });
-		image.dispatchEvent(event);
+		this.onPicture(event);
+	}
+
+	/** Turns the wheel. Returns whether the page leaves that to the browser. */
+	wheel(init: WheelEventInit): boolean {
+		const { WheelEvent } = this.window;
+		return this.onPicture(
+			new WheelEvent("wheel", { cancelable: true, ...init }),
+		);
+	}
+
+	private onPicture(event: Event): boolean {
+		const image = this.find(".preview-image");
+		image.getBoundingClientRect = () =>
+			({ left: 10, top: 20, width: 100, height: 200 }) as DOMRect;
+		return image.dispatchEvent(event);
 	}
 
 	/** Drags from one point to another around the picture, which is at (10, 20) and 100 x 200 in size. */
@@ -637,6 +649,30 @@ suite("the page", () => {
 				{ touchMove: { x: 0.5, y: 0.5 } },
 				{ touchUp: { x: 1, y: 0 } },
 				{ text: { value: "a" } },
+			],
+		);
+	});
+
+	test("the wheel scrolls", async () => {
+		const { page, inputs, settle } = await openRunning();
+		const at = { clientX: 60, clientY: 70 };
+		assert.ok(!page.wheel({ ...at, deltaX: 10, deltaY: -50 }));
+		page.wheel({ ...at, deltaY: 1, deltaMode: 1 }); // lines
+		page.wheel({ ...at, deltaY: 1, deltaMode: 2 }); // pages
+		assert.ok(page.wheel({ ...at, deltaY: 20, ctrlKey: true })); // zooms the page
+		page.mouse("mousedown", 10, 20);
+		assert.ok(!page.wheel({ ...at, deltaY: 20 })); // while the mouse drags
+		page.mouse("mouseup", 10, 20);
+
+		await settle();
+		assert.deepStrictEqual(
+			inputs().map(([, input]) => input),
+			[
+				{ scroll: { x: 0.5, y: 0.25, deltaX: 0.1, deltaY: -0.25 } },
+				{ scroll: { x: 0.5, y: 0.25, deltaX: 0, deltaY: 0.08 } },
+				{ scroll: { x: 0.5, y: 0.25, deltaX: 0, deltaY: 1 } },
+				{ touchDown: { x: 0, y: 0 } },
+				{ touchUp: { x: 0, y: 0 } },
 			],
 		);
 	});

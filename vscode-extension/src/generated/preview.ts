@@ -77,6 +77,7 @@ export interface Input {
   touchMove?: TouchEvent | undefined;
   touchUp?: TouchEvent | undefined;
   text?: TextEvent | undefined;
+  scroll?: ScrollEvent | undefined;
 }
 
 export interface TouchEvent {
@@ -84,6 +85,17 @@ export interface TouchEvent {
   x: number;
   /** 0.0–1.0 (top to bottom) */
   y: number;
+}
+
+/** ScrollEvent is what a wheel or a trackpad does. A finger moves for it, which never presses what is below. */
+export interface ScrollEvent {
+  /** where the mouse is, as in TouchEvent */
+  x: number;
+  y: number;
+  /** in widths of the screen, positive to show what is on the right */
+  deltaX: number;
+  /** in heights of the screen, positive to show what is below */
+  deltaY: number;
 }
 
 export interface TextEvent {

@@ -270,10 +270,11 @@ func (m *RuntimeManager) checkResponds(ctx context.Context, udid string) error {
 
 func (m *RuntimeManager) connect(ctx context.Context, s *Session) error {
 	s.publish(Event{SessionID: s.id, Time: time.Now(), Status: &StatusEvent{Phase: "connecting"}})
-	device, err := m.tools.connect(ctx, s.deviceUDID, m.deviceSetPath)
+	simulator, err := m.tools.connect(ctx, s.deviceUDID, m.deviceSetPath)
 	if err != nil {
 		return err
 	}
+	device := &scrollableDevice{device: simulator}
 	s.connect(device)
 	go m.watchDevice(s, device)
 	return nil
@@ -501,7 +502,7 @@ func (m *RuntimeManager) cleanupSessionWithTimeout(parent context.Context, s *Se
 
 // watchDevice reports that the connection ended, which it also does when the simulator goes away,
 // unless the session is done with it.
-func (m *RuntimeManager) watchDevice(s *Session, device device) {
+func (m *RuntimeManager) watchDevice(s *Session, device *scrollableDevice) {
 	<-device.Done()
 	if s.connectedDevice() != device {
 		return

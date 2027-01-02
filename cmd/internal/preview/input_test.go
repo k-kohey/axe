@@ -15,11 +15,26 @@ func moveInput(x float64) *pb.Input {
 	return &pb.Input{Event: &pb.Input_TouchMove{TouchMove: &pb.TouchEvent{X: x}}}
 }
 
+func scrollInput(distance float64) *pb.Input {
+	return &pb.Input{Event: &pb.Input_Scroll{Scroll: &pb.ScrollEvent{X: 0.5, DeltaX: distance, DeltaY: -distance}}}
+}
+
 var (
 	downInput = &pb.Input{Event: &pb.Input_TouchDown{TouchDown: &pb.TouchEvent{}}}
 	upInput   = &pb.Input{Event: &pb.Input_TouchUp{TouchUp: &pb.TouchEvent{}}}
 	textInput = &pb.Input{Event: &pb.Input_Text{Text: &pb.TextEvent{Value: "a"}}}
 )
+
+// takeAll returns all events of a queue, and the error at the end.
+func takeAll(queue *inputQueue) (events []*pb.Input, err error) {
+	for {
+		input, err := queue.take()
+		if input == nil {
+			return events, err
+		}
+		events = append(events, input)
+	}
+}
 
 func TestInputQueue_KeepsRoomForTouchUp(t *testing.T) {
 	t.Parallel()
@@ -40,14 +55,11 @@ func TestInputQueue_KeepsRoomForTouchUp(t *testing.T) {
 			}
 			queue.put(upInput)
 
-			var last *pb.Input
-			for len(queue.events) > 0 {
-				last = <-queue.events
-			}
-			if last.GetTouchUp() == nil {
+			events, err := takeAll(queue)
+			if last := events[len(events)-1]; last != upInput {
 				t.Errorf("last queued event = %v, want the touch up", last)
 			}
-			if got := len(queue.lost) > 0; got != tt.isLost {
+			if got := errors.Is(err, errInputLost); got != tt.isLost {
 				t.Errorf("lost = %t, want %t", got, tt.isLost)
 			}
 		})
@@ -74,12 +86,6 @@ func TestForwardInput_ReportsLostInput(t *testing.T) {
 			t.Errorf("after more text, reported %v, want %v", reported, want)
 		}
 
-		// put can find the queue full just before the last events are sent.
-		queue.lost <- struct{}{}
-		synctest.Wait()
-		if want := []error{errInputLost, nil, errInputLost}; !slices.Equal(reported, want) {
-			t.Errorf("without more text, reported %v, want %v", reported, want)
-		}
 	})
 }
 
@@ -93,12 +99,31 @@ func TestInputQueue_KeepsTheLastMoveOfADrag(t *testing.T) {
 	}
 	queue.put(upInput)
 	queue.put(upInput) // of another touch, which has not moved
-	var got []*pb.Input
-	for len(queue.events) > 0 {
-		got = append(got, <-queue.events)
-	}
+	got, _ := takeAll(queue)
 	if n := len(got); n >= moves || got[n-3].GetTouchMove().GetX() != moves-1 || got[n-2] != upInput || got[n-1] != upInput {
 		t.Errorf("the queue has %d events that end with %v", n, got[max(0, n-3):])
+	}
+}
+
+// A scroll event tells how far to go, not where. So none may be lost while the simulator does not answer.
+func TestInputQueue_ScrollsAsFarAsAllEvents(t *testing.T) {
+	t.Parallel()
+	queue := newInputQueue()
+	const events = 10 * inputQueueSize
+	for range events {
+		queue.put(scrollInput(1))
+	}
+	queue.put(downInput)
+	queue.put(scrollInput(2)) // not before the touch
+	got, err := takeAll(queue)
+	if len(got) != 3 || err != nil {
+		t.Fatalf("%d events %v, %v, want 3", len(got), got, err)
+	}
+	if first := got[0].GetScroll(); first.GetX() != 0.5 || first.GetDeltaX() != events || first.GetDeltaY() != -events {
+		t.Errorf("scrolls by %v, want %d", first, events)
+	}
+	if got[1] != downInput || got[2].GetScroll().GetDeltaX() != 2 {
+		t.Errorf("then %v", got[1:])
 	}
 }
 
@@ -204,7 +229,7 @@ func (h *scriptedInputHandler) HandleInput(context.Context, *pb.Input) error {
 // The client shows an error until input works again.
 func TestForwardInput_ReportsWhetherInputArrives(t *testing.T) {
 	t.Parallel()
-	down, move, up, text := downInput, moveInput(0.5), upInput, textInput
+	down, move, up, text, scroll := downInput, moveInput(0.5), upInput, textInput, scrollInput(0.5)
 	refused, other := errors.New("refused"), errors.New("refused as well")
 	for name, tt := range map[string]struct {
 		inputs []*pb.Input
@@ -216,18 +241,20 @@ func TestForwardInput_ReportsWhetherInputArrives(t *testing.T) {
 		"every text":                     {[]*pb.Input{text, text}, []error{refused, refused}, []error{refused, refused}},
 		"a touch arrives again":          {[]*pb.Input{down, up, down, up, down, up}, []error{nil, refused, nil, nil, nil, nil}, []error{refused, nil}},
 		"text arrives":                   {[]*pb.Input{down, up, text}, []error{nil, refused, nil}, []error{refused, nil}},
+		"scrolling arrives":              {[]*pb.Input{down, scroll}, []error{refused, nil}, []error{refused, nil}},
+		"once while scrolling":           {[]*pb.Input{scroll, scroll, scroll, scroll}, []error{refused, other, nil, other}, []error{refused, nil, other}},
 		"without a finger on the screen": {[]*pb.Input{down, move, up}, []error{refused, nil, nil}, []error{refused}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				queue := newInputQueue()
-				for _, input := range tt.inputs {
-					queue.put(input)
-				}
 				var reported []error
 				go forwardInput(t.Context(), queue, &scriptedInputHandler{tt.errs}, func(err error) { reported = append(reported, err) })
-				synctest.Wait()
+				for _, input := range tt.inputs {
+					queue.put(input)
+					synctest.Wait()
+				}
 				if !slices.Equal(reported, tt.want) {
 					t.Errorf("reported %v, want %v", reported, tt.want)
 				}

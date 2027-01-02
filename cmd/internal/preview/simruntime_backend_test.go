@@ -253,6 +253,16 @@ func TestInputToRuntimeEventConvertsTouchAndText(t *testing.T) {
 			},
 		},
 		{
+			name:  "scroll",
+			input: &pb.Input{Event: &pb.Input_Scroll{Scroll: &pb.ScrollEvent{X: 0.1, Y: 0.2, DeltaX: 0.3, DeltaY: 0.4}}},
+			check: func(t *testing.T, event simruntime.InputEvent) {
+				t.Helper()
+				if want := (simruntime.Scroll{X: 0.1, Y: 0.2, DeltaX: 0.3, DeltaY: 0.4}); event.Scroll == nil || *event.Scroll != want {
+					t.Fatalf("event = %+v", event)
+				}
+			},
+		},
+		{
 			name:  "text",
 			input: &pb.Input{Event: &pb.Input_Text{Text: &pb.TextEvent{Value: "hello"}}},
 			check: func(t *testing.T, event simruntime.InputEvent) {

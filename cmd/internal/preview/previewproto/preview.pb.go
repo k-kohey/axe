@@ -436,6 +436,7 @@ type Input struct {
 	//	*Input_TouchMove
 	//	*Input_TouchUp
 	//	*Input_Text
+	//	*Input_Scroll
 	Event         isInput_Event `protobuf_oneof:"event"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -514,6 +515,15 @@ func (x *Input) GetText() *TextEvent {
 	return nil
 }
 
+func (x *Input) GetScroll() *ScrollEvent {
+	if x != nil {
+		if x, ok := x.Event.(*Input_Scroll); ok {
+			return x.Scroll
+		}
+	}
+	return nil
+}
+
 type isInput_Event interface {
 	isInput_Event()
 }
@@ -534,6 +544,10 @@ type Input_Text struct {
 	Text *TextEvent `protobuf:"bytes,4,opt,name=text,proto3,oneof"`
 }
 
+type Input_Scroll struct {
+	Scroll *ScrollEvent `protobuf:"bytes,5,opt,name=scroll,proto3,oneof"`
+}
+
 func (*Input_TouchDown) isInput_Event() {}
 
 func (*Input_TouchMove) isInput_Event() {}
@@ -541,6 +555,8 @@ func (*Input_TouchMove) isInput_Event() {}
 func (*Input_TouchUp) isInput_Event() {}
 
 func (*Input_Text) isInput_Event() {}
+
+func (*Input_Scroll) isInput_Event() {}
 
 type TouchEvent struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -594,6 +610,75 @@ func (x *TouchEvent) GetY() float64 {
 	return 0
 }
 
+// ScrollEvent is what a wheel or a trackpad does. A finger moves for it, which never presses what is below.
+type ScrollEvent struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	X             float64                `protobuf:"fixed64,1,opt,name=x,proto3" json:"x,omitempty"` // where the mouse is, as in TouchEvent
+	Y             float64                `protobuf:"fixed64,2,opt,name=y,proto3" json:"y,omitempty"`
+	DeltaX        float64                `protobuf:"fixed64,3,opt,name=delta_x,json=deltaX,proto3" json:"delta_x,omitempty"` // in widths of the screen, positive to show what is on the right
+	DeltaY        float64                `protobuf:"fixed64,4,opt,name=delta_y,json=deltaY,proto3" json:"delta_y,omitempty"` // in heights of the screen, positive to show what is below
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ScrollEvent) Reset() {
+	*x = ScrollEvent{}
+	mi := &file_preview_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ScrollEvent) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ScrollEvent) ProtoMessage() {}
+
+func (x *ScrollEvent) ProtoReflect() protoreflect.Message {
+	mi := &file_preview_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ScrollEvent.ProtoReflect.Descriptor instead.
+func (*ScrollEvent) Descriptor() ([]byte, []int) {
+	return file_preview_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *ScrollEvent) GetX() float64 {
+	if x != nil {
+		return x.X
+	}
+	return 0
+}
+
+func (x *ScrollEvent) GetY() float64 {
+	if x != nil {
+		return x.Y
+	}
+	return 0
+}
+
+func (x *ScrollEvent) GetDeltaX() float64 {
+	if x != nil {
+		return x.DeltaX
+	}
+	return 0
+}
+
+func (x *ScrollEvent) GetDeltaY() float64 {
+	if x != nil {
+		return x.DeltaY
+	}
+	return 0
+}
+
 type TextEvent struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Any text, which goes into the text field that has the focus. Without one, the app gets it as keys,
@@ -606,7 +691,7 @@ type TextEvent struct {
 
 func (x *TextEvent) Reset() {
 	*x = TextEvent{}
-	mi := &file_preview_proto_msgTypes[8]
+	mi := &file_preview_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -618,7 +703,7 @@ func (x *TextEvent) String() string {
 func (*TextEvent) ProtoMessage() {}
 
 func (x *TextEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_preview_proto_msgTypes[8]
+	mi := &file_preview_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -631,7 +716,7 @@ func (x *TextEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TextEvent.ProtoReflect.Descriptor instead.
 func (*TextEvent) Descriptor() ([]byte, []int) {
-	return file_preview_proto_rawDescGZIP(), []int{8}
+	return file_preview_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *TextEvent) GetValue() string {
@@ -684,19 +769,25 @@ const file_preview_proto_rawDesc = "" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
 	"\x04jpeg\x18\x02 \x01(\tR\x04jpeg\":\n" +
 	"\fInputRequest\x12*\n" +
-	"\x06inputs\x18\x01 \x03(\v2\x12.axe.preview.InputR\x06inputs\"\xe8\x01\n" +
+	"\x06inputs\x18\x01 \x03(\v2\x12.axe.preview.InputR\x06inputs\"\x9c\x02\n" +
 	"\x05Input\x128\n" +
 	"\n" +
 	"touch_down\x18\x01 \x01(\v2\x17.axe.preview.TouchEventH\x00R\ttouchDown\x128\n" +
 	"\n" +
 	"touch_move\x18\x02 \x01(\v2\x17.axe.preview.TouchEventH\x00R\ttouchMove\x124\n" +
 	"\btouch_up\x18\x03 \x01(\v2\x17.axe.preview.TouchEventH\x00R\atouchUp\x12,\n" +
-	"\x04text\x18\x04 \x01(\v2\x16.axe.preview.TextEventH\x00R\x04textB\a\n" +
+	"\x04text\x18\x04 \x01(\v2\x16.axe.preview.TextEventH\x00R\x04text\x122\n" +
+	"\x06scroll\x18\x05 \x01(\v2\x18.axe.preview.ScrollEventH\x00R\x06scrollB\a\n" +
 	"\x05event\"(\n" +
 	"\n" +
 	"TouchEvent\x12\f\n" +
 	"\x01x\x18\x01 \x01(\x01R\x01x\x12\f\n" +
-	"\x01y\x18\x02 \x01(\x01R\x01y\"!\n" +
+	"\x01y\x18\x02 \x01(\x01R\x01y\"[\n" +
+	"\vScrollEvent\x12\f\n" +
+	"\x01x\x18\x01 \x01(\x01R\x01x\x12\f\n" +
+	"\x01y\x18\x02 \x01(\x01R\x01y\x12\x17\n" +
+	"\adelta_x\x18\x03 \x01(\x01R\x06deltaX\x12\x17\n" +
+	"\adelta_y\x18\x04 \x01(\x01R\x06deltaY\"!\n" +
 	"\tTextEvent\x12\x14\n" +
 	"\x05value\x18\x01 \x01(\tR\x05valueB6Z4github.com/k-kohey/axe/internal/preview/previewprotob\x06proto3"
 
@@ -712,7 +803,7 @@ func file_preview_proto_rawDescGZIP() []byte {
 	return file_preview_proto_rawDescData
 }
 
-var file_preview_proto_msgTypes = make([]protoimpl.MessageInfo, 9)
+var file_preview_proto_msgTypes = make([]protoimpl.MessageInfo, 10)
 var file_preview_proto_goTypes = []any{
 	(*Hello)(nil),          // 0: axe.preview.Hello
 	(*PreviewRequest)(nil), // 1: axe.preview.PreviewRequest
@@ -722,7 +813,8 @@ var file_preview_proto_goTypes = []any{
 	(*InputRequest)(nil),   // 5: axe.preview.InputRequest
 	(*Input)(nil),          // 6: axe.preview.Input
 	(*TouchEvent)(nil),     // 7: axe.preview.TouchEvent
-	(*TextEvent)(nil),      // 8: axe.preview.TextEvent
+	(*ScrollEvent)(nil),    // 8: axe.preview.ScrollEvent
+	(*TextEvent)(nil),      // 9: axe.preview.TextEvent
 }
 var file_preview_proto_depIdxs = []int32{
 	2, // 0: axe.preview.Previews.previews:type_name -> axe.preview.Preview
@@ -730,12 +822,13 @@ var file_preview_proto_depIdxs = []int32{
 	7, // 2: axe.preview.Input.touch_down:type_name -> axe.preview.TouchEvent
 	7, // 3: axe.preview.Input.touch_move:type_name -> axe.preview.TouchEvent
 	7, // 4: axe.preview.Input.touch_up:type_name -> axe.preview.TouchEvent
-	8, // 5: axe.preview.Input.text:type_name -> axe.preview.TextEvent
-	6, // [6:6] is the sub-list for method output_type
-	6, // [6:6] is the sub-list for method input_type
-	6, // [6:6] is the sub-list for extension type_name
-	6, // [6:6] is the sub-list for extension extendee
-	0, // [0:6] is the sub-list for field type_name
+	9, // 5: axe.preview.Input.text:type_name -> axe.preview.TextEvent
+	8, // 6: axe.preview.Input.scroll:type_name -> axe.preview.ScrollEvent
+	7, // [7:7] is the sub-list for method output_type
+	7, // [7:7] is the sub-list for method input_type
+	7, // [7:7] is the sub-list for extension type_name
+	7, // [7:7] is the sub-list for extension extendee
+	0, // [0:7] is the sub-list for field type_name
 }
 
 func init() { file_preview_proto_init() }
@@ -749,6 +842,7 @@ func file_preview_proto_init() {
 		(*Input_TouchMove)(nil),
 		(*Input_TouchUp)(nil),
 		(*Input_Text)(nil),
+		(*Input_Scroll)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
@@ -756,7 +850,7 @@ func file_preview_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_preview_proto_rawDesc), len(file_preview_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   9,
+			NumMessages:   10,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

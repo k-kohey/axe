@@ -46,6 +46,8 @@ func (s *Session) sendInput(ctx context.Context, input InputEvent) error {
 		return cmp.Or(err, device.Touch(eventCtx, simdevice.TouchUp, input.Tap.X, input.Tap.Y))
 	case input.Swipe != nil:
 		return swipe(eventCtx, device, input.Swipe)
+	case input.Scroll != nil:
+		return device.Scroll(eventCtx, *input.Scroll)
 	case input.TouchDown != nil:
 		return device.Touch(eventCtx, simdevice.TouchDown, input.TouchDown.X, input.TouchDown.Y)
 	case input.TouchMove != nil:

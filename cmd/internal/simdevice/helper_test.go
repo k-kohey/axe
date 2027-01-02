@@ -2,6 +2,7 @@ package simdevice
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"image"
 	"image/color"
@@ -83,11 +84,16 @@ func TestHelper(t *testing.T) {
 	for name, tt := range map[string]struct {
 		special string
 		steps   []func(*Device) error
-		failed  int // the step that returns an error, counted from 1
+		failed  int    // the step that returns an error, counted from 1
+		failure string // what it says, if not "no Hoge"
 		want    []string
 	}{
 		"drag": {steps: []func(*Device) error{touch(TouchDown, 0.1), touch(TouchMove, 0.2), touch(TouchMove, 0.3), touch(TouchUp, 0.4)},
 			want: []string{"down 0.1,0.5", "down 0.2,0.5", "down 0.3,0.5", "up 0.4,0.5"}},
+		"cancelled": {steps: []func(*Device) error{touch(TouchDown, 0.1), touch(TouchMove, 0.2), touch(TouchCancel, 0.3), touch(TouchDown, 0.4), touch(TouchUp, 0.4)},
+			want: []string{"down 0.1,0.5", "down 0.2,0.5", "up 0.3,0.5 cancelled", "down 0.4,0.5", "up 0.4,0.5"}},
+		"cannot be cancelled": {special: "has other messages", steps: []func(*Device) error{touch(TouchDown, 0.1), touch(TouchCancel, 0.1)},
+			failed: 2, failure: "cannot cancel", want: []string{"down 0.1,0.5", "up 0.1,0.5", "up 0.1,0.5"}},
 		"without a finger on the screen": {steps: []func(*Device) error{
 			touch(TouchMove, 0.1), touch(TouchUp, 0.1), touch(TouchDown, 0.2), touch(TouchUp, 0.2), touch(TouchMove, 0.3), touch(TouchUp, 0.3)},
 			want: []string{"down 0.2,0.5", "up 0.2,0.5"}},
@@ -116,7 +122,7 @@ func TestHelper(t *testing.T) {
 			d, inputs := connect(t, tt.special)
 			for i, step := range tt.steps {
 				if err := step(d); i+1 == tt.failed {
-					expectError(t, "refused input", err, "no Hoge")
+					expectError(t, "refused input", err, cmp.Or(tt.failure, "no Hoge"))
 				} else if err != nil {
 					t.Errorf("step %d: %v", i+1, err)
 				}

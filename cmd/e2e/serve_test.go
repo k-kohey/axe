@@ -18,7 +18,7 @@ import (
 )
 
 // inputSource turns yellow when a tap on its upper half has given the field the focus, and green when the
-// user then types 日本. A drag over the upper half adds blue.
+// user then types 日本. After a drag, the upper half scrolls. It is white, black further down, and white again.
 const inputSource = `import SwiftUI
 
 struct HogeView: View {
@@ -28,9 +28,13 @@ struct HogeView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Color(red: text == "日本" ? 0 : 1, green: isFocused ? 1 : 0, blue: isDragged ? 1 : 0)
-                .onTapGesture { isFocused = true }
-                .gesture(DragGesture(minimumDistance: 50).onEnded { isDragged = $0.translation.height > 100 })
+            if isDragged {
+                pages
+            } else {
+                Color(red: text == "日本" ? 0 : 1, green: isFocused ? 1 : 0, blue: 0)
+                    .onTapGesture { isFocused = true }
+                    .gesture(DragGesture(minimumDistance: 50).onEnded { isDragged = $0.translation.height > 100 })
+            }
             TextField("", text: $text)
                 .focused($isFocused)
                 .frame(maxHeight: .infinity)
@@ -38,6 +42,18 @@ struct HogeView: View {
         }
         .ignoresSafeArea()
         .ignoresSafeArea(.keyboard)
+    }
+
+    private var pages: some View {
+        GeometryReader { half in
+            ScrollView {
+                VStack(spacing: 0) {
+                    ForEach(0..<3) { page in
+                        Button { isDragged = false } label: { (page == 1 ? Color.black : .white).frame(height: half.size.height) }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -48,7 +64,7 @@ struct HogeView: View {
 
 // TestServeShowsThePreview does over HTTP what an AI agent and the page do, with one file on two devices.
 func TestServeShowsThePreview(t *testing.T) {
-	env := newEnvironment(t, cloneTimeout+2*launchTimeout+8*stepTimeout+5*screenTimeout+stopTimeout)
+	env := newEnvironment(t, cloneTimeout+2*launchTimeout+8*stepTimeout+6*screenTimeout+stopTimeout)
 	env.clone(t)
 	s := startServe(t, env)
 
@@ -84,7 +100,8 @@ func TestServeShowsThePreview(t *testing.T) {
 
 	env.writeSource(t, hogeView, inputSource)
 	expectOnBoth("input", screen{red, green})
-	s.send(t, first, tap...)
+	// The end of scrolling is no drag, or the tap would not give the field the focus.
+	s.send(t, first, append([]string{`{"scroll":{"x":0.5,"y":0.1,"deltaY":-0.3}}`}, tap...)...)
 	s.waitForFrame(t, first, "tap", yellow)
 	s.send(t, first, `{"text":{"value":"日本"}}`)
 	s.waitForFrame(t, first, "text", green)
@@ -92,6 +109,8 @@ func TestServeShowsThePreview(t *testing.T) {
 	s.waitForFrame(t, first, "delete", yellow)
 	s.send(t, first, `{"touchDown":{"x":0.5,"y":0.1}}`, `{"touchMove":{"x":0.5,"y":0.2}}`, `{"touchMove":{"x":0.5,"y":0.3}}`, `{"touchUp":{"x":0.5,"y":0.4}}`)
 	s.waitForFrame(t, first, "drag", color{1, 1, 1})
+	s.send(t, first, `{"scroll":{"x":0.5,"y":0.25,"deltaY":0.5}}`)
+	s.waitForFrame(t, first, "scroll", color{0, 0, 0})
 
 	s.expectScreen(t, second, "inputs to first", screen{red, green})
 	s.send(t, second, tap...)

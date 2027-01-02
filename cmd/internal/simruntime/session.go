@@ -21,7 +21,7 @@ type Session struct {
 	reusedDevice bool   // the simulator was running already
 	reusedApp    string // path of the app that was not installed because it was there
 
-	device device // nil while the session is not connected to its simulator
+	device *scrollableDevice // nil while the session is not connected to its simulator
 
 	subscribers  map[chan Event]struct{}
 	eventsClosed bool
@@ -96,7 +96,7 @@ func (s *Session) setReusedAppPath(path string) {
 	s.reusedApp = path
 }
 
-func (s *Session) connect(device device) {
+func (s *Session) connect(device *scrollableDevice) {
 	width, height := device.Size()
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -118,7 +118,7 @@ func (s *Session) disconnect() error {
 }
 
 // connectedDevice returns nil while the session is not connected to its simulator.
-func (s *Session) connectedDevice() device {
+func (s *Session) connectedDevice() *scrollableDevice {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.device
