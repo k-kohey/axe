@@ -1,6 +1,6 @@
 ---
 name: preview
-description: Capture a SwiftUI preview screenshot using axe CLI. Use when the user wants to see the current appearance of a SwiftUI View, check layout, or verify changes visually.
+description: Capture a SwiftUI preview screenshot using axe CLI. Use when the user wants to see the current appearance of a SwiftUI View, check layout, get a UI review, match a View to a design image, or verify changes visually.
 argument-hint: <file.swift> [--preview <title|index>] [--expr <swift expression>] [--reuse-build] [--wait <duration>]
 allowed-tools: Bash(axe *), Bash(cat *), Read
 ---
@@ -22,7 +22,7 @@ axe preview <path/to/File.swift> > <output.png>
 ```
 
    - If the file contains multiple `#Preview` blocks, select one with `--preview <title|index>`.
-   - If the file has no `#Preview`, or you need other arguments than its `#Preview` uses, pass a Swift expression with `--expr` instead of editing the file:
+   - If the file has no `#Preview`, or you need other arguments than its `#Preview` uses, pass a Swift expression with `--expr` instead of adding a `#Preview` just for the capture. Use realistic sample values, or the texts and values of the design image if there is one:
 
 ```bash
 axe preview <path/to/File.swift> --expr 'HogeView(title: "a", isOn: .constant(true))' > <output.png>
@@ -49,8 +49,25 @@ axe preview report <path/to/File.swift> --fresh=false --output <directory>/
 - `--reuse-build` — Skip xcodebuild and reuse artifacts from a previous build. Useful when capturing multiple previews in succession. Do not use it after the source has changed: apart from the `#Preview` block itself, it shows the code of the previous build.
 - `--preview <title|index>` — Select a specific preview by title or index (oneshot only).
 - `--expr <swift expression>` — Show a SwiftUI `View`, `UIView` or `UIViewController` without a `#Preview` (oneshot only, not together with `--preview`). The expression can use the imports and the private types of the source file. Use `.constant(...)` for a binding, or `@Previewable @State` if the view has to change the value. The app may target an iOS version older than 17. Provide every environment object that the view reads, or the preview crashes as the app would.
-- `--network-rules <file.json>` — Stub, fail or proxy the app's `URLSession` requests. Use it when the View shows a spinner or an error because it loads data from a server. See "Network Rules" in the axe README for the format.
+- `--network-rules <file.json>` — Stub, fail or proxy the app's `URLSession` requests. See "Network Rules" below.
 - `--stored-values <file.json>` — Store UserDefaults and keychain items before the app's code runs. Use it when the View needs a login session or other stored state. See "Stored Values" below.
+
+## Network Rules
+
+The state of a server can also be changed from outside, without touching the app's code. That can help if the View shows a spinner or an error because it loads data, or to see an empty list, a slow answer or a failure. The rules are in a JSON file:
+
+```json
+{
+  "rules": [
+    { "url": "https://api.example.com/users/*", "stub": { "json": { "id": 1, "name": "Hoge" } } },
+    { "url": "https://api.example.com/items", "stub": { "status": 500, "delayMs": 300 } },
+    { "url": "https://api.example.com/flaky", "fail": "timedOut" },
+    { "url": "https://api.example.com/*", "proxy": { "url": "http://127.0.0.1:8080" } }
+  ]
+}
+```
+
+The first rule that matches wins, and other requests go to the network as usual. `stub` also takes `headers`, and `body` or `bodyFile` instead of `json`. `fail` can be `notConnectedToInternet`, `timedOut` or `cannotConnectToHost`. Only `URLSession` is covered, not background sessions, `WKWebView`, `Network.framework` or WebSockets.
 
 ## Stored Values
 
