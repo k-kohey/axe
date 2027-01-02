@@ -710,8 +710,11 @@ type ParseResult struct {
 	// Parser-derived access levels for type declarations (typeName → "private", "internal", etc.).
 	// Supplements Index Store data which does not reliably report access levels.
 	TypeAccessLevels map[string]string `protobuf:"bytes,8,rep,name=type_access_levels,json=typeAccessLevels,proto3" json:"type_access_levels,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// The first line that the parser does not understand, or 0. If there is one, members and previews
+	// may be missing or cut off.
+	UnreadLine    int32 `protobuf:"varint,9,opt,name=unread_line,json=unreadLine,proto3" json:"unread_line,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ParseResult) Reset() {
@@ -777,6 +780,13 @@ func (x *ParseResult) GetTypeAccessLevels() map[string]string {
 		return x.TypeAccessLevels
 	}
 	return nil
+}
+
+func (x *ParseResult) GetUnreadLine() int32 {
+	if x != nil {
+		return x.UnreadLine
+	}
+	return 0
 }
 
 type TypeFileMap struct {
@@ -1214,13 +1224,15 @@ const file_analysis_proto_rawDesc = "" +
 	"\runreplaceable\x18\r \x01(\bR\runreplaceable\x120\n" +
 	"\x06bodies\x18\x0e \x03(\v2\x18.axe.analysis.MemberBodyR\x06bodies\x12\x1b\n" +
 	"\tis_static\x18\x0f \x01(\bR\bisStaticJ\x04\b\b\x10\tJ\x04\b\t\x10\n" +
-	"\"\xfd\x02\n" +
+	"\"\x9e\x03\n" +
 	"\vParseResult\x12\x18\n" +
 	"\aimports\x18\x02 \x03(\tR\aimports\x126\n" +
 	"\bpreviews\x18\x03 \x03(\v2\x1a.axe.analysis.PreviewBlockR\bpreviews\x12#\n" +
 	"\rskeleton_hash\x18\x04 \x01(\tR\fskeletonHash\x12A\n" +
 	"\x0emember_sources\x18\a \x03(\v2\x1a.axe.analysis.MemberSourceR\rmemberSources\x12]\n" +
-	"\x12type_access_levels\x18\b \x03(\v2/.axe.analysis.ParseResult.TypeAccessLevelsEntryR\x10typeAccessLevels\x1aC\n" +
+	"\x12type_access_levels\x18\b \x03(\v2/.axe.analysis.ParseResult.TypeAccessLevelsEntryR\x10typeAccessLevels\x12\x1f\n" +
+	"\vunread_line\x18\t \x01(\x05R\n" +
+	"unreadLine\x1aC\n" +
 	"\x15TypeAccessLevelsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01J\x04\b\x01\x10\x02J\x04\b\x05\x10\x06J\x04\b\x06\x10\a\"\x83\x01\n" +

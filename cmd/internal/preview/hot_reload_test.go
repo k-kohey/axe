@@ -25,7 +25,7 @@ func TestReload_TellsThatItCompiles(t *testing.T) {
 
 // newTestWatchState returns the state for an app without any source files.
 func newTestWatchState(indexCache *sharedIndexCache) *watchState {
-	thunk := &launchThunk{target: &previewTarget{}, code: readBaseline(nil)}
+	thunk := &launchThunk{target: &previewTarget{code: readBaseline(nil)}, code: readBaseline(nil)}
 	return newWatchState(thunk, nil, "0", indexCache, &buildLog{}, 0, 0)
 }
 

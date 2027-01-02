@@ -22,7 +22,13 @@ concurrency:
 
 jobs:
   test:
-    runs-on: macos-latest
+    # The supported Xcode versions, each on the image that has it as its default. Not macos-latest,
+    # which changes to another one at some point.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, xcode-27]
+    runs-on: ${{ matrix.os }}
     # After a change of the Swift sources, building them takes much of this on a slow runner.
     timeout-minutes: 40
     steps:
@@ -35,8 +41,8 @@ jobs:
           path: |
             ~/go/pkg/mod
             ~/Library/Caches/go-build
-          key: go-test-${{ hashFiles('cmd/go.sum') }}
-          restore-keys: go-test-
+          key: go-test-${{ matrix.os }}-${{ hashFiles('cmd/go.sum') }}
+          restore-keys: go-test-${{ matrix.os }}-
 
       # The tests use axe's own cache of its Swift tools. A tool is only good for the same sources,
       # Swift and macOS, and axe decides in swift_parser_build.go how to build it and where to look

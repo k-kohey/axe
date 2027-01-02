@@ -28,19 +28,25 @@ func parsedMemberKey(m *pb.MemberSource) memberKey {
 
 // indexedMemberKey returns false for members that the parser does not report.
 func indexedMemberKey(typeName string, m *pb.IndexMemberInfo) (memberKey, bool) {
-	name, labels, _ := strings.Cut(m.GetName(), "(")
-	key := memberKey{typeName: typeName, name: name}
+	key := memberKey{typeName: typeName, name: m.GetName()}
+	// An escaped name can contain parentheses, too: func `show (all)`(_ name: String).
+	withoutLabels := key.name
+	if i := strings.LastIndex(key.name, "("); i >= 0 {
+		withoutLabels = key.name[:i]
+	}
 	switch m.GetKind() {
 	case pb.MemberKind_MEMBER_KIND_INSTANCE_METHOD, pb.MemberKind_MEMBER_KIND_FUNCTION:
+		key.name = withoutLabels
 		key.kind = pb.MemberSourceKind_MEMBER_SOURCE_KIND_METHOD
 		return key, true
 	case pb.MemberKind_MEMBER_KIND_STATIC_METHOD:
+		key.name = withoutLabels
 		key.kind, key.static = pb.MemberSourceKind_MEMBER_SOURCE_KIND_METHOD, true
 		return key, true
 	case pb.MemberKind_MEMBER_KIND_INSTANCE_PROPERTY, pb.MemberKind_MEMBER_KIND_VARIABLE:
 		key.kind = pb.MemberSourceKind_MEMBER_SOURCE_KIND_PROPERTY
-		if labels != "" {
-			key.kind = pb.MemberSourceKind_MEMBER_SOURCE_KIND_SUBSCRIPT // named "subscript(_:)"
+		if withoutLabels == "subscript" && key.name != withoutLabels { // named "subscript(_:)"
+			key.name, key.kind = withoutLabels, pb.MemberSourceKind_MEMBER_SOURCE_KIND_SUBSCRIPT
 		}
 		return key, m.GetIsComputed()
 	case pb.MemberKind_MEMBER_KIND_STATIC_PROPERTY:

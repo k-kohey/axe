@@ -220,6 +220,29 @@ func TestFindPreview_NothingToPreview(t *testing.T) {
 	}
 }
 
+// unreadable lacks the end of a string, which hides everything behind it and is noticed in line 4. Syntax
+// that is newer than the parser can do the same, but the next version of the parser would understand that.
+const unreadable = "import SwiftUI\nlet text = \"\"\"\nstruct HogeView: View { var body: some View { EmptyView() } }\n#Preview { HogeView() }"
+
+// Without the line, the error is that the file lacks what the user can see in it.
+func TestUnreadCode_ExplainsWhatIsMissing(t *testing.T) {
+	t.Parallel()
+	path := writeTemp(t, t.TempDir(), "HogeView.swift", unreadable)
+	_, previewErr := FindPreview(path, "")
+	_, sourceErr := SourceFile(path, nil, "")
+	for want, err := range map[string]error{"no #Preview": previewErr, "no type conforming to View": sourceErr} {
+		if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "does not understand line 4") {
+			t.Errorf("err = %v, want one that contains %q and names line 4", err, want)
+		}
+	}
+
+	// Nothing is hidden here.
+	path = writeTemp(t, t.TempDir(), "HogeView.swift", "import SwiftUI\n")
+	if _, err := FindPreview(path, ""); err == nil || strings.Contains(err.Error(), "does not understand") {
+		t.Errorf("err = %v, want one without a line", err)
+	}
+}
+
 // Hot reload replaces bodies. Every other edit needs a build, and an edit that is taken for one
 // of a body would never show up.
 func TestSnapshot(t *testing.T) {

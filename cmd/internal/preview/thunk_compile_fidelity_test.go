@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -23,7 +25,7 @@ func buildEditableFixture(t *testing.T, source string, moduleFlags ...string) (t
 	path := writeFixtureFile(t, dir, "FixtureView.swift", stripPreviewBlocks(source))
 	index := filepath.Join(dir, "index")
 
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), compileTestTimeout)
 	defer cancel()
 	args := append([]string{
 		"swiftc", "-emit-module", "-emit-module-path", filepath.Join(dir, compileTestModuleName+".swiftmodule"),
@@ -175,7 +177,7 @@ func TestThunkRepeatsDeclarations(t *testing.T) {
 					t.Errorf("%s is not replaced", name)
 				}
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), compileTestTimeout)
 			defer cancel()
 			if _, err := job.compile(ctx, target.files); err != nil {
 				t.Error(err)
@@ -537,49 +539,174 @@ var counter: Int {
 }
 `
 
+// recentSyntaxFixture has syntax that Swift got in the versions 6.1 to 6.3, where axe copies it into a
+// thunk or has to read past it. RecentSyntaxTests.swift tells which version brought what.
+const recentSyntaxFixture = `import SwiftUI
+
+@available(iOS 26, *)
+struct Grid<let count: Int> {
+    var size: Int { print("MARK"); return count }
+    func first(_ values: [3 of Int]) -> [2 of Int] { print("MARK"); return [values[0], values[1]] }
+}
+@available(iOS 26, *)
+extension Grid where count == 3 {
+    var isSmall: Bool { print("MARK"); return true }
+}
+
+struct HogeView: SwiftUI::View {
+    @SwiftUI::State private var stored = 1
+    var body: some SwiftUI::View { label.SwiftUI::bold() ; Text("MARK") }
+    var label: SwiftUI::Text { SwiftUI::Text("MARK") }
+    func count(_ value: Swift::Int) -> Swift::Int { print("MARK"); return value }
+    @SwiftUI::ViewBuilder static func row(_ isLong: Bool) -> some SwiftUI::View { if isLong { Text("MARK") } }
+
+    var ` + "`title of the screen`" + `: String { "MARK" }
+    func ` + "`show it`" + `(for name: String, _ other: Int,) -> String { "MARK" }
+    var ` + "`title (long)`" + `: String { "MARK" }
+    func ` + "`show (all)`" + `(_ name: String) -> String { "MARK" }
+
+    @concurrent func load() async -> Int { print("MARK"); return 1 }
+    nonisolated(nonsending) func near() async -> Int { print("MARK"); return 1 }
+    func run(_ action: nonisolated(nonsending) () async -> Int) async -> Int { print("MARK"); return await action() }
+    func far(_ action: @concurrent () async -> Int) async -> Int { print("MARK"); return await action() }
+    func detach(_ action: sending @escaping @isolated(any) () async -> Int) { print("MARK") }
+    var pointee: Int { withUnsafePointer(to: 1) { print("MARK"); return unsafe $0.pointee } }
+}
+extension SwiftUI::Text {
+    var hoge: Int { print("MARK"); return 1 }
+}
+struct ` + "`Hoge Row`" + ` {
+    var size: Int { print("MARK"); return 1 }
+}
+
+protocol Loading { func start() }
+@MainActor final class Model {
+    weak let owner: AnyObject? = nil
+    isolated deinit { stop() }
+    func stop() { print("MARK") }
+}
+extension Model: @MainActor Loading {
+    func start() { print("MARK") }
+}
+`
+
+// swift64SyntaxFixture is like recentSyntaxFixture, with what came in Swift 6.4.
+const swift64SyntaxFixture = `import SwiftUI
+
+extension Array {
+    init(make: () -> Element) { self = [make()] }
+}
+@available(anyAppleOS 26.0, *)
+struct Row {
+    let stored = [String] { "a" }
+    var size: Int { if #available(anyAppleOS 27.0, *) { print("MARK") }; return 1 }
+}
+class Model: ~Sendable {
+    var items: [String] { [String] { "MARK" } }
+    func load() async { defer { await done() }; print("MARK") }
+    func done() async { print("MARK") }
+    @diagnose(DeprecatedDeclaration, as: ignored) func old() -> Int { print("MARK"); return 1 }
+}
+struct HogeView: View {
+    var body: some View { Text("MARK") }
+}
+`
+
 // swiftc can drop a replacement without a word, so it is not enough that the thunk compiles.
 func TestThunkReplacesEveryKindOfMember(t *testing.T) {
 	t.Parallel()
-	for _, version := range []string{"5", "6"} {
-		t.Run("swift "+version, func(t *testing.T) {
-			t.Parallel()
-			object := filepath.Join(t.TempDir(), "module.o")
-			job, path := buildEditableFixture(t, memberKindsFixture+fixturePreview, "-swift-version", version, "-c", "-o", object)
-			job.bs.SwiftVersion = version
-			writeFixtureFile(t, filepath.Dir(path), filepath.Base(path), strings.ReplaceAll(memberKindsFixture, "MARK", "edited")+fixturePreview)
-			analysis.ResetCache()
-			target, err := job.resolveTarget(t.Context(), 0)
-			if err != nil {
-				t.Fatal(err)
-			}
-
-			edited := 0
-			for _, typ := range target.files[0].Types {
-				for _, m := range typ.Members {
-					for _, b := range m.Bodies {
-						edited += strings.Count(b.Source, "edited")
-					}
+	for _, fixture := range []struct {
+		name, source string
+		since        string // the first Swift version that compiles source, if axe supports older ones
+	}{
+		{name: "kinds", source: memberKindsFixture},
+		{name: "recent syntax", source: recentSyntaxFixture, since: "6.3"},
+		{name: "syntax of swift 6.4", source: swift64SyntaxFixture, since: "6.4"},
+	} {
+		for _, version := range []string{"5", "6"} {
+			t.Run(fixture.name+" in swift "+version, func(t *testing.T) {
+				t.Parallel()
+				if fixture.since != "" {
+					requireSwift(t, fixture.since)
 				}
-			}
-			bodies := strings.Count(memberKindsFixture, "MARK")
-			if edited != bodies {
-				t.Errorf("%d bodies are in the thunk, want all %d", edited, bodies)
-			}
+				checkEveryBodyIsReplaced(t, fixture.source, version)
+			})
+		}
+	}
+}
 
-			dylib, err := job.compile(t.Context(), target.files)
-			if err != nil {
-				t.Fatal(err)
+// checkEveryBodyIsReplaced edits every MARK in source, which each body of a member has to contain
+// once, and checks that a thunk brings all of them into an app with the old code.
+func checkEveryBodyIsReplaced(t *testing.T, source, swiftVersion string) {
+	t.Helper()
+	object := filepath.Join(t.TempDir(), "module.o")
+	job, path := buildEditableFixture(t, source+fixturePreview, "-swift-version", swiftVersion, "-c", "-o", object)
+	job.bs.SwiftVersion = swiftVersion
+	writeFixtureFile(t, filepath.Dir(path), filepath.Base(path), strings.ReplaceAll(source, "MARK", "edited")+fixturePreview)
+	analysis.ResetCache()
+	target, err := job.resolveTarget(t.Context(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	edited := 0
+	for _, typ := range target.files[0].Types {
+		for _, m := range typ.Members {
+			for _, b := range m.Bodies {
+				edited += strings.Count(b.Source, "edited")
 			}
-			module, got := replacementKeys(t, object), replacementKeys(t, "-u", dylib)
-			for _, key := range got {
-				if !slices.Contains(module, key) {
-					t.Errorf("the module does not define %s", key)
-				}
-			}
-			if len(got) != bodies {
-				t.Errorf("%d bodies are replaced, want %d:\n%s", len(got), bodies, strings.Join(got, "\n"))
-			}
-		})
+		}
+	}
+	bodies := strings.Count(source, "MARK")
+	if edited != bodies {
+		t.Errorf("%d bodies are in the thunk, want all %d", edited, bodies)
+	}
+
+	dylib, err := job.compile(t.Context(), target.files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	module, got := replacementKeys(t, object), replacementKeys(t, "-u", dylib)
+	for _, key := range got {
+		if !slices.Contains(module, key) {
+			t.Errorf("the module does not define %s", key)
+		}
+	}
+	if len(got) != bodies {
+		t.Errorf("%d bodies are replaced, want %d:\n%s", len(got), bodies, strings.Join(got, "\n"))
+	}
+}
+
+var compilerVersion = sync.OnceValues(func() (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "xcrun", "swiftc", "--version").Output()
+	if err != nil {
+		return "", err
+	}
+	match := regexp.MustCompile(`Swift version (\d+\.\d+)`).FindSubmatch(out)
+	if match == nil {
+		return "", fmt.Errorf("no version in %q", out)
+	}
+	return string(match[1]), nil
+})
+
+// requireSwift skips the test if the compiler is older than version, which has the form "6.4".
+func requireSwift(t *testing.T, version string) {
+	t.Helper()
+	got, err := compilerVersion()
+	if err != nil {
+		t.Fatal(err)
+	}
+	parse := func(version string) []int {
+		var major, minor int
+		if _, err := fmt.Sscanf(version, "%d.%d", &major, &minor); err != nil {
+			t.Fatalf("version %q: %v", version, err)
+		}
+		return []int{major, minor}
+	}
+	if slices.Compare(parse(got), parse(version)) < 0 {
+		t.Skipf("needs Swift %s, this is %s", version, got)
 	}
 }
 

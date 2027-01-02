@@ -265,8 +265,9 @@ func validateReportFiles(files []string) ([]fileBlocks, error) {
 			return nil, fmt.Errorf("parsing %s: %w", filepath.Base(abs), err)
 		}
 		if len(blocks) == 0 {
-			return nil, fmt.Errorf("no #Preview blocks found in %s", filepath.Base(abs))
+			return nil, analysis.ExplainMissing(abs, fmt.Errorf("no #Preview blocks found in %s", filepath.Base(abs)))
 		}
+		analysis.WarnAboutUnread(abs)
 
 		result = append(result, fileBlocks{
 			file:     abs,

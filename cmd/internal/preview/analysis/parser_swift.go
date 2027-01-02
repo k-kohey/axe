@@ -135,7 +135,7 @@ func SourceFile(path string, cache *IndexStoreCache, flagsModule string) (FileTh
 		return FileThunkData{}, err
 	}
 	if len(previews) == 0 {
-		return FileThunkData{}, fmt.Errorf("no type conforming to View with body property found in %s", path)
+		return FileThunkData{}, ExplainMissing(path, fmt.Errorf("no type conforming to View with body property found in %s", path))
 	}
 	return file, nil
 }
@@ -178,9 +178,38 @@ func FindPreview(path, selector string) (PreviewBlock, error) {
 	}
 	block, err := SelectPreview(blocks, selector)
 	if err != nil {
-		return PreviewBlock{}, fmt.Errorf("%s: %w", filepath.Base(path), err)
+		return PreviewBlock{}, ExplainMissing(path, fmt.Errorf("%s: %w", filepath.Base(path), err))
 	}
 	return block, nil
+}
+
+// unreadLine returns the first line of the file at path that the parser does not understand, or 0. The
+// parser goes on without an error, but can miss members and previews, sometimes all in the file.
+func unreadLine(path string) int {
+	result, err := swiftParse(path)
+	if err != nil {
+		return 0 // whoever needs the file reports this
+	}
+	return int(result.GetUnreadLine())
+}
+
+// ExplainMissing adds to err, which tells that something is missing in the file at path, that it may only be missing
+// for the parser.
+func ExplainMissing(path string, err error) error {
+	if line := unreadLine(path); line > 0 {
+		return fmt.Errorf("%w; axe may have missed it, because it does not understand line %d: "+
+			"fix the code, or update axe if it is valid in a new version of Swift", err, line)
+	}
+	return err
+}
+
+// WarnAboutUnread tells the user if the parser does not understand all of the file at path. Use it for code that
+// compiles or is about to be compiled: while the user edits, the compiler explains mistakes better.
+func WarnAboutUnread(path string) {
+	if line := unreadLine(path); line > 0 {
+		slog.Warn("axe does not understand all of the Swift syntax in this file. Previews may be missing, and edits may "+
+			"rebuild the app instead of being hot-reloaded. Look for an update of axe", "path", path, "line", line)
+	}
 }
 
 // PreviewBlocks extracts all #Preview { ... } blocks from the source file.

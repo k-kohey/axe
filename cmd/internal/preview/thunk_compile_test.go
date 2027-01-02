@@ -21,6 +21,10 @@ import (
 const (
 	compileTestTarget     = "arm64-apple-ios17.0-simulator"
 	compileTestModuleName = "TestModule"
+
+	// For one run of the compiler. It only ends a run that hangs: the first ones on a fresh CI
+	// runner load SwiftUI without any cache and at the same time, which took more than a minute.
+	compileTestTimeout = 5 * time.Minute
 )
 
 // --- Test helpers ---
@@ -200,7 +204,7 @@ func buildFixtureModuleFor(t *testing.T, srcFiles []string, moduleName, sdk, tar
 	outDir := t.TempDir()
 	indexStorePath := filepath.Join(outDir, "index-store")
 
-	swiftCtx, swiftCancel := context.WithTimeout(context.Background(), 60*time.Second)
+	swiftCtx, swiftCancel := context.WithTimeout(context.Background(), compileTestTimeout)
 	defer swiftCancel()
 
 	args := []string{
@@ -243,7 +247,7 @@ func buildFixtureModuleFor(t *testing.T, srcFiles []string, moduleName, sdk, tar
 // typecheckThunks runs swiftc -typecheck on the generated thunks against fixture modules.
 func typecheckThunks(t *testing.T, thunkPaths []string, moduleDirs ...string) ([]byte, error) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), compileTestTimeout)
 	defer cancel()
 	args := []string{
 		"swiftc",

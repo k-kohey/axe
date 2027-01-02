@@ -36,7 +36,17 @@ public struct SwiftAnalyzer {
       $0.previews = previewExtractor.previews
       $0.skeletonHash = skeletonHash
       $0.typeAccessLevels = memberExtractor.typeAccessLevels
+      $0.unreadLine = Int32(firstErrorLine(helper))
     }
+  }
+
+  /// The parser never fails. It skips code that it does not understand, which is not only code with
+  /// a mistake, but also syntax that is newer than the swift-syntax of this package.
+  private func firstErrorLine(_ helper: SourceTextHelper) -> Int {
+    var node = Syntax(tree)
+    guard node.hasError else { return 0 }
+    while let child = node.children(viewMode: .all).first(where: \.hasError) { node = child }
+    return helper.lineNumber(at: node.positionAfterSkippingLeadingTrivia)
   }
 
   // MARK: - Skeleton Hash
