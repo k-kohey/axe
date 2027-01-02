@@ -27,8 +27,7 @@ export function getConfig(): AxeConfig {
 
 /**
  * Build CLI arguments for axe preview serve.
- * Source files are provided via AddStream commands on stdin, not as CLI args.
- * Device selection is per-stream via AddStream, not a global flag.
+ * Files and devices are not among them: PreviewManager asks for each preview over HTTP.
  */
 export function buildArgs(config: AxeConfig): string[] {
 	const args = ["preview", "serve"];

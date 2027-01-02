@@ -4,7 +4,7 @@ import * as assert from "node:assert";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { type DOMWindow, JSDOM, VirtualConsole } from "jsdom";
-import type { Event } from "../protocol";
+import type { Preview } from "../generated/preview";
 import { parseMessage } from "../simulatorWebview";
 import { waitFor } from "./waitFor";
 
@@ -19,7 +19,11 @@ const bridge = fs.readFileSync(
 );
 
 /** Runs the page. Errors of its scripts fail the test. */
-function load(source: string, prepare: (window: DOMWindow) => void): Page {
+function load(
+	source: string,
+	prepare: (window: DOMWindow) => void,
+	query = "",
+): Page {
 	const virtualConsole = new VirtualConsole();
 	virtualConsole.on("jsdomError", (err) => {
 		throw err;
@@ -27,7 +31,7 @@ function load(source: string, prepare: (window: DOMWindow) => void): Page {
 	const { window } = new JSDOM(source, {
 		runScripts: "dangerously",
 		pretendToBeVisual: true,
-		url: "http://127.0.0.1:8123/",
+		url: `http://127.0.0.1:8123/${query}`,
 		virtualConsole,
 		beforeParse: prepare,
 	});
@@ -78,6 +82,22 @@ class Page {
 		const event = new MouseEvent(type, init);
 		Object.defineProperty(event, "timeStamp", { value: timeStamp });
 		image.dispatchEvent(event);
+	}
+
+	/** Drags from one point to another around the picture, which is at (10, 20) and 100 x 200 in size. */
+	drag(from: [number, number], to: [number, number]): void {
+		const box = { left: 10, top: 20, width: 100, height: 200 } as DOMRect;
+		this.find(".device").getBoundingClientRect = () => box;
+		const frame = this.find(".frame");
+		frame.setPointerCapture = () => {}; // jsdom has none
+		for (const [type, [clientX, clientY]] of [
+			["pointerdown", from],
+			["pointermove", to],
+			["pointerup", to],
+		] as const) {
+			const { MouseEvent } = this.window;
+			frame.dispatchEvent(new MouseEvent(type, { clientX, clientY }));
+		}
 	}
 
 	touch(): void {
@@ -148,17 +168,27 @@ class Page {
 	}
 }
 
-const running = (diagnostic = "") => ({
-	streamStatus: { phase: "running", diagnostic },
-});
-const status = (phase: string, diagnostic = "") => ({
-	streamStatus: { phase, diagnostic },
-});
-const frame = (data = "AAAA") => ({ frame: { device: "", file: "", data } });
+/** A preview that axe shows. */
+const hoge: Preview = {
+	id: "1",
+	file: "/app/HogeView.swift",
+	deviceType: "iPhone-17",
+	runtime: "iOS-26.0",
+	deviceName: "iPhone 17",
+	deviceUdid: "UDID",
+	deviceSet: "/Devices",
+	phase: "running",
+	message: "",
+	diagnostic: "",
+	inputError: "",
+	previewCount: 1,
+};
+/** It has just been asked for. */
+const starting = { ...hoge, deviceUdid: "", phase: "preparing" };
 
 suite("simulator.html", () => {
 	/** Opens the page in VS Code with one card. */
-	function openCard() {
+	function openCard(first: Preview = starting) {
 		const sent: unknown[] = [];
 		const page = load(html, (window) => {
 			window.acquireVsCodeApi = () => ({
@@ -170,70 +200,94 @@ suite("simulator.html", () => {
 			page.window.dispatchEvent(
 				new page.window.MessageEvent("message", { data: message }),
 			);
-		const add = (streamId: string) =>
-			post({ type: "addCard", streamId, fileName: "HogeView.swift" });
-		const show = (event: Omit<Event, "streamId">, streamId = "a") =>
-			post({ type: "event", event: { streamId, ...event } });
-		add("a");
-		return { page, sent, post, add, show };
+		let previews: Preview[] = [];
+		const list = (...all: Preview[]) => {
+			previews = all;
+			post({ type: "previews", previews });
+		};
+		/** Changes the first preview. */
+		const show = (state: Partial<Preview>) =>
+			list({ ...previews[0], ...state }, ...previews.slice(1));
+		const frame = (jpeg = "AAAA", id = "1") =>
+			post({ type: "frame", id, jpeg });
+		list(first);
+		return { page, sent, post, list, show, frame };
+	}
+
+	/** Opens the page with a card that shows its app. */
+	function openRunning() {
+		const opened = openCard(hoge);
+		opened.frame();
+		return opened;
 	}
 
 	test("shows the progress until the app is on screen", () => {
-		const { page, show } = openCard();
+		const { page, show, frame } = openCard();
 		assert.match(page.progress, /Preparing/);
 		for (const [phase, label] of [
 			["booting", /Starting the simulator/],
 			["building", /Building/],
-			["running", /Opening/],
 		] as const) {
-			show(status(phase));
+			show({ phase });
 			assert.match(page.progress, label);
+			frame(); // the home screen
 			assert.ok(!page.isVisible(".preview-image"));
 		}
-		show(frame());
+		show({ phase: "running", deviceUdid: "UDID" });
+		assert.match(page.progress, /Opening/);
+		frame();
 		assert.ok(page.isLive);
 		assert.strictEqual(page.problem, "");
 	});
 
 	test("does not wait forever for another version of axe", () => {
-		const { page, show } = openCard();
-		show(status("degraded"));
-		show(frame());
-		assert.ok(page.isLive);
-
-		const withoutDiagnostic = {
-			phase: "build_failed",
-		} as Event["streamStatus"];
-		show({ streamStatus: withoutDiagnostic });
-		assert.strictEqual(page.problem, "Build failed");
-		assert.ok(!page.isVisible(".diagnostic"));
+		const { page, show, frame } = openRunning();
+		show({ phase: "degraded" });
+		frame();
 		assert.ok(page.isLive);
 	});
 
 	test("the picture stays during a reload", () => {
-		const { page, show } = openCard();
+		const { page, show, frame } = openRunning();
 		const image = page.find<HTMLImageElement>(".preview-image");
-		show(running());
-		show(frame("AAAA"));
-		show(status("installing"));
+		show({ phase: "installing" });
 		assert.match(page.progress, /Installing/);
-		show(frame("BBBB")); // the home screen
+		frame("BBBB"); // the home screen
 		assert.match(page.progress, /Installing/);
 		assert.ok(page.isVisible(".preview-image"));
 		assert.match(image.src, /AAAA$/);
-		show(running());
-		show(frame());
+		show({ phase: "running" });
+		frame();
 		assert.ok(page.isLive);
 	});
 
+	test("what does not change the picture does not hide it", () => {
+		const { page, show, list } = openRunning();
+		show({ previewCount: 3 });
+		show({ inputError: "no text field has the focus" });
+		list(hoge, { ...starting, id: "2" }); // another card
+		list(hoge);
+		assert.ok(page.isLive);
+	});
+
+	test("a new start does not show the picture from before", () => {
+		const { page, list, frame } = openRunning();
+		const iPad = { deviceType: "iPad", deviceName: "iPad" };
+		list({ ...starting, ...iPad });
+		assert.match(page.progress, /Preparing/);
+		assert.ok(!page.isVisible(".preview-image"));
+		assert.strictEqual(page.find(".device-name").textContent, "iPad");
+		list({ ...hoge, ...iPad });
+		frame();
+		assert.ok(page.isLive, "also if the picture is the same");
+	});
+
 	test("a failed build keeps the previous preview on screen, and tells why", () => {
-		const { page, show, sent } = openCard();
-		show(running());
-		show(frame());
-		show(status("building"));
+		const { page, show, sent, frame } = openRunning();
+		show({ phase: "building" });
 
 		const error = "note: 1\nHogeView.swift:5: error: <i>no such</i> module\n";
-		show(status("build_failed", error));
+		show({ phase: "build_failed", diagnostic: error });
 		assert.ok(page.isLive);
 		assert.strictEqual(page.problem, "Build failed");
 		assert.ok(page.isVisible(".diagnostic"));
@@ -244,58 +298,55 @@ suite("simulator.html", () => {
 			["HogeView.swift:5: error: <i>no such</i> module\n"],
 		);
 		page.click(".problem .btn-rebuild");
-		assert.deepStrictEqual(sent, [{ type: "forceRebuild", streamId: "a" }]);
+		assert.deepStrictEqual(sent, [{ type: "rebuild", id: "1" }]);
 
-		show(running());
-		show(frame());
+		show({ phase: "running", diagnostic: "" });
+		frame();
 		assert.ok(page.isLive);
 		assert.strictEqual(page.problem, "");
 	});
 
 	test("an app that cannot show the preview stays on screen with the reason", () => {
-		const { page, show } = openCard();
-		show(running());
-		show(frame());
-		show(running("HogeModel is missing"));
+		const { page, show } = openRunning();
+		show({ diagnostic: "HogeModel is missing" });
 		assert.ok(page.isLive);
 		assert.strictEqual(page.problem, "The preview has a problem");
 		assert.match(page.find(".problem-text").textContent ?? "", /HogeModel/);
 		assert.ok(!page.isVisible(".diagnostic"), "one line needs no room");
 
 		for (const long of ["HogeModel\nis missing", "x".repeat(1000)]) {
-			show(running(long));
+			show({ diagnostic: long });
 			assert.ok(page.isVisible(".diagnostic"), "can be scrolled");
 			assert.strictEqual(page.find(".diagnostic").textContent, long);
 		}
 	});
 
-	test("the end of a stream replaces the preview for good", () => {
-		const { page, show } = openCard();
-		const stopped = (diagnostic: string) => ({
-			streamStopped: {
-				reason: "build_error",
-				message: "Build failed",
-				diagnostic,
-			},
+	test("a preview that has stopped tells why, until it starts again", () => {
+		const { page, list, frame } = openRunning();
+		const stopped = { ...starting, phase: "stopped", message: "Build failed" };
+		list({
+			...stopped,
+			diagnostic: "Build failed\nerror: no such module",
 		});
-		show(status("building"));
-		show(frame());
-		show(stopped("Build failed\nerror: no such module"));
-		show(frame()); // was already on its way
-		show(running());
 		assert.strictEqual(page.problem, "Build failed");
 		const details = page.find(".diagnostic").textContent;
 		assert.strictEqual(details, "error: no such module", "no title twice");
 		assert.ok(!page.isVisible(".preview-image"));
 		assert.strictEqual(page.progress, "");
 
-		const other = openCard();
-		other.show(stopped(""));
-		assert.ok(!other.page.isVisible(".diagnostic"), "nothing to add");
+		list(stopped);
+		assert.ok(!page.isVisible(".diagnostic"), "nothing to add");
+
+		list(starting);
+		assert.match(page.progress, /Preparing/);
+		assert.strictEqual(page.problem, "");
+		list(hoge);
+		frame();
+		assert.ok(page.isLive);
 	});
 
 	test("the same picture is not decoded again", () => {
-		const { page, show } = openCard();
+		const { page, frame } = openCard(hoge);
 		let changes = 0;
 		const image = page.find<HTMLImageElement>(".preview-image");
 		let src = "";
@@ -306,13 +357,12 @@ suite("simulator.html", () => {
 				changes++;
 			},
 		});
-		show(running());
-		for (const data of ["AAAA", "AAAA", "BBBB"]) show(frame(data));
+		for (const jpeg of ["AAAA", "AAAA", "BBBB"]) frame(jpeg);
 		assert.strictEqual(changes, 2);
 	});
 
 	test("the device has the shape of its screen", () => {
-		const { page, show, post } = openCard();
+		const { page, list, frame } = openCard(hoge);
 		const image = page.find<HTMLImageElement>(".preview-image");
 		const { classList, style } = page.find(".device");
 		for (const [device, width, height, isSquare] of [
@@ -321,7 +371,7 @@ suite("simulator.html", () => {
 			["iPhone Air in landscape", 1368, 630, false],
 			["iPad", 820, 1180, true],
 		] as const) {
-			show(frame());
+			frame();
 			Object.defineProperties(image, {
 				naturalWidth: { value: width, configurable: true },
 				naturalHeight: { value: height, configurable: true },
@@ -333,38 +383,127 @@ suite("simulator.html", () => {
 			assert.strictEqual(classList.contains("square"), isSquare, device);
 		}
 
-		post({ type: "addCard", streamId: "b", deviceName: "iPad Air" });
+		list(hoge, { ...starting, id: "2", deviceName: "iPad Air" });
 		const [, second] = page.document.querySelectorAll(".device");
 		assert.ok(second.classList.contains("square"), "before the first picture");
 	});
 
 	test("a card goes on to another file", () => {
-		const { page, post, show } = openCard();
+		const { page, show } = openRunning();
 		assert.ok(!page.isVisible(".btn-next"));
-		show({ streamStarted: { previewCount: 2 } });
+		show({ previewCount: 2 });
 		assert.ok(page.isVisible(".btn-next"));
-		post({ type: "setFile", streamId: "a", fileName: "FugaView.swift" });
-		show({ streamStarted: { previewCount: 1 } });
+		show({ previewCount: 1, file: "/app/FugaView.swift" });
 		assert.strictEqual(page.find(".file-name").textContent, "FugaView.swift");
 		assert.ok(!page.isVisible(".btn-next"));
 	});
 
 	test("says when input does not reach the app", () => {
-		const { page, show } = openCard();
-		show({ inputStatus: { error: "no text field has the focus" } });
+		const { page, show } = openRunning();
+		show({ inputError: "no text field has the focus" });
 		assert.ok(page.isVisible(".input-error"));
 		assert.match(page.find(".input-error").textContent ?? "", /no text field/);
-		show({ inputStatus: { error: "" } });
+		show({ inputError: "" });
 		assert.ok(!page.isVisible(".input-error"));
+	});
 
-		show({ inputStatus: { error: "no text field has the focus" } });
-		show(running());
-		assert.ok(!page.isVisible(".input-error"), "is about another screen");
+	test("the cards are in the order of axe", () => {
+		const { page, list } = openCard();
+		const all = ["1", "2", "3"].map((id) => ({ ...hoge, id }));
+		const order = () =>
+			[...page.document.querySelectorAll<HTMLElement>(".card")].map(
+				(card) => card.dataset.id,
+			);
+		const [first] = page.document.querySelectorAll(".card");
+		list(...all);
+		assert.deepStrictEqual(order(), ["1", "2", "3"]);
+		list(all[2], all[0]);
+		assert.deepStrictEqual(order(), ["3", "1"]);
+		assert.strictEqual(page.document.querySelectorAll(".card")[1], first);
+	});
+
+	suite("the size", () => {
+		const chosen = (page: Page, i = 0) =>
+			page.document
+				.querySelectorAll<HTMLElement>(".device")
+				[i].style.getPropertyValue("--chosen");
+
+		/** A card whose device is 100 x 200 and has room for 500 x 1000. */
+		function openResizable() {
+			const opened = openRunning();
+			const { page } = opened;
+			const stage = page.find(".stage");
+			Object.defineProperties(stage, {
+				clientWidth: { value: 500 },
+				clientHeight: { value: 1000 },
+			});
+			page.find(".device").style.setProperty("--ratio", "0.5");
+			return opened;
+		}
+
+		// The middle of the device is at (60, 120).
+		for (const [what, from, to, height] of [
+			["right edge", [110, 120], [160, 120], 400],
+			["left edge", [10, 120], [-15, 300], 300],
+			["top edge", [60, 20], [500, -30], 300],
+			["bottom edge", [60, 220], [60, 170], 120],
+			["corner", [110, 220], [160, 320], 400],
+			["other corner", [10, 20], [-15, -30], 300],
+			["corner beyond the room", [110, 220], [1110, 2220], 1000],
+			["edge beyond the middle", [110, 120], [10, 120], 120],
+		] as const) {
+			test(`follows the ${what}`, () => {
+				const { page, sent } = openResizable();
+				page.drag([...from], [...to]);
+				assert.strictEqual(chosen(page), `${height}px`);
+				assert.deepStrictEqual(sent, [
+					{ type: "sizes", sizes: { "iPhone 17": height } },
+				]);
+			});
+		}
+
+		test("does not change in the middle, which is free before the first picture", () => {
+			const { page, sent } = openResizable();
+			page.drag([60, 120], [160, 120]);
+			assert.strictEqual(chosen(page), "");
+			assert.deepStrictEqual(sent, []);
+		});
+
+		test("is that of the device on all cards, until a double click", () => {
+			const { page, list, sent } = openResizable();
+			page.drag([110, 120], [160, 120]);
+			list(
+				hoge,
+				{ ...hoge, id: "2" },
+				{ ...hoge, id: "3", deviceName: "iPad" },
+			);
+			assert.strictEqual(chosen(page, 1), "400px");
+			assert.strictEqual(chosen(page, 2), "");
+
+			const { MouseEvent } = page.window;
+			page.find(".frame").dispatchEvent(new MouseEvent("dblclick"));
+			assert.strictEqual(chosen(page), "");
+			assert.strictEqual(chosen(page, 1), "");
+			assert.deepStrictEqual(sent.pop(), { type: "sizes", sizes: {} });
+		});
+
+		test("comes back, unless it makes no sense", () => {
+			const { page, post, list } = openCard();
+			const sizes = { "iPhone 17": 500, iPad: 1, "iPhone SE": "large" };
+			post({ type: "sizes", sizes });
+			assert.strictEqual(chosen(page), "500px");
+			for (const deviceName of ["iPad", "iPhone SE"]) {
+				list({ ...hoge, deviceName });
+				assert.strictEqual(chosen(page), "", deviceName);
+			}
+			post({ type: "sizes", sizes: null });
+		});
 	});
 
 	test("the extension understands what the page sends", () => {
 		const { page, sent } = openCard();
-		const streamId = "a";
+		const id = "1";
+		const input = (input: object) => ({ type: "input", id, input });
 		for (const name of ["remove", "device", "rebuild", "next"]) {
 			page.click(`.btn-${name}`);
 		}
@@ -383,19 +522,19 @@ suite("simulator.html", () => {
 		page.press("a");
 
 		assert.deepStrictEqual(sent.map(parseMessage), [
-			{ type: "removeStream", streamId },
-			{ type: "changeDevice", streamId },
-			{ type: "forceRebuild", streamId },
-			{ type: "nextPreview", streamId },
-			{ type: "touchDown", streamId, x: 0.5, y: 0.25 },
-			{ type: "touchMove", streamId, x: 0.25, y: 0.5 },
-			{ type: "touchMove", streamId, x: 0.5, y: 0.5 },
-			{ type: "touchUp", streamId, x: 1, y: 0 },
-			{ type: "touchDown", streamId, x: 0, y: 0 },
-			{ type: "touchMove", streamId, x: 0.25, y: 0.5 },
-			{ type: "touchMove", streamId, x: 0.5, y: 0.5 },
-			{ type: "touchUp", streamId, x: 1, y: 0 },
-			{ type: "text", streamId, value: "a" },
+			{ type: "remove", id },
+			{ type: "changeDevice", id },
+			{ type: "rebuild", id },
+			{ type: "next", id },
+			input({ touchDown: { x: 0.5, y: 0.25 } }),
+			input({ touchMove: { x: 0.25, y: 0.5 } }),
+			input({ touchMove: { x: 0.5, y: 0.5 } }),
+			input({ touchUp: { x: 1, y: 0 } }),
+			input({ touchDown: { x: 0, y: 0 } }),
+			input({ touchMove: { x: 0.25, y: 0.5 } }),
+			input({ touchMove: { x: 0.5, y: 0.5 } }),
+			input({ touchUp: { x: 1, y: 0 } }),
+			input({ text: { value: "a" } }),
 		]);
 	});
 
@@ -403,7 +542,12 @@ suite("simulator.html", () => {
 		const typed = (sent: unknown[]) =>
 			sent
 				.map(parseMessage)
-				.flatMap((m) => (m?.type === "text" ? [[m.streamId, m.value]] : []));
+				.flatMap((m) =>
+					m?.type === "input" && m.input.text
+						? [[m.id, m.input.text.value]]
+						: [],
+				);
+		const other = { ...starting, id: "2" };
 
 		test("sends keys and pasted text", () => {
 			const { page, sent } = openCard();
@@ -416,10 +560,10 @@ suite("simulator.html", () => {
 				page.press(key);
 			page.press("c", { metaKey: true });
 			assert.deepStrictEqual(typed(sent), [
-				["a", "b"],
-				["a", "\n"],
-				["a", "\b"],
-				["a", "日本 a"],
+				["1", "b"],
+				["1", "\n"],
+				["1", "\b"],
+				["1", "日本 a"],
 			]);
 		});
 
@@ -447,30 +591,30 @@ suite("simulator.html", () => {
 					page.insert("");
 					page.press("Enter", { keyCode: 229 } as KeyboardEventInit);
 				}
-				assert.deepStrictEqual(typed(sent), [["a", "漢字"]]);
+				assert.deepStrictEqual(typed(sent), [["1", "漢字"]]);
 				assert.ok(!field.classList.contains("composing"));
 			});
 		}
 
 		test("goes to the card that the user touched last", () => {
-			const { page, sent, post, add } = openCard();
-			add("b");
+			const { page, sent, list } = openCard();
+			list(starting, other);
 			page.press("1");
 			const [, second] = page.document.querySelectorAll(".preview-image");
 			second.dispatchEvent(new page.window.MouseEvent("mousedown"));
 			page.press("2");
-			post({ type: "removeCard", streamId: "b" });
+			list(starting);
 			page.press("3");
 			assert.deepStrictEqual(typed(sent), [
-				["a", "1"],
-				["b", "2"],
-				["a", "3"],
+				["1", "1"],
+				["2", "2"],
+				["1", "3"],
 			]);
 		});
 
 		test("goes to the card where the input method began", () => {
-			const { page, sent, add } = openCard();
-			add("b");
+			const { page, sent, list } = openCard();
+			list(starting, other);
 			page.press(""); // gives the field the focus, before any click on a card
 			page.find("#typing").focus();
 			page.compose("compositionstart");
@@ -480,22 +624,22 @@ suite("simulator.html", () => {
 			page.compose("compositionend");
 			page.press("1");
 			assert.deepStrictEqual(typed(sent), [
-				["a", "漢"],
-				["b", "1"],
+				["1", "漢"],
+				["2", "1"],
 			]);
 		});
 
 		test("does not go to another card if the one of the input method is gone", () => {
-			const { page, sent, post, add } = openCard();
-			add("b");
+			const { page, sent, list } = openCard();
+			list(starting, other);
 			const [, second] = page.document.querySelectorAll(".preview-image");
 			second.dispatchEvent(new page.window.MouseEvent("mousedown"));
 			page.compose("compositionstart");
 			page.insert("漢", true);
-			post({ type: "removeCard", streamId: "b" });
+			list(starting);
 			page.compose("compositionend");
 			page.press("1");
-			assert.deepStrictEqual(typed(sent), [["a", "1"]]);
+			assert.deepStrictEqual(typed(sent), [["1", "1"]]);
 		});
 
 		test("goes on after a click on a button, which keeps its keys", () => {
@@ -505,7 +649,7 @@ suite("simulator.html", () => {
 			page.find(".btn-rebuild").focus();
 			page.press("Enter");
 			page.press(" ");
-			assert.deepStrictEqual(typed(sent), [["a", "a"]]);
+			assert.deepStrictEqual(typed(sent), [["1", "a"]]);
 		});
 	});
 });
@@ -527,32 +671,31 @@ suite("bridge.js", () => {
 		},
 		{ identifier: "iPad", name: "iPad", runtimes: [runtime("26.0")] },
 	];
-	const noCard = {
-		streamId: "",
-		file: "",
-		deviceType: "iPhone-17",
-		runtime: "iOS-26.0",
-		deviceName: "iPhone 17",
-	};
-	const hoge = { ...noCard, streamId: "a", file: files[0].path };
+	const shownDevice = { deviceType: "iPhone-17", runtime: "iOS-26.0" };
 
 	/** Opens the page in a browser. The test plays axe. */
 	async function open(
-		different: Record<string, { status?: number; body: unknown }> = {},
+		different: Record<string, { status?: number; body?: unknown }> = {},
+		query = "",
+		cookies = "",
 	) {
 		const answers: typeof different = {
-			files: { body: files },
-			devices: { body: devices },
-			commands: { status: 204, body: "" },
+			files: { body: { files } },
+			devices: { body: { devices, default: shownDevice } },
 			...different,
 		};
+		/** What the page has loaded. */
 		const requests: string[] = [];
-		const commands: unknown[] = [];
+		/** What it has asked axe to do. */
+		const commands: unknown[][] = [];
 		const problems: unknown[][] = [];
 		let source: EventTarget & Record<string, unknown>;
 		const page = load(
 			html.replace("<head>", () => `<head><script>${bridge}</script>`),
 			(window) => {
+				for (const cookie of cookies.split("; ")) {
+					window.document.cookie = cookie;
+				}
 				window.console.error = (...args: unknown[]) => problems.push(args);
 				window.EventSource = class extends window.EventTarget {
 					constructor(url: string) {
@@ -561,18 +704,31 @@ suite("bridge.js", () => {
 						source = this as unknown as typeof source;
 					}
 				};
-				const fetch = async (url: string, init?: { body: string }) => {
-					requests.push(url);
-					const { status = 200, body } = answers[url];
+				const fetch = async (
+					url: string,
+					init?: { method: string; body?: string },
+				) => {
+					const input = /input$/.test(url) ? { status: 204 } : { body: hoge };
+					const { status = 200, body = "" } =
+						answers[init ? "commands" : url] ?? input;
 					if (status === 0) throw new Error("connection refused");
-					if (init && status === 204) {
-						commands.push(...init.body.split("\n").map((l) => JSON.parse(l)));
+					if (init) {
+						const content = JSON.parse(init.body ?? "{}");
+						commands.push([`${init.method} ${url}`, content]);
+					} else {
+						requests.push(url);
 					}
-					const text = typeof body === "string" ? body : JSON.stringify(body);
-					return { ok: status < 400, status, text: async () => text };
+					const text = JSON.stringify(body);
+					return {
+						ok: status < 400,
+						status,
+						text: async () => text,
+						json: async () => JSON.parse(text),
+					};
 				};
 				Object.assign(window, { fetch });
 			},
+			query,
 		);
 		await waitFor("the page to connect", () => requests.length);
 		const message = (type: string, data: unknown) =>
@@ -585,9 +741,10 @@ suite("bridge.js", () => {
 			commands,
 			problems,
 			settle,
-			showCard: (card: object) => source.dispatchEvent(message("card", card)),
-			show: (event: object) =>
-				(source.onmessage as (e: unknown) => void)(message("message", event)),
+			show: (...previews: object[]) =>
+				source.dispatchEvent(message("previews", { previews })),
+			frame: (id = "1") =>
+				source.dispatchEvent(message("frame", { id, jpeg: "AAAA" })),
 			disconnect: () => (source.onerror as () => void)(),
 			/** What the button of a menu shows. */
 			chosen: (title: RegExp) => {
@@ -605,17 +762,16 @@ suite("bridge.js", () => {
 
 	async function openHoge() {
 		const browser = await open();
-		browser.showCard(hoge);
+		browser.show(hoge);
 		await browser.settle();
 		return browser;
 	}
 
 	test("shows the preview without waiting for the menus", async () => {
-		const { page, requests, showCard, show, settle, chosen } = await open();
+		const { page, requests, show, frame, settle, chosen } = await open();
 		assert.strictEqual(requests[0], "events");
-		showCard(hoge);
-		show({ streamId: "a", ...running() });
-		show({ streamId: "a", ...frame() });
+		show(hoge);
+		frame();
 		assert.ok(page.isLive);
 		assert.strictEqual(page.find(".device-name").textContent, "iPhone 17");
 		assert.strictEqual(chosen(/File/), "HogeView.swift");
@@ -633,76 +789,116 @@ suite("bridge.js", () => {
 		]);
 	});
 
+	const piyo = files[1].path;
+	const iPad = { deviceType: "iPad", runtime: "iOS-26.0" };
+
 	test("starts with the choice of a file", async () => {
-		const { page, commands, showCard, settle, chosen } = await open();
-		showCard(noCard);
+		const { page, commands, show, settle, chosen } = await open();
+		show();
 		await settle();
 		assert.strictEqual(page.document.querySelector(".card"), null);
 		assert.strictEqual(chosen(/File/), "Choose a file");
+		assert.strictEqual(chosen(/Device/), "iPhone 17 iOS 26.0");
 
-		page.choose(/Device/, "iPad"); // for the file to come
-		const iPad = { deviceType: "iPad", runtime: "iOS-26.0" };
-		showCard({ ...noCard, ...iPad, deviceName: "iPad" });
-		assert.strictEqual(page.document.querySelector(".card"), null);
+		page.choose(/File/, "PiyoView.swift", "Piyo");
+		page.choose(/File/, "HogeView.swift"); // before axe answers
+		await settle();
+		// It names no device, so that axe takes the simulator of the user.
+		assert.deepStrictEqual(commands, [
+			["POST previews", { file: piyo }],
+			["PATCH previews/1", { file: hoge.file }],
+		]);
+		assert.ok(page.document.body.classList.contains("empty"));
+		show(hoge);
+		assert.ok(!page.document.body.classList.contains("empty"));
+	});
+
+	test("the first file can have another device", async () => {
+		const { page, commands, show, settle, chosen } = await open();
+		show();
+		await settle();
+		page.choose(/Device/, "iPad");
+		show(); // something has happened that the page does not show
+		await settle();
+		assert.deepStrictEqual(commands, [], "there is nothing to show yet");
 		assert.strictEqual(chosen(/Device/), "iPad iOS 26.0");
 		page.choose(/File/, "PiyoView.swift", "Piyo");
 		await settle();
 		assert.deepStrictEqual(commands, [
-			{ addStream: iPad },
-			{ switchFile: { file: files[1].path } },
+			["POST previews", { file: piyo, ...iPad }],
 		]);
 	});
 
 	test("a choice says only what is new, so that it fits to one just before", async () => {
-		const { page, commands, showCard, settle } = await openHoge();
+		const { page, commands, show, settle } = await openHoge();
 		page.choose(/File/, "PiyoView.swift", "Piyo");
 		page.choose(/Device/, "iPhone 17", "iOS 9.3");
 		await settle();
-		const file = files[1].path;
 		assert.deepStrictEqual(commands, [
-			{ switchFile: { file } },
-			{ addStream: { deviceType: "iPhone-17", runtime: "iOS-9.3" } },
+			["PATCH previews/1", { file: piyo }],
+			["PATCH previews/1", { deviceType: "iPhone-17", runtime: "iOS-9.3" }],
 		]);
-
-		showCard({ ...hoge, file });
+		show({ ...hoge, file: piyo });
 		assert.strictEqual(page.find(".file-name").textContent, "PiyoView.swift");
-		showCard({ ...hoge, streamId: "b", file, deviceName: "iPad" });
-		const cards = [...page.document.querySelectorAll<HTMLElement>(".card")];
-		assert.deepStrictEqual(
-			cards.map((c) => c.dataset.streamId),
-			["b"],
-		);
-		page.press("a");
-		await settle();
-		assert.deepStrictEqual(commands.slice(2), [
-			{ streamId: "b", input: { text: { value: "a" } } },
-		]);
+	});
+
+	test("news about the preview do not undo a choice", async () => {
+		const { page, show, chosen } = await openHoge();
+		page.choose(/File/, "PiyoView.swift", "Piyo");
+		show({ ...hoge, phase: "building" });
+		assert.strictEqual(chosen(/File/), "PiyoView.swift");
+		show({ ...hoge, deviceName: "iPad", ...iPad });
+		assert.strictEqual(chosen(/File/), "HogeView.swift");
+	});
+
+	test("shows the preview that its address names, or the oldest one", async () => {
+		const other = { ...hoge, id: "2", file: piyo };
+		const names = (page: Page) =>
+			[...page.document.querySelectorAll(".file-name")].map(
+				(name) => name.textContent,
+			);
+		const { page, show } = await openHoge();
+		show(hoge, other);
+		assert.deepStrictEqual(names(page), ["HogeView.swift"]);
+
+		const named = await open({}, "?preview=2");
+		named.show(hoge, other);
+		named.frame("1"); // is not on this page
+		assert.deepStrictEqual(names(named.page), ["PiyoView.swift"]);
+		assert.ok(!named.page.isLive);
+		named.show(hoge);
+		assert.deepStrictEqual(names(named.page), ["HogeView.swift"]);
 	});
 
 	test("touches and buttons reach axe in order", async () => {
 		const { page, commands, settle } = await openHoge();
 		page.touch();
+		page.touch();
 		page.click(".btn-next");
 		page.click(".btn-rebuild");
+		page.press("a");
 		await settle();
-		const streamId = "a";
+		const down = { touchDown: { x: 0, y: 0 } };
+		const up = { touchUp: { x: 0, y: 0 } };
 		assert.deepStrictEqual(commands, [
-			{ streamId, input: { touchDown: { x: 0, y: 0 } } },
-			{ streamId, input: { touchUp: { x: 0, y: 0 } } },
-			{ streamId, nextPreview: {} },
-			{ streamId, forceRebuild: {} },
+			["POST previews/1/input", { inputs: [down] }],
+			["POST previews/1/input", { inputs: [up, down, up] }], // in the meantime
+			["POST previews/1/next", {}],
+			["POST previews/1/rebuild", {}],
+			["POST previews/1/input", { inputs: [{ text: { value: "a" } }] }],
 		]);
 	});
 
 	test("a choice that axe does not accept is undone", async () => {
 		const { page, answers, settle, chosen, notice } = await openHoge();
-		answers.commands = { status: 503, body: "the preview is busy, try again" };
+		const error = "/app/Piyo/PiyoView.swift is no Swift file";
+		answers.commands = { status: 400, body: { error } };
 		page.choose(/File/, "PiyoView.swift", "Piyo");
 		await settle();
 		assert.strictEqual(chosen(/File/), "HogeView.swift");
-		assert.match(notice() ?? "", /busy/);
+		assert.strictEqual(notice(), error);
 
-		answers.commands = { status: 204, body: "" };
+		delete answers.commands;
 		page.touch();
 		await settle();
 		assert.strictEqual(notice(), "");
@@ -714,32 +910,64 @@ suite("bridge.js", () => {
 		assert.match(notice() ?? "", /does not answer/);
 	});
 
+	test("a touch can come too late", async () => {
+		const { page, answers, settle, notice } = await openHoge();
+		const error = "the preview has stopped";
+		answers.commands = { status: 409, body: { error } };
+		page.touch();
+		await settle();
+		assert.strictEqual(notice(), "", "the page shows that anyway");
+		page.click(".btn-next");
+		await settle();
+		assert.strictEqual(notice(), error);
+	});
+
+	test("remembers the size", async () => {
+		const { page } = await openHoge();
+		page.find(".device").style.setProperty("--ratio", "0.5");
+		Object.defineProperties(page.find(".stage"), {
+			clientWidth: { value: 500 },
+			clientHeight: { value: 1000 },
+		});
+		page.drag([110, 120], [160, 120]);
+		const { cookie } = page.document;
+		assert.match(cookie, /400/);
+
+		for (const [stored, size] of [
+			[`a=1; ${cookie}; b=2`, "400px"],
+			["axe-sizes=oh no", ""],
+		]) {
+			const again = await open({}, "", stored);
+			again.show(hoge);
+			const { style } = again.page.find(".device");
+			assert.strictEqual(style.getPropertyValue("--chosen"), size, stored);
+		}
+	});
+
 	test("says when axe is gone, and goes on when it is back", async () => {
-		const { page, showCard, show, disconnect, notice, settle } =
-			await openHoge();
-		show({ streamId: "a", ...running() });
-		show({ streamId: "a", ...frame() });
+		const { page, show, frame, disconnect, notice, settle } = await openHoge();
+		frame();
 		disconnect();
 		assert.match(notice() ?? "", /does not answer/);
 		page.touch();
 		await settle();
 		assert.match(notice() ?? "", /does not answer/, "the picture is still old");
-		assert.ok(page.isVisible(".preview-image"));
-		showCard(hoge);
+		assert.ok(page.isLive);
+		show(hoge);
 		assert.strictEqual(notice(), "");
+		assert.ok(page.isLive);
 		assert.strictEqual(page.document.querySelectorAll(".card").length, 1);
 	});
 
 	test("tells files with the same name apart", async () => {
-		const { page, showCard, settle, chosen } = await open({
-			files: {
-				body: [
-					...files,
-					{ path: "/app/Fuga/PiyoView.swift", name: "Fuga/PiyoView.swift" },
-				],
-			},
+		const other = {
+			path: "/app/Fuga/PiyoView.swift",
+			name: "Fuga/PiyoView.swift",
+		};
+		const { page, show, settle, chosen } = await open({
+			files: { body: { files: [...files, other] } },
 		});
-		showCard(hoge);
+		show(hoge);
 		await settle();
 		assert.strictEqual(chosen(/File/), "HogeView.swift");
 		page.choose(/File/, "PiyoView.swift", "Fuga");
@@ -759,7 +987,7 @@ suite("bridge.js", () => {
 		assert.strictEqual(page.menu(/File/).options[0], first, "nothing is new");
 
 		const fuga = { path: "/app/FugaView.swift", name: "FugaView.swift" };
-		answers.files.body = [fuga];
+		answers.files.body = { files: [fuga] };
 		await comeBack();
 		const names = [...page.menu(/File/).options].map((o) => o.text);
 		assert.deepStrictEqual(names, [
@@ -772,17 +1000,17 @@ suite("bridge.js", () => {
 	});
 
 	test("asks for the devices again if that failed", async () => {
-		const { page, answers, showCard, settle, chosen, problems } = await open({
-			devices: { status: 500, body: "simctl is not there" },
-			files: { body: [] },
+		const { page, answers, show, settle, chosen, problems } = await open({
+			devices: { status: 500, body: { error: "simctl is not there" } },
+			files: { body: { files: [] } },
 		});
-		showCard(noCard);
+		show();
 		await settle();
 		assert.match(String(problems), /simctl is not there/);
-		assert.strictEqual(chosen(/Device/), "iPhone 17");
+		assert.strictEqual(chosen(/Device/), "");
 		assert.strictEqual(chosen(/File/), "No file with #Preview found");
 
-		answers.devices = { body: devices };
+		answers.devices = { body: { devices, default: shownDevice } };
 		page.window.dispatchEvent(new page.window.Event("focus"));
 		await settle();
 		assert.strictEqual(chosen(/Device/), "iPhone 17 iOS 26.0");

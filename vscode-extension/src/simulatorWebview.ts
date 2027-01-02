@@ -1,31 +1,37 @@
 import * as vscode from "vscode";
-import type { Event } from "./protocol";
+import type { Frame, Input, Preview } from "./generated/preview";
 
 /** A touch or a key that the user sends to the app in the simulator. */
-export type InputMessage =
-	| {
-			type: "touchDown" | "touchMove" | "touchUp";
-			streamId: string;
-			x: number;
-			y: number;
-	  }
-	| { type: "text"; streamId: string; value: string };
+export interface InputMessage {
+	type: "input";
+	id: string;
+	input: Input;
+}
 
 /** A button of a card. */
 export interface ActionMessage {
-	type: "removeStream" | "changeDevice" | "nextPreview" | "forceRebuild";
-	streamId: string;
+	type: "remove" | "changeDevice" | "next" | "rebuild";
+	id: string;
 }
 
-export type WebViewMessage = InputMessage | ActionMessage;
+/** The sizes that the user has given to the devices. Only the page knows what they mean. */
+export interface SizesMessage {
+	type: "sizes";
+	sizes: object;
+}
+
+export type WebViewMessage = InputMessage | ActionMessage | SizesMessage;
 
 /** Returns undefined for anything that the page of the extension would not send. */
 export function parseMessage(data: unknown): WebViewMessage | undefined {
-	const { type, streamId, x, y, value } = (data ?? {}) as Record<
+	const { type, id, x, y, value, sizes } = (data ?? {}) as Record<
 		string,
 		unknown
 	>;
-	if (typeof streamId !== "string") {
+	if (type === "sizes") {
+		return typeof sizes === "object" && sizes ? { type, sizes } : undefined;
+	}
+	if (typeof id !== "string") {
 		return undefined;
 	}
 	switch (type) {
@@ -33,15 +39,17 @@ export function parseMessage(data: unknown): WebViewMessage | undefined {
 		case "touchMove":
 		case "touchUp":
 			return Number.isFinite(x) && Number.isFinite(y)
-				? { type, streamId, x: x as number, y: y as number }
+				? { type: "input", id, input: { [type]: { x, y } } }
 				: undefined;
 		case "text":
-			return typeof value === "string" ? { type, streamId, value } : undefined;
-		case "removeStream":
+			return typeof value === "string"
+				? { type: "input", id, input: { text: { value } } }
+				: undefined;
+		case "remove":
 		case "changeDevice":
-		case "nextPreview":
-		case "forceRebuild":
-			return { type, streamId };
+		case "next":
+		case "rebuild":
+			return { type, id };
 		default:
 			return undefined;
 	}
@@ -80,29 +88,19 @@ export class SimulatorWebviewPanel {
 		});
 	}
 
-	/** Add a new card to the grid. */
-	addCard(streamId: string, deviceName: string, fileName: string): void {
-		this.panel?.webview.postMessage({
-			type: "addCard",
-			streamId,
-			deviceName,
-			fileName,
-		});
+	/** Show a card for each preview, and no others. */
+	showPreviews(previews: Preview[]): void {
+		this.panel?.webview.postMessage({ type: "previews", previews });
 	}
 
-	/** Change the file name on a card, whose stream goes on to another file. */
-	setFile(streamId: string, fileName: string): void {
-		this.panel?.webview.postMessage({ type: "setFile", streamId, fileName });
+	/** Show what is on the screen of a preview. */
+	showFrame(frame: Frame): void {
+		this.panel?.webview.postMessage({ type: "frame", ...frame });
 	}
 
-	/** Remove a card from the grid. */
-	removeCard(streamId: string): void {
-		this.panel?.webview.postMessage({ type: "removeCard", streamId });
-	}
-
-	/** Show an event of axe on the card of its stream. */
-	postEvent(event: Event): void {
-		this.panel?.webview.postMessage({ type: "event", event });
+	/** Restore the sizes that the page has posted before. */
+	showSizes(sizes: object): void {
+		this.panel?.webview.postMessage({ type: "sizes", sizes });
 	}
 
 	dispose(): void {

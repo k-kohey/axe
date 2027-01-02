@@ -1,8 +1,12 @@
 import * as assert from "node:assert";
 import { mock } from "node:test";
 import type { AxeConfig } from "../config";
+import type { Frame, Preview } from "../generated/preview";
 import { PreviewManager, type PreviewManagerDeps } from "../previewManager";
 import { FakeProcess } from "./fakeProcess";
+import { FakeServer } from "./fakeServer";
+import { host } from "./fakeVscode";
+import { waitFor } from "./waitFor";
 
 const config: AxeConfig = {
 	executablePath: "axe",
@@ -14,71 +18,93 @@ const config: AxeConfig = {
 	preThunkDepth: 0,
 	additionalArgs: [],
 };
-
-const infoOf = (streamId: string) => ({
-	file: `/src/${streamId}.swift`,
-	deviceType: "type",
-	runtime: "runtime",
-});
-
-function createManager(deps?: PreviewManagerDeps) {
-	const processes: FakeProcess[] = [];
-	const spawned: { command: string; args: string[] }[] = [];
-	const seen = {
-		output: "",
-		status: "",
-		lines: [] as string[],
-		stops: [] as unknown[],
-	};
-	const write = (text: string) => {
-		seen.output += text;
-	};
-	const manager = new PreviewManager(
-		{ append: write, appendLine: write, show() {} },
-		{
-			showRunning: (fileName) => {
-				seen.status = fileName;
-			},
-			showError: () => {
-				seen.status = "error";
-			},
-			hide: () => {
-				seen.status = "";
-			},
-		},
-		{
-			spawn: (command, args) => {
-				spawned.push({ command, args });
-				processes.push(new FakeProcess());
-				return processes[processes.length - 1];
-			},
-			getConfig: () => config,
-			onStdoutLine: (line) => seen.lines.push(line),
-			onPreviewStop: (failure) => seen.stops.push(failure),
-			...deps,
-		},
-	);
-	const add = (streamId: string) =>
-		manager.addStream(streamId, infoOf(streamId));
-	return { manager, add, processes, spawned, seen };
-}
-
-const added = (streamId: string) => ({
-	streamId,
-	addStream: infoOf(streamId),
-});
-const removed = (streamId: string) => ({ streamId, removeStream: {} });
+const iPhone = { deviceType: "type.iPhone", runtime: "iOS", name: "iPhone" };
+const iPad = { deviceType: "type.iPad", runtime: "iOS", name: "iPad (A16)" };
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
 suite("PreviewManager", () => {
-	setup(() => mock.timers.enable({ apis: ["setTimeout"] }));
-	teardown(() => mock.timers.reset());
+	let server: FakeServer;
 
-	test("one process serves all streams", async () => {
-		const { add, processes, spawned, seen } = createManager();
+	setup(async () => {
+		host.reset();
+		server = new FakeServer();
+		await server.start();
+	});
+	teardown(() => server.stop());
 
-		await add("a");
-		await add("b");
+	function createManager(deps?: PreviewManagerDeps) {
+		const processes: FakeProcess[] = [];
+		const spawned: { command: string; args: string[] }[] = [];
+		const seen = {
+			output: "",
+			status: "",
+			previews: [] as Preview[],
+			frames: [] as Frame[],
+			/** Whether two cards were on the screen for one preview. */
+			hadTwins: false,
+		};
+		const write = (text: string) => {
+			seen.output += text;
+		};
+		const manager = new PreviewManager(
+			{ append: write, appendLine: write, show() {} },
+			{
+				showRunning: (fileName) => {
+					seen.status = fileName;
+				},
+				showError: () => {
+					seen.status = "error";
+				},
+				hide: () => {
+					seen.status = "";
+				},
+			},
+			{
+				spawn: (command, args) => {
+					spawned.push({ command, args });
+					processes.push(new FakeProcess());
+					return processes[processes.length - 1];
+				},
+				getConfig: () => config,
+				onChange: (previews) => {
+					seen.previews = previews;
+					const files = previews.map((p) => p.file);
+					seen.hadTwins ||= new Set(files).size < files.length;
+				},
+				onFrame: (frame) => seen.frames.push(frame),
+				...deps,
+			},
+		);
+		const files = () => seen.previews.map((p) => p.file);
+		const ids = () => seen.previews.map((p) => p.id);
+		/** axe has started and shows all previews. */
+		const greet = async (process = processes[processes.length - 1]) => {
+			process.stdout.write(server.hello);
+			await waitFor(
+				"the previews",
+				() => server.listeners.size > 0 && ids().every((id) => !/new/.test(id)),
+			);
+		};
+		return { manager, processes, spawned, seen, files, ids, greet };
+	}
+
+	/** A manager with one preview that axe shows. */
+	async function createRunning() {
+		const created = createManager();
+		await created.manager.show("/Hoge.swift", iPhone);
+		await created.greet();
+		server.requests = [];
+		return created;
+	}
+
+	test("one process shows all previews", async () => {
+		const { manager, spawned, seen, files, greet } = createManager();
+		await manager.show("/Hoge.swift", iPhone);
+		assert.deepStrictEqual(files(), ["/Hoge.swift"], "before axe answers");
+		assert.strictEqual(seen.previews[0].phase, "preparing");
+		await greet();
+		await manager.show("/Fuga.swift", iPad);
+		await waitFor("the other preview", () => server.previews.length === 2);
 
 		assert.deepStrictEqual(spawned, [
 			{
@@ -93,34 +119,217 @@ suite("PreviewManager", () => {
 				],
 			},
 		]);
-		assert.deepStrictEqual(processes[0].commands(), [added("a"), added("b")]);
-		assert.strictEqual(seen.status, "b.swift");
-	});
-
-	test("runs the executable that the resolver finds", async () => {
-		const { add, spawned } = createManager({
-			resolveExecutablePath: async () => "/opt/my tools/axe",
-		});
-		await add("a");
-		assert.strictEqual(spawned[0].command, "/opt/my tools/axe");
-	});
-
-	test("the caller learns that there is no executable, and can try again", async () => {
-		let isInstalled = false;
-		const { manager, add, processes } = createManager({
-			resolveExecutablePath: async () => {
-				if (!isInstalled) throw new Error("not available");
-				return "axe";
+		assert.deepStrictEqual(server.requests, [
+			{
+				method: "POST",
+				path: "previews",
+				body: {
+					file: "/Hoge.swift",
+					deviceType: "type.iPhone",
+					runtime: "iOS",
+				},
 			},
-		});
-		await assert.rejects(add("a"), /not available/);
-		assert.strictEqual(manager.isRunning, false);
+			{
+				method: "POST",
+				path: "previews",
+				body: { file: "/Fuga.swift", deviceType: "type.iPad", runtime: "iOS" },
+			},
+		]);
+		assert.strictEqual(seen.status, "Fuga.swift");
+		await waitFor("the answer", () => seen.previews[1]?.id === "2");
+		assert.ok(!seen.hadTwins);
+		assert.deepStrictEqual(
+			seen.previews.map((p) => p.deviceName),
+			["iPhone", "iPad (A16)"],
+			"as the user has chosen them",
+		);
+	});
 
-		isInstalled = true;
-		await add("b");
-		assert.deepStrictEqual(processes[0].commands(), [added("b")]);
-		manager.removeStream("b");
+	test("tells what axe reports, with characters of more than one byte", async () => {
+		const { seen } = await createRunning();
+		server.change("1", {
+			phase: "build_failed",
+			diagnostic: "画面".repeat(1e5),
+		});
+		await waitFor("the state", () => seen.previews[0].phase === "build_failed");
+		assert.strictEqual(seen.previews[0].diagnostic, "画面".repeat(1e5));
+		server.send("something new", {});
+		server.send("frame", { id: "1", jpeg: "AAAA" });
+		await waitFor("the frame", () => seen.frames.length);
+		assert.deepStrictEqual(seen.frames, [{ id: "1", jpeg: "AAAA" }]);
+	});
+
+	test("the requests of the user reach axe in their order", async () => {
+		const { manager } = await createRunning();
+		const id = "1";
+		manager.next(id);
+		manager.rebuild(id);
+		for (const x of [0.1, 0.2, 0.3]) {
+			manager.sendInput(id, { touchMove: { x, y: 0 } });
+		}
+		manager.sendInput(id, { text: { value: "あ" } });
+		await waitFor("the requests", () => server.requests.length === 6);
+		const input = { method: "POST", path: "previews/1/input" };
+		assert.deepStrictEqual(server.requests, [
+			{ method: "POST", path: "previews/1/next" },
+			{ method: "POST", path: "previews/1/rebuild" },
+			...[0.1, 0.2, 0.3].map((x) => ({
+				...input,
+				body: { inputs: [{ touchMove: { x, y: 0 } }] },
+			})),
+			{ ...input, body: { inputs: [{ text: { value: "あ" } }] } },
+		]);
+	});
+
+	suite("in place of other previews", () => {
+		const moved = (id: string) => [`PATCH previews/${id}`];
+
+		test("the one on the same device goes on to the file", async () => {
+			const { manager, files, ids } = await createRunning();
+			await manager.show("/Piyo.swift", iPad);
+			await waitFor("the other preview", () => ids().includes("2"));
+			server.take();
+			await manager.show("/Fuga.swift", iPad, ids());
+			await waitFor("the file", () => files().includes("/Fuga.swift"));
+			assert.deepStrictEqual(server.take(), [
+				"DELETE previews/1",
+				"PATCH previews/2",
+			]);
+			assert.deepStrictEqual(files(), ["/Fuga.swift"]);
+		});
+
+		test("any one gets the device if none has it", async () => {
+			const { manager, files, seen } = await createRunning();
+			await manager.show("/Fuga.swift", iPad, ["1"]);
+			await waitFor("the file", () => files().includes("/Fuga.swift"));
+			assert.deepStrictEqual(server.take(), moved("1"));
+			assert.strictEqual(seen.previews[0].deviceType, "type.iPad");
+		});
+
+		test("one that has stopped is not better than another", async () => {
+			const { manager, files, ids } = await createRunning();
+			await manager.show("/Piyo.swift", iPhone);
+			await waitFor("the other preview", () => ids().includes("2"));
+			server.change("1", { phase: "stopped" });
+			await waitFor("its end", () =>
+				manager.previews.some((p) => p.phase === "stopped"),
+			);
+			server.take();
+			await manager.show("/Fuga.swift", iPhone, ids());
+			await waitFor("the file", () => files().includes("/Fuga.swift"));
+			assert.deepStrictEqual(server.take(), [
+				"DELETE previews/1",
+				"PATCH previews/2",
+			]);
+		});
+
+		test("the same file has only one", async () => {
+			const { manager, seen, files } = await createRunning();
+			await manager.show("/Hoge.swift", iPad);
+			await waitFor(
+				"the device",
+				() => seen.previews[0].deviceType === "type.iPad",
+			);
+			assert.deepStrictEqual(server.take(), moved("1"));
+			assert.deepStrictEqual(files(), ["/Hoge.swift"]);
+		});
+	});
+
+	test("a closed preview does not come back with an old event", async () => {
+		const { manager, files, ids } = await createRunning();
+		await manager.show("/Fuga.swift", iPhone);
+		await waitFor("the other preview", () => ids().includes("2"));
+		manager.remove("1");
+		assert.deepStrictEqual(files(), ["/Fuga.swift"], "at once");
+		server.sendPreviews();
+		await waitFor("the end", () => server.previews.length === 1);
+		await settle();
+		assert.deepStrictEqual(files(), ["/Fuga.swift"]);
+	});
+
+	test("axe ends with the last preview", async () => {
+		const { manager, processes, seen, files } = await createRunning();
+		await manager.show("/Fuga.swift", iPhone);
+		await waitFor("the other preview", () => server.previews.length === 2);
+		manager.remove("unknown");
+		manager.remove("1");
+		assert.deepStrictEqual(processes[0].signals, []);
+		manager.remove("2");
 		assert.deepStrictEqual(processes[0].signals, ["SIGTERM"]);
+		assert.strictEqual(manager.isRunning, false);
+		assert.strictEqual(seen.status, "");
+		assert.deepStrictEqual(files(), []);
+	});
+
+	suite("while axe starts", () => {
+		test("the user can change their mind", async () => {
+			const { manager, files, ids, greet, processes } = createManager();
+			await manager.show("/Hoge.swift", iPhone);
+			await manager.show("/Fuga.swift", iPhone);
+			await manager.show("/Piyo.swift", iPhone);
+			const [hoge, fuga] = ids();
+			manager.remove(hoge);
+			manager.change(fuga, "/Fuga.swift", iPad);
+			manager.next(fuga); // has nothing to go on from
+			manager.rebuild(fuga);
+			assert.deepStrictEqual(files(), ["/Fuga.swift", "/Piyo.swift"]);
+			await greet();
+			assert.deepStrictEqual(
+				server.requests.map((r) => r.body),
+				[
+					{ file: "/Fuga.swift", deviceType: "type.iPad", runtime: "iOS" },
+					{ file: "/Piyo.swift", deviceType: "type.iPhone", runtime: "iOS" },
+				],
+			);
+			assert.strictEqual(processes.length, 1);
+		});
+
+		test("closing everything ends it", async () => {
+			const { manager, ids, processes } = createManager();
+			await manager.show("/Hoge.swift", iPhone);
+			manager.remove(ids()[0]);
+			assert.deepStrictEqual(processes[0].signals, ["SIGTERM"]);
+			processes[0].stdout.write(server.hello);
+			await settle();
+			assert.strictEqual(server.listeners.size, 0);
+		});
+	});
+
+	suite("before axe answers", () => {
+		for (const [what, act, expected] of [
+			[
+				"another file",
+				(manager: PreviewManager, id: string) =>
+					manager.change(id, "/Fuga.swift", iPhone),
+				["/Fuga.swift", "/Piyo.swift"],
+			],
+			[
+				"closing it",
+				(manager: PreviewManager, id: string) => manager.remove(id),
+				["/Piyo.swift"],
+			],
+		] as const) {
+			test(`${what} is not forgotten`, async () => {
+				const { manager, seen, files, ids, processes } = createManager();
+				await manager.show("/Hoge.swift", iPhone);
+				await manager.show("/Piyo.swift", iPhone);
+				const [hoge] = ids();
+				server.beforeAnswer = async () => {
+					server.beforeAnswer = async () => {};
+					await new Promise((resolve) => setTimeout(resolve, 20)); // for the event
+					act(manager, hoge);
+				};
+				processes[0].stdout.write(server.hello);
+				await waitFor(
+					"axe",
+					() =>
+						server.previews.map((p) => p.file).join() === expected.join() &&
+						ids().every((id) => !/new/.test(id)) &&
+						files().join() === expected.join(),
+				);
+				assert.ok(!seen.hadTwins);
+			});
+		}
 	});
 
 	suite("while the executable is being looked for", () => {
@@ -132,234 +341,236 @@ suite("PreviewManager", () => {
 					new Promise((resolve) => callers.push(resolve)),
 			});
 			const find = () => {
-				for (const resolve of callers) resolve("axe");
+				for (const resolve of callers) resolve("/opt/my tools/axe");
 			};
 			return { ...created, find };
 		}
 
-		test("more streams share the process", async () => {
-			const { add, find, processes } = createWaiting();
-			const streams = [add("a"), add("b")];
+		test("more previews share the process", async () => {
+			const { manager, find, spawned } = createWaiting();
+			const shown = [
+				manager.show("/Hoge.swift", iPhone),
+				manager.show("/Fuga.swift", iPhone),
+			];
 			find();
-			await Promise.all(streams);
-			assert.strictEqual(processes.length, 1);
-			assert.deepStrictEqual(processes[0].commands(), [added("a"), added("b")]);
+			await Promise.all(shown);
+			assert.deepStrictEqual(
+				spawned.map((s) => s.command),
+				["/opt/my tools/axe"],
+			);
 		});
 
-		for (const stop of ["stopPreview", "dispose"] as const) {
-			test(`${stop} keeps the process from starting`, async () => {
-				const { manager, add, find, processes } = createWaiting();
-				const stream = add("a");
-				manager[stop]();
+		for (const [name, stop] of [
+			["stop", (manager: PreviewManager) => manager.stop()],
+			["dispose", (manager: PreviewManager) => manager.dispose()],
+			[
+				"closing the card",
+				(manager: PreviewManager) => manager.remove(manager.previews[0].id),
+			],
+		] as const) {
+			test(`${name} keeps the process from starting`, async () => {
+				const { manager, find, processes } = createWaiting();
+				const shown = manager.show("/Hoge.swift", iPhone);
+				stop(manager);
 				find();
-				await stream;
+				await shown;
 				assert.strictEqual(processes.length, 0);
 			});
 		}
+	});
 
-		test("a removed stream does not start", async () => {
-			const { manager, add, find, processes } = createWaiting();
-			const streams = [add("a"), add("b")];
-			manager.removeStream("a");
-			find();
-			await Promise.all(streams);
-			assert.deepStrictEqual(processes[0].commands(), [added("b")]);
+	test("the caller learns that there is no executable, and can try again", async () => {
+		let isInstalled = false;
+		const { manager, files, processes } = createManager({
+			resolveExecutablePath: async () => {
+				if (!isInstalled) throw new Error("not available");
+				return "axe";
+			},
 		});
-	});
+		await assert.rejects(manager.show("/Hoge.swift", iPhone), /not available/);
+		assert.strictEqual(manager.isRunning, false);
+		assert.deepStrictEqual(files(), []);
 
-	test("the process ends with the last stream", async () => {
-		const { manager, add, processes, seen } = createManager();
-		await add("a");
-		await add("b");
-		processes[0].commands();
-
-		manager.removeStream("unknown");
-		manager.removeStream("a");
-		assert.deepStrictEqual(processes[0].commands(), [removed("a")]);
-		assert.deepStrictEqual(processes[0].signals, []);
-
-		manager.removeStream("b");
-		assert.deepStrictEqual(processes[0].commands(), [removed("b")]);
-		assert.deepStrictEqual(processes[0].signals, ["SIGTERM"]);
-		assert.strictEqual(seen.status, "");
-		assert.deepStrictEqual(seen.stops, [undefined]);
-	});
-
-	test("replaces streams without a new process", async () => {
-		const { manager, add, processes } = createManager();
-		await add("a");
-		await add("b");
-		processes[0].commands();
-
-		await manager.addStream("c", infoOf("c"), ["a"]);
-		await manager.addStream("d", infoOf("d"), ["b", "c"]);
-
+		isInstalled = true;
+		await manager.show("/Hoge.swift", iPhone);
 		assert.strictEqual(processes.length, 1);
-		assert.deepStrictEqual(processes[0].signals, []);
-		assert.deepStrictEqual(processes[0].commands(), [
-			removed("a"),
-			added("c"),
-			removed("b"),
-			removed("c"),
-			added("d"),
-		]);
 	});
 
-	test("sends commands and input of the user to the stream", async () => {
-		const { manager, add, processes } = createManager();
-		await add("a");
-		processes[0].commands();
-		const streamId = "a";
-
-		manager.nextPreview(streamId);
-		manager.forceRebuild(streamId);
-		manager.sendInput({ type: "touchDown", streamId, x: 0.1, y: 0.2 });
-		manager.sendInput({ type: "touchMove", streamId, x: 0.3, y: 0.4 });
-		manager.sendInput({ type: "touchUp", streamId, x: 0.5, y: 0.6 });
-		manager.sendInput({ type: "text", streamId, value: "あ" });
-
-		assert.deepStrictEqual(processes[0].commands(), [
-			{ streamId, nextPreview: {} },
-			{ streamId, forceRebuild: {} },
-			{ streamId, input: { touchDown: { x: 0.1, y: 0.2 } } },
-			{ streamId, input: { touchMove: { x: 0.3, y: 0.4 } } },
-			{ streamId, input: { touchUp: { x: 0.5, y: 0.6 } } },
-			{ streamId, input: { text: { value: "あ" } } },
-		]);
-	});
-
-	test("ignores commands while nothing runs", () => {
+	test("ignores the user while nothing runs", () => {
 		const { manager, processes } = createManager();
-		manager.nextPreview("a");
-		manager.sendInput({ type: "text", streamId: "a", value: "x" });
-		manager.stopPreview();
+		manager.next("1");
+		manager.sendInput("1", { text: { value: "x" } });
+		manager.stop();
 		assert.strictEqual(processes.length, 0);
 	});
 
-	test("reports whole lines, and shows stderr in the output", async () => {
-		const { add, processes, seen } = createManager();
-		await add("a");
+	suite("a request that axe refuses", () => {
+		test("is an error for the user, and leaves no card", async () => {
+			const { manager, files, processes } = createManager();
+			server.refusal = { status: 400, error: "/Hoge.swift is no Swift file" };
+			await manager.show("/Hoge.swift", iPhone);
+			processes[0].stdout.write(server.hello);
+			await waitFor("the error", () => host.questions.length);
+			assert.match(host.questions[0].text, /\/Hoge.swift is no Swift file/);
+			assert.deepStrictEqual(files(), []);
+			assert.deepStrictEqual(processes[0].signals, ["SIGTERM"]);
+		});
 
-		processes[0].stdout.write("first\nsec");
-		processes[0].stderr.write("building");
-		await settle();
-		assert.deepStrictEqual(seen.lines, ["first"]);
-		assert.match(seen.output, /building/);
+		test("does not bother the user if the preview has just ended", async () => {
+			const { manager, seen } = await createRunning();
+			server.refusal = { status: 409, error: "the preview has stopped" };
+			manager.sendInput("1", { touchDown: { x: 0, y: 0 } });
+			await waitFor("the error", () => /has stopped/.test(seen.output));
+			assert.deepStrictEqual(host.questions, []);
+		});
 
-		processes[0].stdout.write("ond\nthird\n");
-		await settle();
-		assert.deepStrictEqual(seen.lines, ["first", "second", "third"]);
+		test("does not keep later ones from axe", async () => {
+			const { manager } = await createRunning();
+			server.refusal = { status: 500, error: "oh no" };
+			manager.rebuild("1");
+			await waitFor("the error", () => host.questions.length);
+			server.refusal = undefined;
+			server.take();
+			manager.rebuild("1");
+			await waitFor("the request", () => server.requests.length);
+		});
 	});
 
-	test("output split inside a character stays intact", async () => {
-		const { add, processes, seen } = createManager();
-		await add("a");
-		for (const stream of ["stdout", "stderr"] as const) {
-			const bytes = Buffer.from("/src/画面.swift\n");
-			processes[0][stream].write(bytes.subarray(0, 7));
+	suite("the output of axe", () => {
+		test("is for the output channel", async () => {
+			const { processes, seen } = await createRunning();
+			const bytes = Buffer.from("/src/画面.swift");
+			for (const stream of ["stdout", "stderr"] as const) {
+				processes[0][stream].write(bytes.subarray(0, 7)); // inside a character
+				await settle();
+				processes[0][stream].write(bytes.subarray(7));
+				processes[0][stream].write("\n");
+				await settle();
+			}
+			assert.strictEqual(seen.output.match(/画面/g)?.length, 2);
+		});
+
+		test("tells where the server is, in any number of pieces", async () => {
+			const { manager, processes, ids } = createManager();
+			await manager.show("/Hoge.swift", iPhone);
+			processes[0].stdout.write(server.hello.slice(0, 20));
 			await settle();
-			processes[0][stream].write(bytes.subarray(7));
-			await settle();
-		}
-		assert.deepStrictEqual(seen.lines, ["/src/画面.swift"]);
-		assert.match(seen.output, /画面/);
-	});
+			processes[0].stdout.write(server.hello.slice(20));
+			await waitFor("axe", () => ids()[0] === "1");
+			assert.deepStrictEqual(
+				[...server.listeners.values()],
+				["?owner=true"],
+				"axe ends if VS Code crashes",
+			);
+			assert.deepStrictEqual(host.questions, []);
+		});
 
-	test("the rest of an old process does not end up in the lines of the next one", async () => {
-		const { manager, add, processes, seen } = createManager();
-		await add("a");
-		processes[0].stdout.write("half a li");
-		await settle();
-		manager.stopPreview();
-		await add("b");
-		processes[1].stdout.write("whole ");
-		await settle();
-		processes[0].stdout.write("ne\n");
-		await settle();
-		processes[1].stdout.write("line\n");
-		await settle();
-		assert.deepStrictEqual(seen.lines, ["half a line", "whole line"]);
-	});
-
-	test("starts a new process after the old one has ended", async () => {
-		const { manager, add, processes, seen } = createManager();
-		await add("a");
-		processes[0].exit(0);
-		assert.strictEqual(manager.isRunning, false);
-		assert.deepStrictEqual(seen.stops, [undefined]);
-		assert.strictEqual(seen.status, "");
-
-		await add("b");
-		assert.deepStrictEqual(processes[1].commands(), [added("b")]);
-		manager.removeStream("b");
-		assert.deepStrictEqual(processes[1].signals, ["SIGTERM"]);
-	});
-
-	const failures: [string, RegExp, (process: FakeProcess) => void][] = [
-		["an exit code", /code 2/, (process) => process.exit(2)],
-		["a crash", /SIGSEGV/, (process) => process.exit(null, "SIGSEGV")],
-		[
-			"an executable that does not start",
-			/spawn axe ENOENT/,
-			(process) => {
-				process.pid = undefined;
-				process.emit("error", new Error("spawn axe ENOENT")); // No exit follows.
-			},
-		],
-	];
-	for (const [name, message, fail] of failures) {
-		test(`the user learns about ${name}, and can start again`, async () => {
-			const { manager, add, processes, seen } = createManager();
-			await add("a");
-
-			processes[0].stdin.emit("error", new Error("EPIPE"));
-			fail(processes[0]);
+		test("shows that the CLI is too old", async () => {
+			const { manager, processes, seen, files } = createManager();
+			await manager.show("/Hoge.swift", iPhone);
+			processes[0].stdout.write(
+				'{"streamId":"","hello":{"protocolVersion":1}}\n',
+			);
+			await waitFor("the error", () => host.questions.length);
+			assert.match(host.questions[0].text, /older .* update the CLI/);
+			assert.deepStrictEqual(processes[0].signals, ["SIGTERM"]);
 			assert.strictEqual(seen.status, "error");
-			assert.strictEqual(seen.stops.length, 1);
-			assert.match(String(seen.stops[0]), message);
-			assert.match(seen.output, message);
-			assert.strictEqual(manager.isRunning, false);
-
-			await add("a");
-			assert.deepStrictEqual(processes[1].commands(), [added("a")]);
+			assert.deepStrictEqual(files(), []);
+			processes[0].exit(0);
+			assert.strictEqual(host.questions.length, 1);
 		});
-	}
 
-	test("an old process does not disturb the next one", async () => {
-		const { manager, add, processes, seen } = createManager();
-		await add("a");
-		manager.stopPreview();
-		await add("b");
-		processes[0].exit(1);
-		assert.strictEqual(seen.status, "b.swift");
-		assert.strictEqual(manager.isRunning, true);
-		assert.deepStrictEqual(seen.stops, [undefined]);
+		test("warns about a newer CLI, and goes on", async () => {
+			const { manager, processes, ids } = createManager();
+			await manager.show("/Hoge.swift", iPhone);
+			processes[0].stdout.write(
+				server.hello.replace('"protocolVersion":2', '"protocolVersion":3'),
+			);
+			await waitFor("axe", () => ids()[0] === "1");
+			assert.match(host.questions[0].text, /protocol version \(3\)/);
+		});
 	});
 
-	for (const stop of ["stopPreview", "dispose"] as const) {
-		test(`${stop} leaves no process behind`, async () => {
-			const { manager, add, processes, seen } = createManager();
-			await add("a");
+	suite("the end of axe", () => {
+		const failures: [string, RegExp, (process: FakeProcess) => void][] = [
+			["an exit code", /code 2/, (process) => process.exit(2)],
+			["a crash", /SIGSEGV/, (process) => process.exit(null, "SIGSEGV")],
+			[
+				"an executable that does not start",
+				/spawn axe ENOENT/,
+				(process) => {
+					process.pid = undefined;
+					process.emit("error", new Error("spawn axe ENOENT")); // No exit follows.
+				},
+			],
+		];
+		for (const [name, message, fail] of failures) {
+			test(`the user learns about ${name}, and can start again`, async () => {
+				const { manager, processes, seen, files } = createManager();
+				await manager.show("/Hoge.swift", iPhone);
+				fail(processes[0]);
+				assert.strictEqual(seen.status, "error");
+				assert.match(host.questions[0].text, message);
+				assert.match(seen.output, message);
+				assert.strictEqual(manager.isRunning, false);
+				assert.deepStrictEqual(files(), []);
 
-			manager[stop]();
-			assert.deepStrictEqual(processes[0].signals, ["SIGTERM"]);
-			assert.ok(processes[0].stdin.writableEnded, "axe waits for commands");
-			assert.strictEqual(manager.isRunning, false);
-			assert.deepStrictEqual(seen.stops, [undefined]);
+				await manager.show("/Hoge.swift", iPhone);
+				assert.strictEqual(processes.length, 2);
+			});
+		}
 
-			mock.timers.tick(30_000); // axe may still be shutting down simulators
-			assert.deepStrictEqual(processes[0].signals, ["SIGTERM"]);
-			mock.timers.tick(60_000);
-			assert.deepStrictEqual(processes[0].signals, ["SIGTERM", "SIGKILL"]);
+		test("without a failure is no error", async () => {
+			const { processes, seen, files } = await createRunning();
+			processes[0].exit(0);
+			assert.strictEqual(seen.status, "");
+			assert.deepStrictEqual(files(), []);
+			assert.deepStrictEqual(host.questions, []);
 		});
-	}
 
-	test("does not kill a process that has ended", async () => {
-		const { manager, add, processes } = createManager();
-		await add("a");
-		manager.stopPreview();
-		processes[0].exit(0);
-		mock.timers.tick(90_000);
-		assert.deepStrictEqual(processes[0].signals, ["SIGTERM"]);
+		test("an old process does not disturb the next one", async () => {
+			const { manager, processes, seen, files } = createManager();
+			await manager.show("/Hoge.swift", iPhone);
+			processes[0].stdout.write(server.hello.slice(0, 20));
+			manager.stop();
+			await manager.show("/Fuga.swift", iPhone);
+			processes[0].stdout.write(server.hello.slice(20));
+			processes[0].exit(1);
+			await settle();
+			assert.strictEqual(seen.status, "Fuga.swift");
+			assert.strictEqual(manager.isRunning, true);
+			assert.deepStrictEqual(files(), ["/Fuga.swift"]);
+			assert.deepStrictEqual(server.requests, []);
+		});
+
+		for (const stop of ["stop", "dispose"] as const) {
+			test(`${stop} leaves no process behind`, async () => {
+				const { manager, processes } = await createRunning();
+				mock.timers.enable({ apis: ["setTimeout"] });
+				try {
+					manager[stop]();
+					assert.strictEqual(manager.isRunning, false);
+					mock.timers.tick(30_000); // axe may still be shutting down simulators
+					assert.deepStrictEqual(processes[0].signals, ["SIGTERM"]);
+					mock.timers.tick(60_000);
+					assert.deepStrictEqual(processes[0].signals, ["SIGTERM", "SIGKILL"]);
+				} finally {
+					mock.timers.reset();
+				}
+			});
+		}
+
+		test("a process that has ended is not killed", async () => {
+			const { manager, processes } = await createRunning();
+			mock.timers.enable({ apis: ["setTimeout"] });
+			try {
+				manager.stop();
+				processes[0].exit(0);
+				mock.timers.tick(90_000);
+				assert.deepStrictEqual(processes[0].signals, ["SIGTERM"]);
+			} finally {
+				mock.timers.reset();
+			}
+		});
 	});
 });
