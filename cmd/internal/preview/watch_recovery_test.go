@@ -19,7 +19,6 @@ import (
 	"github.com/k-kohey/axe/internal/preview/analysis"
 	pb "github.com/k-kohey/axe/internal/preview/analysisproto"
 	"github.com/k-kohey/axe/internal/preview/build"
-	"github.com/k-kohey/axe/internal/preview/protocol"
 	"github.com/k-kohey/axe/internal/preview/remote"
 	"github.com/k-kohey/axe/internal/preview/watch"
 )
@@ -71,7 +70,7 @@ type watchFixture struct {
 	hogePath string
 	fugaPath string
 	source   string // the previewed file, hogePath by default
-	events   syncBuffer
+	events   eventLog
 
 	maxThunkFiles int
 
@@ -84,6 +83,7 @@ type watchFixture struct {
 	switches chan string
 	nexts    chan struct{}
 	rebuilds chan struct{}
+	checks   chan int64
 	rules    chan *nethook.Rules
 	stop     func() // stops the last loop, so that its state can be examined
 
@@ -98,6 +98,7 @@ type watchFixture struct {
 	thunk        string   // sources of the last thunk that compiled
 	mountReply   string   // of the loader when it has to show a preview ("" = the app crashes)
 	mounting     bool     // the app was launched, and has not been told to show its preview yet
+	crashed      bool     // the app no longer answers
 	actions      []string // "build", "launch" and "reload", in order
 }
 
@@ -118,7 +119,7 @@ func newWatchFixture(t *testing.T) *watchFixture {
 		typeMap:       make(map[string][]string),
 		maxThunkFiles: 32,
 		mountReply:    "OK\n",
-		switches:      make(chan string, 1), nexts: make(chan struct{}, 1), rebuilds: make(chan struct{}, 1), rules: make(chan *nethook.Rules, 1),
+		switches:      make(chan string, 1), nexts: make(chan struct{}, 1), rebuilds: make(chan struct{}, 1), checks: make(chan int64, 1), rules: make(chan *nethook.Rules, 1),
 		dirs: previewDirs{
 			ProjectDirs: build.ProjectDirs{Root: root, Build: filepath.Join(root, "build")},
 		},
@@ -149,10 +150,18 @@ func (f *watchFixture) newSession() {
 	f.dirs.Remote = remote.SocketPath(session, "remote")
 	f.dirs.Storage = filepath.Join(session, "remote.app")
 	startFakeSocketCustom(f.t, f.dirs.Socket, func(conn net.Conn) {
-		if !bufio.NewScanner(conn).Scan() {
+		request := bufio.NewScanner(conn)
+		if !request.Scan() {
 			return // only checks whether the loader is ready
 		}
 		f.mu.Lock()
+		if request.Text() == "PING" {
+			if !f.crashed {
+				_, _ = fmt.Fprintln(conn, "OK")
+			}
+			f.mu.Unlock()
+			return
+		}
 		afterLaunch, reply := f.mounting, f.mountReply
 		f.mounting = false
 		f.mu.Unlock()
@@ -199,6 +208,7 @@ func (f *watchFixture) record(action string) {
 	defer f.mu.Unlock()
 	f.actions = append(f.actions, action)
 	f.mounting = action == "launch" && f.app.launchErr == nil
+	f.crashed = f.crashed && action != "launch"
 }
 
 func (f *watchFixture) setMountReply(reply string) {
@@ -313,14 +323,14 @@ func (f *watchFixture) watch(justBuilt bool) (edit func(path, source string, wan
 		pc: f.pc, bs: f.bs.Clone(), dirs: f.dirs, app: f.app,
 		runners:      runners{build: f, toolchain: f, copier: f.copier, sources: &errSourceLister{err: errors.New("not a git repository")}},
 		ws:           newWatchState(thunk, nil, "0", f.cache, f.log, f.maxThunkFiles, 0),
-		streamClient: streamClient{streamID: "s", ew: protocol.NewEventWriter(&f.events)},
+		streamClient: streamClient{"s", f.events.emit},
 	}
 	changes := make(chan watch.Change, fileChangeBuffer)
 	f.changes = append(f.changes, changes)
 	idle := make(chan error)
 	f.idle = append(f.idle, idle)
 	cfg := &eventLoopConfig{
-		fileChangeCh: changes, switchFileCh: f.switches, nextPreviewCh: f.nexts, forceRebuildCh: f.rebuilds, rulesCh: f.rules, runtimeErrCh: idle,
+		fileChangeCh: changes, switchFileCh: f.switches, nextPreviewCh: f.nexts, forceRebuildCh: f.rebuilds, checkCh: f.checks, rulesCh: f.rules, runtimeErrCh: idle,
 	}
 	done := make(chan struct{})
 	ctx, cancel := context.WithCancel(context.Background())
@@ -400,29 +410,15 @@ func (f *watchFixture) switchTo(path string, want ...string) {
 // expectProblem checks the last status: its phase, and what it tells the user.
 func (f *watchFixture) expectProblem(phase, diagnostic string) {
 	f.t.Helper()
-	var last map[string]any
-	for _, e := range filterEvents(collectEvents(f.t, &f.events), "s") {
-		if e.StreamStatus != nil {
-			last = e.StreamStatus
-		}
-	}
-	got, _ := last["diagnostic"].(string)
-	if last["phase"] != phase || (diagnostic == "") != (got == "") || !strings.Contains(got, diagnostic) {
+	statuses := f.events.statuses("s")
+	last := statuses[len(statuses)-1]
+	if got := last.GetDiagnostic(); last.GetPhase() != phase || (diagnostic == "") != (got == "") || !strings.Contains(got, diagnostic) {
 		f.t.Errorf("last status = %v, want %s with %q", last, phase, diagnostic)
 	}
 }
 
 // phases returns all phases that were sent to the client.
-func (f *watchFixture) phases() []any {
-	f.t.Helper()
-	var phases []any
-	for _, e := range filterEvents(collectEvents(f.t, &f.events), "s") {
-		if e.StreamStatus != nil {
-			phases = append(phases, e.StreamStatus["phase"])
-		}
-	}
-	return phases
-}
+func (f *watchFixture) phases() []string { return f.events.phases("s") }
 
 func (f *watchFixture) expectPhase(want string) {
 	f.t.Helper()
@@ -809,14 +805,14 @@ func TestReload_FailureEndsCompilingPhase(t *testing.T) {
 	f.set(nil, func(string) string { return errorAt(f.hogePath, 5) })
 	p := &livePreview{
 		bs: f.bs, dirs: f.dirs, runners: runners{toolchain: f}, ws: ws,
-		streamClient: streamClient{streamID: "s", ew: protocol.NewEventWriter(&f.events)},
+		streamClient: streamClient{"s", f.events.emit},
 	}
 	job := p.newJob(f.hogePath, "0")
 
 	if err := p.reload(t.Context(), job, ws.plan(job, ws.target, ws.seen, false)); err == nil {
 		t.Fatal("expected the reload to fail")
 	}
-	if phases, want := f.phases(), []any{"compiling_thunk", "build_failed"}; !slices.Equal(phases, want) {
+	if phases, want := f.phases(), []string{"compiling_thunk", "build_failed"}; !slices.Equal(phases, want) {
 		t.Errorf("phases = %v, want %v", phases, want)
 	}
 }

@@ -43,13 +43,14 @@ func runLoop(steps []step, rebuild bool) []string {
 			steps[0].do(d)
 			steps = steps[1:]
 		case <-d.TrackedCh:
+			d.Received()
 			if !rebuild {
 				signals = append(signals, "reload at "+time.Since(start).String())
 			} else if !d.PostponeRebuild() {
 				signals = append(signals, "rebuild at "+time.Since(start).String())
 			}
 		case <-d.DepCh:
-			d.ClearDepTimer()
+			d.Received()
 			if !d.PostponeRebuild() {
 				signals = append(signals, "rebuild at "+time.Since(start).String())
 			}

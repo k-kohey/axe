@@ -104,7 +104,7 @@ func resolveSourceFile(sourceArg string) (string, error) {
 }
 
 // previewPreamble resolves the project and checks for idb_companion.
-// Common setup shared by oneshot, watch, web and serve modes.
+// Common setup shared by oneshot, watch and serve modes.
 func previewPreamble() (preview.ProjectConfig, error) {
 	pc, err := resolveProjectConfig()
 	if err != nil {
@@ -223,42 +223,12 @@ func runWatchLogic(sourceArg, selector string, reuseBuild, strict, noHeadless, f
 	})
 }
 
-// streamOptions returns the options of the commands that show streams: serve and web.
-func streamOptions(strict, fresh bool, maxThunkFiles, preThunkDepth int) (preview.Options, error) {
+// runServeLogic shows previews over HTTP. Without a source file, the clients choose one.
+func runServeLogic(sourceArg string, port int, strict, fresh bool, maxThunkFiles, preThunkDepth int) error {
 	if err := validateThunkFlags(maxThunkFiles, preThunkDepth); err != nil {
-		return preview.Options{}, err
-	}
-	pc, err := previewPreamble()
-	if err != nil {
-		return preview.Options{}, err
-	}
-	data, err := loadPreviewData()
-	if err != nil {
-		return preview.Options{}, err
-	}
-	return preview.Options{
-		PC:            pc,
-		Strict:        strict,
-		MaxThunkFiles: maxThunkFiles,
-		PreThunkDepth: preThunkDepth,
-		NetworkRules:  data.networkRules,
-		StoredValues:  data.storedValues,
-		Reuse:         simulatorReuse(fresh),
-	}, nil
-}
-
-// runServeLogic starts preview in multi-stream serve mode.
-func runServeLogic(strict, fresh bool, maxThunkFiles, preThunkDepth int) error {
-	opts, err := streamOptions(strict, fresh, maxThunkFiles, preThunkDepth)
-	if err != nil {
 		return err
 	}
-	return backend.serve(opts)
-}
-
-// runWebLogic shows previews in the browser. Without a source file, the user chooses one there.
-func runWebLogic(sourceArg string, port int, strict, fresh bool) error {
-	opts, err := streamOptions(strict, fresh, defaultMaxThunkFiles, 0)
+	pc, err := previewPreamble()
 	if err != nil {
 		return err
 	}
@@ -268,7 +238,25 @@ func runWebLogic(sourceArg string, port int, strict, fresh bool) error {
 			return err
 		}
 	}
-	return backend.web(web.Options{Options: opts, SourceFile: sourceFile, PreferredDevice: resolveDevice(), Port: port})
+	data, err := loadPreviewData()
+	if err != nil {
+		return err
+	}
+	return backend.serve(web.Options{
+		Options: preview.Options{
+			PC:            pc,
+			Strict:        strict,
+			MaxThunkFiles: maxThunkFiles,
+			PreThunkDepth: preThunkDepth,
+			NetworkRules:  data.networkRules,
+			StoredValues:  data.storedValues,
+			Reuse:         simulatorReuse(fresh),
+		},
+		SourceFile:      sourceFile,
+		PreferredDevice: resolveDevice(),
+		RequireDevice:   previewDevice != "",
+		Port:            port,
+	})
 }
 
 // projectSettings say what to build and where to show it. An empty one is not set.

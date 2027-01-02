@@ -16,6 +16,7 @@ import (
 
 	"github.com/k-kohey/axe/internal/nethook"
 	"github.com/k-kohey/axe/internal/preview/build"
+	pb "github.com/k-kohey/axe/internal/preview/previewproto"
 	"github.com/k-kohey/axe/internal/simruntime"
 	"github.com/k-kohey/axe/internal/storehook"
 )
@@ -218,24 +219,20 @@ const testModuleSettings = "TARGET_NAME = TestModule\nPRODUCT_MODULE_NAME = Test
 func serveFile(t *testing.T, pc ProjectConfig, source string, h hooks, br BuildRunner, copier FileCopier) (runtime *fakeSimRuntimeManager, stop func()) {
 	t.Helper()
 	runtime = newFakeSimRuntimeManager()
-	in, commands := io.Pipe()
+	commands := make(chan *pb.Command)
 	served := make(chan error, 1)
+	ctx, cancel := context.WithCancel(t.Context())
 	go func() {
-		served <- runServeWithDeps(t.Context(), Options{PC: pc, MaxThunkFiles: 32, NetworkRules: h.rules, StoredValues: h.values}, serviceDeps{
-			in:         in,
-			out:        &syncBuffer{},
+		served <- runServeWithDeps(ctx, Options{PC: pc, MaxThunkFiles: 32, NetworkRules: h.rules, StoredValues: h.values}, commands, func(*pb.Event) {}, serviceDeps{
 			runners:    runners{build: br, toolchain: &sessionToolchainRunner{sdkPathResult: "/fake/sdk"}, copier: copier, sources: &errSourceLister{}},
 			newRuntime: func(context.Context, string) (simruntime.Manager, error) { return runtime, nil },
 			newWatcher: defaultServiceDeps(nil).newWatcher,
 		})
 	}()
-	command := fmt.Sprintf(`{"streamId":"a","addStream":{"file":%q,"deviceType":"iPhone-16-Pro","runtime":"iOS-18-2"}}`, source)
-	if _, err := fmt.Fprintln(commands, command); err != nil {
-		t.Fatal(err)
-	}
+	commands <- &pb.Command{StreamId: "a", Payload: &pb.Command_AddStream{AddStream: &pb.AddStream{File: source, DeviceType: "iPhone-16-Pro", Runtime: "iOS-18-2"}}}
 	return runtime, func() {
 		t.Helper()
-		_ = commands.Close()
+		cancel()
 		if err := <-served; err != nil {
 			t.Fatalf("runServeWithDeps: %v", err)
 		}

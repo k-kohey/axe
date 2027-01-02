@@ -409,14 +409,14 @@ func (p *livePreview) handleSwitchFileCmd(ctx context.Context, newFile string) {
 func (p *livePreview) handleForceRebuildCmd(ctx context.Context) {
 	if p.pc.UsesBuildInfo() {
 		slog.Warn("Rebuild error", "err", build.ErrRebuildUnsupported)
-		if !p.ws.reportedFailure { // the client shows something more important
+		if p.ws.failure == nil { // the client shows something more important
 			p.sendProblem(resultPhase(nil), build.ErrRebuildUnsupported)
 		}
 		return
 	}
 	unedited := p.ws.upToDate()
 	p.rebuildAndRelaunch(ctx)
-	p.ws.failedUnedited = unedited && p.ws.reportedFailure
+	p.ws.failedUnedited = unedited && p.ws.failure != nil
 }
 
 // handleNextPreviewCmd cycles to the next preview index and hot-reloads.

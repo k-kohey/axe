@@ -11,17 +11,15 @@ import (
 	"github.com/k-kohey/axe/internal/platform"
 	"github.com/k-kohey/axe/internal/preview/build"
 	pb "github.com/k-kohey/axe/internal/preview/previewproto"
-	"github.com/k-kohey/axe/internal/preview/protocol"
 	"github.com/k-kohey/axe/internal/preview/watch"
 	"github.com/k-kohey/axe/internal/procgroup"
 	"github.com/k-kohey/axe/internal/simruntime"
 	"golang.org/x/sync/errgroup"
 )
 
-// serviceDeps is what Run and RunServe use outside of this process.
+// serviceDeps is what Run and Serve use outside of this process.
 type serviceDeps struct {
-	in            io.Reader
-	out           io.Writer
+	in            io.Reader // where the user asks Run for the next preview
 	runners       runners
 	resolveDevice func(ctx context.Context, preferredUDID string) (udid, deviceSetPath string, isExternal bool, err error)
 	newRuntime    func(ctx context.Context, deviceSetPath string) (simruntime.Manager, error)
@@ -33,7 +31,6 @@ type newWatcherFunc func(ctx context.Context, watchRoot string, sl SourceLister)
 func defaultServiceDeps(reuse *platform.Reuse) serviceDeps {
 	return serviceDeps{
 		in:      os.Stdin,
-		out:     os.Stdout,
 		runners: defaultRunners(),
 		resolveDevice: func(ctx context.Context, preferredUDID string) (string, string, bool, error) {
 			return platform.ResolveAxeSimulator(ctx, &platform.RealSimctlRunner{}, preferredUDID)
@@ -109,32 +106,37 @@ func (e *shownError) Unwrap() error { return e.err }
 // simulatorSets has a runtime for the simulators of axe and, once a stream asks for one of them, another
 // one for those of Xcode.
 type simulatorSets struct {
-	deps serviceDeps
-	axe  simruntime.Manager
+	deps    serviceDeps
+	axe     simruntime.Manager
+	axePath string
 
 	mu    sync.Mutex
 	xcode simruntime.Manager // nil until it is needed
 }
 
-// runtimeFor returns the runtime for the simulator udid, or for any simulator if that is empty.
-func (s *simulatorSets) runtimeFor(ctx context.Context, udid string) (simruntime.Manager, error) {
+// runtimeFor is a runtimeFunc.
+func (s *simulatorSets) runtimeFor(ctx context.Context, udid string) (runtime simruntime.Manager, deviceSet string, err error) {
 	if udid == "" {
-		return s.axe, nil
+		return s.axe, s.axePath, nil
 	}
 	_, deviceSetPath, isExternal, err := s.deps.resolveDevice(ctx, udid)
 	if err != nil || !isExternal {
-		return s.axe, err
+		return s.axe, s.axePath, err
+	}
+	deviceSet, err = platform.XcodeDeviceSetPath()
+	if err != nil {
+		return nil, "", err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.xcode == nil {
 		created, err := s.deps.newRuntime(ctx, deviceSetPath)
 		if err != nil {
-			return nil, fmt.Errorf("creating simulator runtime: %w", err)
+			return nil, "", fmt.Errorf("creating simulator runtime: %w", err)
 		}
 		s.xcode = created
 	}
-	return s.xcode, nil
+	return s.xcode, deviceSet, nil
 }
 
 func (s *simulatorSets) shutDown() {
@@ -329,35 +331,13 @@ func runOneshot(ctx context.Context, opts RunOptions, deps serviceDeps) error {
 	return err
 }
 
-// RunServe is the entry point for serve mode, whose client is the parent process.
-func RunServe(opts Options) error {
-	ctx, stop := procgroup.NotifyContext(context.Background())
-	defer stop()
-
-	return Serve(ctx, opts, os.Stdin, os.Stdout)
+// Serve shows previews until ctx is done. It follows the commands about streams, and calls emit for what
+// happens to them, from several goroutines at once. While a stream ends, it does not receive commands.
+func Serve(ctx context.Context, opts Options, commands <-chan *pb.Command, emit func(*pb.Event)) error {
+	return runServeWithDeps(ctx, opts, commands, emit, defaultServiceDeps(opts.Reuse))
 }
 
-// Serve shows previews to a client until ctx is done or in ends. It reads AddStream/RemoveStream
-// commands from in, manages multiple preview streams concurrently via StreamManager, and writes
-// one event per call to out.
-func Serve(ctx context.Context, opts Options, in io.Reader, out io.Writer) error {
-	deps := defaultServiceDeps(opts.Reuse)
-	deps.in, deps.out = in, out
-	return runServeWithDeps(ctx, opts, deps)
-}
-
-func runServeWithDeps(ctx context.Context, opts Options, deps serviceDeps) error {
-	ew := protocol.NewEventWriter(deps.out)
-
-	// Advertise the protocol version to the extension.
-	if err := ew.Send(&pb.Event{
-		Payload: &pb.Event_Hello{
-			Hello: &pb.Hello{ProtocolVersion: protocol.ProtocolVersion},
-		},
-	}); err != nil {
-		return fmt.Errorf("sending hello: %w", err)
-	}
-
+func runServeWithDeps(ctx context.Context, opts Options, commands <-chan *pb.Command, emit func(*pb.Event), deps serviceDeps) error {
 	deviceSetPath, err := platform.AxeDeviceSetPath()
 	if err != nil {
 		return fmt.Errorf("resolving device set path: %w", err)
@@ -367,7 +347,7 @@ func runServeWithDeps(ctx context.Context, opts Options, deps serviceDeps) error
 	if err != nil {
 		return fmt.Errorf("creating simulator runtime: %w", err)
 	}
-	simulators := &simulatorSets{deps: deps, axe: runtime}
+	simulators := &simulatorSets{deps: deps, axe: runtime, axePath: deviceSetPath}
 	defer simulators.shutDown()
 
 	projDirs, err := build.NewProjectDirs(opts.PC.PrimaryPath())
@@ -382,12 +362,8 @@ func runServeWithDeps(ctx context.Context, opts Options, deps serviceDeps) error
 
 	builds := &buildLog{}
 	preparer := build.NewPreparer(opts.PC, projDirs, true, builds.runner(deps.runners.build))
-	sm := newStreamManager(simulators.runtimeFor, ew, opts, deps.runners, preparer, builds, watcher)
-
-	// Read commands from stdin. When stdin closes (extension crash/exit),
-	// the loop returns and we proceed to cleanup.
-	runCommandLoop(ctx, deps.in, ew, sm)
-
+	sm := newStreamManager(simulators.runtimeFor, emit, opts, deps.runners, preparer, builds, watcher)
+	runCommandLoop(ctx, commands, sm)
 	sm.StopAll()
 
 	return nil

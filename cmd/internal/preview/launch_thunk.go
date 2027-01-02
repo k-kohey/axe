@@ -27,7 +27,8 @@ type launchConfig struct {
 	// the source.
 	justBuilt bool
 
-	device string // UDID of the simulator
+	device    string // UDID of the simulator
+	deviceSet string // path of the device set that contains it, if there is a client
 	// hooks is called right before the launch.
 	hooks    func() hooks
 	progress *stepper // may be nil

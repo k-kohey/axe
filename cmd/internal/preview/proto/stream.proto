@@ -1,0 +1,104 @@
+// What the web server (package web) and preview.Serve tell each other about streams, inside of one process.
+// A stream is an app in a simulator that shows previews. The server starts another one whenever a preview
+// needs it, so these messages have IDs of their own, which clients never see.
+
+syntax = "proto3";
+
+package axe.preview;
+
+import "preview.proto";
+
+option go_package = "github.com/k-kohey/axe/internal/preview/previewproto";
+
+message Command {
+  string stream_id = 1;
+  oneof payload {
+    AddStream add_stream = 2;
+    RemoveStream remove_stream = 3;
+    SwitchFile switch_file = 4;
+    NextPreview next_preview = 5;
+    Input input = 6;
+    ForceRebuild force_rebuild = 7;
+    Check check = 8;
+  }
+}
+
+// AddStream starts a stream with a new ID.
+message AddStream {
+  string file = 1;
+  string device_type = 2;
+  string runtime = 3;
+  // Simulator to use, instead of any one with device_type and runtime
+  optional string device_udid = 4;
+}
+
+// RemoveStream ends a stream.
+message RemoveStream {}
+
+// SwitchFile shows a preview of another file in the running app.
+message SwitchFile {
+  string file = 1;
+}
+
+// NextPreview shows the next #Preview block of the file.
+message NextPreview {}
+
+// ForceRebuild builds the app again and starts it.
+message ForceRebuild {}
+
+// Check asks whether the simulator shows the code that is on disk now.
+message Check {
+  int64 number = 1;  // greater than that of any earlier check of the stream
+}
+
+message Event {
+  string stream_id = 1;
+  oneof payload {
+    bytes jpeg = 2;  // what the screen shows
+    StreamStarted stream_started = 3;
+    StreamStopped stream_stopped = 4;
+    StreamStatus stream_status = 5;
+    InputStatus input_status = 6;
+    Checked checked = 7;
+  }
+}
+
+// StreamStarted is sent when the app runs. It comes again after a SwitchFile, and when an edit changes the
+// number of #Preview blocks.
+message StreamStarted {
+  int32 preview_count = 1;  // number of #Preview blocks in the file
+  string device_udid = 2;
+  string device_set = 3;    // path of the device set that contains the simulator
+}
+
+// StreamStopped is sent when a stream ends (error or RemoveStream).
+message StreamStopped {
+  // e.g. "build_error", "runtime_error", "removed", or "device_unavailable" if the simulator of device_udid
+  // is in use or gone
+  string reason = 1;
+  string message = 2;      // human-readable detail
+  string diagnostic = 3;   // compiler output excerpt for build errors
+}
+
+// StreamStatus reports progress of the launch and of later reloads.
+message StreamStatus {
+  // "booting", "reusing_build", "building", "compiling_thunk", "installing", "running", or
+  // "build_failed" when the code does not compile and the previous preview keeps running.
+  // "switch_failed" when the file of a SwitchFile cannot be shown: the stream keeps the previous one.
+  // The simulator boots during the build, so "booting" can come again after "building".
+  string phase = 1;
+  // What is wrong, for the user to read: with "build_failed" why the code does not compile, with
+  // "running" why the app cannot show the preview. Empty if nothing is, or with other phases.
+  string diagnostic = 2;
+}
+
+// InputStatus is sent for every touch or text that does not reach the app, and when one does again.
+message InputStatus {
+  string error = 1;  // why it does not, or empty
+}
+
+// Checked answers all checks up to one, once nothing is left to do for the code on disk.
+message Checked {
+  int64 number = 1;
+  string problem = 2;  // why the simulator does not show that code, or empty if it does
+}

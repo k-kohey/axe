@@ -52,10 +52,10 @@ type watchState struct {
 	shown map[string][]byte
 	// seen is the code that the loop last tried to show, which the app lacks after an error.
 	seen *baseline
-	// reportedFailure is true when serve clients were told last that the code does not compile.
-	reportedFailure bool
-	// failedUnedited is true when that was a build that the user has asked for while the app showed the
-	// current code. Undoing an edit does not end such a failure.
+	// failure is why the code does not compile, as serve clients were told last, or nil.
+	failure error
+	// failedUnedited is true when that was a build while the app showed the current code, because the user has
+	// asked for it or because of files that are no dependencies. Undoing an edit does not end such a failure.
 	failedUnedited bool
 
 	builds *buildLog
@@ -74,12 +74,12 @@ type watchState struct {
 // does not show its preview.
 func newWatchState(thunk *launchThunk, previewErr error, selector string, indexCache *sharedIndexCache, builds *buildLog, maxThunkFiles, preThunkDepth int) *watchState {
 	ws := &watchState{
-		reloadCounter:   1, // 0 was used for the initial launch
-		reportedFailure: thunk.buildErr != nil,
-		indexCache:      indexCache,
-		builds:          builds,
-		maxThunkFiles:   maxThunkFiles,
-		preThunkDepth:   preThunkDepth,
+		reloadCounter: 1, // 0 was used for the initial launch
+		failure:       thunk.buildErr,
+		indexCache:    indexCache,
+		builds:        builds,
+		maxThunkFiles: maxThunkFiles,
+		preThunkDepth: preThunkDepth,
 	}
 	ws.runs(thunk.dylibPath, previewErr)
 	if thunk.buildErr != nil {
@@ -253,10 +253,26 @@ func (ws *watchState) changedSinceSeen(path string) bool {
 // watcher drops events while the loop is busy.
 func (ws *watchState) missedChanges() []string {
 	if ws.upToDate() {
-		ws.seen = ws.readCode(ws.target) // the app shows it
+		if !ws.failedUnedited {
+			ws.seen = ws.readCode(ws.target) // the app shows it
+		}
 		return nil
 	}
+	return ws.changesSinceTry()
+}
+
+// changesSinceTry is missedChanges for a preview that is not up to date.
+func (ws *watchState) changesSinceTry() []string {
 	return slices.DeleteFunc(ws.knownFiles(ws.target), func(path string) bool { return !ws.changedSinceSeen(path) })
+}
+
+// changedSinceTry reports whether files that the preview depends on, or any of the given ones, have changed
+// since the loop last tried to show them, so that another try can have a better result.
+func (ws *watchState) changedSinceTry(files []string) bool {
+	return len(ws.changesSinceTry()) > 0 || slices.ContainsFunc(files, func(path string) bool {
+		path = filepath.Clean(path)
+		return !modTime(path).Before(ws.seen.start) && ws.changedSinceSeen(path)
+	})
 }
 
 // reloadPlan is what hot reload can do to show the current code of a preview.

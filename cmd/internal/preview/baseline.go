@@ -453,6 +453,13 @@ func FilesWithPreviews(ctx context.Context, pc ProjectConfig) []string {
 	})
 }
 
+// SavedSince reports whether Swift files of the project were saved after t.
+func SavedSince(ctx context.Context, pc ProjectConfig, t time.Time) bool {
+	return slices.ContainsFunc(projectFiles(ctx, defaultRunners().sources, pc.ProjectRoot()), func(path string) bool {
+		return modTime(path).After(t)
+	})
+}
+
 // projectFiles returns the Swift files below root.
 func projectFiles(ctx context.Context, sources SourceLister, root string) []string {
 	files, err := sources.SwiftFiles(ctx, root)

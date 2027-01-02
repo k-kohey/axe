@@ -5,402 +5,592 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
-	"embed"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
 	"log/slog"
-	"net/http"
 	"path"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
+
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/k-kohey/axe/internal/platform"
 	pb "github.com/k-kohey/axe/internal/preview/previewproto"
-	"github.com/k-kohey/axe/internal/preview/protocol"
-	"github.com/k-kohey/axe/internal/webguard"
 )
 
-// simulator.html is the page of the VS Code extension, whose media folder links to it: go:embed
-// neither follows links nor leaves the module. bridge.js stands in for VS Code.
-//
-//go:embed simulator.html bridge.js
-var assets embed.FS
+// maxWaitingInput is how many commands may wait before touches and text are refused. Serve takes none while it
+// ends a stream.
+const maxWaitingInput = 128
 
+// Phases that the server adds to those of streams.
 const (
-	maxRequestBytes = 1 << 20
-	// commandQueueSize is how many commands may wait. Serve reads none while it ends a stream.
-	commandQueueSize = 256
-	// userQueueSize is up to where the commands of the pages can fill the queue. The rest is for Write,
-	// which starts a stream again at most once before serve reads on: only an event of the current stream
-	// makes it do so, and by then serve has read the command that started that one.
-	userQueueSize = commandQueueSize - 2
-	// inputQueueSize is the same for input. There are things that the user would miss more, such as to
-	// choose another file.
-	inputQueueSize = commandQueueSize / 2
+	phasePreparing = "preparing"
+	phaseStopped   = "stopped"
 )
 
 var (
-	errUnknownStream = errors.New("this preview has been replaced by another one")
-	errBusy          = errors.New("the preview is busy, try again")
-	errNoFile        = errors.New("switchFile needs a file")
-	errDeviceUDID    = errors.New("the web server does not support deviceUdid, only deviceType and runtime")
-	errUnsupported   = errors.New("the web server does not support this command")
+	errUnknownPreview = errors.New("there is no such preview")
+	errStopped        = errors.New("the preview has stopped; a rebuild starts it again")
+	errBusy           = errors.New("axe is busy, try again")
 )
 
-// server connects web pages with preview.Serve, whose protocol it speaks over HTTP. All pages show the
-// same card. The server also decides what extension.ts decides in VS Code, such as when a stream has to
-// start again. In the pages, this would happen once per open page.
+// server holds the previews that its clients see, and has preview.Serve show them in streams. A preview
+// outlives its streams: it gets a new one for another device, and after an error.
 type server struct {
-	sources  sources
-	board    *board
-	commands chan *pb.Command
-	// preferred is what the first card is for. If it names a simulator, every card for this kind of device
-	// uses that one.
-	preferred platform.DeviceChoice
+	sources sources
 
-	mu   sync.Mutex // also for sending to commands
-	card card
+	mu       sync.Mutex
+	previews []*shownPreview // the oldest first
+	lastID   int
+	commands []*pb.Command // for Serve
+	queued   chan struct{} // has room for one signal that there are commands
+
+	version     int           // grows with every change that clients see
+	listVersion int           // the version in which the list of previews has changed last
+	changed     chan struct{} // closed by the next change
+
+	requests int       // that are not finished
+	usedAt   time.Time // when the last one was finished
 }
 
-// sources are what the user can choose from in the menus of the page.
+// sources are what the server asks the project and simctl for. All but deviceFor can take a while.
 type sources struct {
 	files   func(context.Context) []file
 	devices func(context.Context) ([]platform.AvailableDeviceType, error)
+	// choose returns the device for previews whose client has named none.
+	choose func() (platform.DeviceChoice, error)
+	// savedSince reports whether Swift files of the project were saved after a time.
+	savedSince func(context.Context, time.Time) bool
 }
 
-// file is a choice in the menu of the page.
+// file is a source file that has previews.
 type file struct {
 	Path string `json:"path"`
-	Name string `json:"name"`
+	Name string `json:"name"` // the path in the project
 }
 
-// card is what the page shows. Without a file it only tells the device for the first one.
-type card struct {
-	StreamID   string `json:"streamId"` // empty without a file
-	File       string `json:"file"`
-	DeviceType string `json:"deviceType"`
-	Runtime    string `json:"runtime"`
-	DeviceName string `json:"deviceName"`
+// shownPreview is a preview that a client has asked for.
+type shownPreview struct {
+	state    *pb.Preview // another one after each start and end of a stream
+	streamID string      // of its stream, or "" if there is none, as before its start and after its end
 
-	startedWith string // the file that the stream has shown last, or was started for
-	failed      bool   // the stream has ended with an error, which the page still shows
+	startedAt   time.Time
+	startedFile string // the one that the stream has shown last, or was started for
+
+	chosen platform.DeviceChoice // by axe, if the client has named no device
+	udid   string                // of chosen, if the stream uses that simulator
+
+	frame        []byte // JPEG
+	frameVersion int
+
+	// Checks ask whether the simulator shows the current code (see pb.Check).
+	waiting  int   // number of requests that wait for an answer
+	asked    int64 // number of the last check
+	answered int64
+	problem  string // from the last answer
 }
 
-// newServer returns a server for pages that show no file yet.
-func newServer(preferred platform.DeviceChoice, sources sources) *server {
-	s := &server{sources: sources, preferred: preferred, board: newBoard(), commands: make(chan *pb.Command, commandQueueSize)}
-	s.card = s.card.on(preferred.DeviceType, preferred.Runtime)
-	s.showCard()
-	return s
+func newServer(sources sources) *server {
+	return &server{sources: sources, queued: make(chan struct{}, 1), changed: make(chan struct{}), usedAt: time.Now()}
 }
 
-func (c card) on(deviceType, runtime string) card {
-	c.DeviceType, c.Runtime = deviceType, runtime
+// create shows another preview. Without a device, axe chooses one.
+func (s *server) create(request *pb.PreviewRequest) *pb.Preview {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.lastID++
+	p := &shownPreview{state: &pb.Preview{Id: strconv.Itoa(s.lastID)}}
+	p.request(request)
+	s.previews = append(s.previews, p)
+	s.start(p)
+	return clone(p.state)
+}
+
+// request puts what the client wants to see into the state of p.
+func (p *shownPreview) request(request *pb.PreviewRequest) {
+	p.state.File = cmp.Or(request.GetFile(), p.state.GetFile())
+	if request.GetDeviceType() != "" {
+		p.setDevice(request.GetDeviceType(), request.GetRuntime())
+	}
+}
+
+func (p *shownPreview) setDevice(deviceType, runtime string) {
+	p.state.DeviceType, p.state.Runtime = deviceType, runtime
 	// An identifier is like com.apple.CoreSimulator.SimDeviceType.iPhone-16-Pro.
-	c.DeviceName = strings.ReplaceAll(strings.TrimPrefix(path.Ext(deviceType), "."), "-", " ")
-	return c
+	p.state.DeviceName = strings.ReplaceAll(strings.TrimPrefix(path.Ext(deviceType), "."), "-", " ")
 }
 
-func (s *server) handler() http.Handler {
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /{$}", handlePage)
-	mux.Handle("GET /bridge.js", ownPageOnly(http.FileServerFS(assets)))
-	mux.Handle("GET /events", ownPageOnly(http.HandlerFunc(s.handleEvents)))
-	mux.Handle("GET /files", ownPageOnly(http.HandlerFunc(s.handleFiles)))
-	mux.Handle("GET /devices", ownPageOnly(http.HandlerFunc(s.handleDevices)))
-	mux.HandleFunc("POST /commands", s.handleCommands)
-	return webguard.RejectWebsites(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Without frame-ancestors, a website could show the page in a frame and make the user click on it.
-		w.Header().Set("Content-Security-Policy", "default-src 'none'; connect-src 'self'; img-src data:; "+
-			"script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; frame-ancestors 'none'")
-		// A website that opens the page in a window could otherwise post messages to it.
-		w.Header().Set("Cross-Origin-Opener-Policy", "same-origin")
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Cache-Control", "no-store")
-		mux.ServeHTTP(w, r)
-	}))
+func clone(state *pb.Preview) *pb.Preview { return proto.CloneOf(state) }
+
+// with calls do with a preview, and returns its state afterwards.
+func (s *server) with(id string, do func(*shownPreview) error) (*pb.Preview, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p := s.find(func(p *shownPreview) bool { return p.state.GetId() == id })
+	if p == nil {
+		return nil, errUnknownPreview
+	}
+	if err := do(p); err != nil {
+		return nil, err
+	}
+	return clone(p.state), nil
 }
 
-// ownPageOnly rejects what websites load from here. They cannot read it, but each request makes axe
-// search the project or ask simctl. RejectWebsites lets them through, like every GET request.
-func ownPageOnly(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.Header.Get("Sec-Fetch-Site") {
-		case "", "same-origin", "none": // no browser, the page, or the address bar
-			next.ServeHTTP(w, r)
-		default:
-			http.Error(w, "requests of other websites are not allowed", http.StatusForbidden)
+func (s *server) find(match func(*shownPreview) bool) *shownPreview {
+	if i := slices.IndexFunc(s.previews, match); i >= 0 {
+		return s.previews[i]
+	}
+	return nil
+}
+
+// change shows another file or device. The stream goes on to another file, because the app contains all files.
+func (s *server) change(id string, request *pb.PreviewRequest) (*pb.Preview, error) {
+	return s.with(id, func(p *shownPreview) error {
+		before := clone(p.state)
+		p.request(request)
+		switch {
+		case p.state.GetPhase() == phaseStopped || p.state.GetDeviceType() != before.GetDeviceType() || p.state.GetRuntime() != before.GetRuntime():
+			s.start(p)
+		case p.state.GetFile() != before.GetFile():
+			s.command(p, &pb.Command{Payload: &pb.Command_SwitchFile{SwitchFile: &pb.SwitchFile{File: p.state.GetFile()}}})
+			s.listChanged()
 		}
+		return nil
 	})
 }
 
-func handlePage(w http.ResponseWriter, _ *http.Request) {
-	page, err := assets.ReadFile("simulator.html")
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	head := []byte("<head>")
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = w.Write(bytes.Replace(page, head, []byte(`<head><title>axe Preview</title><script src="bridge.js"></script>`), 1))
+func (s *server) next(id string) (*pb.Preview, error) {
+	return s.with(id, func(p *shownPreview) error {
+		if p.state.GetPhase() == phaseStopped {
+			return errStopped
+		}
+		s.command(p, &pb.Command{Payload: &pb.Command_NextPreview{NextPreview: &pb.NextPreview{}}})
+		return nil
+	})
 }
 
-func (s *server) handleFiles(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, s.sources.files(r.Context()))
-}
-
-func (s *server) handleDevices(w http.ResponseWriter, r *http.Request) {
-	devices, err := s.sources.devices(r.Context())
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	writeJSON(w, devices)
-}
-
-func writeJSON(w http.ResponseWriter, value any) {
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(value)
-}
-
-// handleEvents sends the messages of the board as server-sent events: those of serve as they are, and
-// the card as an event with that name.
-func (s *server) handleEvents(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "text/event-stream")
-	stream := http.NewResponseController(w)
-	seen := 0
-	for {
-		messages, last, changed := s.board.since(seen)
-		for _, m := range messages {
-			name := ""
-			if m.topic == cardTopic {
-				name = "event: card\n"
-			}
-			if _, err := fmt.Fprintf(w, "%sdata: %s\n\n", name, m.data); err != nil {
-				return
-			}
-		}
-		if err := stream.Flush(); err != nil {
-			return
-		}
-		seen = last
-		select {
-		case <-r.Context().Done():
-			return
-		case <-changed:
-		}
-	}
-}
-
-// handleCommands takes commands as JSON Lines, like the standard input of serve. Input events must
-// stay in order, which single requests at the same time would not guarantee. Otherwise the commands have
-// nothing to do with each other, so one that fails does not stop the others. The answer is about the
-// first failure.
-func (s *server) handleCommands(w http.ResponseWriter, r *http.Request) {
-	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRequestBytes))
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	var commands []*pb.Command
-	for line := range bytes.Lines(data) {
-		cmd, err := protocol.UnmarshalCommand(line)
-		if err != nil {
-			http.Error(w, "invalid command: "+err.Error(), http.StatusBadRequest)
-			return
-		}
-		commands = append(commands, cmd)
-	}
-	var failure error
-	for _, cmd := range commands {
-		failure = cmp.Or(failure, s.handle(cmd))
-	}
-	switch {
-	case failure == nil:
-		w.WriteHeader(http.StatusNoContent)
-	case errors.Is(failure, errUnknownStream):
-		http.Error(w, failure.Error(), http.StatusNotFound)
-	case errors.Is(failure, errBusy):
-		http.Error(w, failure.Error(), http.StatusServiceUnavailable)
-	default:
-		http.Error(w, failure.Error(), http.StatusBadRequest)
-	}
-}
-
-// handle passes a command on to serve, unless its stream has ended. That one starts again if the
-// command needs it.
-//
-// What the user chooses, a file with SwitchFile or a device with AddStream, is for the one card that
-// there is, whatever stream ID comes with it. So two pages, or one that does not know the latest ID yet,
-// cannot start a second simulator that no page shows, and no choice gets lost. AddStream can leave out
-// what stays the same.
-func (s *server) handle(cmd *pb.Command) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	next := s.card
-	switch {
-	case cmd.GetAddStream() != nil:
-		add := cmd.GetAddStream()
-		if add.DeviceUdid != nil { // only --device and the default simulator of the user name one
-			return errDeviceUDID
-		}
-		if add.GetDeviceType() != "" && add.GetRuntime() != "" {
-			next = next.on(add.GetDeviceType(), add.GetRuntime())
-		}
-		next.File = cmp.Or(add.GetFile(), next.File)
-		if next.File == "" { // the device is for the first file, which is yet to come
-			s.card = next
-			s.showCard()
+func (s *server) rebuild(id string) (*pb.Preview, error) {
+	return s.with(id, func(p *shownPreview) error {
+		if p.state.GetPhase() == phaseStopped {
+			s.start(p)
 			return nil
 		}
-		return s.start(next, userQueueSize)
-
-	case cmd.GetSwitchFile() != nil:
-		if next.File = cmd.GetSwitchFile().GetFile(); next.File == "" {
-			return errNoFile
-		}
-		if s.card.StreamID == "" || s.card.failed { // serve does not know the stream anymore
-			return s.start(next, userQueueSize)
-		}
-		cmd.StreamId = s.card.StreamID
-		if err := s.send(userQueueSize, cmd); err != nil {
-			return err
-		}
-		s.card = next
-		s.showCard()
+		s.command(p, &pb.Command{Payload: &pb.Command_ForceRebuild{ForceRebuild: &pb.ForceRebuild{}}})
 		return nil
-
-	case cmd.GetInput() != nil:
-		if cmd.GetStreamId() != s.card.StreamID || s.card.failed {
-			return nil // the user has touched what was on the page just before
-		}
-		return s.send(inputQueueSize, cmd)
-
-	case cmd.GetForceRebuild() != nil, cmd.GetNextPreview() != nil:
-		switch {
-		case s.card.StreamID == "" || cmd.GetStreamId() != s.card.StreamID:
-			return errUnknownStream
-		case !s.card.failed:
-			return s.send(userQueueSize, cmd)
-		case cmd.GetForceRebuild() != nil:
-			return s.start(next, userQueueSize)
-		}
-		return nil // there is no other preview to show
-	}
-	return errUnsupported
+	})
 }
 
-// Write takes an event of serve.
-func (s *server) Write(line []byte) (int, error) {
-	event, err := protocol.UnmarshalEvent(line)
-	if err != nil {
-		return 0, err
-	}
+func (s *server) input(id string, inputs []*pb.Input) error {
+	_, err := s.with(id, func(p *shownPreview) error {
+		if p.state.GetPhase() == phaseStopped {
+			return errStopped
+		}
+		if len(s.commands)+len(inputs) > maxWaitingInput {
+			return errBusy
+		}
+		for _, input := range inputs {
+			s.send(p.streamID, &pb.Command{Payload: &pb.Command_Input{Input: input}})
+		}
+		return nil
+	})
+	return err
+}
+
+func (s *server) remove(id string) error {
+	_, err := s.with(id, func(p *shownPreview) error {
+		s.end(p)
+		s.previews = slices.DeleteFunc(s.previews, func(other *shownPreview) bool { return other == p })
+		s.listChanged()
+		return nil
+	})
+	return err
+}
+
+// list returns all previews.
+func (s *server) list() *pb.Previews {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-
-	if event.GetStreamId() != s.card.StreamID || event.GetStreamId() == "" || s.card.failed {
-		// Of a stream that has been replaced or has ended, or about no stream. A frame that comes late
-		// would hide the error on the page.
-		slog.Debug("Event not shown on the page", "streamId", event.GetStreamId(), "protocolError", event.GetProtocolError().GetMessage())
-		return len(line), nil
-	}
-	s.card.failed = event.GetStreamStopped() != nil
-	switch {
-	case event.GetStreamStarted() != nil:
-		// What can end the stream from now on, such as that the simulator is gone, is not about a file.
-		s.card.startedWith = s.card.File
-	// Something else has taken the default simulator since axe chose it, or has deleted it.
-	case event.GetStreamStopped().GetReason() == "device_unavailable" && s.preferred.IsDefault && s.simulatorFor(s.card) != "":
-		slog.Warn("Cannot use the default simulator, using another one like it", "udid", s.preferred.UDID, "err", event.GetStreamStopped().GetMessage())
-		s.preferred.UDID = ""
-		fallthrough
-	// A new stream builds the app again, and reports what is wrong if that does not help.
-	case event.GetStreamStatus().GetPhase() == "switch_failed",
-		// The error is about a file that the user does not want to see anymore.
-		s.card.failed && s.card.File != s.card.startedWith:
-		if err := s.start(s.card, commandQueueSize); err != nil {
-			return 0, err
-		}
-		return len(line), nil
-	}
-	m := event.ProtoReflect()
-	if payload := m.WhichOneof(m.Descriptor().Oneofs().ByName("payload")); payload != nil {
-		s.board.post(topic{event.GetStreamId(), payload.JSONName()}, strings.TrimSpace(string(line)))
-	}
-	return len(line), nil
+	return s.states()
 }
 
-// start shows next in a new stream instead of the current one. The new one has another ID, because the
-// old one may still be shutting down. limit is as for send.
-func (s *server) start(next card, limit int) error {
-	old := s.card
-	next.StreamID, next.startedWith, next.failed = rand.Text(), next.File, false
-	var commands []*pb.Command
-	if old.StreamID != "" && !old.failed {
-		commands = append(commands, &pb.Command{StreamId: old.StreamID, Payload: &pb.Command_RemoveStream{RemoveStream: &pb.RemoveStream{}}})
+func (s *server) states() *pb.Previews {
+	all := &pb.Previews{}
+	for _, p := range s.previews {
+		all.Previews = append(all.Previews, clone(p.state))
 	}
-	add := &pb.AddStream{File: next.File, DeviceType: next.DeviceType, Runtime: next.Runtime}
-	if udid := s.simulatorFor(next); udid != "" {
-		add.DeviceUdid = &udid
-	}
-	commands = append(commands, &pb.Command{StreamId: next.StreamID, Payload: &pb.Command_AddStream{AddStream: add}})
-	if err := s.send(limit, commands...); err != nil {
-		return err
-	}
-	s.card = next
-	s.board.forget(old.StreamID)
-	s.showCard()
-	return nil
+	return all
 }
 
-// simulatorFor returns the UDID of the simulator to use for c, or "" for any one of its kind.
-func (s *server) simulatorFor(c card) string {
-	if c.DeviceType != s.preferred.DeviceType || c.Runtime != s.preferred.Runtime {
-		return ""
-	}
-	return s.preferred.UDID
-}
-
-func (s *server) showCard() {
-	data, err := json.Marshal(s.card)
-	if err != nil {
-		slog.Warn("Cannot describe the preview", "err", err)
+// start shows p in a new stream instead of its current one.
+func (s *server) start(p *shownPreview) {
+	s.end(p)
+	p.reset(phasePreparing)
+	p.startedAt = time.Now()
+	s.listChanged()
+	if p.state.GetDeviceType() != "" {
+		s.addStream(p)
 		return
 	}
-	s.board.post(cardTopic, string(data))
+	state := p.state
+	go func() {
+		choice, err := s.sources.choose()
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if p.state != state || !slices.Contains(s.previews, p) {
+			return // the client has named a device in the meantime, or does not want the preview anymore
+		}
+		if err != nil {
+			slog.Warn("Cannot choose a simulator", "err", err)
+			s.stopped(p, "choosing a simulator: "+err.Error(), "")
+			return
+		}
+		p.chosen = choice
+		p.setDevice(choice.DeviceType, choice.Runtime)
+		s.addStream(p)
+		s.listChanged()
+	}()
 }
 
-// send queues all commands or none, and lets them fill the queue up to limit. It never blocks: Serve
-// reads no command while it waits for the end of a stream, which in turn can wait for Write.
-func (s *server) send(limit int, commands ...*pb.Command) error {
-	if len(s.commands)+len(commands) > limit {
-		return errBusy
-	}
-	for _, cmd := range commands {
-		s.commands <- cmd // has room, because nothing else sends
-	}
-	return nil
+// reset forgets what the last stream has told, such as its simulator.
+func (p *shownPreview) reset(phase string) {
+	old := p.state
+	p.state = &pb.Preview{Id: old.GetId(), File: old.GetFile(), DeviceType: old.GetDeviceType(), Runtime: old.GetRuntime(), DeviceName: old.GetDeviceName(), Phase: phase}
+	p.frame = nil
 }
 
-// forwardCommands writes the commands to serve until ctx is done or serve has ended.
-func (s *server) forwardCommands(ctx context.Context, w io.Writer) {
+func (s *server) addStream(p *shownPreview) {
+	p.streamID = rand.Text()
+	p.startedFile = p.state.GetFile()
+	p.udid = s.simulatorFor(p)
+	add := &pb.AddStream{File: p.state.GetFile(), DeviceType: p.state.GetDeviceType(), Runtime: p.state.GetRuntime()}
+	if p.udid != "" {
+		add.DeviceUdid = &p.udid
+	}
+	s.command(p, &pb.Command{Payload: &pb.Command_AddStream{AddStream: add}})
+}
+
+// simulatorFor returns the UDID of the simulator to use for p, or "" for any one of its kind. Only one preview
+// at a time can have the one that the user has named for axe, or as the default.
+func (s *server) simulatorFor(p *shownPreview) string {
+	if p.state.GetDeviceType() != p.chosen.DeviceType || p.state.GetRuntime() != p.chosen.Runtime ||
+		s.find(func(other *shownPreview) bool { return other != p && other.udid == p.chosen.UDID }) != nil {
+		return ""
+	}
+	return p.chosen.UDID
+}
+
+// end ends the stream of p, if there is one. Nothing that it still reports is about p anymore.
+func (s *server) end(p *shownPreview) {
+	if p.streamID != "" {
+		s.send(p.streamID, &pb.Command{Payload: &pb.Command_RemoveStream{RemoveStream: &pb.RemoveStream{}}})
+	}
+	p.streamID, p.udid = "", ""
+}
+
+// stopped records that p has no stream anymore, and why.
+func (s *server) stopped(p *shownPreview, message, diagnostic string) {
+	p.streamID, p.udid = "", ""
+	p.reset(phaseStopped)
+	p.state.Message, p.state.Diagnostic = message, diagnostic
+	s.listChanged()
+}
+
+// command sends a command that changes what p shows, if there is a stream. It makes what Serve has answered
+// before worthless.
+func (s *server) command(p *shownPreview, command *pb.Command) {
+	s.send(p.streamID, command)
+	if p.waiting > 0 {
+		s.check(p)
+	}
+}
+
+// check asks whether the simulator shows the current code.
+func (s *server) check(p *shownPreview) {
+	p.asked++
+	s.send(p.streamID, &pb.Command{Payload: &pb.Command_Check{Check: &pb.Check{Number: p.asked}}})
+}
+
+// send queues a command. It never blocks: Serve takes no command while it waits for the end of a stream, which
+// in turn can wait for handle.
+func (s *server) send(streamID string, command *pb.Command) {
+	if streamID == "" {
+		return // addStream tells all that the stream has to know
+	}
+	command.StreamId = streamID
+	s.commands = append(s.commands, command)
+	select {
+	case s.queued <- struct{}{}:
+	default:
+	}
+}
+
+// forwardCommands passes the commands on to Serve until ctx is done.
+func (s *server) forwardCommands(ctx context.Context, commands chan<- *pb.Command) {
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case cmd := <-s.commands:
-			data, err := protocol.MarshalCommand(cmd)
-			if err != nil {
-				slog.Warn("Cannot pass on a command", "err", err)
-				continue
+		case <-s.queued:
+		}
+		for {
+			s.mu.Lock()
+			if len(s.commands) == 0 {
+				s.mu.Unlock()
+				break
 			}
-			if _, err := w.Write(append(data, '\n')); err != nil {
+			next := s.commands[0]
+			s.commands = s.commands[1:]
+			s.mu.Unlock()
+			select {
+			case <-ctx.Done():
 				return
+			case commands <- next:
 			}
 		}
 	}
+}
+
+// handle takes an event of Serve.
+func (s *server) handle(event *pb.Event) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p := s.find(func(p *shownPreview) bool { return p.streamID != "" && p.streamID == event.GetStreamId() })
+	if p == nil {
+		return // of a stream that was replaced
+	}
+	switch {
+	case event.GetJpeg() != nil:
+		if !bytes.Equal(p.frame, event.GetJpeg()) {
+			p.frame = event.GetJpeg()
+			p.frameVersion = s.nextVersion()
+		}
+		return
+
+	case event.GetStreamStarted() != nil:
+		started := event.GetStreamStarted()
+		p.state.PreviewCount, p.state.DeviceUdid, p.state.DeviceSet = started.GetPreviewCount(), started.GetDeviceUdid(), started.GetDeviceSet()
+		// What can end the stream from now on, such as that the simulator is gone, is not about a file.
+		p.startedFile = p.state.GetFile()
+
+	case event.GetStreamStatus().GetPhase() == "switch_failed":
+		s.start(p) // builds the app again, and reports what is wrong if that does not help
+
+	case event.GetStreamStatus() != nil:
+		p.state.Phase, p.state.Diagnostic = event.GetStreamStatus().GetPhase(), event.GetStreamStatus().GetDiagnostic()
+		p.state.InputError = "" // was about what the app has shown before
+		p.frame = nil           // clients wait for the next one, even if it is equal
+
+	case event.GetStreamStopped() != nil:
+		stopped := event.GetStreamStopped()
+		switch {
+		case p.state.GetFile() != p.startedFile:
+			p.streamID = ""
+			s.start(p) // the error is about a file that nobody wants to see anymore
+		case stopped.GetReason() == "device_unavailable" && p.udid != "" && p.chosen.IsDefault:
+			// Something else has taken the default simulator since axe chose it, or has deleted it.
+			slog.Warn("Cannot use the default simulator, using another one like it", "udid", p.udid, "err", stopped.GetMessage())
+			p.chosen.UDID, p.streamID = "", ""
+			s.start(p)
+		default:
+			s.stopped(p, cmp.Or(stopped.GetMessage(), stopped.GetReason()), stopped.GetDiagnostic())
+		}
+
+	case event.GetInputStatus() != nil:
+		p.state.InputError = event.GetInputStatus().GetError()
+
+	case event.GetChecked() != nil:
+		p.answered, p.problem = event.GetChecked().GetNumber(), event.GetChecked().GetProblem()
+		p.state.Diagnostic = cmp.Or(p.state.GetDiagnostic(), p.problem)
+	}
+	s.listChanged()
+}
+
+func (s *server) listChanged() { s.listVersion = s.nextVersion() }
+
+func (s *server) nextVersion() int {
+	s.version++
+	close(s.changed)
+	s.changed = make(chan struct{})
+	return s.version
+}
+
+// update is an event for clients.
+type update struct {
+	name string
+	data []byte // JSON
+}
+
+// since returns what has changed after a version, the current version, and a channel that is closed by the next
+// change. A client that is slow skips frames instead of falling behind.
+func (s *server) since(version int) (updates []update, current int, changed <-chan struct{}) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.listVersion > version || version == 0 {
+		updates = append(updates, update{"previews", toJSON(s.states())})
+	}
+	for _, p := range s.previews {
+		if p.frame != nil && p.frameVersion > version {
+			updates = append(updates, update{"frame", frameJSON(p.state.GetId(), p.frame)})
+		}
+	}
+	return updates, s.version, s.changed
+}
+
+// toJSON also includes fields without a value, which is what clients expect of them.
+func toJSON(m proto.Message) []byte {
+	data, err := protojson.MarshalOptions{EmitUnpopulated: true}.Marshal(m)
+	if err != nil {
+		slog.Error("Cannot describe the previews", "err", err) // cannot happen: all text is valid UTF-8
+	}
+	return data
+}
+
+// frameJSON returns a pb.Frame as JSON. protojson would take a string, to be converted twice.
+func frameJSON(id string, jpeg []byte) []byte {
+	data, err := json.Marshal(struct {
+		ID   string `json:"id"`
+		JPEG []byte `json:"jpeg"`
+	}{id, jpeg})
+	if err != nil {
+		slog.Error("Cannot describe a frame", "err", err) // cannot happen
+	}
+	return data
+}
+
+// wait returns the state of a preview once the simulator shows the code that is on disk now, or it is clear that
+// it will not, or ctx is done. Its field current tells which.
+func (s *server) wait(ctx context.Context, id string) (*pb.Preview, error) {
+	if err := s.startAfterEdit(ctx, id); err != nil {
+		return nil, err
+	}
+	var target *shownPreview
+	if _, err := s.with(id, func(p *shownPreview) error {
+		target = p
+		p.waiting++
+		s.check(p)
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	defer func() { target.waiting-- }()
+	for {
+		answered := target.answered == target.asked
+		switch {
+		case !slices.Contains(s.previews, target):
+			return nil, errUnknownPreview
+		case target.state.GetPhase() == phaseStopped, answered && target.problem != "", ctx.Err() != nil:
+			return withCurrent(target.state, false), nil
+		case answered && s.waitUntilStill(ctx, target):
+			return withCurrent(target.state, true), nil
+		case answered:
+			continue // there was another command
+		}
+		s.waitForChange(ctx)
+	}
+}
+
+func withCurrent(state *pb.Preview, current bool) *pb.Preview {
+	state = clone(state)
+	state.Current = &current
+	return state
+}
+
+// startAfterEdit starts a preview again that has stopped, if Swift files were saved since its last start. Without a
+// stream, nothing else follows them. The first build often fails.
+func (s *server) startAfterEdit(ctx context.Context, id string) error {
+	var stoppedSince time.Time
+	if _, err := s.with(id, func(p *shownPreview) error {
+		if p.state.GetPhase() == phaseStopped {
+			stoppedSince = p.startedAt
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	if stoppedSince.IsZero() || !s.sources.savedSince(ctx, stoppedSince) {
+		return nil
+	}
+	_, err := s.with(id, func(p *shownPreview) error {
+		if p.startedAt.Equal(stoppedSince) { // not by another client in the meantime
+			s.start(p)
+		}
+		return nil
+	})
+	return err
+}
+
+// Pace of waitUntilStill. A view that appears with an animation takes well under a second; the timeout is for
+// previews that never stop moving.
+const (
+	stillInterval = 250 * time.Millisecond
+	stillTimeout  = 3 * time.Second
+)
+
+// waitUntilStill waits until the screen has stopped changing, so that a screenshot does not show the app fading in.
+// It returns false if there was another command, whose result is still to come, or if p was removed.
+//
+// A view that takes longer than stillInterval before it changes, for example because it loads data, passes for a
+// still one. Nothing tells when such a view is complete.
+func (s *server) waitUntilStill(ctx context.Context, p *shownPreview) bool {
+	ctx, cancel := context.WithTimeout(ctx, stillTimeout)
+	defer cancel()
+	asked := p.asked
+	isCurrent := func() bool { return p.asked == asked && slices.Contains(s.previews, p) }
+	for ctx.Err() == nil && isCurrent() {
+		before := p.frameVersion
+		s.mu.Unlock()
+		select {
+		case <-ctx.Done():
+		case <-time.After(stillInterval):
+		}
+		s.mu.Lock()
+		if p.frame != nil && p.frameVersion == before {
+			break
+		}
+	}
+	return isCurrent()
+}
+
+// waitForChange waits with the lock released.
+func (s *server) waitForChange(ctx context.Context) {
+	changed := s.changed
+	s.mu.Unlock()
+	defer s.mu.Lock()
+	select {
+	case <-ctx.Done():
+	case <-changed:
+	}
+}
+
+// begin counts a request, which the returned function ends.
+func (s *server) begin() (end func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.requests++
+	return func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.requests--
+		s.usedAt = time.Now()
+	}
+}
+
+// unusedFor returns for how long nobody has used the server, or 0 if somebody does or a preview is on its way.
+func (s *server) unusedFor() time.Duration {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.requests > 0 || s.find(isBusy) != nil {
+		s.usedAt = time.Now()
+	}
+	return time.Since(s.usedAt)
+}
+
+func isBusy(p *shownPreview) bool {
+	return !slices.Contains([]string{"running", "build_failed", phaseStopped}, p.state.GetPhase())
 }
