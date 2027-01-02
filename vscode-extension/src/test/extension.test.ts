@@ -227,6 +227,20 @@ suite("extension", () => {
 			assert.strictEqual(host.panels.length, 1);
 		});
 
+		test("does not cover what the user has put over it", async () => {
+			await preview("Hoge");
+			panel().visible = false;
+			open("Hoge"); // the focus was in a webview
+			host.openFile("/my app/Fuga.swift", "struct Fuga {}"); // has no preview
+			open("Hoge");
+			await nothingHappens();
+			assert.ok(!panel().visible);
+			// What it shows changes. The editor is in another column.
+			Object.assign(panel(), { viewColumn: 2 });
+			open("Piyo");
+			assert.ok(panel().visible);
+		});
+
 		test("becomes current with its file, also when the user comes back to that", async () => {
 			await preview("Hoge");
 			host.runCommand("axe.showPreviewInNewTab");
@@ -325,9 +339,6 @@ suite("extension", () => {
 			const { document } = window;
 			document.body.className = theme;
 			const [script] = document.scripts;
-			Object.defineProperty(window.navigator, "platform", {
-				value: "MacIntel",
-			});
 			window.acquireVsCodeApi = () => ({
 				postMessage: (message: unknown) => panel().send(message),
 			});
@@ -395,19 +406,11 @@ suite("extension", () => {
 		test("gives the text from the clipboard to the page of axe", async () => {
 			const { frame, receive } = await load("vscode-dark");
 			const contentWindow = frame.contentWindow as Window;
-			for (const key of [
-				{ type: "keyup", key: "v", metaKey: true },
-				{ key: "v" },
-				{ key: "v", ctrlKey: true },
-				{ key: "V", metaKey: true, shiftKey: true },
-				{ key: "v", metaKey: true, altKey: true },
-				{ key: "c", metaKey: true },
-			]) {
-				receive(contentWindow, { type: "keydown", ...key });
-			}
+			const key = { type: "keydown", key: "v", metaKey: true };
+			receive(contentWindow, { ...key, isPaste: false });
 			await nothingHappens();
 			assert.deepStrictEqual(panel().posted, []);
-			receive(contentWindow, { type: "keydown", key: "v", metaKey: true });
+			receive(contentWindow, { ...key, isPaste: true });
 			await waitFor("the text", () => panel().posted.length);
 			const received: unknown[][] = [];
 			contentWindow.postMessage = (...message: unknown[]) =>

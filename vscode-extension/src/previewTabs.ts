@@ -133,13 +133,15 @@ export class PreviewTabs {
 		// Another file starts one that has stopped, too.
 		const hasStopped = tab.reported?.phase === "stopped";
 		if (hasStopped && tab.file === file) this.send(tab, "rebuild");
+		// What the user has put over the current tab stays when they only come back to its file.
+		const isCurrent = tab === this.current && tab.file === file;
 		tab.file = file;
 		this.use(tab);
-		this.bringToFront(tab, overEditor);
+		if (!isCurrent || overEditor) this.bringToFront(tab, overEditor);
 		void this.ask(tab);
 	}
 
-	/** Goes on to the tab that shows a file, if there is another one. What the user has put over the current one stays. */
+	/** Goes on to the tab that shows a file, if there is another one. */
 	select(file: string): void {
 		const tab = this.find(file);
 		if (!tab || tab === this.current) return;
@@ -245,13 +247,13 @@ export class PreviewTabs {
 		} catch (err) {
 			if (server !== this.server) return; // axe has ended
 			this.complain(err);
-			if (tab.file !== file) return; // the user wants another one by now
-			if (!tab.asked) {
-				tab.panel.dispose(); // there is nothing to see
-				return;
+			const isLast = tab.file === file; // else the user wants another one by now
+			if (tab.asked && isLast) {
+				tab.file = tab.asked;
+				this.update();
+			} else if (!tab.asked && (isLast || tab.id)) {
+				tab.panel.dispose(); // there is nothing to see: no preview, or no page for it
 			}
-			tab.file = tab.asked;
-			this.update();
 		}
 	}
 
@@ -285,7 +287,10 @@ export class PreviewTabs {
 			const preview = previews.find(({ id }) => id === tab.id);
 			if (preview) {
 				tab.reported = preview;
-				if (preview.deviceType) tab.device ??= deviceOf(preview); // else axe has not chosen it yet
+				// Without one, axe has not chosen it yet, or cannot.
+				if (preview.deviceType || preview.phase === "stopped") {
+					tab.device ??= deviceOf(preview);
+				}
 				// The user can choose another file on the page, too.
 				if (!tab.isAsking) tab.file = tab.asked = preview.file;
 				const { file, deviceName } = preview;
@@ -368,7 +373,8 @@ function pageHtml(url: URL): string {
 <head>
 	<meta http-equiv="Content-Security-Policy" content="default-src 'none'; frame-src ${url.origin}; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}'">
 	<style nonce="${nonce}">
-		html, body { height: 100%; margin: 0; padding: 0; }
+		/* After Cmd-A, VS Code would select the frame, and then copy that over what the page has copied. */
+		html, body { height: 100%; margin: 0; padding: 0; user-select: none; }
 		iframe { display: block; width: 100%; height: 100%; border: 0; }
 	</style>
 </head>
@@ -386,12 +392,10 @@ function pageHtml(url: URL): string {
 		// VS Code gives the focus to this page, whose keys nobody gets. During the event, Chromium would not pass it on.
 		window.addEventListener("focus", () => setTimeout(() => frame.contentWindow.focus()));
 		const extension = acquireVsCodeApi();
-		const isPaste = ({ type, key, metaKey, ctrlKey, altKey, shiftKey }) =>
-			type === "keydown" && key.toLowerCase() === "v" && (/^Mac/.test(navigator.platform) ? metaKey : ctrlKey) && !altKey && !shiftKey;
 		window.addEventListener("message", ({ source, data }) => {
 			if (source === frame.contentWindow) {
 				window.dispatchEvent(new KeyboardEvent(data.type, data));
-				if (isPaste(data)) extension.postMessage("paste");
+				if (data.isPaste) extension.postMessage("paste");
 			} else {
 				// The text from the clipboard. Only VS Code has access to this window besides the page.
 				frame.contentWindow.postMessage(data, ${JSON.stringify(url.origin)});

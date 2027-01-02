@@ -569,27 +569,30 @@ document.addEventListener("click", (e) => {
 // In VS Code, whose shortcuts would not work while the focus is here. Also plain keys, which can be the second part of a
 // shortcut. No other program can be the parent (see frame-ancestors in http.go), so the keys go to any origin.
 if (window.parent !== window) {
-	const passOn = (e) => {
+	const isMac = /^Mac/.test(navigator.platform);
+	const passOn = (e, isPaste = false) => {
 		const { type, key, code, keyCode, repeat } = e;
 		const { metaKey, ctrlKey, altKey, shiftKey } = e;
 		const modifiers = { metaKey, ctrlKey, altKey, shiftKey };
-		const message = { type, key, code, keyCode, repeat, ...modifiers };
+		const message = { type, key, code, keyCode, repeat, ...modifiers, isPaste };
 		window.parent.postMessage(message, "*");
 	};
 	window.addEventListener("keydown", (e) => {
-		// VS Code would do this around the page, where there is nothing to select.
-		const command = { a: "selectAll", c: "copy" }[e.key];
-		const isShortcut = (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey;
-		if (command && isShortcut) document.execCommand(command);
-		passOn(e);
+		const isShortcut =
+			e.metaKey === isMac && e.ctrlKey === !isMac && !e.altKey && !e.shiftKey;
+		const letter = isShortcut ? e.key.toLowerCase() : "";
+		// VS Code would do these only around the page.
+		if (letter === "a") document.execCommand("selectAll");
+		if (letter === "c") document.execCommand("copy");
+		passOn(e, letter === "v");
 	});
-	window.addEventListener("keyup", passOn); // for shortcuts like Shift Shift
+	window.addEventListener("keyup", (e) => passOn(e)); // for shortcuts like Shift Shift
 	// Nor can one rely on VS Code to paste here. After Cmd-V, the extension sends the text from the clipboard instead. At times
 	// VS Code pastes, too, and the text must not come twice.
 	window.addEventListener("paste", (e) => e.preventDefault());
 	window.addEventListener("message", ({ source, data }) => {
 		if (source !== window.parent || !isTyping()) return;
-		sendText(data.replaceAll("\r\n", "\n")); // as in a field
+		sendText(data.replace(/\r\n?/g, "\n")); // as in a field
 	});
 }
 

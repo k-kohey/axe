@@ -3,7 +3,7 @@ import { AxeServer } from "../axeServer";
 import { PreviewTabs } from "../previewTabs";
 import { FakeProcess } from "./fakeProcess";
 import { FakeServer } from "./fakeServer";
-import { type FakePanel, host } from "./fakeVscode";
+import { env, type FakePanel, host } from "./fakeVscode";
 import { waitFor } from "./waitFor";
 
 suite("PreviewTabs", () => {
@@ -344,6 +344,7 @@ suite("PreviewTabs", () => {
 			await waitFor("axe", () => processes.length);
 			tabs.show("/Fuga.swift");
 			tabs.open("/Piyo.swift");
+			await nothingHappens();
 			host.panels[1].dispose();
 			processes[0].stdout.write(server.hello);
 			await shown("Fuga.swift (iPhone)");
@@ -431,6 +432,26 @@ suite("PreviewTabs", () => {
 			assert.deepStrictEqual(server.requests[0].body, { file: "/Piyo.swift" });
 		});
 
+		test("is also the first one, if axe could not choose", async () => {
+			server.sendPreviews = () => {};
+			tabs.show("/Hoge.swift");
+			await waitFor("the page", () => host.panels[0].url);
+			const [preview] = server.previews;
+			const none = { deviceType: "", runtime: "", deviceName: "" };
+			for (const state of [{ ...none, phase: "stopped" }, iPad]) {
+				server.send("previews", { previews: [{ ...preview, ...state }] });
+				await nothingHappens();
+			}
+			host.panels[0].dispose();
+			server.previews = [];
+			server.take();
+			tabs.show("/Fuga.swift");
+			await waitFor("the request", () => server.requests.length);
+			const { deviceType, runtime } = iPad;
+			const request = { file: "/Fuga.swift", deviceType, runtime };
+			assert.deepStrictEqual(server.requests[0].body, request);
+		});
+
 		test("is not one that axe has chosen", async () => {
 			const unknown = { deviceType: "", runtime: "", deviceName: "" };
 			server.sendPreviews = () => {};
@@ -503,6 +524,27 @@ suite("PreviewTabs", () => {
 			assert.match(host.questions[0].text, /Hoge.swift is no Swift file/);
 			assert.ok(host.panels[0].disposed);
 			await waitFor("the signal", () => processes[0].signals.length);
+		});
+
+		test("whose page has no address leaves no tab, also with another file", async () => {
+			const { asExternalUri } = env;
+			let fail = (_: Error) => {};
+			env.asExternalUri = () =>
+				new Promise((_, reject) => {
+					fail = reject;
+				});
+			try {
+				tabs.show("/Hoge.swift");
+				await waitFor("the preview", () => server.previews.length);
+				await nothingHappens();
+				tabs.show("/Fuga.swift");
+				fail(new Error("no connection"));
+				await waitFor("the error", () => host.questions.length);
+				assert.match(host.questions[0].text, /no connection/);
+				assert.ok(host.panels[0].disposed);
+			} finally {
+				env.asExternalUri = asExternalUri;
+			}
 		});
 
 		test("that has just ended the preview is no error", async () => {

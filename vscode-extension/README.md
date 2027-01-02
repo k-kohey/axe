@@ -20,7 +20,7 @@ Download the `.vsix` from the [Releases](https://github.com/k-kohey/axe/releases
 ## Features
 
 - **Follows you**: Open a Swift file with a `#Preview` and choose "Start Preview". From then on, the tab goes on to each file with a `#Preview` that you open. It keeps the simulator and the app, so it needs no build if the app already contains the file. Files outside of the folders of your workspace only start with a command
-- **Several previews**: `axe: Show Preview in New Tab` opens another tab, for example to see two files side by side, or one file on two devices. The files that you open then go to the tab that you used last, unless a tab shows them already
+- **Several previews**: `axe: Show Preview in New Tab` opens another tab, for example to see two files side by side, or one file on two devices. The files that you open then go to the tab that you used last, unless a tab shows them already. Up to five can be open at a time
 - **Interactive simulator**: Clicks and drags on the preview are touches, and what you type goes into the text field that has the focus, also from an input method
 - **Any size**: Drag an edge or a corner of the device to resize it, and double-click the edge to fit it into the tab again
 - **Errors in the tab**: When the code does not build, or the preview crashes while axe brings it up, the tab shows why below the last preview that worked

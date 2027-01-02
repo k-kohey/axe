@@ -214,6 +214,8 @@ interface Setup {
 	/** The query and the fragment. */
 	address?: string;
 	cookies?: string;
+	/** The computer where the browser runs. */
+	platform?: string;
 	/** Gets what the page posts to its parent. Without it, the page is in no frame. */
 	parent?: { postMessage(message: unknown, origin: string): void };
 }
@@ -279,7 +281,8 @@ async function open(setup: Setup = {}) {
 					events = this as unknown as typeof events;
 				}
 			};
-			const { parent = window } = setup;
+			const { parent = window, platform = "MacIntel" } = setup;
+			Object.defineProperty(window.navigator, "platform", { value: platform });
 			Object.defineProperty(window, "parent", { value: parent });
 			Object.assign(window, { fetch, matchMedia: () => systemColors });
 		},
@@ -1027,8 +1030,8 @@ suite("the page in a frame of VS Code", () => {
 		await settle();
 		assert.strictEqual(posted.length, 2);
 		const [message, origin] = posted[0];
-		const type = "keydown";
-		const others = { type, ctrlKey: false, altKey: false, repeat: false };
+		const more = { type: "keydown", isPaste: false, repeat: false };
+		const others = { ...more, ctrlKey: false, altKey: false };
 		assert.deepStrictEqual({ ...(message as object) }, { ...init, ...others });
 		assert.strictEqual(origin, "*");
 		assert.deepStrictEqual(inputs(), [["1", { text: { value: "z" } }]]);
@@ -1037,6 +1040,34 @@ suite("the page in a frame of VS Code", () => {
 		page.window.dispatchEvent(new KeyboardEvent("keyup", { key: "Shift" }));
 		const { type: last, key } = posted[2][0] as KeyboardEvent;
 		assert.deepStrictEqual([last, key], ["keyup", "Shift"]);
+	});
+
+	test("knows the shortcuts of the computer", async () => {
+		const meta = { metaKey: true };
+		const ctrl = { ctrlKey: true };
+		for (const [platform, right, wrong] of [
+			["MacIntel", meta, ctrl],
+			["Win32", ctrl, meta],
+		] as const) {
+			const posted: { isPaste: boolean }[] = [];
+			const parent = {
+				postMessage: (message: { isPaste: boolean }) => posted.push(message),
+			};
+			const { page } = await openWith(hoge, { parent, platform });
+			const executed: string[] = [];
+			page.document.execCommand = (command) => executed.push(command) > 0;
+			for (const key of ["a", "c", "v"]) {
+				page.press(key, wrong);
+				page.press(key, { ...right, ...wrong });
+				page.press(key, { ...right, shiftKey: true });
+				page.press(key, { ...right, altKey: true });
+			}
+			assert.deepStrictEqual(executed, []);
+			assert.ok(!posted.some(({ isPaste }) => isPaste));
+			for (const key of ["a", "C", "V"]) page.press(key, right); // Caps Lock
+			assert.deepStrictEqual(executed, ["selectAll", "copy"]);
+			assert.ok(posted.at(-1)?.isPaste);
+		}
 	});
 
 	test("gets what the user pastes from VS Code", async () => {
@@ -1049,11 +1080,12 @@ suite("the page in a frame of VS Code", () => {
 			window.dispatchEvent(event);
 		};
 		receive(window, "from elsewhere");
-		receive(parent, "日本\r\na");
+		receive(parent, "日本\r\na\rb");
 		page.find("#device").focus();
 		receive(parent, "not for a menu");
 		await settle();
-		assert.deepStrictEqual(inputs(), [["1", { text: { value: "日本\na" } }]]);
+		const pasted = { text: { value: "日本\na\nb" } };
+		assert.deepStrictEqual(inputs(), [["1", pasted]]);
 
 		page.touch(); // which gives the focus back
 		page.compose("compositionstart");
@@ -1066,7 +1098,7 @@ suite("the page in a frame of VS Code", () => {
 		);
 		assert.deepStrictEqual(
 			texts.map(({ text }) => text.value),
-			["日本\na", "b", "漢字"],
+			[pasted.text.value, "b", "漢字"],
 		);
 
 		const native = new window.Event("paste", {
